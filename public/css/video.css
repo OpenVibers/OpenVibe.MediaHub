@@ -964,10 +964,31 @@ html[data-ov-motion=off] .ovv-watch .ovv-ownerbar { animation: none; }
   .ovv-watch--upload :is(.ovv-companion--tabs, .ovv-companion--one) { height: auto !important; max-height: max(320px, calc(100dvh - var(--ovnav-real-h, 52px) - 56.25vw - var(--ovnav-appbar-h, 0px) - 20px)); }
   .ovv-watch--upload .ovv-companion .ovv-tp-body { flex: 0 1 auto; }
   /* More from the channel and related videos: a row you swipe, two cards and a bit in view. */
-  .ovv-watch .ovv-also .ovv-rail { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 44%); grid-template-columns: none; gap: 12px; overflow-x: auto; overflow-y: hidden;
+  /* 44%, not minmax(0, 44%): with more than two videos the grid shrank every column to fit them all (four were 73 px). */
+  .ovv-watch .ovv-also .ovv-rail { display: grid; grid-auto-flow: column; grid-auto-columns: 44%; grid-template-columns: none; gap: 12px; overflow-x: auto; overflow-y: hidden;
     scroll-snap-type: x mandatory; scrollbar-width: none; margin: 0 -18px; padding: 0 18px 4px; scroll-padding: 0 18px; }
   .ovv-watch .ovv-also .ovv-rail::-webkit-scrollbar { display: none; }
   .ovv-watch .ovv-also .ovv-rail > * { scroll-snap-align: start; }
+  /* 11-28 (the owner, a phone: "an absolute mess"): in the rail a card is the picture over its words. On a phone the side
+     list's rows (the picture beside the words) still applied inside each 44% column, which left the title a few pixels
+     wide and printed it one letter per line. The avatar steps aside here: the row says whose videos they are, and the
+     line under the title names the channel. */
+  .ovv-watch .ovv-also .ovv-rail > .ovv-card { flex-direction: column; align-items: stretch; gap: 8px; }
+  .ovv-watch .ovv-also .ovv-rail > .ovv-card > :is(.ovv-card-media, .ovv-card-cover) { flex: none; width: 100%; max-width: none; }
+  .ovv-watch .ovv-also .ovv-rail > .ovv-card > .ovv-card-body { flex: none; min-width: 0; padding-top: 0; }
+  .ovv-watch .ovv-also .ovv-rail .ovv-card-avatar { display: none; }
+  .ovv-watch .ovv-also .ovv-rail .ovv-card-copy { min-width: 0; }
+  .ovv-watch .ovv-also .ovv-rail .ovv-card-title { font-size: .88rem; line-height: 1.3; }
+  .ovv-watch .ovv-also .ovv-rail .ovv-card-meta { font-size: .75rem; }
+  /* In the Videos tab (video.js moreTab) the lists are a list, not a rail: rows on a phone, cards on a tablet. */
+  .ovv-watch .ovv-tp--more .ovv-also .ovv-rail { grid-auto-flow: row; grid-auto-columns: auto; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+    overflow: visible; margin: 0; padding: 0; scroll-snap-type: none; gap: 14px 12px; }
+}
+@media (max-width: 600px) {
+  .ovv-watch .ovv-tp--more .ovv-also .ovv-rail { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .ovv-watch .ovv-tp--more .ovv-also .ovv-rail > .ovv-card { flex-direction: row; align-items: flex-start; gap: 12px; }
+  .ovv-watch .ovv-tp--more .ovv-also .ovv-rail > .ovv-card > :is(.ovv-card-media, .ovv-card-cover) { flex: 0 0 44%; max-width: 172px; }
+  .ovv-watch .ovv-tp--more .ovv-also .ovv-rail > .ovv-card > .ovv-card-body { flex: 1 1 0; }
 }
 /* The byline: the name, how many videos, and Follow at the end of its row. */
 .ovv-watch--upload .ovv-byline { flex-wrap: nowrap; padding-bottom: 0; border-bottom: 0; gap: 12px; }
