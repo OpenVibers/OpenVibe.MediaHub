@@ -171,6 +171,13 @@ a.ovv-channel-name:hover { text-decoration: underline; }
 .ovv-channel-head > div { flex: 1 1 240px; min-width: 0; }
 .ovv-channel-head h1 { margin: 0 0 .2rem; }
 .ovv-channel-head .ovv-meta { margin: 0; }
+/* 11-28 (plan §T, one layout for channel pages): Follow beside Share, as on the watch page and Live's channel. */
+.ovv-channel-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
+.ovv-channel-acts .ovv-follow { min-height: 40px; padding: 0 16px; border: 0; border-radius: 999px; background: color-mix(in srgb, var(--live-red, #ef4444), #000 20%); color: #fff !important; }
+.ovv-channel-acts .ovv-follow:hover { filter: brightness(1.08); background: color-mix(in srgb, var(--live-red, #ef4444), #000 20%); }
+/* Following reads as done, not as the call to act (both pages): quiet, with the word saying so. */
+:is(.ovv-watch, .ovv-channel-acts) .ovv-follow.is-on { background: var(--bg-tertiary, #1b2436); color: var(--text-primary, #e6edf7) !important; box-shadow: inset 0 0 0 1px var(--border, #2a3650); }
+:is(.ovv-watch, .ovv-channel-acts) .ovv-follow.is-on:hover { filter: none; background: var(--bg-hover, #222c40); }
 .ovv-pagination { display: flex; gap: 10px; margin-top: 1.2rem; }
 /* /search and the home hero's search box; the kind and category filters are chips. */
 .ovv-search { display: flex; flex-wrap: wrap; gap: 8px; margin: 1rem 0; max-width: 640px; }
