@@ -286,6 +286,10 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
         deleteComment(token, commentId, viewerIp) {
             return asPerson(token, 'DELETE', `/api/comments/${commentId}`, null, { viewerIp });
         },
+        /** Undo the person's own delete, inside Community's two minutes (plan §U.2), through Live. */
+        restoreComment(token, commentId, viewerIp) {
+            return asPerson(token, 'POST', `/api/comments/${commentId}/restore`, null, { viewerIp });
+        },
         commentsPage(kind, id, query = {}) {
             const qs = new URLSearchParams();
             if (query.sort === 'old') qs.set('sort', 'old');
