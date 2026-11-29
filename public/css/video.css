@@ -841,8 +841,10 @@ html[data-ov-motion=off] .ovv-stat:hover{transform: none}
   .ovv-watch .ovv-head-row { display: block; }
   .ovv-watch .ovv-head .ovv-byline { display: flex; width: 100%; margin-bottom: 12px; }
   .ovv-watch .ovv-follow { margin-left: auto; }
-  .ovv-watch .ovv-title-line { align-items: flex-start; }
-  .ovv-watch .ovv-kind { margin-top: 4px; }
+  /* A phone: what it is goes above the title, which then has the width to itself (11-29: "Stream recording" beside it
+     squeezed a three-line title into the right half). */
+  .ovv-watch .ovv-title-line { flex-direction: column; align-items: flex-start; gap: 2px; }
+  .ovv-watch .ovv-kind { margin-top: 0; }
   .ovv-watch .ovv-actions-shell { width: 100%; }
   .ovv-watch .ovv-actions .ovv-btn, .ovv-watch .ovv-actions details > summary.ovv-btn { min-height: 44px; padding: 0 16px; font-size: .84rem; }
   .ovv-watch .ovv-actions .ovv-btn--icon { width: 44px; padding: 0; }
