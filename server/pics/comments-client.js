@@ -47,6 +47,10 @@ function createCommentsClient({ fetchImpl = globalThis.fetch } = {}) {
     async function remove(commentId, token) {
         return await call('DELETE', `/${encodeURIComponent(commentId)}`, { token });
     }
+    /** Undo the person's own delete, inside Community's two minutes (plan §U.2). → { status, body } */
+    async function restore(commentId, token) {
+        return await call('POST', `/${encodeURIComponent(commentId)}/restore`, { token });
+    }
     async function replies(id, token, parent) {
         const all = [];
         let after = null;
@@ -59,7 +63,7 @@ function createCommentsClient({ fetchImpl = globalThis.fetch } = {}) {
             after = result.body.next_cursor;
         }
     }
-    return { read, add, upload, remove, replies };
+    return { read, add, upload, remove, restore, replies };
 }
 
 module.exports = { createCommentsClient };
