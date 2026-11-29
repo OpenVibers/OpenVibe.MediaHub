@@ -440,7 +440,10 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
                 } while (cursor);
             }
             const shown = row.visibility === 'private' ? { ...answer, thread: {} } : answer;
-            return raw(renderThread({ answer: shown, base: watchPath, post: `/u/${row.id}/comments?sort=${commentSort(req)}`,
+            // The Undo bar a delete left (?deleted=<id>), for a signed-in person; Community refuses anyone but its author.
+            const undoId = req.viewer && req.viewer.subject && /^\d{1,15}$/.test(String(req.query.deleted || '')) ? String(req.query.deleted) : null;
+            const undoBar = undoId ? `<form class="ovp-comment-undo" method="post" action="/u/${encodeURIComponent(row.id)}/comments/restore?sort=${commentSort(req)}" role="status"><input type="hidden" name="comment_id" value="${undoId}"><span>Comment deleted.</span><button type="submit" class="ovk-btn">Undo</button><small>You can bring it back for two minutes.</small></form>` : '';
+            return raw(undoBar + renderThread({ answer: shown, base: watchPath, post: `/u/${row.id}/comments?sort=${commentSort(req)}`,
                 remove: `/u/${row.id}/comments/delete?sort=${commentSort(req)}`, signedIn: Boolean(subject) && answer.viewer.can_comment !== false,
                 sort: commentSort(req), replyId: req.query.reply, expandedId: belongs ? expandedId : null, expandedReplies }));
         } catch (err) {
@@ -658,9 +661,9 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
     const commentFailure = (req, res, row, err) => page(req, res, { title: 'Comment not sent',
         body: html`<h1>Comment not sent</h1><p>${err.message}</p><p><a href="${row.watch_id ? `/watch?v=${row.watch_id}` : `/u/${row.id}`}#comments">Go back</a></p>`,
     }, err.status && err.status >= 400 && err.status <= 599 ? err.status : 422);
-    const commentReturn = (row, sort) => {
+    const commentReturn = (row, sort, deleted = null) => {
         const path = row.watch_id ? `/watch?v=${row.watch_id}` : `/u/${row.id}`;
-        return `${path}${path.includes('?') ? '&' : '?'}sort=${sort}#comments`;
+        return `${path}${path.includes('?') ? '&' : '?'}sort=${sort}${deleted ? `&deleted=${deleted}` : ''}#comments`;
     };
     r.post('/u/:id/comments', mustSignIn('here', 'Sign in to comment.'), commentLimit, commentMultipart, async (req, res) => {
         const row = await visibleUpload(req, res, req.params.id);
@@ -686,7 +689,21 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
         const id = String(req.body.comment_id || '');
         if (!/^\d{1,15}$/.test(id)) return notFound(req, res);
         try {
-            await comments.remove(row, req.viewer.subject, isStaff(req) || row.owner === ownerOf(req), id, req.ip);
+            const out = await comments.remove(row, req.viewer.subject, isStaff(req) || row.owner === ownerOf(req), id, req.ip);
+            // Its author's delete can be undone for two minutes (Community answers how): the page shows an Undo bar.
+            return res.redirect(303, commentReturn(row, commentSort(req), out && out.undo ? id : null));
+        } catch (err) { return commentFailure(req, res, row, err); }
+    });
+
+    // Undo a comment's delete (plan §U.2): its author, from the bar the delete left; Community checks it is theirs.
+    r.post('/u/:id/comments/restore', mustSignIn('here', 'Sign in to bring a comment back.'), commentLimit, async (req, res) => {
+        const row = await visibleUpload(req, res, req.params.id);
+        if (!row) return undefined;
+        if (!sameSite(req, res, commentReturn(row, commentSort(req)))) return undefined;
+        const id = String(req.body.comment_id || '');
+        if (!/^\d{1,15}$/.test(id)) return notFound(req, res);
+        try {
+            await comments.restore(req.viewer.subject, id, req.ip);
             return res.redirect(303, commentReturn(row, commentSort(req)));
         } catch (err) { return commentFailure(req, res, row, err); }
     });

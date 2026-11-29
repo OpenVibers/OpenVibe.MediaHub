@@ -295,6 +295,10 @@ html[data-ov-motion=off] .ovp-gallery-card:hover .ovp-gc-pic img{transform: none
 .ovp-pic-status { margin: 0 0 8px; color: var(--ovp-dim); font-size: 14px; }
 .ovp-pic-make { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 14px; }
 .ovp-pic-make .ovk-btn, .ovp-comments-head .ovk-btn { gap: 8px; }
+/* Undo a comment's delete (11-29, plan §U.2): a bar on top of the comments for two minutes. */
+.ovp-comment-undo { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin: 0 0 12px; padding: 10px 14px; border-radius: 14px; background: var(--ovp-card); border: 1px solid var(--ovp-line); }
+.ovp-comment-undo small { flex-basis: 100%; color: var(--text-muted, #93a0b4); }
+@media (min-width: 560px) { .ovp-comment-undo small { flex-basis: auto; margin-left: auto; } }
 .ovp-comments { padding: 14px 16px; border: 1px solid var(--ovp-line); border-radius: 16px; background: var(--ovp-card); }
 .ovp-comments-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
 .ovp-comments-head h2 { margin: 0; }

@@ -430,7 +430,10 @@ ${raw(showcase.network({
                 const expandedId = /^\d{1,15}$/.test(String(req.query.replies || '')) ? String(req.query.replies) : null;
                 const belongs = expandedId && answer.comments.some((c) => String(c.id) === expandedId);
                 const more = belongs ? await comments.replies(row.id, req.viewer && req.viewer.token, expandedId) : null;
-                commentsHtml = renderThread({ answer, base: `/i/${row.slug}`, post: `/i/${row.slug}/comments?sort=${sort}`,
+                // The Undo bar a delete left (?deleted=<id>), for a signed-in person; Community refuses anyone but its author.
+                const undoId = signedIn(req) && /^\d{1,15}$/.test(String(req.query.deleted || '')) ? String(req.query.deleted) : null;
+                const undoBar = undoId ? `<form class="ovp-comment-undo" method="post" action="/i/${esc(row.slug)}/comments/restore" role="status"><input type="hidden" name="comment_id" value="${undoId}"><span>Comment deleted.</span><button type="submit" class="ovk-btn">Undo</button><small>You can bring it back for two minutes.</small></form>` : '';
+                commentsHtml = undoBar + renderThread({ answer, base: `/i/${row.slug}`, post: `/i/${row.slug}/comments?sort=${sort}`,
                     remove: `/i/${row.slug}/comments/delete?sort=${sort}`, signedIn: signedIn(req) && answer.viewer.can_comment !== false,
                     sort, replyId: req.query.reply, expandedId: belongs ? expandedId : null,
                     expandedReplies: more && more.status === 200 ? more.body.replies : null });
@@ -549,7 +552,21 @@ ${pics.REASONS.map((r) => html`<label class="ovp-radio"><input type="radio" name
             catch (err) { result = { status: err.status || 503, body: { detail: err.message } }; }
         } else result = await comments.remove(id, req.viewer.token);
         if (result.status !== 200) return commentFailure(req, res, row.slug, result.body.detail || result.body.error || 'The comment could not be removed', result.status);
-        return res.redirect(303, `/i/${row.slug}?sort=${req.query.sort === 'new' ? 'new' : 'top'}#comments`);
+        // Its author's delete can be undone for two minutes (Community answers how): the page shows them an Undo bar.
+        const undoable = result.body && result.body.undo ? `&deleted=${id}` : '';
+        return res.redirect(303, `/i/${row.slug}?sort=${req.query.sort === 'new' ? 'new' : 'top'}${undoable}#comments`);
+    });
+
+    // Undo a comment's delete (plan §U.2): its author, from the bar the delete left; Community checks it is theirs.
+    r.post('/i/:slug/comments/restore', mustSignIn('Sign in to bring a comment back.'), budgeted('pics.image.write'), async (req, res) => {
+        const { row, status } = await picture(req, res);
+        if (!row || status !== 200) return notFound(req, res);
+        if (!sameSite(req, res, `/i/${row.slug}`)) return undefined;
+        const id = String(req.body.comment_id || '');
+        if (!/^\d{1,15}$/.test(id)) return commentFailure(req, res, row.slug, 'Invalid comment');
+        const result = await comments.restore(id, req.viewer.token);
+        if (result.status !== 200) return commentFailure(req, res, row.slug, result.body.detail || result.body.error || 'The comment can no longer be brought back', result.status);
+        return res.redirect(303, `/i/${row.slug}#comments`);
     });
 
     r.get('/i/:slug', async (req, res) => {

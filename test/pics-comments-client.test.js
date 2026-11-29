@@ -35,6 +35,9 @@ const { createCommentsClient } = require('../server/pics/comments-client');
     assert.equal(uploaded.status, 201);
     const removed = await client.remove('4', token);
     assert.equal(removed.status, 200);
+    // Undo the person's own delete (plan §U.2): a POST to the comment's restore, with their token.
+    await client.restore('4', token);
+    assert.ok(calls.some((c) => c.init.method === 'POST' && c.url === 'https://openvibe.community/api/v1/comments/4/restore'), 'restore goes to Community');
     await client.read(picture, token, { sort: 'top' });
     assert.ok(calls.some((c) => c.url.includes('sort=top')));
     assert.ok(calls.every((c) => c.init.headers.Authorization === `Bearer ${token}`));

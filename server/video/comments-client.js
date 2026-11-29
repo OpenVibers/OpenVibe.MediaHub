@@ -64,7 +64,11 @@ function createCommentsClient({ config, fetchImpl = globalThis.fetch, refOf = (r
         if (!staff && (!found.comment.author || found.comment.author.subject !== subject)) throw new CommentError(403, 'Only the author can remove this comment');
         return await call('DELETE', `/${encodeURIComponent(commentId)}`, { subject, staff, ip });
     }
-    return { read, upload, add, remove, CommentError };
+    /** Undo the person's own delete, inside Community's two minutes (plan §U.2); Community checks it is theirs. */
+    async function restore(subject, commentId, ip) {
+        return await call('POST', `/${encodeURIComponent(commentId)}/restore`, { subject, ip });
+    }
+    return { read, upload, add, remove, restore, CommentError };
 }
 
 module.exports = { createCommentsClient, CommentError };
