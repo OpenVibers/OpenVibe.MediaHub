@@ -37,5 +37,9 @@ const { createCommentsClient } = require('../server/video/comments-client');
     await client.remove(row, subject, true, '123');
     assert.ok(calls.some((c) => c.init.headers['X-OV-Subject'] === subject));
     assert.ok(calls.some((c) => c.init.headers['X-OV-Staff'] === '1'));
+    // Undo the person's own delete (plan §U.2): POST …/restore, acting for them.
+    const back = await client.restore(subject, '123');
+    assert.equal(back.comment.id, 123);
+    assert.ok(calls.some((c) => c.url.endsWith('/api/v1/comments/123/restore') && c.init.method === 'POST' && c.init.headers['X-OV-Subject'] === subject), 'restore as the person');
     console.log('Video Community proxy read, upload, post and scoped removal pass');
 })().catch((err) => { console.error(err); process.exitCode = 1; });

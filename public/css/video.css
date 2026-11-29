@@ -1046,3 +1046,8 @@ html[data-ov-motion=off] :is(.ovv-actions .ovv-btn, .ovv-ownerbar .ovv-btn, .ovv
 .ovv-follow--pop { animation: ovv-follow-pop .32s cubic-bezier(.3, 1.6, .4, 1); }
 @keyframes ovv-follow-pop { 50% { transform: scale(1.06); } }
 html[data-ov-motion=off] .ovv-follow--pop { animation: none; }
+
+/* Undo a comment's delete (11-29, plan §U.2): a bar on top of the comments for two minutes. */
+.ovp-comment-undo { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin: 0 0 12px; padding: 10px 14px; border-radius: 14px; background: var(--bg-secondary, #151b27); border: 1px solid var(--border, rgba(255, 255, 255, .1)); }
+.ovp-comment-undo small { flex-basis: 100%; color: var(--text-muted, #93a0b4); }
+@media (min-width: 560px) { .ovp-comment-undo small { flex-basis: auto; margin-left: auto; } }
