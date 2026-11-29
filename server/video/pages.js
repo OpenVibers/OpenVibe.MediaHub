@@ -788,7 +788,10 @@ function createVideoRoutes(ctx) {
             } catch { /* the first two remain visible */ }
         }
         const endpoint = `/${kind === 'clip' ? 'c' : 'v'}/${id}/comments`;
-        return raw(renderThread({ answer, base: basePath, post: `${endpoint}?sort=${commentSort(req)}`, remove: `${endpoint}/delete?sort=${commentSort(req)}`,
+        // The Undo bar a delete left (?deleted=<id>), for a signed-in person; Community refuses anyone but its author.
+        const undoId = signedIn(req) && /^\d{1,15}$/.test(String(req.query.deleted || '')) ? String(req.query.deleted) : null;
+        const undoBar = undoId ? `<form class="ovp-comment-undo" method="post" action="${endpoint}/restore?sort=${commentSort(req)}" role="status"><input type="hidden" name="comment_id" value="${undoId}"><span>Comment deleted.</span><button type="submit" class="ovk-btn">Undo</button><small>You can bring it back for two minutes.</small></form>` : '';
+        return raw(undoBar + renderThread({ answer, base: basePath, post: `${endpoint}?sort=${commentSort(req)}`, remove: `${endpoint}/delete?sort=${commentSort(req)}`,
             signedIn: signedIn(req) && (!answer.viewer || answer.viewer.can_comment !== false), sort: commentSort(req),
             replyId: req.query.reply, expandedId: belongs ? expandedId : null, expandedReplies }));
     }
@@ -1080,7 +1083,21 @@ ${labelsUi.picker(item, { what: `the ${what}`, id: `labels-${kind}` })}
         const commentId = String(req.body.comment_id || '');
         if (!/^\d{1,15}$/.test(commentId)) return notFound(req, res);
         try {
-            await asPerson(req, res, (token) => live.deleteComment(token, commentId, req.ip));
+            const out = await asPerson(req, res, (token) => live.deleteComment(token, commentId, req.ip));
+            // Its author's delete can be undone for two minutes (Community answers how, through Live): an Undo bar.
+            const undoable = out && out.undo ? `&deleted=${commentId}` : '';
+            return res.redirect(303, `/${req.params.kind}/${id}?sort=${commentSort(req)}${undoable}#comments`);
+        } catch (err) { return ownerRefused(req, res, err, `/${req.params.kind}/${id}#comments`); }
+    });
+    // Undo a comment's delete (plan §U.2): its author, from the bar the delete left; Community checks it is theirs.
+    r.post('/:kind(v|c)/:id/comments/restore', mustSignIn('here', 'Sign in to bring a comment back.'), commentLimit, async (req, res) => {
+        const id = String(req.params.id || '');
+        if (!live.isId(id)) return notFound(req, res);
+        if (!sameSite(req, res, `/${req.params.kind}/${id}`)) return undefined;
+        const commentId = String(req.body.comment_id || '');
+        if (!/^\d{1,15}$/.test(commentId)) return notFound(req, res);
+        try {
+            await asPerson(req, res, (token) => live.restoreComment(token, commentId, req.ip));
             return res.redirect(303, `/${req.params.kind}/${id}?sort=${commentSort(req)}#comments`);
         } catch (err) { return ownerRefused(req, res, err, `/${req.params.kind}/${id}#comments`); }
     });
