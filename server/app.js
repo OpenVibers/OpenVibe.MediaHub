@@ -122,6 +122,7 @@ async function createApp(opts = {}) {
     app.use(contracts.http.middleware());
     const MEDIA_ORIGINS = ['https://openvibe.media', 'https://edge.openvibe.media', 'https://*.r2.cloudflarestorage.com', 'https://*.backblazeb2.com'];
     const liveOrigin = (() => { try { return new URL(config.video.livePublicUrl).origin; } catch { return 'https://openvibe.live'; } })();
+    const botOrigin = (() => { try { return new URL(config.video.botUrl).origin; } catch { return 'https://openvibe.bot'; } })();
     app.use(helmet({
         contentSecurityPolicy: {
             directives: {
@@ -141,7 +142,8 @@ async function createApp(opts = {}) {
                 // The navbar's Messages count asks Chat (openvibe-shared 4.130.0).
                 connectSrc: ["'self'", 'https://openvibe.community', 'https://openvibe.chat', 'https://openvibe.network', 'https://openvibe.quest', 'https://cloudflareinsights.com', 'https://openvibe.events', ...MEDIA_ORIGINS, liveOrigin],
                 // Shared's portable player frames Live's first-party /embed page after a cross-site handoff.
-                frameSrc: ["'self'", 'https://openvibe.network', liveOrigin],
+                // A robot's stage game over its stream's recording is OpenVibe.Bot's tape player (public/js/vod-stage.js).
+                frameSrc: ["'self'", 'https://openvibe.network', liveOrigin, botOrigin],
                 frameAncestors: ["'none'"],
                 objectSrc: ["'none'"],
                 baseUri: ["'self'"],

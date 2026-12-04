@@ -64,6 +64,9 @@ function load(env = process.env) {
             liveUrl: trim(env.MEDIAHUB_LIVE_URL || 'https://openvibe.live'),
             livePublicUrl: trim(env.MEDIAHUB_LIVE_PUBLIC_URL || 'https://openvibe.live'),
             chatUrl: trim(env.MEDIAHUB_CHAT_URL || 'https://openvibe.live'),
+            // OpenVibe.Bot: a robot's stage game plays over its stream's recordings (Bot's /stage/tape/<robot>,
+            // named by Live's VOD answer; only this origin is framed).
+            botUrl: trim(env.MEDIAHUB_BOT_URL || 'https://openvibe.bot'),
             // Where "Edit in Studio" goes (the hand-off route; see server/video/studio.js). The link is
             // shown only when MEDIAHUB_STUDIO_VIDEO_EDIT=1: until Studio has real video tools, an
             // "Edit" action that only previews a video is a promise the page does not keep.

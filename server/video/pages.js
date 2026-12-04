@@ -250,6 +250,23 @@ function pipsTag(pips) {
     return raw(`<script type="application/json" data-ovv-pips>${JSON.stringify(pips).replace(/</g, '\\u003c')}</script>`);
 }
 
+/**
+ * A robot's stage game over the recording (Live's stage_tape: OpenVibe.Bot's tape player and the video's seconds in
+ * live time), as data for public/js/vod-stage.js. Only Bot's own origin is framed, whatever the answer says.
+ */
+function stageTag(tape, botUrl) {
+    if (!tape || typeof tape.url !== 'string' || !Array.isArray(tape.segments)) return '';
+    let url;
+    try { url = new URL(tape.url); } catch { return ''; }
+    let bot;
+    try { bot = new URL(botUrl).origin; } catch { return ''; }
+    if (url.origin !== bot || !/^\/stage\/tape\/rob_[0-9A-Za-z_-]{6,64}$/.test(url.pathname) || url.search || url.hash) return '';
+    const segments = tape.segments.slice(0, 200).map((s) => ({ from: Number(s && s.from), to: s && s.to != null ? Number(s.to) : null, at: Number(s && s.at) }))
+        .filter((s) => Number.isFinite(s.from) && Number.isFinite(s.at) && (s.to === null || Number.isFinite(s.to)));
+    if (!segments.length) return '';
+    return raw(`<script type="application/json" data-ovv-stage>${JSON.stringify({ url: url.href, segments }).replace(/</g, '\\u003c')}</script>`);
+}
+
 function dvrPlaylist(item, file) {
     const open = (item.visibility || (item.is_public ? 'public' : 'private')) !== 'private';
     if (!file || !open || !/\.mp4$/i.test(String(item.file_path || '')) || !Number.isSafeInteger(Number(item.id))) return null;
@@ -1701,14 +1718,14 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
                 image: httpsUrl(vod.thumbnail_url) || undefined, ogType: 'video.other',
             }),
             sharedScripts: ['ov-float.js'],
-            scripts: ['js/vod-pip.js', 'js/video.js', 'js/comments.js'],
+            scripts: ['js/vod-pip.js', 'js/vod-stage.js', 'js/video.js', 'js/comments.js'],
             localStyles: [...(manageable ? ['css/labels.css'] : [])],
             player: true,
             body: html`<div class="ovv-watch ovv-watch--vod">
 <div class="ovv-col ovv-col--main">
 <div class="ovv-stage">
 ${savedNotice(req)}${ownOnly ? notice('Private: only you (and OpenVibe staff) can see this recording.', 'info') : ''}
-<div class="ovv-player-wrap"${labelsUi.attrs(labelsUi.inForce(vod), { owner: vod.username, opened: true })}><video class="ovv-player" data-ov-player${miniAttr(vod.title || 'Stream recording', channelName || vod.username, watchPath, fileOf(vod))} controls preload="metadata" playsinline${posterAttr(httpsUrl(vod.thumbnail_url))}${avatarAttr(vod.username, config.networkUrl)}${shapeAttr} src="${fileOf(vod) || ''}" data-ovv-video${nextAttr}${viewAttr}${hlsAttr}>${segs.length ? html`<track kind="captions" label="Transcript (AI)" src="/v/${id}/captions.vtt" default>` : ''}${mems.length && !ownOnly ? html`<track kind="chapters" src="/v/${id}/chapters.vtt">` : ''}</video>${pipsTag(pips)}${agentSteps ? html`<div class="ovv-agent-overlay" data-ovv-agent="${JSON.stringify(agentSteps.map((s) => ({ at: Number(s.offset_seconds), title: s.title, status: s.status, tests: s.tests, cost: s.cost_usd })))}"><strong>AI agent</strong><span class="ovv-agent-task">${agent.task || vod.title}</span><span class="ovv-agent-current" aria-live="polite">Waiting for the first step</span><span class="ovv-agent-ticks" aria-label="Step timeline"></span><span class="ovv-agent-meta"></span></div>` : ''}</div>
+<div class="ovv-player-wrap"${labelsUi.attrs(labelsUi.inForce(vod), { owner: vod.username, opened: true })}><video class="ovv-player" data-ov-player${miniAttr(vod.title || 'Stream recording', channelName || vod.username, watchPath, fileOf(vod))} controls preload="metadata" playsinline${posterAttr(httpsUrl(vod.thumbnail_url))}${avatarAttr(vod.username, config.networkUrl)}${shapeAttr} src="${fileOf(vod) || ''}" data-ovv-video${nextAttr}${viewAttr}${hlsAttr}>${segs.length ? html`<track kind="captions" label="Transcript (AI)" src="/v/${id}/captions.vtt" default>` : ''}${mems.length && !ownOnly ? html`<track kind="chapters" src="/v/${id}/chapters.vtt">` : ''}</video>${pipsTag(pips)}${stageTag(vod.stage_tape, config.video.botUrl)}${agentSteps ? html`<div class="ovv-agent-overlay" data-ovv-agent="${JSON.stringify(agentSteps.map((s) => ({ at: Number(s.offset_seconds), title: s.title, status: s.status, tests: s.tests, cost: s.cost_usd })))}"><strong>AI agent</strong><span class="ovv-agent-task">${agent.task || vod.title}</span><span class="ovv-agent-current" aria-live="polite">Waiting for the first step</span><span class="ovv-agent-ticks" aria-label="Step timeline"></span><span class="ovv-agent-meta"></span></div>` : ''}</div>
 <div class="ovv-head">
 ${titleLine('Stream recording', vod.title || 'Stream recording')}
 ${labelsUi.chips(labelsUi.inForce(vod))}

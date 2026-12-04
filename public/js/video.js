@@ -568,6 +568,8 @@
             if (t != null) seek(video, t);
             // The PIPs the recording's stream had on screen play over it, in sync (public/js/vod-pip.js).
             if (window.VodPip) window.VodPip.attach(video, { attachSource: attachSource });
+            // The robot's stage game plays over it too, in step (public/js/vod-stage.js).
+            if (window.VodStage) window.VodStage.attach(video);
         });
 
         // A view counts on OpenVibe.Live once playback starts, from this browser (so the viewer's own address is the

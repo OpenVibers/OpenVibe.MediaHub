@@ -110,6 +110,10 @@ body:has(> main.ovv-page) .openvibe-navbar.ovnav-top { background-color: var(--b
 .ovv-player-wrap > .ov-player-ambient { top: 24px; }
 /* The player clips itself to the corners, so the wrapper can let the ambient glow (shared player.js) spill around it. */
 .ovv-player-wrap > .ov-player, .ovv-player-wrap > video { border-radius: inherit; overflow: hidden; }
+/* A robot's stage game over its stream's recording (public/js/vod-stage.js): see-through and the player's taps pass
+   through. Light, as Bot's tape page is: Chrome paints a frame solid when its scheme differs from its document's, and
+   a frame left `normal` takes this dark page's. Its own class: .ovv-stage is the watch page's layout (contents on phones). */
+.ovv-stage-tape { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: transparent; color-scheme: light; pointer-events: none; z-index: 1; }
 .ovv-agent-overlay { position: absolute; z-index: 4; left: 12px; right: 12px; bottom: 48px; display: grid; gap: 3px; padding: 10px 13px; border-radius: 10px; background: rgba(7, 13, 26, .86); color: #fff; font-size: 13px; pointer-events: none; }
 .ovv-agent-overlay strong { font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: #a9c6ff; }
 .ovv-agent-task { font-weight: 650; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
