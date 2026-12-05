@@ -584,6 +584,7 @@ ${cutsOn ? cutPanel(row, cuts, cutBusy, reel) : ''}
             description: about,
             canonical: `${ctx.config.video.url}${watchPath}`,
             ...(listed && thumb ? { image: thumb, ogType: 'video.other' } : {}),
+            sharedScripts: ready ? ['ov-thread.js'] : [],
             scripts: ready ? ['js/video.js', 'js/comments.js'] : [],
             player: !!(ready && vod),
             body: html`<div class="ovv-watch ovv-watch--vod ovv-watch--upload">

@@ -1717,7 +1717,9 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
                 jsonLd: videoLd({ base, path: watchPath, item: vod, title: vod.title || 'Stream recording', description: about, chapterList: mems }),
                 image: httpsUrl(vod.thumbnail_url) || undefined, ogType: 'video.other',
             }),
-            sharedScripts: ['ov-float.js'],
+            // ov-thread.js joins the comment box with the shared composer (GIFs, emoji, the + sheet, voice; the owner, 12-05:
+            // "use unified"), keeping the look of the comments under videos.
+            sharedScripts: ['ov-float.js', 'ov-thread.js'],
             scripts: ['js/vod-pip.js', 'js/vod-stage.js', 'js/video.js', 'js/comments.js'],
             localStyles: [...(manageable ? ['css/labels.css'] : [])],
             player: true,
@@ -1845,6 +1847,7 @@ ${more || ''}
                 jsonLd: videoLd({ base, path: watchPath, item: clip, title: clip.title || 'Clip', description: clip.ai_overview || factualDescription('clip', clip) || attribution, partOf: sourceVod && sourceVod !== 'down' && sourceVod.watch_id ? `/watch?v=${sourceVod.watch_id}` : (clip.vod_id ? `/v/${clip.vod_id}` : null) }),
                 image: httpsUrl(clip.thumbnail_url) || undefined, ogType: 'video.other',
             }),
+            sharedScripts: ['ov-thread.js'],
             scripts: ['js/video.js', 'js/comments.js'],
             localStyles: [...(manageable ? ['css/labels.css'] : [])],
             player: true,
