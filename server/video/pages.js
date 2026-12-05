@@ -49,6 +49,9 @@ const { ACCESS_COOKIE, REFRESH_COOKIE } = require('../auth/sso');
 const { mountDownloads, downloadMenu } = require('./downloads');
 const { actionMenu, deleteAction, menuLinks, companion, whatItIs, shareButton, lengthWords, dayLabel, streamDate } = require('./watch-ui');
 const { renderThread } = require('openvibe-shared/thread');
+// The composer under videos and pictures is the flat skin (Shared 4.364.0; the owner, 12-05: "I do like this style and
+// theme of these comment section here under videos"): a tinted well without a border, kept apart from the forum's classic.
+const skinFlat = (html) => `<div data-ovc-skin="flat">${html}</div>`;
 const { multipart: commentMultipart, readCommentForm } = require('../comments/form');
 
 const PUBLIC_DIR = path.join(__dirname, '..', '..', 'public');
@@ -808,9 +811,9 @@ function createVideoRoutes(ctx) {
         // The Undo bar a delete left (?deleted=<id>), for a signed-in person; Community refuses anyone but its author.
         const undoId = signedIn(req) && /^\d{1,15}$/.test(String(req.query.deleted || '')) ? String(req.query.deleted) : null;
         const undoBar = undoId ? `<form class="ovp-comment-undo" method="post" action="${endpoint}/restore?sort=${commentSort(req)}" role="status"><input type="hidden" name="comment_id" value="${undoId}"><span>Comment deleted.</span><button type="submit" class="ovk-btn">Undo</button><small>You can bring it back for two minutes.</small></form>` : '';
-        return raw(undoBar + renderThread({ answer, base: basePath, post: `${endpoint}?sort=${commentSort(req)}`, remove: `${endpoint}/delete?sort=${commentSort(req)}`,
+        return raw(undoBar + skinFlat(renderThread({ answer, base: basePath, post: `${endpoint}?sort=${commentSort(req)}`, remove: `${endpoint}/delete?sort=${commentSort(req)}`,
             signedIn: signedIn(req) && (!answer.viewer || answer.viewer.can_comment !== false), sort: commentSort(req),
-            replyId: req.query.reply, expandedId: belongs ? expandedId : null, expandedReplies }));
+            replyId: req.query.reply, expandedId: belongs ? expandedId : null, expandedReplies })));
     }
     /** A signed-in person's own view of an item Live hides from everyone else (private), or null. */
     async function ownView(req, res, kind, id) {
@@ -1717,7 +1720,9 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
                 jsonLd: videoLd({ base, path: watchPath, item: vod, title: vod.title || 'Stream recording', description: about, chapterList: mems }),
                 image: httpsUrl(vod.thumbnail_url) || undefined, ogType: 'video.other',
             }),
-            sharedScripts: ['ov-float.js'],
+            // ov-thread.js joins the comment box with the shared composer (GIFs, emoji, the + sheet, voice; the owner, 12-05:
+            // "use unified"), keeping the look of the comments under videos.
+            sharedScripts: ['ov-float.js', 'ov-thread.js'],
             scripts: ['js/vod-pip.js', 'js/vod-stage.js', 'js/video.js', 'js/comments.js'],
             localStyles: [...(manageable ? ['css/labels.css'] : [])],
             player: true,
@@ -1845,6 +1850,7 @@ ${more || ''}
                 jsonLd: videoLd({ base, path: watchPath, item: clip, title: clip.title || 'Clip', description: clip.ai_overview || factualDescription('clip', clip) || attribution, partOf: sourceVod && sourceVod !== 'down' && sourceVod.watch_id ? `/watch?v=${sourceVod.watch_id}` : (clip.vod_id ? `/v/${clip.vod_id}` : null) }),
                 image: httpsUrl(clip.thumbnail_url) || undefined, ogType: 'video.other',
             }),
+            sharedScripts: ['ov-thread.js'],
             scripts: ['js/video.js', 'js/comments.js'],
             localStyles: [...(manageable ? ['css/labels.css'] : [])],
             player: true,

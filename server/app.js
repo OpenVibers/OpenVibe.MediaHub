@@ -134,7 +134,8 @@ async function createApp(opts = {}) {
                 fontSrc: ["'self'", 'data:', 'https://fonts.gstatic.com'],
                 // The Video home's live-now cards show OpenVibe.Live's own stream thumbnails (its /api/thumbnails).
                 // Download's files page shows a Pics picture's own thumbnail (openvibe.pics/i/<slug>/thumb.webp, 12-05).
-                imgSrc: ["'self'", 'data:', 'https://openvibe.network', 'https://openvibe.media', liveOrigin, picsOrigin],
+                // GIFs picked in the shared composer come from KLIPY's CDN (4.364.0, 12-05).
+                imgSrc: ["'self'", 'data:', 'blob:', 'https://openvibe.network', 'https://openvibe.media', liveOrigin, picsOrigin, 'https://static.klipy.com'],
                 // The video player loads its media file from OpenVibe.Media (https://openvibe.media/v|/c), which may
                 // redirect to its shield host (edge.openvibe.media, for B2 copies) or a presigned R2/B2 URL, exactly
                 // as on OpenVibe.Live. Over HLS it plays through Media Source Extensions (blob:) and fetches the
@@ -142,7 +143,7 @@ async function createApp(opts = {}) {
                 mediaSrc: ["'self'", 'blob:', ...MEDIA_ORIGINS],
                 // The watch page counts a view on OpenVibe.Live with a beacon (Live's /api/views).
                 // The navbar's Messages count asks Chat (openvibe-shared 4.130.0).
-                connectSrc: ["'self'", 'https://openvibe.community', 'https://openvibe.chat', 'https://openvibe.network', 'https://openvibe.quest', 'https://cloudflareinsights.com', 'https://openvibe.events', ...MEDIA_ORIGINS, liveOrigin],
+                connectSrc: ["'self'", 'https://openvibe.community', 'https://openvibe.chat', 'https://static.klipy.com', 'https://openvibe.network', 'https://openvibe.quest', 'https://cloudflareinsights.com', 'https://openvibe.events', ...MEDIA_ORIGINS, liveOrigin],
                 // Shared's portable player frames Live's first-party /embed page after a cross-site handoff.
                 // A robot's stage game over its stream's recording is OpenVibe.Bot's tape player (public/js/vod-stage.js).
                 frameSrc: ["'self'", 'https://openvibe.network', liveOrigin, botOrigin],
