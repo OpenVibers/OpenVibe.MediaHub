@@ -79,6 +79,9 @@ const { UploadError } = require('./uploads');
 const { ShareError } = require('openvibe-sdk/share');
 const { createCommentsClient, CommentError } = require('./comments-client');
 const { renderThread } = require('openvibe-shared/thread');
+// The composer under videos and pictures is the flat skin (Shared 4.364.0; the owner, 12-05: "I do like this style and
+// theme of these comment section here under videos"): a tinted well without a border, kept apart from the forum's classic.
+const skinFlat = (html) => `<div data-ovc-skin="flat">${html}</div>`;
 const { multipart: commentMultipart, readCommentForm } = require('../comments/form');
 
 const REASON_TEXT = {
@@ -443,9 +446,9 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
             // The Undo bar a delete left (?deleted=<id>), for a signed-in person; Community refuses anyone but its author.
             const undoId = req.viewer && req.viewer.subject && /^\d{1,15}$/.test(String(req.query.deleted || '')) ? String(req.query.deleted) : null;
             const undoBar = undoId ? `<form class="ovp-comment-undo" method="post" action="/u/${encodeURIComponent(row.id)}/comments/restore?sort=${commentSort(req)}" role="status"><input type="hidden" name="comment_id" value="${undoId}"><span>Comment deleted.</span><button type="submit" class="ovk-btn">Undo</button><small>You can bring it back for two minutes.</small></form>` : '';
-            return raw(undoBar + renderThread({ answer: shown, base: watchPath, post: `/u/${row.id}/comments?sort=${commentSort(req)}`,
+            return raw(undoBar + skinFlat(renderThread({ answer: shown, base: watchPath, post: `/u/${row.id}/comments?sort=${commentSort(req)}`,
                 remove: `/u/${row.id}/comments/delete?sort=${commentSort(req)}`, signedIn: Boolean(subject) && answer.viewer.can_comment !== false,
-                sort: commentSort(req), replyId: req.query.reply, expandedId: belongs ? expandedId : null, expandedReplies }));
+                sort: commentSort(req), replyId: req.query.reply, expandedId: belongs ? expandedId : null, expandedReplies })));
         } catch (err) {
             return raw(`<section class="ovc-thread" id="comments"><h2>Comments</h2><p>${err instanceof CommentError && err.status === 404 ? 'Comments are hidden here.' : 'Comments are unavailable right now.'}</p></section>`);
         }

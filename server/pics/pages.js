@@ -41,6 +41,9 @@ const { createPicsApi } = require('./api');
 const { createCommentsClient } = require('./comments-client');
 const { createCommentsClient: createServiceCommentsClient } = require('../video/comments-client');
 const { renderThread } = require('openvibe-shared/thread');
+// The composer under videos and pictures is the flat skin (Shared 4.364.0; the owner, 12-05: "I do like this style and
+// theme of these comment section here under videos"): a tinted well without a border, kept apart from the forum's classic.
+const skinFlat = (html) => `<div data-ovc-skin="flat">${html}</div>`;
 const { multipart: commentMultipart, readCommentForm } = require('../comments/form');
 const { createPicVariants } = require('./variants');
 const kit = require('openvibe-shared/kit');
@@ -433,10 +436,10 @@ ${raw(showcase.network({
                 // The Undo bar a delete left (?deleted=<id>), for a signed-in person; Community refuses anyone but its author.
                 const undoId = signedIn(req) && /^\d{1,15}$/.test(String(req.query.deleted || '')) ? String(req.query.deleted) : null;
                 const undoBar = undoId ? `<form class="ovp-comment-undo" method="post" action="/i/${esc(row.slug)}/comments/restore" role="status"><input type="hidden" name="comment_id" value="${undoId}"><span>Comment deleted.</span><button type="submit" class="ovk-btn">Undo</button><small>You can bring it back for two minutes.</small></form>` : '';
-                commentsHtml = undoBar + renderThread({ answer, base: `/i/${row.slug}`, post: `/i/${row.slug}/comments?sort=${sort}`,
+                commentsHtml = undoBar + skinFlat(renderThread({ answer, base: `/i/${row.slug}`, post: `/i/${row.slug}/comments?sort=${sort}`,
                     remove: `/i/${row.slug}/comments/delete?sort=${sort}`, signedIn: signedIn(req) && answer.viewer.can_comment !== false,
                     sort, replyId: req.query.reply, expandedId: belongs ? expandedId : null,
-                    expandedReplies: more && more.status === 200 ? more.body.replies : null });
+                    expandedReplies: more && more.status === 200 ? more.body.replies : null }));
             } else commentsHtml = '<section class="ovc-thread" id="comments"><h2>Comments</h2><p>Comments are unavailable right now.</p></section>';
         }
         // ?like=<slug> after an upload: a near-duplicate of one of the person's own pictures (VIS-6). Only a slug of theirs is linked.
