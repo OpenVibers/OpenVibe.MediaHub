@@ -122,6 +122,7 @@ async function createApp(opts = {}) {
     app.use(contracts.http.middleware());
     const MEDIA_ORIGINS = ['https://openvibe.media', 'https://edge.openvibe.media', 'https://*.r2.cloudflarestorage.com', 'https://*.backblazeb2.com'];
     const liveOrigin = (() => { try { return new URL(config.video.livePublicUrl).origin; } catch { return 'https://openvibe.live'; } })();
+    const picsOrigin = (() => { try { return new URL(config.pics.url).origin; } catch { return 'https://openvibe.pics'; } })();
     const botOrigin = (() => { try { return new URL(config.video.botUrl).origin; } catch { return 'https://openvibe.bot'; } })();
     app.use(helmet({
         contentSecurityPolicy: {
@@ -132,7 +133,8 @@ async function createApp(opts = {}) {
                 styleSrc: ["'self'", "'unsafe-inline'", 'https://openvibe.network', 'https://openvibe.cam', 'https://fonts.googleapis.com'],
                 fontSrc: ["'self'", 'data:', 'https://fonts.gstatic.com'],
                 // The Video home's live-now cards show OpenVibe.Live's own stream thumbnails (its /api/thumbnails).
-                imgSrc: ["'self'", 'data:', 'https://openvibe.network', 'https://openvibe.media', liveOrigin],
+                // Download's files page shows a Pics picture's own thumbnail (openvibe.pics/i/<slug>/thumb.webp, 12-05).
+                imgSrc: ["'self'", 'data:', 'https://openvibe.network', 'https://openvibe.media', liveOrigin, picsOrigin],
                 // The video player loads its media file from OpenVibe.Media (https://openvibe.media/v|/c), which may
                 // redirect to its shield host (edge.openvibe.media, for B2 copies) or a presigned R2/B2 URL, exactly
                 // as on OpenVibe.Live. Over HLS it plays through Media Source Extensions (blob:) and fetches the

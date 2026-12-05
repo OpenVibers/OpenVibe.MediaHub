@@ -706,8 +706,11 @@ html[data-ov-motion=off] .ovv-stat:hover{transform: none}
   .ovv-section-head a::after { content: ''; position: absolute; left: 0; right: 0; top: -11px; bottom: -11px; }
   /* A title is two lines at most, and the clamp that says so lives on the heading: on the link itself the link is the
      whole 44 px box, and a wrapped title still ends in an ellipsis. */
-  .ovv-card-title { display: block; overflow: visible; }
-  .ovv-card-title a { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; min-height: 44px; }
+  /* The 44 px is an invisible hit area around the link, not its height: a one-line title with min-height 44px left an
+     empty band between it and "@name · views · date" on every card (the owner, 2026-12-05: "wasted space"). */
+  .ovv-card-title { display: block; overflow: visible; position: relative; }
+  .ovv-card-title a { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+  .ovv-card-title a::after { content: ''; position: absolute; left: 0; right: 0; top: 50%; height: 44px; transform: translateY(-50%); }
 }
 /* Touch screens (2026-10-30, the owner: "scrolling here or finger drag doesn't work"): a list inside the page never
    traps a finger. The companion grows with its content; chapters flow in the page; the transcript and the chat replay

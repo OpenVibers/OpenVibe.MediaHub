@@ -105,6 +105,11 @@ function when(iso) {
 /** The thumbnail of a file: its own picture when it is an image, else a tile in its kind's colour with its icon. */
 function thumb(row, { big = false } = {}) {
     const kind = kindOf(row);
+    // A picture or video kept on Pics or Video shows its own thumbnail from there (the owner, 12-05: every card on
+    // openvibe.download/files was an icon, because only Download's own files had pictures).
+    if (row.source && row.thumb_url) {
+        return html`<span class="dr-thumb is-pic" data-kind="${kind}"><img src="${row.thumb_url}" alt="" loading="lazy" decoding="async"></span>`;
+    }
     if (!row.source && rules.isPreviewable(row.content_type)) {
         return html`<span class="dr-thumb is-pic" data-kind="${kind}"><img src="/files/${row.id}/preview?w=${big ? 640 : 96}" alt="" loading="lazy" decoding="async"></span>`;
     }

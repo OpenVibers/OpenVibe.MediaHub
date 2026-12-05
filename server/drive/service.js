@@ -458,14 +458,14 @@ function createService({ s, media, identity, config, log = console }) {
                     AND ($2::text IS NULL OR title ILIKE $2 ESCAPE '\\' OR slug ILIKE $2 ESCAPE '\\')
                   ORDER BY id DESC LIMIT 200`, [owner, like]),
             s.db.many(
-                `SELECT id, title, media_vod_id, content_type, size_bytes AS size, created_at
+                `SELECT id, title, media_vod_id, content_type, size_bytes AS size, created_at, thumbnail_url
                    FROM video_uploads WHERE owner = $1 AND state <> 'removed' AND status = 'ready' AND media_vod_id IS NOT NULL
                     AND ($2::text IS NULL OR title ILIKE $2 ESCAPE '\\' OR id ILIKE $2 ESCAPE '\\')
                   ORDER BY id DESC LIMIT 200`, [owner, like]),
         ]);
         return [
-            ...pictures.map((row) => ({ ...row, name: String(row.title || '').trim() || `Picture ${row.slug}`, source: 'pics', source_label: 'OpenVibe.Pics', source_url: `${config.pics.url}/i/${encodeURIComponent(row.slug)}` })),
-            ...videos.map((row) => ({ ...row, name: String(row.title || '').trim() || 'Video', source: 'video', source_label: 'OpenVibe.Video', source_url: `${config.video.url}/u/${encodeURIComponent(row.id)}` })),
+            ...pictures.map((row) => ({ ...row, name: String(row.title || '').trim() || `Picture ${row.slug}`, source: 'pics', source_label: 'OpenVibe.Pics', source_url: `${config.pics.url}/i/${encodeURIComponent(row.slug)}`, thumb_url: `${config.pics.url}/i/${encodeURIComponent(row.slug)}/thumb.webp` })),
+            ...videos.map((row) => ({ ...row, name: String(row.title || '').trim() || 'Video', source: 'video', source_label: 'OpenVibe.Video', source_url: `${config.video.url}/u/${encodeURIComponent(row.id)}`, thumb_url: /^https:\/\//.test(String(row.thumbnail_url || '')) ? row.thumbnail_url : null })),
         ];
     }
     const listBinned = (owner, opts) => store.listBinned(s, owner, opts);
