@@ -164,13 +164,22 @@ ${thumb(row, { big: true })}
 </div></details></li>`;
 }
 
-/** The storage meter: a real <progress> (it means what it says without a stylesheet), the numbers beside it. */
-function meter(u) {
+/** The storage meter: a real <progress> (it means what it says without a stylesheet), the numbers beside it.
+ *  elsewhere: the person's files kept by Pics and Video ({ pics, video } counts). They show in My files but are stored
+ *  by those sites, so they use none of this drive; the card says so instead of "0 files" beside a full list (12-05). */
+function meter(u, elsewhere) {
     const pct = u.bytes_limit ? Math.min(100, Math.round((u.bytes_used / u.bytes_limit) * 100)) : 0;
     return html`<div class="dr-meter${pct >= 90 ? ' is-full' : pct >= 75 ? ' is-high' : ''}">
 <p class="dr-meter-head">${icon('drive')}<span>Storage</span><b>${pct}%</b></p>
 <progress id="usage" max="${u.bytes_limit}" value="${u.bytes_used}" aria-describedby="usage-text">${pct}%</progress>
-<p id="usage-text" class="dr-meter-text"><b>${rules.formatBytes(u.bytes_used)}</b> of ${rules.formatBytes(u.bytes_limit)} used<br>${u.files} file${u.files === 1 ? '' : 's'} · ${u.uploads_today} of ${u.uploads_per_day} uploads today</p></div>`;
+<p id="usage-text" class="dr-meter-text"><b>${rules.formatBytes(u.bytes_used)}</b> of ${rules.formatBytes(u.bytes_limit)} used<br>${u.files} file${u.files === 1 ? '' : 's'} here · ${u.uploads_today} of ${u.uploads_per_day} uploads today${elsewhereLine(elsewhere)}</p></div>`;
+}
+
+function elsewhereLine(e) {
+    const parts = [];
+    if (e && e.pics) parts.push(`${e.pics} on Pics`);
+    if (e && e.video) parts.push(`${e.video} on Video`);
+    return parts.length ? raw(`<br><span class="dr-meter-else">Also listed: ${parts.join(' and ')} (stored there, free)</span>`) : '';
 }
 
 module.exports = { icon, kindOf, kindWord, when, thumb, folderTile, fileCard, meter, extOf, KINDS };

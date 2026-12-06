@@ -336,3 +336,4 @@ html[data-ov-motion=off] .dr-file:hover{transform: none}
 .fv-font-big { font-size: clamp(56px, 14vw, 120px); line-height: 1; }
 .fv-font-line { font-size: clamp(20px, 4.5vw, 30px); line-height: 1.25; }
 .fv-font-small { font-size: 15px; line-height: 1.5; color: var(--text-secondary, #9aa8c0); }
+.dr-meter-else { color: var(--text-secondary, #94a3b8); font-size: .92em; }
