@@ -936,7 +936,7 @@ html[data-ov-motion=off] .ovv-stat:hover{transform: none}
 }
 
 /* The owner's bar: whose it is, who can see it, Edit and Delete. */
-.ovv-watch .ovv-ownerbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin: 12px 0 14px; padding: 8px 8px 8px 14px; border: 1px solid color-mix(in srgb, var(--ovv-accent) 38%, var(--ovv-line)); border-radius: 16px; background: color-mix(in srgb, var(--ovv-accent) 9%, var(--ovv-card)); animation: ovv-ownerbar-in .32s cubic-bezier(.2, .8, .2, 1) both; }
+.ovv-watch .ovv-ownerbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin: 12px 0 14px; padding: 8px 8px 8px 14px; border: 1px solid color-mix(in srgb, var(--ovv-accent) 38%, var(--ovv-line)); border-radius: 16px; background: color-mix(in srgb, var(--ovv-accent) 9%, var(--ovv-card)); animation: ovv-ownerbar-in .32s cubic-bezier(.2, .8, .2, 1) backwards; }
 .ovv-watch .ovv-ownerbar-who { display: inline-flex; align-items: center; gap: 8px; font-size: .9rem; font-weight: 800; }
 .ovv-watch .ovv-ownerbar-who i { display: grid; place-items: center; width: 20px; height: 20px; font-size: 20px; color: var(--ovv-accent); }
 .ovv-watch .ovv-ownerbar .ovv-vis-badge { min-height: 26px; }
@@ -1022,7 +1022,10 @@ html[data-ov-motion=off] .ovv-watch .ovv-ownerbar { animation: none; }
 /* Motion, on every watch page: the parts under the player come in once, in turn; a press gives; the description box
    opens smoothly; a card lifts. Calm moves less (--ov-move); Off stops all of it. */
 @keyframes ovv-rise { from { opacity: 0; transform: translateY(calc(10px * var(--ov-move, 1))); } }
-.ovv-watch .ovv-head, .ovv-watch .ovv-about, .ovv-watch .ovv-comments, .ovv-watch .ovv-col--side > * { animation: ovv-rise .45s cubic-bezier(.2, .8, .2, 1) both; }
+/* backwards, never both: an entrance that keeps filling keeps its card a stacking context for good, so a pop-up in an
+   earlier card (the owner's Delete, Download, More) opened UNDER the next card (2026-12-06, the owner: "various UI z index
+   and layering issues"; measured: Download and More owned 0 of 3 points over the description). */
+.ovv-watch .ovv-head, .ovv-watch .ovv-about, .ovv-watch .ovv-comments, .ovv-watch .ovv-col--side > * { animation: ovv-rise .45s cubic-bezier(.2, .8, .2, 1) backwards; }
 .ovv-watch .ovv-about { animation-delay: 70ms; }
 .ovv-watch .ovv-comments { animation-delay: 140ms; }
 .ovv-watch .ovv-col--side > :nth-child(1) { animation-delay: 90ms; } .ovv-watch .ovv-col--side > :nth-child(2) { animation-delay: 160ms; } .ovv-watch .ovv-col--side > :nth-child(n+3) { animation-delay: 230ms; }
