@@ -380,7 +380,7 @@ ${folderForm(folder)}
 <a class="dr-new-row" href="/sync">${ui.icon('sync')}<span><b>Back up a folder</b><small>Keep a folder on your computer copied here</small></span></a>
 </div></details>
 ${places(!folder && !q ? 'files' : null, liveShares, binCount)}
-${ui.meter(usage)}
+${ui.meter(usage, { pics: sourceFiles.filter((f) => f.source === 'pics').length, video: sourceFiles.filter((f) => f.source === 'video').length })}
 </aside>
 <div class="dr-main" data-main>
 <header class="dr-bar">

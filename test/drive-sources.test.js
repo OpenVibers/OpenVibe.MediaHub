@@ -28,6 +28,11 @@ const { boot, check, done } = require('./helpers/boot');
         assert.ok(page.text.includes('Lake walk') && page.text.includes('Open in Video'));
         assert.ok(!page.text.includes('Still uploading'));
     });
+    await check('the storage card names the files kept on Pics and Video instead of saying 0 files', async () => {
+        const page = await t.get('/files', { as: kim });
+        assert.match(page.text, /0 files here/);
+        assert.match(page.text, /Also listed: 1 on Pics and 1 on Video \(stored there, free\)/);
+    });
     await check('search includes matching source records and excludes other owners', async () => {
         const page = await t.get('/files?q=lake', { as: kim });
         assert.strictEqual(page.status, 200);
