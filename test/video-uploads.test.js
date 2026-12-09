@@ -153,7 +153,9 @@ function vreq(base, path, { method = 'GET', cookie, form, json, body, same = tru
 
     await check('a ready upload goes in a playlist (kind upload, by its number): listed, played, and next in line', async () => {
         const watch = await vreq(t.base, `/u/${id}`, { cookie: samCookie });
-        assert.ok(watch.text.includes('title="Save to a playlist"'), 'a signed-in viewer can save it');
+        assert.ok(watch.text.includes('title="Add to a playlist"'), 'a signed-in viewer can add it to a playlist');
+        // 12-09: one button reads Save (the network's Saved); the playlist one reads Playlist.
+        assert.ok(/<summary class="ovv-btn" title="Add to a playlist"><i[^>]*><\/i> Playlist<\/summary>/.test(watch.text), 'Playlist, not a second Save');
         assert.ok(watch.text.includes('<input type="hidden" name="kind" value="upload">'));
         const seq = Number((/<input type="hidden" name="id" value="(\d+)">/.exec(watch.text) || [])[1]);
         assert.ok(seq > 0, 'the form carries the upload\'s number');
