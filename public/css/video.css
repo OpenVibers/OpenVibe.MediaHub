@@ -209,6 +209,11 @@ a.ovv-channel-name:hover { text-decoration: underline; }
 .ovv-comment-text { margin: .3rem 0 0; line-height: 1.6; overflow-wrap: anywhere; }
 .ovv-comment-replies { margin: .3rem 0 0; font-size: .8rem; color: var(--ovv-faint); }
 .ovv-comments-empty { color: var(--ovv-dim); }
+/* The comments are a Community thread: open them as one (plan AD.43 D). A 44 px target, the accent, the site quieter. */
+.ovv-forum-link { margin: 14px 0 0; padding-top: 12px; border-top: 1px solid var(--ovv-line); }
+.ovv-forum-link a { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; color: var(--ovv-accent); font-weight: 600; text-decoration: none; }
+.ovv-forum-link a:hover, .ovv-forum-link a:focus-visible { text-decoration: underline; }
+.ovv-forum-site { color: var(--ovv-dim); font-weight: 500; }
 .ovv-comments-link { margin: .9rem 0 0; }
 
 @media (max-width: 1000px) {
