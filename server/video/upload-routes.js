@@ -471,6 +471,14 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
      * Live recording or clip renders as it did on /v/:id or /c/:id. A local row answers even when Media is unreachable.
      */
     r.get('/watch', async (req, res) => {
+        // An old link with a second "?" (v=ID?t=20, Search Console 12-09: those answered 404) moves to its right form.
+        const merged = /^([A-Za-z0-9_-]{11})\?([^#]*)$/.exec(String(req.query.v || ''));
+        if (merged) {
+            const q = new URL(req.originalUrl, 'http://x').searchParams;
+            q.set('v', merged[1]);
+            for (const [k, val] of new URLSearchParams(merged[2])) if (!q.has(k)) q.set(k, val);
+            return res.redirect(301, `/watch?${q.toString()}`);
+        }
         const watchId = String(req.query.v || '');
         if (!/^[A-Za-z0-9_-]{11}$/.test(watchId)) return notFound(req, res);
         let row = await up.byWatchId(watchId);
