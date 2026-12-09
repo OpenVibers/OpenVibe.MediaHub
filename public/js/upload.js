@@ -321,7 +321,16 @@
     // ── Menus: one open at a time; outside click and Escape close ───────────────────────────────────────────
     document.addEventListener('toggle', function (e) {
         var d = e.target;
-        if (!d.matches || !d.matches('.dr-more, .dr-new') || !d.open) return;
+        if (!d.matches || !d.matches('.dr-more, .dr-new')) return;
+        // On a phone the menu is a sheet above the app bar. The bar's height changes while a field has focus, so the
+        // sheet jumped 58 px as focus left the rename field and the tap on Rename landed on the sheet instead (12-09,
+        // Codex's walk: no rename on a phone). The sheet keeps the place it opened at until it closes.
+        var sheet = d.querySelector('.dr-menu, .dr-new-panel');
+        if (sheet) {
+            sheet.style.bottom = '';
+            if (d.open && getComputedStyle(sheet).position === 'fixed') sheet.style.bottom = getComputedStyle(sheet).bottom;
+        }
+        if (!d.open) return;
         document.querySelectorAll('.dr-more[open], .dr-new[open]').forEach(function (o) { if (o !== d) o.open = false; });
         var first = d.querySelector('.dr-menu a, .dr-new-panel .dr-pick');
         if (first && window.matchMedia('(hover: hover)').matches) first.focus({ preventScroll: true });
