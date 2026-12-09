@@ -145,6 +145,9 @@ function load(env = process.env) {
         // tenant), so the per-person numbers are enforced in MediaHub and nowhere else.
         quotas: {
             bytes: size(env.MEDIAHUB_QUOTA_BYTES, 25 * GB),             // 25 GB stored (the owner's Q10: free accounts)
+            // A membership's storage (the owner's 12-07 §10): Plus 100 GB, Pro 250 GB, read from Billing (billing/membership.js).
+            plusBytes: size(env.MEDIAHUB_PLUS_QUOTA_BYTES, 100 * GB),
+            proBytes: size(env.MEDIAHUB_PRO_QUOTA_BYTES, 250 * GB),
             maxFileBytes: size(env.MEDIAHUB_MAX_FILE_BYTES, 2 * GB),    // 2 GB per file
             uploadsPerDay: size(env.MEDIAHUB_UPLOADS_PER_DAY, 50),      // 50 uploads a day (UTC)
             syncUploadsPerDay: size(env.MEDIAHUB_SYNC_UPLOADS_PER_DAY, 1000),   // uploads a day through sync keys (backups)
@@ -173,6 +176,8 @@ function load(env = process.env) {
         // OpenVibe.Network: SSO (OAuth2 authorization server with PKCE) and its JWKS.
         networkUrl,
         networkInternalUrl: trim(env.OV_NETWORK_INTERNAL_URL || 'http://127.0.0.1:4000'),
+        // OpenVibe.Billing on the host: a person's membership (their storage) is read from its entitlements.
+        billingInternalUrl: trim(env.OV_BILLING_INTERNAL_URL || 'http://127.0.0.1:4600'),
         // OpenVibe.Search's owner API (server/video/search-index.js): public uploads become Search documents. Unset: off.
         search: { url: trim(env.MEDIAHUB_SEARCH_URL || ''), videoOff: env.MEDIAHUB_VIDEO_SEARCH === 'off' },
         networkIssuer: trim(env.OV_NETWORK_ISSUER || networkUrl),
