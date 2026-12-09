@@ -1207,12 +1207,13 @@ ${labelsUi.picker(item, { what: `the ${what}`, id: `labels-${kind}` })}
         transcriptSegments, moments, chapters, chatMessageRows, renderCaptionsVtt, renderChaptersVtt });
 
     // ── Playlist page pieces ───────────────────────────────
+    // The playlist button says Playlist (12-09: beside the network's Save, two buttons read Save on the watch page).
     async function playlistForm(req, kind, id) {
         if (!signedIn(req)) {
-            return html`<a class="ovv-btn" href="/auth/login?next=${encodeURIComponent(req.originalUrl)}" title="Sign in to save it to a playlist"><i class="ovg-fill" data-ov-icon="plus" aria-hidden="true"></i> Save</a>`;
+            return html`<a class="ovv-btn" href="/auth/login?next=${encodeURIComponent(req.originalUrl)}" title="Sign in to add it to a playlist"><i class="ovg-fill" data-ov-icon="plus" aria-hidden="true"></i> Playlist</a>`;
         }
         const lists = await playlists.list(ownerOf(req));
-        return html`<details class="ovv-save ovv-pop" data-ovv-menu><summary class="ovv-btn" title="Save to a playlist"><i class="ovg-fill" data-ov-icon="plus" aria-hidden="true"></i> Save</summary>
+        return html`<details class="ovv-save ovv-pop" data-ovv-menu><summary class="ovv-btn" title="Add to a playlist"><i class="ovg-fill" data-ov-icon="plus" aria-hidden="true"></i> Playlist</summary>
 <form class="ovv-save-form ovv-pop-panel" method="post" action="/playlists/add">
 <input type="hidden" name="kind" value="${kind}">
 <input type="hidden" name="id" value="${id}">
