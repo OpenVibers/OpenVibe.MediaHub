@@ -28,6 +28,12 @@ const cache = require('openvibe-shared/cache-policy');
 const securityTxt = require('../http/security-txt');
 const seo = require('openvibe-shared/seo');
 const ovServe = require('openvibe-shared/serve');
+// Save (plan 10.1): a replay or a clip goes to the person's Saved on every OpenVibe site (openvibe-shared ov-save.js).
+function saveButton(kind, id, title, url) {
+    let site = '';
+    try { site = new URL(url).hostname.replace(/^www\./, ''); } catch { return ''; }
+    return String(html`<button class="ovv-btn" data-ov-save data-site="${site}" data-kind="${kind}" data-id="${String(id)}" data-title="${title}" data-url="${url}" hidden></button><script src="${ovServe.url('ov-save.js')}" defer></script>`);
+}
 const { asyncRouter } = require('../http/router');
 const { sameOrigin } = require('../http/principal');
 const { html, raw, notice, askAgent } = require('../render/html');
@@ -1747,7 +1753,7 @@ ${partNav}
 ${manageable ? ownerBar('vod', id, vod, !owns(req, 'vod', vod)) : ''}
 <div class="ovv-head-row">
 ${channelRow(vod.username, channelName, vod.follower_count)}
-<div class="ovv-actions-shell"><div class="ovv-actions">${likeButton(likes, 'vod', id)}${raw(shareButton({ cls: 'ovv-btn', url: `${base}${watchPath}`, title: vod.title || 'Stream recording', text: about, image: httpsUrl(vod.thumbnail_url) || '', timeFrom: '.ovv-player' }))}${saveForm}${downloadMenu({ kind: 'vod', id, item: vod, has: { transcript: segs.length, chat: chatRows ? chatRows.rows.length + chatRows.leftOut : 0, chapters: mems.length } })}${ownOnly ? '' : clipAction(req, id, vod)}${watchMore({ path: watchPath, kind: 'vod', items: moreItems, download: true, extras: html`${partyLink(watchPath, vod.title || 'Stream recording', vod)}${raw(askAgent({ text: `About the video “${vod.title || 'Stream recording'}” on OpenVibe.Video (${base}${watchPath}): ` }))}` })}</div></div>
+<div class="ovv-actions-shell"><div class="ovv-actions">${likeButton(likes, 'vod', id)}${raw(saveButton('vod', id, vod.title || 'Stream replay', `${base}${watchPath}`))}${raw(shareButton({ cls: 'ovv-btn', url: `${base}${watchPath}`, title: vod.title || 'Stream recording', text: about, image: httpsUrl(vod.thumbnail_url) || '', timeFrom: '.ovv-player' }))}${saveForm}${downloadMenu({ kind: 'vod', id, item: vod, has: { transcript: segs.length, chat: chatRows ? chatRows.rows.length + chatRows.leftOut : 0, chapters: mems.length } })}${ownOnly ? '' : clipAction(req, id, vod)}${watchMore({ path: watchPath, kind: 'vod', items: moreItems, download: true, extras: html`${partyLink(watchPath, vod.title || 'Stream recording', vod)}${raw(askAgent({ text: `About the video “${vod.title || 'Stream recording'}” on OpenVibe.Video (${base}${watchPath}): ` }))}` })}</div></div>
 </div>
 ${vod.is_recording ? html`<p class="ovv-recording" role="status"><i class="ovg-fill" data-ov-icon="circle" aria-hidden="true"></i> This recording is still in progress. <a href="${liveChannel}">Watch the live channel</a>.</p>` : ''}
 </div>
@@ -1875,7 +1881,7 @@ ${labelsUi.chips(labelsUi.inForce(clip))}
 ${manageable ? ownerBar('clip', id, clip, !owns(req, 'clip', clip)) : ''}
 <div class="ovv-head-row">
 ${channelRow(clip.source_streamer_username || clip.username, clip.source_streamer_display_name || clip.display_name || clip.username, clip.follower_count)}
-<div class="ovv-actions-shell"><div class="ovv-actions">${likeButton(likes, 'clip', id)}${raw(shareButton({ cls: 'ovv-btn', url: `${base}${watchPath}`, title: clip.title || 'Clip', text: clip.ai_overview || attribution, image: httpsUrl(clip.thumbnail_url) || '', timeFrom: '.ovv-player' }))}${saveForm}${cutting ? '' : downloadMenu({ kind: 'clip', id, item: clip, has: { transcript: segs.length } })}${fullRecording ? html`<a class="ovv-btn" href="${fullRecording}" title="Watch the recording it was cut from, from this moment"><i class="ovg-fill" data-ov-icon="film" aria-hidden="true"></i> Full recording</a>` : ''}${watchMore({ path: watchPath, kind: 'clip', items: moreItems, download: !cutting, extras: html`${cutting ? '' : partyLink(watchPath, clip.title || 'Clip', clip)}${raw(askAgent({ text: `About the clip “${clip.title || 'Clip'}” on OpenVibe.Video (${base}${watchPath}): ` }))}` })}</div></div>
+<div class="ovv-actions-shell"><div class="ovv-actions">${likeButton(likes, 'clip', id)}${raw(saveButton('clip', id, clip.title || 'Clip', `${base}${watchPath}`))}${raw(shareButton({ cls: 'ovv-btn', url: `${base}${watchPath}`, title: clip.title || 'Clip', text: clip.ai_overview || attribution, image: httpsUrl(clip.thumbnail_url) || '', timeFrom: '.ovv-player' }))}${saveForm}${cutting ? '' : downloadMenu({ kind: 'clip', id, item: clip, has: { transcript: segs.length } })}${fullRecording ? html`<a class="ovv-btn" href="${fullRecording}" title="Watch the recording it was cut from, from this moment"><i class="ovg-fill" data-ov-icon="film" aria-hidden="true"></i> Full recording</a>` : ''}${watchMore({ path: watchPath, kind: 'clip', items: moreItems, download: !cutting, extras: html`${cutting ? '' : partyLink(watchPath, clip.title || 'Clip', clip)}${raw(askAgent({ text: `About the clip “${clip.title || 'Clip'}” on OpenVibe.Video (${base}${watchPath}): ` }))}` })}</div></div>
 </div>
 </div>
 </div>
