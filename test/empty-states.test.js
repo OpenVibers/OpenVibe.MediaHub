@@ -45,6 +45,12 @@ const { boot, check, done } = require('./helpers/boot');
             assert.ok(albums.text.includes('No albums yet'));
             assert.ok(albums.text.includes('Create an album'));
             assert.match(albums.text, /kit\.css/);
+            // UI note #186 (12-08): an empty video library leads with upload and the empty state; the default for new videos
+            // comes after, with no "apply to existing" while there are none.
+            const vids = await request('openvibe.video', '/me/videos', { signedIn: true });
+            assert.strictEqual(vids.status, 200);
+            assert.ok(vids.text.indexOf('Sharing for new videos') > vids.text.indexOf('No videos yet'), 'the default after the empty state');
+            assert.ok(vids.text.includes('New videos start as <select') && !vids.text.includes('Apply to all my existing videos'), 'nothing to apply to yet');
             const sync = await request('openvibe.download', '/sync', { signedIn: true });
             assert.strictEqual(sync.status, 200);
             assert.ok(sync.text.includes('class="ovk-empty"'));

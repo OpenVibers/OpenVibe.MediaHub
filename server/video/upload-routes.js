@@ -369,8 +369,10 @@ ${cuts.length ? html`<ul class="ovv-cuts">${cuts.map(cutLine)}</ul>` : ''}
         ? `${fresh.length} video${fresh.length === 1 ? '' : 's'}, newest first. A processing video finishes in the background, so you can close the page.`
         : 'Everything you upload to OpenVibe.Video appears here, with its state and who can see it.'}</p>
 <a class="ovv-btn ovv-btn--primary" href="/upload"><i class="ovg-fill" data-ov-icon="upload" aria-hidden="true"></i> Upload a video</a></div>
-<form class="ovv-panel" method="post" action="/me/videos/share-default"><label>New videos <select name="audience">${audienceOptions(defaultAudience)}</select></label> <label><input type="checkbox" name="apply" value="1"> Apply to all my existing videos</label> <button class="ovv-btn" type="submit">Save default</button></form>
 ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : html`<div class="ovv-my-empty"><i class="ovg-fill" data-ov-icon="film" aria-hidden="true"></i><h2>No videos yet</h2><p>Choose a video and the upload starts while you fill in the title.</p><a class="ovv-btn ovv-btn--primary" href="/upload">Upload your first video</a></div>`}
+<!-- UI note #186 (12-08): upload and the videos first; the default for new ones after them, apply-to-existing only when there are any. -->
+<section class="ovv-defaults" aria-labelledby="ovv-defaults-h"><h2 id="ovv-defaults-h">Sharing for new videos</h2>
+<form class="ovv-panel" method="post" action="/me/videos/share-default"><label>New videos start as <select name="audience">${audienceOptions(defaultAudience)}</select></label>${fresh.length ? html` <label><input type="checkbox" name="apply" value="1"> Apply to all my existing videos</label>` : ''} <button class="ovv-btn" type="submit">Save default</button></form></section>
 <dialog class="ovv-rules" data-delete-sheet aria-label="Delete this video">
 <h2>Delete this video?</h2>
 <p data-delete-message>Its file is removed from OpenVibe.Media too. This cannot be undone.</p>
