@@ -39,6 +39,9 @@ const { boot, check, done } = require('./helpers/boot');
             const albums = await request('openvibe.pics', '/albums', { signedIn: true });
             assert.strictEqual(albums.status, 200);
             assert.ok(albums.text.includes('class="ovk-empty"'));
+            // UI note #189 (12-08): Create album first; the default for new albums after the list, under its own heading.
+            assert.ok(albums.text.indexOf('Sharing for new albums') > albums.text.indexOf('class="ovk-empty"'), 'the default after the list');
+            assert.ok(albums.text.includes('<label>Who can open this one <select') && albums.text.includes('<label>New albums start as <select'), 'the two read differently');
             assert.ok(albums.text.includes('No albums yet'));
             assert.ok(albums.text.includes('Create an album'));
             assert.match(albums.text, /kit\.css/);
