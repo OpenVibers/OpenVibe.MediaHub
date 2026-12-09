@@ -108,6 +108,12 @@ route('get', '/files/{id}', {
     parameters: [path('id', str())],
     responses: { 200: json('The file and its shares', { type: 'object', properties: { file: ref('File'), shares: arrayOf(ref('Share')) } }), ...errors() },
 });
+route('get', '/files/{id}/content', {
+    operationId: 'getFileContent', summary: 'The bytes of one of your files', tags: ['files'], security: PERSON,
+    description: 'For an app you use to open your own file, private ones included, with your token. Always an attachment that never renders: a type that could run (HTML, SVG, XML, scripts) comes back as application/octet-stream. Range requests pass through.',
+    parameters: [path('id', str())],
+    responses: { 200: { description: 'The file\'s bytes', content: { 'application/octet-stream': { schema: { type: 'string', format: 'binary' } } } }, 206: { description: 'Part of the bytes (a Range request)' }, 410: { description: 'The bytes are gone from OpenVibe.Media' }, ...errors([401, 404, 429]) },
+});
 route('patch', '/files/{id}', {
     operationId: 'updateFile', summary: 'Rename or move one of your files', tags: ['files'], security: PERSON,
     description: 'Send a name, a folder_id, or both. `folder_id: null` moves the file to the top of the drive. A sync key may rename and move its owner\'s files.',

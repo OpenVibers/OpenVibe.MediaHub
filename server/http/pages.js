@@ -766,42 +766,8 @@ ${agentGrants.length ? html`<h3 class="fv-h3">Agent grants for this file</h3><ul
      * place that can guarantee them whatever Media does with the object. Media's own signed URL is used underneath,
      * on the configured Media host, and is never handed to a browser.
      */
-    async function sendFile(req, res, row) {
-        const got = await media.bytes(row.object_id, { range: req.get('range') });
-        if (!got.ok) {
-            // Media's own words for "there is nothing to send": the file is gone, not our problem to hide.
-            const gone = got.status === 404 || got.status === 410 || got.code === 'media.object.deleted' || got.code === 'media.object.not_found';
-            const status = gone ? 410 : 502;
-            return res.status(status).type('text/plain').send(status === 410
-                ? 'The bytes of that file are gone from OpenVibe.Media.'
-                : 'OpenVibe.Media did not answer. Try again in a moment.');
-        }
-        const upstream = got.res;
-        res.status(upstream.status === 206 ? 206 : 200);
-        res.set({
-            // A safe type keeps its own Content-Type so the downloaded file opens as what it is; everything else
-            // (HTML, SVG, XML, scripts) is an opaque blob. It is an attachment either way: nothing here is ever
-            // rendered in a page, on this site or anywhere else.
-            'Content-Type': rules.safeContentType(row.content_type) || 'application/octet-stream',
-            'Content-Disposition': rules.contentDisposition(row.name),
-            'X-Content-Type-Options': 'nosniff',
-            // Even a browser that ignored the attachment would run nothing from these bytes.
-            'Content-Security-Policy': "default-src 'none'; sandbox",
-            'X-Robots-Tag': 'noindex',
-            'Cache-Control': 'private, no-store',
-        });
-        for (const [from, to] of [['content-length', 'Content-Length'], ['content-range', 'Content-Range'], ['accept-ranges', 'Accept-Ranges']]) {
-            const v = upstream.headers.get(from);
-            if (v) res.set(to, v);
-        }
-        if (!upstream.body) return res.end();
-        try {
-            await pipeline(Readable.fromWeb(upstream.body), res);
-        } catch {
-            res.destroy();      // the reader went away mid-download: nothing to say to anybody
-        }
-        return undefined;
-    }
+    // The bytes of a drive file (server/http/send-file.js, shared with the API's /files/:id/content).
+    const sendFile = (req, res, row) => require('./send-file').sendDriveFile(media, req, res, row);
 
     /**
      * A preview of an image: Media's resized WebP of the object (a signed variant; the original when Media cannot make
