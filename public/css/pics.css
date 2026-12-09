@@ -122,6 +122,10 @@
 
 /* Forms */
 .ovp-form { display: grid; gap: 6px; max-width: 640px; margin: 0 0 14px; }
+/* Sharing for new pictures (UI note #115): after your pictures, under its own heading, apart from the upload's choice. */
+.ovp-defaults { margin: 28px 0 0; padding-top: 18px; border-top: 1px solid var(--ovp-line, color-mix(in srgb, currentColor 14%, transparent)); max-width: 640px; }
+.ovp-defaults h2 { font-size: 1.05rem; margin: 0 0 4px; }
+.ovp-defaults p.muted { margin: 0 0 10px; }
 .ovp-form label, .ovp-form legend { font-size: .85rem; font-weight: 700; color: var(--ovp-dim); }
 .ovp-page input[type=text], .ovp-page textarea, .ovp-page select { font: inherit; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--ovp-line-strong); background: var(--bg-secondary, #0f1729); color: var(--text-primary, #e6edf7); max-width: 100%; }
 .ovp-page textarea { resize: vertical; }

@@ -252,7 +252,7 @@ function createPicsRoutes(ctx) {
 <p class="ovp-drop-hint">JPEG, PNG, GIF, WebP, AVIF or SVG, up to ${formatBytes(max)} each. Location and camera details are removed.</p>
 <label class="ovp-btn ovp-btn--primary ovp-file" data-ov-guide="pics.upload"><input type="file" name="file" accept="image/jpeg,image/png,image/gif,image/webp,image/avif,image/svg+xml" required data-pics-input>${glyph('upload', 18)}<span>Choose a picture</span></label>
 <div class="ovp-drop-fields"><label for="up-title">Title (optional)</label><input id="up-title" name="title" type="text" maxlength="120" placeholder="What is it?"></div>
-${signedIn(req) ? html`<label>Who can open it <select name="audience">${audienceOptions(defaultAudience)}</select></label>` : ''}
+${signedIn(req) ? html`<label>Who can open what you upload now <select name="audience">${audienceOptions(defaultAudience)}</select></label>` : ''}
 <button class="ovp-btn ovp-btn--primary ovp-nojs-submit" type="submit">Upload</button>
 </div>
 <ol class="ovp-results" data-pics-results aria-live="polite"></ol>
@@ -696,13 +696,18 @@ ${pics.REASONS.map((r) => html`<label class="ovp-radio"><input type="radio" name
         const out = await store.imagesOf(s, owner, { limit: 48, before });
         const use = await store.usageOf(s, owner);
         const pictureDefault = await sharing.defaultAudience(owner, 'picture');
+        // UI note #115 (12-08): this default sat right under the upload's own choice, both reading Everyone. It is the
+        // starting point for later uploads, so it comes after your pictures, under its own heading.
+        const defaultsBlock = html`<section class="ovp-defaults" aria-labelledby="ovp-defaults-h"><h2 id="ovp-defaults-h">Sharing for new pictures</h2>
+<p class="muted">Each upload starts with this. Change one picture's sharing on its own page.</p>
+<form class="ovp-form" method="post" action="/mine/share-default"><label>New pictures start as <select name="audience">${audienceOptions(pictureDefault)}</select></label><label><input type="checkbox" name="apply" value="1"> Apply to all my existing pictures</label><button class="ovp-btn" type="submit">Save default</button></form></section>`;
         return page(req, res, {
             title: 'Your pictures', styles: ['kit.css'], scripts: ['js/pics.js'],
             body: html`<div class="ovp-section-head"><h1>Your pictures</h1><span class="muted">${use.images} picture${use.images === 1 ? '' : 's'} · ${formatBytes(use.bytes)} of ${formatBytes(cfg.quotaBytes)}</span></div>
 ${uploadForm(req, { compact: true, defaultAudience: pictureDefault })}
-<form class="ovp-form" method="post" action="/mine/share-default"><label>New pictures <select name="audience">${audienceOptions(pictureDefault)}</select></label><label><input type="checkbox" name="apply" value="1"> Apply to all my existing pictures</label><button class="ovp-btn" type="submit">Save default</button></form>
 ${grid(out.rows, { title: 'No pictures yet', text: 'Upload a picture above and it appears here.', action: { href: '/', label: 'Upload a picture', icon: 'image' } })}
-${out.next ? html`<p><a class="ovp-btn" href="/mine?before=${out.next}">Older pictures</a></p>` : ''}`,
+${out.next ? html`<p><a class="ovp-btn" href="/mine?before=${out.next}">Older pictures</a></p>` : ''}
+${defaultsBlock}`,
         });
     });
 
