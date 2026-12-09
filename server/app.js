@@ -68,7 +68,8 @@ async function createApp(opts = {}) {
     // The product: bytes in OpenVibe.Media, the drive's own rules, and the two upload flows.
     const media = createMediaClient({ config, fetchImpl, log });
     const identity = createIdentity({ config, fetchImpl, log });
-    const drive = createService({ s, media, identity, config, log });
+    const membership = require('./billing/membership').createMembership({ config, fetchImpl, log });
+    const drive = createService({ s, media, identity, config, membership, log });
     // videoUploads is made below; the account consumer only calls it when an event arrives.
     const account = createAccount({ db: s.db, config, media, log, onMediaVodReady: (vod) => videoUploads.importRecording(vod) });
     const playlists = createPlaylists({ s, config, log });

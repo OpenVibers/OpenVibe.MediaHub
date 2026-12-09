@@ -60,8 +60,16 @@ function stateOf(share, nowIso) {
 /** A slug nobody can guess by looking at another one: 18 random bytes, url-safe. */
 const newSlug = () => crypto.randomBytes(18).toString('base64url');
 
-function createService({ s, media, identity, config, log = console }) {
+function createService({ s, media, identity, config, membership = null, log = console }) {
     const nowIso = () => new Date(s.now()).toISOString();
+
+    /** What one person may store: a membership's (Plus 100 GB, Pro 250 GB), else the free amount. */
+    async function limitFor(owner) {
+        const plan = membership ? await membership.planOf(owner) : null;
+        if (plan === 'pro') return Math.max(config.quotas.proBytes || 0, config.quotas.bytes);
+        if (plan === 'plus') return Math.max(config.quotas.plusBytes || 0, config.quotas.bytes);
+        return config.quotas.bytes;
+    }
 
     // ── Limits ──────────────────────────────────────────────
 
@@ -74,9 +82,9 @@ function createService({ s, media, identity, config, log = console }) {
         if (size > config.quotas.maxFileBytes) {
             return { ok: false, code: 'file.too_large', detail: `One file may be at most ${rules.formatBytes(config.quotas.maxFileBytes)}. This one is ${rules.formatBytes(size)}.` };
         }
-        const used = await store.storedBytes(s, owner);
-        if (used + size > config.quotas.bytes) {
-            return { ok: false, code: 'file.quota', detail: `Your drive holds ${rules.formatBytes(used)} of ${rules.formatBytes(config.quotas.bytes)}. This file needs ${rules.formatBytes(size)} more; delete something first.` };
+        const [used, limit] = await Promise.all([store.storedBytes(s, owner), limitFor(owner)]);
+        if (used + size > limit) {
+            return { ok: false, code: 'file.quota', detail: `Your drive holds ${rules.formatBytes(used)} of ${rules.formatBytes(limit)}. This file needs ${rules.formatBytes(size)} more; delete something first.` };
         }
         const today = await store.uploadsToday(s, owner, dayOf(s.now()));
         if (today >= perDay) {
@@ -96,12 +104,12 @@ function createService({ s, media, identity, config, log = console }) {
 
     /** The usage bar on /files and GET /usage. */
     async function usage(owner) {
-        const [used, files, today, liveShares] = await Promise.all([
+        const [used, files, today, liveShares, limit] = await Promise.all([
             store.storedBytes(s, owner), store.liveFileCount(s, owner),
-            store.uploadsToday(s, owner, dayOf(s.now())), store.countLiveShares(s, owner, nowIso()),
+            store.uploadsToday(s, owner, dayOf(s.now())), store.countLiveShares(s, owner, nowIso()), limitFor(owner),
         ]);
         return {
-            bytes_used: used, bytes_limit: config.quotas.bytes,
+            bytes_used: used, bytes_limit: limit,
             max_file_bytes: config.quotas.maxFileBytes,
             files, uploads_today: today, uploads_per_day: config.quotas.uploadsPerDay,
             live_shares: liveShares, max_shares: config.quotas.maxShares,
