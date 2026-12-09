@@ -902,6 +902,15 @@ html[data-ov-motion=off] .ovv-stat:hover{transform: none}
   .ovv-watch :is(.ovv-also, .ovv-clips) { padding: 6px 0 0; border: 0; border-radius: 0; background: none; }
 }
 
+/* A short phone screen (Codex's UI note #111, 12-08: at 320x480 the pinned player took half the screen and the
+   chapters, at least 320 px tall, slid under it as the page scrolled): the player scrolls away like the rest of the page
+   and the tabs take their own height. Tall phones keep the pinned player. */
+@media (max-width: 600px) and (max-height: 640px) {
+  .ovv-watch .ovv-player-wrap:not(.is-upright) { position: relative; top: auto; box-shadow: none; }
+  html:has(.openvibe-navbar.ovnav-hide) .ovv-watch .ovv-player-wrap:not(.is-upright) { top: auto; }
+  .ovv-watch:has(.ovv-player-wrap:not(.is-upright)) :is(.ovv-companion--tabs, .ovv-companion--one) { height: auto; min-height: 320px; }
+}
+
 /* 11-14: the More tab (video.js moreTab) on a phone: the channel's videos and the stream's clips, as rows. */
 .ovv-tp--more .ovv-more-body { display: grid; gap: 14px; padding: 10px 12px 14px; overflow-y: auto; }
 .ovv-tp--more .ovv-also, .ovv-tp--more .ovv-clips { padding: 0; border: 0; border-radius: 0; background: none; }
