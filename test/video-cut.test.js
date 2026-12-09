@@ -27,7 +27,7 @@ function videoClient(t) {
         const req = http.request({ hostname: u.hostname, port: u.port, path: u.pathname + u.search, method: o.method || (body ? 'POST' : 'GET'), headers }, (res) => {
             const chunks = [];
             res.on('data', (c) => chunks.push(c));
-            res.on('end', () => { const text = Buffer.concat(chunks).toString('utf8'); resolve({ status: res.statusCode, text, json: () => JSON.parse(text) }); });
+            res.on('end', () => { const text = Buffer.concat(chunks).toString('utf8'); resolve({ status: res.statusCode, headers: res.headers, text, json: () => JSON.parse(text) }); });
         });
         req.on('error', reject);
         if (body) req.write(body);
@@ -149,6 +149,10 @@ function probe(buf) {
             assert.ok(orig.text.includes('Pauses cut') && orig.text.includes(`href="/watch?v=${copied.watch_id}"`) && orig.text.includes('1 pause out'));
             const copyPage = await t.get(`/watch?v=${copied.watch_id}`, { as: kim, headers: V });
             assert.ok(copyPage.text.includes('An edited copy of') && copyPage.text.includes(`href="/u/${A}"`));
+            // An old link with a second "?" moves to its right form (Search Console 12-09: those were 404s).
+            const old = await t.get(`/watch?v=${copied.watch_id}?t=20`, { as: kim, headers: V });
+            assert.strictEqual(old.status, 301);
+            assert.strictEqual(old.headers.location, `/watch?v=${copied.watch_id}&t=20`);
             await s.db.exec("UPDATE video_uploads SET status = 'ready', duration_seconds = 9.5 WHERE id = $1", [copyId]);
             const r = await t.get(`/api/v1/videos/${copyId}/cuts`, { as: kim, method: 'POST', json: { mode: 'pauses' }, headers: V });
             assert.deepStrictEqual([r.status, r.json().code], [409, 'cut.is_copy']);
