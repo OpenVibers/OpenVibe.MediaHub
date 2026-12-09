@@ -423,6 +423,8 @@ function countOccurrences(haystack, needle) {
         assert.ok(r.text.includes('/@streamer'));
         assert.ok(!r.text.includes('Edit this recording'), 'owner tools only for the channel (video-owner.test.js)');
         assert.ok(r.text.includes('Discuss on OpenVibe.Community'));
+        // The comment section opens its Community thread as a forum thread (plan AD.43 D).
+        assert.ok(/<section class="ovv-panel ovv-comments">[\s\S]*<p class="ovv-forum-link"><a href="https:\/\/openvibe\.community\/t\/vod-101">/.test(r.text), 'the comments open as a forum thread');
         assert.ok(r.text.includes('data-ovv-chapter'));
         // 11-28 (openvibe.report/traffic): chapter links were /watch?v=ID?t=31, whose id is "ID?t=31", a 404 for everyone.
         const chapterLinks = r.text.match(/<a href="[^"]*" data-ovv-chapter/g) || [];
@@ -478,6 +480,7 @@ function countOccurrences(haystack, needle) {
         assert.ok(r.text.includes('Full recording</a>') && r.text.includes('title="Watch the recording it was cut from, from this moment"'));
         assert.ok(r.text.includes('/v/101?t=5'), 'the full recording link carries the clip start');
         assert.ok(r.text.includes('Discuss on OpenVibe.Community'));
+        assert.ok(/<section class="ovv-panel ovv-comments">[\s\S]*class="ovv-forum-link"><a href="https:\/\/openvibe\.community\/t\//.test(r.text), 'a clip\'s comments open as a forum thread');
         assert.ok(!r.text.includes('Edit this clip'), 'owner tools only for its maker or channel (video-owner.test.js)');
     });
 

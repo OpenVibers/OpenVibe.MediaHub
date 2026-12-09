@@ -31,6 +31,15 @@ const ovServe = require('openvibe-shared/serve');
 const { asyncRouter } = require('../http/router');
 const { sameOrigin } = require('../http/principal');
 const { html, raw, notice, askAgent } = require('../render/html');
+
+/**
+ * The comments under a video or a clip are an OpenVibe.Community thread (plan AD.43 D, the owner 12-05: "interconnected
+ * with the forum … the forum thread version … old school forum feel"): the section opens it as a forum thread, with
+ * its numbered posts and quotes. The More menu keeps its own link.
+ */
+const forumLink = (url) => (url
+    ? html`<p class="ovv-forum-link"><a href="${url}"><i class="ovg-fill" data-ov-icon="chat" aria-hidden="true"></i> Open as a forum thread <span class="ovv-forum-site">on OpenVibe.Community</span></a></p>`
+    : '');
 const kit = require('openvibe-shared/kit');
 // A recording's or clip's AI overview comes from Live, which filters it; read through the same filter here too.
 const frame = require('openvibe-shared/frame');
@@ -1745,7 +1754,7 @@ ${vod.is_recording ? html`<p class="ovv-recording" role="status"><i class="ovg-f
 </div>
 ${manageable ? ownerPanel('vod', id, vod) : ''}
 ${watchAbout({ facts, description: vod.description || about, ai: vod.ai_overview, chapters: side && mems && mems.length ? [] : mems, path: watchPath, tags: Array.isArray(vod.tags) ? vod.tags : [], from: channelName ? html`<p class="ovv-about-from">Streamed live on <a href="${liveChannel}">${channelName}'s OpenVibe.Live channel</a>${vod.stream_category ? html`, in ${String(vod.stream_category).charAt(0).toUpperCase()}${String(vod.stream_category).slice(1)}` : ''}.</p>` : '' })}
-<section class="ovv-panel ovv-comments">${commentsHtml}</section>
+<section class="ovv-panel ovv-comments">${commentsHtml}${forumLink(threadUrl)}</section>
 </div>
 <aside class="ovv-col ovv-col--side">
 ${side || ''}
@@ -1872,7 +1881,7 @@ ${channelRow(clip.source_streamer_username || clip.username, clip.source_streame
 </div>
 ${manageable ? ownerPanel('clip', id, clip) : ''}
 ${watchAbout({ facts, description: clip.description || clip.ai_overview || attribution, source: clipCredit, madeBy, ai: clip.ai_overview, tags: Array.isArray(clip.tags) ? clip.tags : [] })}
-<section class="ovv-panel ovv-comments">${commentsHtml}</section>
+<section class="ovv-panel ovv-comments">${commentsHtml}${forumLink(threadUrl)}</section>
 </div>
 <aside class="ovv-col ovv-col--side">
 ${side || ''}
