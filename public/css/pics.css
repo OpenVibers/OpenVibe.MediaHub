@@ -131,6 +131,16 @@
 .ovp-page textarea { resize: vertical; }
 .ovp-inline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; max-width: none; }
 .ovp-inline label { width: 100%; }
+/* A new album (UI note #116): its name, who can open it and Create on one row on a computer, the name on its own row
+   on a phone; the one way to create an album on the page. */
+.ovp-album-new { grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 8px 10px; max-width: 760px; }
+.ovp-album-new > label[for] { grid-column: 1 / -1; }
+.ovp-album-new > label:not([for]) { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+.ovp-album-new > input { width: 100%; min-width: 0; box-sizing: border-box; }
+@media (max-width: 600px) {
+  .ovp-album-new { grid-template-columns: minmax(0, 1fr) auto; }
+  .ovp-album-new > input { grid-column: 1 / -1; }
+}
 .ovp-owner { padding: 16px 18px; border-radius: 16px; border: 1px solid var(--ovp-line); background: var(--ovp-card); }
 .ovp-report { margin-top: 1.6rem; }
 .ovp-report summary { cursor: pointer; color: var(--ovp-faint); font-size: .9rem; width: fit-content; }
