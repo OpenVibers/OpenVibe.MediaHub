@@ -295,7 +295,13 @@ function multipart(fields, file) {
             const r = await t.get('/api/v1/me/images', { as: kim, headers: PICS });
             assert.ok(r.json().images.length >= 2 && r.json().usage.images >= 2);
             assert.strictEqual((await t.get('/mine', { headers: PICS })).status, 401);
-            assert.ok((await t.get('/mine', { headers: PICS, as: kim })).text.includes('The coast at dusk'));
+            const mine = (await t.get('/mine', { headers: PICS, as: kim })).text;
+            assert.ok(mine.includes('The coast at dusk'));
+            // UI note #115 (12-08): the upload's own choice and the default for later uploads read differently, and the
+            // default comes after the pictures, under its own heading.
+            assert.ok(mine.includes('Who can open what you upload now <select name="audience">'), 'the upload says it is for now');
+            assert.ok(mine.includes('New pictures start as <select name="audience">'), 'the default says it is for later');
+            assert.ok(mine.indexOf('Sharing for new pictures') > mine.indexOf('The coast at dusk'), 'after your pictures');
         });
     } finally { await t0.close(); }
 
