@@ -62,7 +62,9 @@
         if (state.file) { say('Remove this video before choosing another.'); return; }
         state.file = file; state.cancelled = false; state.saved = false; state.complete = null;
         meterEl.hidden = false;
-        form.elements.title.value = titleOf(file);
+        // A title typed before the file was chosen is the person's: keep it (12-08, the config agent's walk: it was
+        // replaced by the file's name). Only an empty box takes the name.
+        if (!String(form.elements.title.value || '').trim()) form.elements.title.value = titleOf(file);
         button.disabled = false;
         meter.update({ state: 'waiting', done: 0, total: file.size, message: '' });
         start();
