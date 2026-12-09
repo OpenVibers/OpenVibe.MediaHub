@@ -7,7 +7,7 @@
 .dr, .fv, .dr-tray, .dr-drop {
   --dr-line: var(--border, #1f2d47); --dr-card: var(--bg-card, #131c2e); --dr-well: var(--bg-secondary, #0f1729);
   --dr-soft: color-mix(in srgb, var(--text-primary, #e6edf7) 7%, transparent); --dr-acc: var(--accent, #3b82f6);
-  --dr-on-acc: var(--accent-contrast, #fff); --dr-muted: var(--text-muted, #7386a3); --dr-text: var(--text-primary, #e6edf7);
+  --dr-on-acc: var(--on-accent, var(--accent-contrast, #fff)); --dr-muted: var(--text-muted, #7386a3); --dr-text: var(--text-primary, #e6edf7);
   --dr-shadow: 0 14px 36px rgba(0, 0, 0, .32), 0 2px 6px rgba(0, 0, 0, .18);
 }
 .dr [hidden], .fv [hidden], .dr-tray [hidden] { display: none !important; }
