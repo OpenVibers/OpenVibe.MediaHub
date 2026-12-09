@@ -203,12 +203,15 @@
 
     /** After uploads: draw the folder again in place (the same page, fetched), so new files appear without a reload. */
     function refreshList() {
-        var main = document.querySelector('[data-main]');
+        // The drive's own list (div.dr-main): boost.js's <script data-main="#main"> comes first in the page, and a bare
+        // [data-main] found that script, so the "refreshed" list was the script's text and the grid stayed as it was
+        // until a reload (12-09, Codex's walk: an upload succeeded and the grid stayed empty).
+        var main = document.querySelector('div[data-main]');
         if (!main || !finished.ok || !window.DOMParser) return;
         fetch(window.location.href, { credentials: 'same-origin' }).then(function (r) { return r.ok ? r.text() : null; }).then(function (text) {
             if (!text) return;
             var doc = new DOMParser().parseFromString(text, 'text/html');
-            var fresh = doc.querySelector('[data-main]');
+            var fresh = doc.querySelector('div[data-main]');
             var meter = doc.querySelector('.dr-meter');
             if (fresh) main.innerHTML = fresh.innerHTML;
             var oldMeter = document.querySelector('.dr-meter');
