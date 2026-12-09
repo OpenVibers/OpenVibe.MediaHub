@@ -275,6 +275,15 @@ function createApi(ctx) {
         return res.json({ file: wireFile(row), shares: (await drive.listShares(row.owner)).filter((x) => x.file_id === row.id).map(wireShare) });
     });
 
+    // The file's bytes for its owner, with their own token (plan 8.4b, 12-09): an app they use (Studio's Open from
+    // OpenVibe) reads a private file without a public share link. The same owner check as GET /files/:id; the bytes go out
+    // as an attachment that never renders (server/http/send-file.js).
+    r.get('/files/:id/content', person, limits.reads('media-hub.file.read'), async (req, res) => {
+        const row = await drive.ownFile(personOf(req), String(req.params.id || ''));
+        if (!row) return problem(req, res, 404, 'file.not_found', 'No such file.');
+        return require('./send-file').sendDriveFile(media, req, res, row);
+    });
+
     r.patch('/files/:id', person, async (req, res) => {
         const b = req.body || {};
         if (b.name === undefined && b.folder_id === undefined) return problem(req, res, 422, 'file.invalid', 'Nothing to change: send a name, a folder_id, or both.');
