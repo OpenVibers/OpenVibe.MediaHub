@@ -277,6 +277,13 @@ html[data-ov-motion=off] .ovp-gallery-card:hover .ovp-gc-pic img{transform: none
 .ovp-drop--compact .ovp-drop-inner p { margin: 0; }
 .ovp-drop--signin.ovp-drop--compact .ovp-drop-title { display: none; }
 .ovp-drop--signin.ovp-drop--compact .ovp-drop-hint { display: block; flex: 1; }
+/* On a phone the words take the width and the button sits under them, full width (UI note #108: the button took over
+   half of 390 px and broke the sentence into eight short lines). */
+@media (max-width: 600px) {
+  .ovp-drop--signin.ovp-drop--compact .ovp-drop-hint { flex: 1 1 100%; }
+  .ovp-drop--signin.ovp-drop--compact .ovp-drop-inner > p:last-child { flex: 1 1 100%; }
+  .ovp-drop--signin.ovp-drop--compact .ovp-drop-inner > p:last-child .ovp-btn { width: 100%; justify-content: center; box-sizing: border-box; }
+}
 
 /* The picture's action bar (owner's design pass, 11-09): who published it and how many saw it on the left, Like (a heart
    that fills in Pics pink, with its count) and Share on the right; under it, quiet buttons to make something with the
