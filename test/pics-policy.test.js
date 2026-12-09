@@ -50,6 +50,8 @@ const PAGES = ['/exif', '/content-policy', '/ai-training'];
                 assert.ok(page.text.includes('/shared/kit.css'), `${path} wears the kit`);
                 assert.ok(page.text.includes('/shared/kit-web.js'), `${path} has the kit's behaviour`);
                 assert.ok(page.text.includes('class="ovk-head'), `${path} starts with the kit's head`);
+                // a page to read: the title scrolls away instead of covering the text on a phone (Codex's UI note #109, 12-08)
+                assert.ok(page.text.includes('class="ovk-head ovk-head--static"'), `${path}'s title scrolls away`);
                 assert.ok(page.text.includes('class="ovk-list'), `${path} has the kit's lists`);
                 assert.strictEqual((page.text.match(/<h1[\s>]/g) || []).length, 1, `${path} has one heading`);
             }

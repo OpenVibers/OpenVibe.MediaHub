@@ -84,6 +84,8 @@ function policyPage(kind, { cfg, reasons = [], reasonText = {} } = {}) {
     if (kind === 'exif') {
         const body = [
             kit.head({
+                // a page to read: its title scrolls away rather than covering the text (Codex's UI note #109, 12-08)
+                sticky: false,
                 title: 'What happens to your picture',
                 sub: 'The hidden data: the GPS position, the camera, the time it was taken',
                 back: { href: '/', label: 'Home' },
@@ -118,6 +120,8 @@ function policyPage(kind, { cfg, reasons = [], reasonText = {} } = {}) {
     if (kind === 'content-policy') {
         const body = [
             kit.head({
+                // a page to read: its title scrolls away rather than covering the text (Codex's UI note #109, 12-08)
+                sticky: false,
                 title: 'What you may put here',
                 sub: 'The content policy, and what happens when a rule is broken',
                 back: { href: '/', label: 'Home' },
@@ -154,6 +158,8 @@ function policyPage(kind, { cfg, reasons = [], reasonText = {} } = {}) {
     if (kind === 'ai-training') {
         const body = [
             kit.head({
+                // a page to read: its title scrolls away rather than covering the text (Codex's UI note #109, 12-08)
+                sticky: false,
                 title: 'Pictures and AI',
                 sub: "We don't train AI on your content",
                 back: { href: '/', label: 'Home' },
