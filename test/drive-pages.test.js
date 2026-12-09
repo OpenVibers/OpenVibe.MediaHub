@@ -52,6 +52,11 @@ const { SAME, bytes, upload, share } = require('./helpers/drive');
         assert.ok(r.text.includes('enctype="multipart/form-data"'), 'which is a plain file form');
         assert.ok(r.text.includes('data-upload'), 'that the script upgrades');
         assert.ok(r.text.includes('/js/upload.js?v='), 'and the script itself');
+        // After an upload the list is redrawn from div[data-main]: boost.js's <script data-main> comes first in the page, and
+        // a bare [data-main] redrew the script instead, so new files showed only after a reload (12-09).
+        assert.ok(/<script[^>]*data-main/.test(r.text.split('class="dr-main"')[0] || ''), 'a script with data-main comes before the list');
+        const uploadJs = require('fs').readFileSync(require('path').join(__dirname, '..', 'public', 'js', 'upload.js'), 'utf8');
+        assert.ok(!uploadJs.includes("querySelector('[data-main]')") && uploadJs.includes("querySelector('div[data-main]')"), 'upload.js redraws the list itself');
         assert.ok(r.text.includes('<noscript>'), 'the frame\'s no-JavaScript navigation is still there');
         // Signed-in pages are never cached by anything shared.
         assert.match(r.headers.get('cache-control'), /private/);
