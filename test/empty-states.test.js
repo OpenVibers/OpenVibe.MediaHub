@@ -43,7 +43,9 @@ const { boot, check, done } = require('./helpers/boot');
             assert.ok(albums.text.indexOf('Sharing for new albums') > albums.text.indexOf('class="ovk-empty"'), 'the default after the list');
             assert.ok(albums.text.includes('<label>Who can open this one <select') && albums.text.includes('<label>New albums start as <select'), 'the two read differently');
             assert.ok(albums.text.includes('No albums yet'));
-            assert.ok(albums.text.includes('Create an album'));
+            // UI note #116 (12-09): the form above is the one way to create an album; the empty state points to it.
+            assert.ok(albums.text.includes('Name one above and press Create'));
+            assert.ok(!albums.text.includes('Create an album'), 'no second creation button');
             assert.match(albums.text, /kit\.css/);
             // UI note #186 (12-08): an empty video library leads with upload and the empty state; the default for new videos
             // comes after, with no "apply to existing" while there are none.
