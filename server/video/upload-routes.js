@@ -316,8 +316,8 @@ ${cuts.length ? html`<ul class="ovv-cuts">${cuts.map(cutLine)}</ul>` : ''}
 <label class="ovv-field"><span>Who can see it?</span><select name="audience">${audienceOptions(await ctx.sharing.defaultAudience(ownerOf(req), 'video'))}</select></label>
 <p class="ovv-fine">For Specific people, name viewers on the video's Share sheet after upload.</p>
 <p class="ovv-fine">Upload only what you may share. <button type="button" class="ovv-link-button" data-upload-rules>Rules and limits</button></p>
-<p class="ovv-upload-status" role="status" aria-live="polite"></p>
-<button class="ovv-btn ovv-btn--primary" type="submit" disabled>Save details</button>
+<p class="ovv-upload-status" role="status" aria-live="polite">Choose a video: it starts uploading at once, and you can fill these in meanwhile.</p>
+<button class="ovv-btn ovv-btn--primary" type="submit" disabled data-save-label="Save title and sharing">Choose a video first</button>
 </div>
 <noscript><p class="ovv-fine">Uploading needs JavaScript: a video goes up in parts so a big file and a dropped connection both work.</p></noscript>
 </form>

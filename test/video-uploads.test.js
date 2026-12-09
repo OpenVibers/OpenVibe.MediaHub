@@ -80,6 +80,10 @@ function vreq(base, path, { method = 'GET', cookie, form, json, body, same = tru
         assert.ok(page.text.includes('<ov-progress') && page.text.includes('data-ov-upload-picker'));
         assert.ok(page.text.includes('data-upload-rules-sheet'));
         assert.ok(!page.text.includes('type="file"') && !page.text.includes('<select name="visibility"'));
+        // UI note #185 (12-08): before a video is chosen the button says so; the status says how the steps go.
+        assert.ok(page.text.includes('type="submit" disabled data-save-label="Save title and sharing">Choose a video first</button>'), 'Choose a video first');
+        assert.ok(page.text.includes('it starts uploading at once, and you can fill these in meanwhile'), 'the order said');
+        assert.ok(!page.text.includes('>Save details<'));
     });
 
     await check('a MOV goes up in 8 MB parts, in order, to one Media VOD as MP4, and completes in the background', async () => {

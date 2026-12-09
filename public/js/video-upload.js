@@ -65,7 +65,8 @@
         // A title typed before the file was chosen is the person's: keep it (12-08, the config agent's walk: it was
         // replaced by the file's name). Only an empty box takes the name.
         if (!String(form.elements.title.value || '').trim()) form.elements.title.value = titleOf(file);
-        button.disabled = false;
+        // UI note #185 (12-08): the button says what it does once there is a video (it read "Save details" before one).
+        button.disabled = false; button.textContent = (button.getAttribute && button.getAttribute('data-save-label')) || 'Save title and sharing';
         meter.update({ state: 'waiting', done: 0, total: file.size, message: '' });
         start();
     }
@@ -75,7 +76,7 @@
         var id = state.upload && state.upload.id;
         state.file = null; state.upload = null; state.sent = 0; state.sending = false; state.complete = null;
         meterEl.hidden = true;
-        button.disabled = true; meter.update({ state: 'waiting', done: 0, total: 0, message: '' }); say('Video removed.');
+        button.disabled = true; button.textContent = 'Choose a video first'; meter.update({ state: 'waiting', done: 0, total: 0, message: '' }); say('Video removed.');
         stored(null);
         if (id) request('/api/v1/videos/' + encodeURIComponent(id), { method: 'DELETE' }).catch(function () {});
     }
@@ -153,7 +154,7 @@
             if (state.cancelled || !state.complete) return;
             if (state.saved) stored(null); else snapshot();
             meter.update({ state: 'done', done: file.size, total: file.size, message: 'Your video is processing.' });
-            say(state.saved ? 'Opening your video…' : 'Upload complete. Save details to continue.');
+            say(state.saved ? 'Opening your video…' : 'Upload complete. Save the title and sharing to continue.');
             if (!state.saved && status && state.complete.video && state.complete.video.edit_url) {
                 var edit = document.createElement('a');
                 edit.href = state.complete.video.edit_url;
