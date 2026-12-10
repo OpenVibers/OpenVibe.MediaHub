@@ -402,6 +402,15 @@ a.ovv-channel-name:hover { text-decoration: underline; }
 .ovv-tabs [role=tab]:hover { color: var(--text-primary, #e6edf7); }
 .ovv-tabs [role=tab][aria-selected="true"] { color: var(--text-primary, #e6edf7); border-bottom-color: var(--ovv-accent); }
 .ovv-tabs [role=tab]:focus-visible { outline: 2px solid var(--ovv-accent); outline-offset: -2px; border-radius: 8px 8px 0 0; }
+/* A phone (12-09, UI notes #389 #390, Codex's 360 px walk: the replay tabs were 30-40 px tall, and Videos started at
+   x=367 on a 360 px screen, out of reach until the row was scrolled). Every tab is a 44 px target on a touch screen;
+   narrow, the tabs share the row equally, each label over its count, so all of them are in sight. */
+@media (pointer: coarse) { .ovv-tabs [role=tab] { min-height: 44px; } }
+@media (max-width: 480px) {
+  .ovv-tabs { gap: 0; padding-inline: 4px; overflow-x: hidden; }
+  .ovv-tabs [role=tab] { flex: 1 1 0; min-width: 0; flex-direction: column; justify-content: center; gap: 2px; padding: 5px 2px 4px; font-size: .84rem; line-height: 1.15; text-align: center; }
+  .ovv-tabs .ovv-tab-count { font-size: .7rem; padding: 0 6px; line-height: 1.5; }
+}
 .ovv-tab-count { padding: 1px 7px; border-radius: 999px; background: color-mix(in srgb, var(--ovv-accent) 14%, transparent); color: var(--accent-light, var(--ovv-accent)); font-size: .72rem; }
 .ovv-tp { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
 .ovv-tp[hidden] { display: none; }
