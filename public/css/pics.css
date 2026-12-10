@@ -335,3 +335,12 @@ html[data-ov-motion=off] .ovp-gallery-card:hover .ovp-gc-pic img{transform: none
 /* Intros are never clamped on a phone: they wrap (design rule never-hide-content; UI notes 274 and 153, 12-09). */
 /* Design rule 201 (the owner, 11-14): a page starts within 12 px of the bar, 8 px on a phone. */
 @media (max-width: 640px) { .ovp-page { padding-top: 8px; } }
+/* A finger's targets (12-09, Codex's 360 px walk: UI note #394, the gallery's Search hit at 82 x 37 and its Popular /
+   New / Rising tabs at 106 x 41; UI note #396, Report this picture at 141 x 24). Search and the tabs keep their look and
+   take the pill's padding round them as hit area; the report's summary is 44 px tall. */
+@media (pointer: coarse) {
+    .ovp-gallery-search button, .ovp-gallery-tabs a { position: relative; }
+    .ovp-gallery-search button::after { content: ""; position: absolute; inset: -5px -5px -5px -4px; border-radius: inherit; }
+    .ovp-gallery-tabs a::after { content: ""; position: absolute; inset: -3px -1px; border-radius: inherit; }
+    .ovp-report summary { display: inline-flex; align-items: center; min-height: 44px; }
+}
