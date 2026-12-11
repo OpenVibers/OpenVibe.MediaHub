@@ -227,6 +227,11 @@ function vreq(base, path, { method = 'GET', cookie, form, json, body, same = tru
         assert.strictEqual((await vreq(t.base, `/api/v1/videos/${rid}/chunks/4`, { method: 'PUT', body: pieces[2], cookie: samCookie })).status, 409, 'closed once complete');
         const rec = await vreq(t.base, '/record', { cookie: samCookie });
         assert.ok(rec.text.includes('data-video-record') && rec.text.includes('js/video-record.js'), 'the recorder page');
+        // 12-11 (the owner: "record a video featuring an interconnect with openvibe.cam and more better"): two big choices,
+        // Cam named with a way to its settings, who can see it as chips with the person's default chosen.
+        assert.ok(rec.text.includes('class="ovv-rec-tile is-primary" type="button" data-record-open="video"') && rec.text.includes('data-record-open="screen"'), 'Camera and Screen tiles');
+        assert.ok(rec.text.includes('Recorded with OpenVibe.Cam.') && rec.text.includes('href="https://openvibe.cam/app"'), 'Cam is named, with its settings');
+        assert.ok(/<input type="radio" name="audience" value="public" checked>/.test(rec.text) && !rec.text.includes('<select name="audience">'), 'who can see it as chips, the default chosen');
         assert.ok(rec.text.includes('https://openvibe.cam/embed/cam-kit.js?v=') && rec.text.includes('integrity="sha384-'), 'Cam kit is pinned');
         // The ?v= is the hash's own first twelve characters (12-11: Cam #295 changed the kit, the old pin made Record say
         // "the camera is unavailable"): a new pin changes both together, so the address and the hash never disagree.

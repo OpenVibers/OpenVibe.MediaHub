@@ -598,6 +598,34 @@ a.ovv-channel-name:hover { text-decoration: underline; }
 .ovv-record-preview { width: 100%; max-height: 420px; border-radius: 12px; background: #000; display: block; }
 .ovv-record-clock { position: absolute; top: 10px; left: 10px; margin: 0; padding: 2px 10px; border-radius: 999px; background: rgba(220, 38, 38, .9); color: #fff; font-weight: 700; font-variant-numeric: tabular-nums; }
 .ovv-record-actions { display: flex; gap: 8px; flex-wrap: wrap; margin: 0; }
+/* 12-11: what to record first, two big tiles; Cam named as the recorder; who can see it as chips. */
+.ovv-record { gap: 16px; margin-top: 18px; }
+.ovv-rec-pick { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.ovv-rec-tile { display: grid; justify-items: start; align-content: start; gap: 6px; min-height: 148px; padding: 18px; text-align: left; border-radius: 18px; border: 1px solid var(--border, #1f2d47); background: var(--bg-card, #0f1729); color: inherit; font: inherit; cursor: pointer; transition: transform .14s ease, border-color .2s ease, background .2s ease; }
+.ovv-rec-tile i { display: grid; place-items: center; width: 56px; height: 56px; font-size: 30px; line-height: 1; border-radius: 16px; background: color-mix(in srgb, var(--ovv-accent, #2dd4bf) 14%, transparent); color: var(--ovv-accent, #2dd4bf); }
+.ovv-rec-tile i > svg, .ovv-rec-tile i::before { width: 30px; height: 30px; font-size: 30px; }
+.ovv-rec-tile b { font-size: 1.15rem; }
+.ovv-rec-tile span { color: var(--text-secondary, #96a7c2); font-size: .92rem; line-height: 1.4; }
+.ovv-rec-tile.is-primary { border-color: color-mix(in srgb, var(--ovv-accent, #2dd4bf) 55%, var(--border, #1f2d47)); background: color-mix(in srgb, var(--ovv-accent, #2dd4bf) 8%, var(--bg-card, #0f1729)); }
+.ovv-rec-tile:active { transform: scale(.98); }
+.ovv-rec-tile:disabled { opacity: .6; cursor: progress; }
+@media (hover: hover) { .ovv-rec-tile:hover { border-color: var(--ovv-accent, #2dd4bf); } }
+.ovv-rec-tile:focus-visible { outline: 2px solid var(--ovv-accent, #2dd4bf); outline-offset: 2px; }
+.ovv-rec-cam { display: flex; gap: 10px; align-items: flex-start; margin: 0; padding: 12px 14px; border-radius: 14px; background: color-mix(in srgb, var(--text-primary, #e8ecf3) 4%, transparent); color: var(--text-secondary, #96a7c2); font-size: .92rem; line-height: 1.45; }
+.ovv-rec-cam i { display: grid; place-items: center; flex: none; width: 22px; height: 22px; font-size: 20px; color: var(--ovv-accent, #2dd4bf); margin-top: 1px; }
+.ovv-rec-cam i > svg, .ovv-rec-cam i::before { width: 20px; height: 20px; font-size: 20px; }
+.ovv-rec-cam b { color: var(--text-primary, #e8ecf3); }
+.ovv-rec-who { border: 0; padding: 0; margin: 0; display: grid; gap: 8px; }
+.ovv-rec-who legend { font-weight: 700; margin-bottom: 8px; padding: 0; }
+.ovv-rec-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.ovv-rec-chip { position: relative; }
+.ovv-rec-chip input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
+.ovv-rec-chip span { display: inline-flex; align-items: center; min-height: 44px; padding: 0 16px; border-radius: 999px; border: 1px solid var(--border, #1f2d47); color: var(--text-secondary, #96a7c2); font-weight: 600; }
+.ovv-rec-chip input:checked + span { border-color: var(--ovv-accent, #2dd4bf); color: var(--text-primary, #e8ecf3); background: color-mix(in srgb, var(--ovv-accent, #2dd4bf) 14%, transparent); }
+.ovv-rec-chip input:focus-visible + span { outline: 2px solid var(--ovv-accent, #2dd4bf); outline-offset: 2px; }
+.ovv-rec-also { margin-top: 4px; }
+@media (max-width: 420px) { .ovv-rec-tile { min-height: 132px; padding: 14px; } .ovv-rec-tile span { font-size: .86rem; } }
+html[data-ov-motion="off"] .ovv-rec-tile { transition: none; }
 
 /* A phone on its side: the video fills the screen (2026-10-25). The 16:9 player is as wide as the page, so on a phone
    held sideways it was taller than the screen (447px of 390) with the navbar over its top. On a watch page the navbar
