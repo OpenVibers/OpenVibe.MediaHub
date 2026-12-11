@@ -86,6 +86,7 @@ function createPicsRoutes(ctx) {
     const host = (() => { try { return new URL(base).hostname; } catch { return 'openvibe.pics'; } })();
     const r = asyncRouter();
     const describeOn = Boolean(ctx.picsDescribe && ctx.picsDescribe.enabled);
+    const findLaterOn = Boolean(ctx.picsFindLater && ctx.picsFindLater.enabled);
     const tagsOf = (row) => pics.tagsOf(row);
     const variants = createPicVariants({ media, maxBytes: Number(process.env.MEDIAHUB_PICS_VARIANT_CACHE_BYTES) || 64 * 1024 * 1024 });
 
@@ -492,6 +493,7 @@ ${[['webp', 'WebP'], ['avif', 'AVIF'], ['jpg', 'JPEG'], ['png', 'PNG']].map(([fm
 </tbody></table></section>` : ''}
 ${owner ? html`<section class="ovp-section ovp-owner" aria-labelledby="h-yours"><h2 id="h-yours">Yours</h2>
 <form class="ovp-form ovp-inline" method="post" action="/i/${row.slug}/rotate"><span>Which way is up?</span> <button class="ovk-btn ovk-btn--quiet" name="direction" value="left" type="submit">Turn left</button> <button class="ovk-btn ovk-btn--quiet" name="direction" value="right" type="submit">Turn right</button> <span class="muted">A quarter turn at a time; every size follows, and the original is kept.</span></form>
+${findLaterOn ? html`<form class="ovp-form ovp-inline ovp-find-later" method="post" action="/i/${row.slug}/find-later"><span><b>Find it later</b> · ${row.find_later_at ? 'On' : 'Off'}</span> <button class="ovk-btn${row.find_later_at ? ' ovk-btn--quiet' : ''}" name="on" value="${row.find_later_at ? '0' : '1'}" type="submit">${row.find_later_at ? 'Turn off' : 'Turn on'}</button><p class="muted">Makes this picture searchable in your own private Find on OpenVibe.Vision, by words or by another picture. Who can open it stays the same. Turn it off and Find forgets it.</p></form>` : ''}
 <form class="ovp-form" method="post" action="/i/${row.slug}/publication"><label for="p-tags">Tags (comma separated)</label><input id="p-tags" name="tags" maxlength="330" value="${gallery.tags(row).join(', ')}"><p>Publishing makes this picture visible to everyone, lists it in the gallery, enables public counts, and lets search engines index it.</p><button class="ovp-btn" name="listed" value="${!row.listed}">${row.listed ? 'Remove from gallery' : 'Publish to gallery'}</button><p>Removing from the gallery keeps your sharing setting. Use Share to make it private again.</p></form>
 <form class="ovp-form" method="post" action="/i/${row.slug}/edit">
 <label for="e-title">Title</label><input id="e-title" name="title" type="text" maxlength="120" value="${row.title}">
@@ -616,6 +618,17 @@ ${pics.REASONS.map((r) => html`<label class="ovp-radio"><input type="radio" name
         return res.redirect(303, `/i/${row.slug}`);
     });
 
+    // "Find it later" on, or off again (plan 3.3c): only the owner, with their own token (server/pics/find-later.js).
+    r.post('/i/:slug/find-later', mustSignIn('Sign in to change your picture.'), budgeted('pics.image.write'), async (req, res) => {
+        if (!sameSite(req, res, `/i/${req.params.slug}`)) return undefined;
+        const row = await ownPicture(req, res);
+        if (!row) return undefined;
+        const want = String(req.body.on || '') === '1';
+        const out = want ? await ctx.picsFindLater.on(row, req.viewer) : await ctx.picsFindLater.off(row, req.viewer);
+        if (!out.ok) return picturePage(req, res, row, { message: out.detail, tone: 'warn' }, out.status);
+        return picturePage(req, res, out.row, { message: want ? 'Find it later is on: search for it in Find on OpenVibe.Vision.' : 'Find it later is off: Find has forgotten this picture.' });
+    });
+
     r.post('/i/:slug/describe', mustSignIn('Sign in to change your picture.'), budgeted('pics.image.describe'), async (req, res) => {
         if (!sameSite(req, res, `/i/${req.params.slug}`)) return undefined;
         const row = await ownPicture(req, res);
@@ -660,6 +673,8 @@ ${pics.REASONS.map((r) => html`<label class="ovp-radio"><input type="radio" name
         const { row } = await picture(req, res);
         const byKey = row && pics.deleteKeyMatches(row, String(req.body.key || ''));
         if (!row || !(pics.isOwner(row, whoOf(req)) || byKey)) return notFound(req, res);
+        // A deleted picture leaves the owner's Find too (plan 3.3c); best effort, it never holds up the delete.
+        if (row.find_later_at && ctx.picsFindLater) await ctx.picsFindLater.off(row, req.viewer).catch(() => null);
         await pics.remove(row);
         return page(req, res, { title: 'Deleted', body: html`<h1>Deleted</h1><p>The picture is gone. Places that already showed it may keep a copy for up to ten minutes.</p><p><a class="ovp-btn ovp-btn--primary" href="/">Upload another</a>${signedIn(req) ? html` <a class="ovp-btn" href="/mine">Your pictures</a>` : ''}</p>` });
     });

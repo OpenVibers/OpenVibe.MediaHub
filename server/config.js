@@ -121,6 +121,8 @@ function load(env = process.env) {
             ffmpeg: env.FFMPEG_PATH || 'ffmpeg',
             ffprobe: env.FFPROBE_PATH || 'ffprobe',
         },
+        // OpenVibe.Vision on the loopback: Pics' "Find it later" indexes the owner's picture there (plan 3.3c).
+        vision: { internalUrl: trim(env.OV_VISION_INTERNAL_URL || (isProduction ? 'http://127.0.0.1:5130' : '')) },
         pics: {
             url: trim(env.MEDIAHUB_PICS_URL || 'https://openvibe.pics'),
             maxImageBytes: size(env.MEDIAHUB_PICS_MAX_IMAGE_BYTES, 20 * MB),
@@ -138,6 +140,9 @@ function load(env = process.env) {
             // Alt text drafted by OpenVibe.AI when the uploader asks (server/pics/describe.js): off with
             // MEDIAHUB_PICS_AI=off or without OV_AI_INTERNAL_URL; at most this many drafts a day for the whole site.
             ai: env.MEDIAHUB_PICS_AI !== 'off',
+            // "Find it later" (server/pics/find-later.js, plan 3.3c): off with MEDIAHUB_PICS_FIND_LATER=off or without
+            // OV_VISION_INTERNAL_URL.
+            findLater: env.MEDIAHUB_PICS_FIND_LATER !== 'off',
             aiPerDay: size(env.MEDIAHUB_PICS_AI_PER_DAY, 300),
         },
 
