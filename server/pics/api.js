@@ -222,6 +222,8 @@ function createPicsApi(ctx) {
         const row = await load(req, res);
         if (!row) return undefined;
         if (!(pics.isOwner(row, whoOf(req)) || pics.deleteKeyMatches(row, String(req.get('x-delete-key') || '')))) return problem(req, res, 403, 'pics.not_yours', 'Only the person who uploaded this picture can delete it.');
+        // A deleted picture leaves the owner's Find too (plan 3.3c); best effort, it never holds up the delete.
+        if (row.find_later_at && ctx.picsFindLater) await ctx.picsFindLater.off(row, req.viewer).catch(() => null);
         await pics.remove(row);
         return res.status(204).end();
     });
