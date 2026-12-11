@@ -228,6 +228,11 @@ function vreq(base, path, { method = 'GET', cookie, form, json, body, same = tru
         const rec = await vreq(t.base, '/record', { cookie: samCookie });
         assert.ok(rec.text.includes('data-video-record') && rec.text.includes('js/video-record.js'), 'the recorder page');
         assert.ok(rec.text.includes('https://openvibe.cam/embed/cam-kit.js?v=') && rec.text.includes('integrity="sha384-'), 'Cam kit is pinned');
+        // The ?v= is the hash's own first twelve characters (12-11: Cam #295 changed the kit, the old pin made Record say
+        // "the camera is unavailable"): a new pin changes both together, so the address and the hash never disagree.
+        const pin = /cam-kit\.js\?v=([A-Za-z0-9+/]{12})" integrity="sha384-([A-Za-z0-9+/=]{64})"/.exec(rec.text);
+        assert.ok(pin, 'the kit tag carries its version and its hash');
+        assert.strictEqual(pin[1], pin[2].slice(0, 12), 'the version is the hash');
         assert.ok(rec.text.includes('data-video-upload') && rec.text.includes('js/video-upload.js'), 'Cam returns a file to the existing upload path');
         assert.ok(rec.text.includes('data-record-open="video"') && rec.text.includes('data-record-open="screen"'));
         assert.ok(!rec.text.includes('ovv-record-preview'), 'the old recorder UI is gone');
