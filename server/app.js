@@ -148,7 +148,7 @@ async function createApp(opts = {}) {
                 connectSrc: ["'self'", 'https://openvibe.community', 'https://openvibe.chat', 'https://static.klipy.com', 'https://openvibe.network', 'https://openvibe.quest', 'https://cloudflareinsights.com', 'https://openvibe.events', ...MEDIA_ORIGINS, liveOrigin],
                 // Shared's portable player frames Live's first-party /embed page after a cross-site handoff.
                 // A robot's stage game over its stream's recording is OpenVibe.Bot's tape player (public/js/vod-stage.js).
-                frameSrc: ["'self'", 'https://openvibe.network', liveOrigin, botOrigin],
+                frameSrc: ["'self'", 'https://openvibe.network', 'https://openvibe.chat', liveOrigin, botOrigin],
                 frameAncestors: ["'none'"],
                 objectSrc: ["'none'"],
                 baseUri: ["'self'"],
