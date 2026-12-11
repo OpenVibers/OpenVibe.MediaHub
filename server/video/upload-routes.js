@@ -329,20 +329,31 @@ ${cuts.length ? html`<ul class="ovv-cuts">${cuts.map(cutLine)}</ul>` : ''}
         title: 'Record a video',
         crumbs: [{ label: 'Home', href: '/' }, { label: 'Record' }],
         scripts: ['js/video-upload.js', 'js/video-record.js'],
-        body: html`<h1>Record a video</h1>
-<p class="ovv-lede">Open the camera here, then review and trim your clip before saving it to Video.</p>
-<form class="ovv-record ovv-panel" data-video-upload data-video-record>
-<label class="ovv-field"><span>Title</span><input name="title" type="text" maxlength="120" placeholder="Untitled recording"></label>
-<label class="ovv-field"><span>Who can see it</span><select name="audience">${audienceOptions(await ctx.sharing.defaultAudience(ownerOf(req), 'video'))}</select></label>
+        // 12-11 (the owner: "record a video featuring an interconnect with openvibe.cam and more better"): what to record
+        // first, as two big choices; OpenVibe.Cam named as the recorder, with its look and settings and a way to them; who
+        // can see it as chips (never a bare select); the fine print short.
+        body: await (async () => {
+            const audience = await ctx.sharing.defaultAudience(ownerOf(req), 'video');
+            const AUDIENCES = [['public', 'Everyone'], ['link', 'Anyone with the link'], ['people', 'Specific people'], ['private', 'Only me']];
+            return html`<h1>Record a video</h1>
+<p class="ovv-lede">Record yourself or your screen, trim it, and it is on Video. Nothing uploads until you say it is good.</p>
+<form class="ovv-record" data-video-upload data-video-record>
+<div class="ovv-rec-pick" role="group" aria-label="What to record">
+<button class="ovv-rec-tile is-primary" type="button" data-record-open="video"><i class="ovg-fill" data-ov-icon="video" aria-hidden="true"></i><b>Camera</b><span>You, with your Cam look: filters, frames and the camera you chose</span></button>
+<button class="ovv-rec-tile" type="button" data-record-open="screen"><i class="ovg-fill" data-ov-icon="window-restore" aria-hidden="true"></i><b>Screen</b><span>A tab, a window or your whole screen, with your voice</span></button>
+</div>
+<p class="ovv-rec-cam"><i class="ovg-fill" data-ov-icon="wand" aria-hidden="true"></i><span><b>Recorded with OpenVibe.Cam.</b> Your camera, microphone, filters and frames come with you. <a href="https://openvibe.cam/app" rel="noopener">Change them on OpenVibe.Cam</a></span></p>
+<fieldset class="ovv-rec-who"><legend>Who can see it</legend><div class="ovv-rec-chips">${AUDIENCES.map(([v, label]) => html`<label class="ovv-rec-chip"><input type="radio" name="audience" value="${v}"${v === audience ? ' checked' : ''}><span>${label}</span></label>`)}</div></fieldset>
+<label class="ovv-field"><span>Title <small>(optional)</small></span><input name="title" type="text" maxlength="120" placeholder="Untitled recording"></label>
 <input name="file" type="file" accept="video/webm,video/mp4" class="ovv-record-file" aria-label="Recorded file" tabindex="-1" required>
 <textarea name="description" hidden></textarea>
 <progress hidden value="0" max="1"></progress>
 <p class="ovv-upload-status" role="status" aria-live="polite"></p>
-<p class="ovv-record-actions"><button class="ovv-btn ovv-btn--primary" type="button" data-record-open="video">Open camera</button> <button class="ovv-btn" type="button" data-record-open="screen">Record screen</button></p>
 <button type="submit" hidden>Save recording</button>
-<p class="ovv-fine">Cam records on this page. You can retake or trim before Use this; only then does the file upload. Keep this tab open while it uploads. Up to ${Math.round(cfg.maxBytes / GB)} GB a video.</p>
+<p class="ovv-fine">Retake or trim before it uploads. Keep this tab open while it does; up to ${Math.round(cfg.maxBytes / GB)} GB a video.</p>
 </form>
-<p><a href="/upload">Upload a file instead</a> · <a href="/me/videos">Your videos</a></p>`,
+<p class="ovv-rec-also"><a href="/upload">Upload a file instead</a> · <a href="/me/videos">Your videos</a></p>`;
+        })(),
     }));
 
     // Without JavaScript the form posts here: a video goes up in parts, which needs the page's script.
