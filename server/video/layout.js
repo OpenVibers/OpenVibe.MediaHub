@@ -133,7 +133,7 @@ const NAV_LINKS = [
     { label: 'Search', href: '/search', icon: 'search', noscriptOnly: true },
     { label: 'Upload', href: '/upload', icon: 'upload' },
     { label: 'Record', href: '/record', icon: 'video' },
-    { label: 'Your videos', href: '/me/videos', icon: 'film' },
+    { label: 'Your videos', short: 'Yours', href: '/me/videos', icon: 'film' },
     { label: 'Playlists', href: '/playlists', icon: 'steps', more: true },
 ];
 
