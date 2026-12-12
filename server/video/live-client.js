@@ -236,6 +236,11 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
             const qs = new URLSearchParams({ username, limit: String(limit), offset: String(offset) });
             return getJson(`/api/vods?${qs.toString()}`);
         },
+        /** Live's public recordings or clips, newest first, by offset (the home's pages: every one of them, 12-12). */
+        list(type, { limit, offset = 0 }) {
+            const qs = new URLSearchParams({ limit: String(limit), offset: String(Math.max(0, Number(offset) || 0)) });
+            return getJson(`/api/${type === 'clips' ? 'clips' : 'vods'}?${qs.toString()}`);
+        },
         clipsByUser(username, { limit }) {
             const qs = new URLSearchParams({ username, limit: String(limit) });
             return getJson(`/api/clips?${qs.toString()}`);

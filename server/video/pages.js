@@ -71,7 +71,8 @@ const { multipart: commentMultipart, readCommentForm } = require('../comments/fo
 
 const PUBLIC_DIR = path.join(__dirname, '..', '..', 'public');
 const HOME_LIMIT = 10;
-const MIN_HOME_SECONDS = 15;
+const MIN_HOME_SECONDS = 15;   // a shelf's floor (a test or a dropped connection); the home's feed shows every recording
+const HOME_PAGE = 24;   // cards a page of the home's feed (every recording, clip and upload, page after page)
 const SITEMAP_LIMIT = 30;     // Live's feed page size (its MAX_LIMIT)
 const SITEMAP_PAGES = 50;     // per kind: up to 1,500 recordings and 1,500 clips (785 and 156 public on 2026-10-20)
 const SITEMAP_TTL_MS = 10 * 60 * 1000;
@@ -693,6 +694,12 @@ function clipCard(c) {
         iso: c.created_at || null,
     });
 }
+
+/** The home's list: a page of cards and the link to the next page (kit-web.js pages: loaded in place as the list ends). */
+const feedGrid = (cards, nextHref, empty) => {
+    if (!cards || !cards.length) return grid(cards, empty);
+    return html`<div class="ovv-grid" id="feed-grid">${cards}</div>${nextHref ? html`<p class="ovv-feed-next"><a class="ovv-btn" data-ovk-next="#feed-grid" href="${nextHref}" rel="next">Older videos</a></p>` : ''}`;
+};
 
 const grid = (cards, empty = null) => {
     if (cards && cards.length) return html`<div class="ovv-grid">${cards}</div>`;
@@ -1408,25 +1415,42 @@ ${labelsUi.picker(item, { what: `the ${what}`, id: `labels-${kind}` })}
         { q: 'Can I make a clip?', a: `Yes. Sign in, open a recording and cut a clip of up to ${CLIP_MAX_SECONDS} seconds. It gets its own watch page and shows on the channel.` },
     ];
     r.get('/', async (req, res) => {
-        const [vods, clips, uploaded] = await Promise.all([
-            live.feed({ type: 'vods', limit: HOME_LIMIT + 6 }),
-            live.feed({ type: 'clips', limit: HOME_LIMIT }),
-            ctx.videoUploads.latest(HOME_LIMIT),
-        ]);
-        // A stream that ended seconds after it started (a test, a dropped connection) is not worth a tile on the front
-        // page; it stays on its channel.
-        const worthATile = (x) => !(Number(x.duration_seconds) > 0 && Number(x.duration_seconds) < MIN_HOME_SECONDS);
-        const vodItems = itemsOf(vods).filter(worthATile).slice(0, HOME_LIMIT);
-        const clipItems = itemsOf(clips);
-        const description = 'Watch stream recordings, clips and uploads on OpenVibe.Video, or record your own video in the browser.';
-        const listed = vodItems.map((it) => ({ name: it.title || 'Stream recording', url: `${base}${it.watch_id ? `/watch?v=${it.watch_id}` : `/v/${it.id}`}` }));
+        // Every recording, clip and upload, newest first, a page at a time (the owner's shots, 12-12: the Uploads filter
+        // showed nothing, its entries said 'upload' and the filter 'uploads'; "not all VODs and clips visible": ten of
+        // each and no more, short streams left out). A page is HOME_PAGE cards from the three sources merged by time;
+        // ?o=<recordings>.<clips>.<uploads> says how far each source has been shown, and the next link carries it on
+        // (kit-web.js loads it in place as the list ends; without JavaScript it is a link).
         const feedKind = ['streams', 'clips', 'uploads', 'following'].includes(req.query.feed) ? req.query.feed : 'all';
-        const feedEntries = [
-            ...vodItems.map((item) => ({ kind: 'streams', item })),
-            ...clipItems.map((item) => ({ kind: 'clips', item })),
-            ...uploaded.map((item) => ({ kind: 'upload', item })),
-        ].filter((entry) => feedKind === 'all' || entry.kind === feedKind)
-            .sort((a, b) => String(b.item.created_at || '').localeCompare(String(a.item.created_at || '')));
+        const offs = String(req.query.o || '').split('.').map((x) => Math.max(0, Math.min(100000, parseInt(x, 10) || 0)));
+        const [ov, oc, ou] = [offs[0] || 0, offs[1] || 0, offs[2] || 0];
+        const wants = (k) => feedKind === 'all' || feedKind === k;
+        const take = HOME_PAGE + 1;
+        const [vods, clips, uploaded] = feedKind === 'following' ? [null, null, []] : await Promise.all([
+            wants('streams') ? live.list('vods', { limit: take, offset: ov }).catch(() => null) : null,
+            wants('clips') ? live.list('clips', { limit: take, offset: oc }).catch(() => null) : null,
+            wants('uploads') ? ctx.videoUploads.latest(take, ou).catch(() => []) : [],
+        ]);
+        const asItem = (kind) => (x) => ({
+            ...x, kind, views: x.view_count,
+            channel: { username: (kind === 'clip' && (x.streamer_username || x.source_streamer_username)) || x.username, display_name: (kind === 'clip' && (x.streamer_display_name || x.source_streamer_display_name)) || x.display_name,
+                avatar_url: (kind === 'clip' && x.streamer_avatar_url) || x.avatar_url, profile_color: x.profile_color },
+            ai: kind === 'clip' ? !!x.auto_generated : false,
+        });
+        const sources = [
+            { key: 'streams', rows: ((vods && vods.vods) || []).map(asItem('vod')), at: ov },
+            { key: 'clips', rows: ((clips && clips.clips) || []).map(asItem('clip')), at: oc },
+            { key: 'uploads', rows: uploaded || [], at: ou },
+        ];
+        const merged = [];
+        for (const src of sources) for (const item of src.rows) merged.push({ kind: src.key === 'uploads' ? 'uploads' : src.key, src: src.key, item });
+        merged.sort((a, b) => String(b.item.created_at || '').localeCompare(String(a.item.created_at || '')));
+        const feedEntries = merged.slice(0, HOME_PAGE);
+        const shown = (key) => feedEntries.filter((e) => e.src === key).length;
+        const more = merged.length > HOME_PAGE || sources.some((src) => src.rows.length === take);
+        const nextHref = more ? `/?${new URLSearchParams({ ...(feedKind === 'all' ? {} : { feed: feedKind }), o: `${ov + shown('streams')}.${oc + shown('clips')}.${ou + shown('uploads')}` }).toString()}` : null;
+        const vodItems = sources[0].rows;
+        const description = 'Watch stream recordings, clips and uploads on OpenVibe.Video, or record your own video in the browser.';
+        const listed = vodItems.slice(0, HOME_LIMIT).map((it) => ({ name: it.title || 'Stream recording', url: `${base}${it.watch_id ? `/watch?v=${it.watch_id}` : `/v/${it.id}`}` }));
         return page(req, res, {
             index: true,
             styles: ['kit.css'],
@@ -1446,7 +1470,7 @@ ${[['all', 'All'], ['streams', 'Streams'], ['clips', 'Clips'], ['uploads', 'Uplo
 </nav>
 <section class="ovv-continue" id="continue-watching" aria-label="Continue watching" hidden></section>
 <section class="ovv-app-feed" aria-labelledby="feed-title"><h2 id="feed-title">${{ all: 'For you', streams: 'Streams', clips: 'Clips', uploads: 'Uploads', following: 'Following' }[feedKind]}</h2>
-${feedKind === 'following' ? html`<p class="muted">See updates from followed channels on <a href="${livePublic}/rundown?following=1">OpenVibe.Live</a>.</p>` : grid(feedEntries.map((entry) => entry.kind === 'upload' ? uploadCard(entry.item) : feedCard(entry.item, { views: true })), { title: 'No videos here yet', text: 'New recordings, clips and uploads land here as they happen.', action: { href: '/upload', label: 'Upload a video', icon: 'plus' } })}
+${feedKind === 'following' ? html`<p class="muted">See updates from followed channels on <a href="${livePublic}/rundown?following=1">OpenVibe.Live</a>.</p>` : feedGrid(feedEntries.map((entry) => entry.src === 'uploads' ? uploadCard(entry.item) : feedCard(entry.item, { views: true })), nextHref, { title: 'No videos here yet', text: 'New recordings, clips and uploads land here as they happen.', action: { href: '/upload', label: 'Upload a video', icon: 'plus' } })}
 </section></div>`,
         });
     });
