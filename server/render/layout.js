@@ -77,7 +77,10 @@ function renderPage(o) {
     const crumbs = (o.crumbs || []).length
         ? html`<nav class="crumbs" aria-label="Breadcrumbs">${o.crumbs.map((c, i) => html`${i ? ' / ' : ''}${c.href ? html`<a href="${c.href}">${c.label}</a>` : c.label}`)}</nav>`
         : '';
-    const scripts = (o.scripts || []).map((rel) => html`<script src="${asset(rel)}" defer></script>`);
+    // Shared's browser files a page asks for (e.g. ov-transfer.js, 4.416.0), each only when the pinned openvibe-shared has
+    // it; they come before the page's own scripts (both deferred, so they run in this order).
+    const shared = (o.sharedScripts || []).map((name) => { try { return html`<script src="${ovServe.url(name)}" defer></script>`; } catch { return ''; } });
+    const scripts = [...shared, ...(o.scripts || []).map((rel) => html`<script src="${asset(rel)}" defer></script>`)];
     return shell.page({
         name: SITE_NAME,
         lang: 'en',

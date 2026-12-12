@@ -68,8 +68,41 @@
             return problem(res).then(function (detail) { throw new Error(detail); });
         });
     }
+    /**
+     * 12-12: with Shared's ov-transfer (4.416.0) a file goes up three parts at once, each part retried on its own, the
+     * meter moving byte by byte, the screen kept awake; choosing the same file again after a reload or a dropped
+     * connection continues it (the drive answers which parts are missing). Without it, one part after another as before.
+     */
+    function sendWithTransfer(file, folderId, name, audience, onProgress) {
+        var json = function (url, method, body) {
+            return request(url, { method: method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
+        };
+        var job = window.OVTransfer.send([file], {
+            concurrency: 3,
+            resumeKey: 'drive:' + (folderId || 'root') + ':' + (name || file.name),
+            adapter: window.OVTransfer.parts({
+                start: function () {
+                    return json('/api/v1/files', 'POST', { name: name || file.name, size: file.size, content_type: file.type || 'application/octet-stream', folder_id: folderId || null, audience: audience || 'public' })
+                        .then(function (started) { return started.upload; });
+                },
+                // An upload already complete (or forgotten) starts again rather than finishing twice.
+                status: function (id) {
+                    return request('/api/v1/uploads/' + encodeURIComponent(id)).then(function (s) { return s && s.upload && s.upload.status === 'open' ? s.upload : null; });
+                },
+                part: function (id, n) { return '/api/v1/uploads/' + encodeURIComponent(id) + '/parts/' + n; },
+                finish: function (id) { return json('/api/v1/uploads/' + encodeURIComponent(id) + '/complete', 'POST', {}).then(function (done) { return done.file; }); },
+                credentials: 'same-origin',
+            }),
+            onProgress: function (p) {
+                if (p.phase === 'sending' || p.phase === 'publishing') onProgress(Math.min(file.size, file.size - p.total + p.done), file.size);
+            },
+        });
+        return job.done;
+    }
+
     /** Upload one file into a folder (or the root); onProgress(sent, total). Resolves with the stored file. */
     function sendFile(file, folderId, name, audience, onProgress) {
+        if (window.OVTransfer && window.OVTransfer.parts) return sendWithTransfer(file, folderId, name, audience, onProgress);
         var sent = 0;
         var uploadId = null;
         onProgress(0, file.size);
