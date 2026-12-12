@@ -53,6 +53,8 @@ function vreq(base, path, { method = 'GET', cookie, form, json, body } = {}) {
 const OUTPUT = {
     duration_seconds: 300, analyzed_seconds: 300,
     overview: { text: 'A walk along the coast at sunset, talking about the tide and the birds.', source: 'local_model', provider: 'local', model: 'qwen' },
+    seen: [{ t: 12, description: 'A beach at sunset with gulls over the water.', tags: ['beach', 'sunset', 'gulls'] }],
+    tags: ['beach', 'sunset', 'gulls'],
     transcript: { available: true, language: 'en', text: 'hello', segments: [{ start: 0.5, end: 4, text: 'Hello from the coast.' }, { start: 4, end: 9.2, text: 'The tide is coming in.' }] },
     highlights: [{ start: 130, end: 140, score: 0.8, reasons: ['speech'], excerpt: 'Look at those birds over the water' }, { start: 40, end: 50, score: 0.9, reasons: ['loud'], excerpt: 'Waves' }, { start: 45, end: 55, score: 0.5, reasons: ['speech'], excerpt: 'too close to the last one' }],
 };
@@ -69,6 +71,8 @@ const OUTPUT = {
         runs.push({ method: req.method, path: req.url, body, auth: req.headers.authorization });
         if (mode === 'fail') return { status: 503, body: { code: 'ai.unavailable' } };
         if (mode === 'running') return { status: 202, body: { run: { id: 'run_1', status: 'running' } } };
+        // An OpenVibe.AI from before media.analyze could see: it refuses the vision input as Contracts does.
+        if (mode === 'old' && req.method === 'POST' && body && body.input && body.input.vision) return { status: 422, body: { code: 'input.invalid', detail: 'input: must NOT have additional properties (vision)' } };
         return { status: req.method === 'GET' ? 200 : 201, body: { run: { id: 'run_1', status: 'succeeded', output: OUTPUT } } };
     });
     const live = await startStub(() => ({ body: { vods: [], clips: [], items: [], hasMore: false } }));
@@ -90,7 +94,8 @@ const OUTPUT = {
         assert.strictEqual(runs.length, 1);
         const r = runs[0];
         assert.strictEqual(r.body.workflow, 'media.analyze');
-        assert.deepStrictEqual(r.body.input, { media_url: 'https://openvibe.media/v/vod-1.mp4?exp=9999999999&sig=stand-in', language: 'auto', allow_paid: false });
+        // 12-12: and what the picture shows (vision: a frame of each scene, the route Live's stream frames use).
+        assert.deepStrictEqual(r.body.input, { media_url: 'https://openvibe.media/v/vod-1.mp4?exp=9999999999&sig=stand-in', language: 'auto', allow_paid: false, vision: true });
         assert.strictEqual(r.body.idempotency_key, `media-hub.video.analyze:${id}:1`);
         assert.match(r.path, /^\/api\/v1\/runs\?wait=60000$/);
         assert.ok(String(r.auth).startsWith('Bearer '));
@@ -112,6 +117,13 @@ const OUTPUT = {
         assert.ok(page.text.includes('A walk along the coast at sunset') && page.text.includes('AI summary'));
         assert.ok(page.text.includes('Use it as the description'));
         assert.ok(page.text.includes('The tide is coming in.'), 'the transcript');
+        for (const tag of ['beach', 'sunset', 'gulls']) assert.ok(page.text.includes(`>${tag}<`) || page.text.includes(`>#${tag}<`), `what the picture shows, as a tag: ${tag}`);
+        // 12-12 (plan 10r c): its relatives on the other OpenVibe sites, asked by its title and first tags (Shared ov-related).
+        const rel = /<section class="ovv-related" data-ov-related data-q="([^"]+)" data-site="openvibe\.video" data-limit="6"><\/section>/.exec(page.text);
+        assert.ok(rel, 'the place for its relatives');
+        assert.ok(/ beach sunset gulls$/.test(rel[1]), `the title, then the tags (${rel[1]})`);
+        const ai = await t.ctx.videoAi.forUpload({ id });
+        assert.deepStrictEqual([ai.tags, ai.seen], [['beach', 'sunset', 'gulls'], [{ t: 12, description: 'A beach at sunset with gulls over the water.' }]]);
         assert.ok(page.text.includes('Look at those birds over the water'), 'the chapters');
         const vtt = await vreq(t.base, `/u/${id}/captions.vtt`, { cookie: kimCookie });
         assert.ok(vtt.text.startsWith('WEBVTT') && vtt.text.includes('00:00:04.000 --> 00:00:09.200'));
@@ -132,6 +144,18 @@ const OUTPUT = {
         const view = await vreq(t.base, `/u/${id}`, { cookie: kimCookie });
         assert.ok(view.text.includes(said), 'the page shows the overview as written');
         await t.ctx.s.db.query('UPDATE video_upload_ai SET overview = $1 WHERE upload_id = $2', [OUTPUT.overview.text, id]);
+    });
+
+    await check('an OpenVibe.AI that cannot see yet: the analysis goes on without vision (either may deploy first)', async () => {
+        await t.ctx.s.db.query("UPDATE video_upload_ai SET status = 'queued', next_at = $1 WHERE upload_id = $2", ['2000-01-01T00:00:00.000Z', id]);
+        mode = 'old';
+        const before = runs.length;
+        await t.ctx.videoAi.sweep();
+        const posts = runs.slice(before).filter((r) => r.method === 'POST');
+        assert.deepStrictEqual(posts.map((r) => !!r.body.input.vision), [true, false], 'asked with vision, then again without');
+        assert.match(posts[1].body.idempotency_key, /:no-vision$/, 'under a key of its own');
+        assert.strictEqual((await t.ctx.videoAi.forUpload({ id })).status, 'done');
+        mode = 'done';
     });
 
     await check('a failure waits and retries with a new key; four attempts at most', async () => {

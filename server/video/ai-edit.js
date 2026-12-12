@@ -2,8 +2,10 @@
 
 /**
  * The AI edit of an OpenVibe.Video upload: OpenVibe.AI's media.analyze on the finished video (local speech-to-text with
- * whisper.cpp, scene and loudness signals, highlights and an overview from a local model; never a paid model here,
- * allow_paid false). Its results become:
+ * whisper.cpp, scene and loudness signals, highlights and an overview from a local model; never a paid overview here,
+ * allow_paid false) and, since 12-12, what the picture shows: a frame of each scene through the vision route Live's
+ * stream frames use (vision: true; the owner: uploads should have "all the AI analysis … like our live shit does",
+ * a silent video got only measurements). Its results become:
  *   captions   the transcript as WebVTT (/u/:id/captions.vtt), a track on the player
  *   chapters   the highlights in time order, each named by what was said (/u/:id/chapters.vtt and a list)
  *   overview   a short description, labelled as written by AI, which the owner may take as the video's description
@@ -21,7 +23,9 @@ const { createServiceTokenClient } = require('openvibe-sdk/auth');
 // offered as the description.
 
 const MAX_ATTEMPTS = 4;
-const RETRY_SUMMARY = 12;   // attempts in all for a model-written summary
+// Attempts in all for a summary that is more than measurements. 16 since 12-12: the uploads that had only measurements
+// (a silent video) get four more tries, now that the analysis also looks at the picture.
+const RETRY_SUMMARY = 16;
 
 /**
  * A summary no model wrote (OpenVibe.AI's extractive fallback, "Length analysed: …": the model on the shared node did not
@@ -82,6 +86,12 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
             signal: AbortSignal.timeout(75_000),
         });
         const body = await res.json().catch(() => null);
+        // An OpenVibe.AI from before media.analyze could see (12-12) refuses the vision input: the analysis goes on without
+        // it (speech, scenes, the overview), and the next attempt asks again. Either service may deploy first.
+        if (res.status === 422 && input.vision && /vision/.test(JSON.stringify(body || {}))) {
+            const { vision, ...rest } = input;
+            return await run(rest, `${idempotencyKey}:no-vision`, target);
+        }
         if (!res.ok && res.status !== 202) throw new Error(`OpenVibe.AI answered ${res.status}${body && body.code ? ` (${body.code})` : ''}`);
         return body && body.run;
     }
@@ -116,7 +126,7 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
             else {
                 const signed = await media.vodSignedUrl(upload.media_vod_id, 6 * 3600);
                 if (!signed.ok || !signed.data || !signed.data.url) throw new Error(`Media gave no readable URL (${signed.code || signed.status})`);
-                r = await run({ media_url: signed.data.url, language: 'auto', allow_paid: false }, `media-hub.video.analyze:${upload.id}:${attempt}`, { service: 'media-hub', type: 'video', id: upload.id });
+                r = await run({ media_url: signed.data.url, language: 'auto', allow_paid: false, vision: true }, `media-hub.video.analyze:${upload.id}:${attempt}`, { service: 'media-hub', type: 'video', id: upload.id });
             }
             // Still going after the minute's wait: look again on the next sweep or two (an analysis takes a few minutes).
             if (r && (r.status === 'queued' || r.status === 'running')) return save(ai.upload_id, { run_id: r.id || null, next_at: later(2) });
@@ -130,6 +140,9 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
                 chapters: JSON.stringify(chaptersOf(out.highlights)), segments: JSON.stringify(segments),
                 highlights: JSON.stringify(highlightsOf(out.highlights)),
                 language: out.transcript.language ? clean(out.transcript.language, 8) : null,
+                tags: JSON.stringify((Array.isArray(out.tags) ? out.tags : []).map((t) => clean(t, 40).toLowerCase()).filter(Boolean).slice(0, 12)),
+                seen: JSON.stringify((Array.isArray(out.seen) ? out.seen : []).filter((f) => f && Number.isFinite(Number(f.t)) && clean(f.description, 400))
+                    .map((f) => ({ t: Number(f.t), description: clean(f.description, 400) })).slice(0, 8)),
             });
         } catch (err) {
             log.warn(`[OpenVibe.Video] AI edit of ${ai.upload_id} (attempt ${attempt}):`, err.message);
@@ -162,7 +175,7 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
         enabled, sweep,
         async forUpload(row) {
             const ai = await s.db.maybe('SELECT * FROM video_upload_ai WHERE upload_id = $1', [row.id]);
-            return ai ? { ...ai, overview: ai.overview ? (String(ai.overview).trim() || null) : ai.overview, chapters: parse(ai.chapters, []), segments: parse(ai.segments, []), highlights: parse(ai.highlights, null) } : null;
+            return ai ? { ...ai, overview: ai.overview ? (String(ai.overview).trim() || null) : ai.overview, chapters: parse(ai.chapters, []), segments: parse(ai.segments, []), tags: parse(ai.tags, []), seen: parse(ai.seen, []), highlights: parse(ai.highlights, null) } : null;
         },
     };
 }

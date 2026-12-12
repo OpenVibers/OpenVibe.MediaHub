@@ -27,12 +27,15 @@ function documentFor(row, { videoUrl, ai = null }) {
     // The analyser's measurements ("Length analysed: …", no model wrote them) are not a summary to index (11-18).
     const overview = ai && ai.status === 'done' && ai.overview && !/^Length analysed:/.test(String(ai.overview).trim()) ? String(ai.overview) : '';
     const transcript = ai && ai.status === 'done' && Array.isArray(ai.segments) ? ai.segments.map((x) => x.text).join(' ') : '';
+    // What the picture shows (12-12: media.analyze looks at a frame of each scene): its tags and frame descriptions, so a
+    // silent video is found by what is in it.
+    const seen = ai && ai.status === 'done' ? [Array.isArray(ai.tags) ? ai.tags.join(', ') : '', ...(Array.isArray(ai.seen) ? ai.seen.map((f) => f && f.description) : [])].filter(Boolean).join('\n') : '';
     return {
         visibility: 'public',
         canonical_url: `${videoUrl}${row.watch_id ? `/watch?v=${row.watch_id}` : `/u/${row.id}`}`,
         title: String(row.title || 'Video').slice(0, 500),
         summary: String(row.description || overview || (channel ? `A video by @${channel} on OpenVibe.Video.` : 'A video on OpenVibe.Video.')).slice(0, 4000),
-        body: [row.title, row.description, overview, transcript.slice(0, 20000)].filter(Boolean).join('\n').slice(0, 48000),
+        body: [row.title, row.description, overview, seen, transcript.slice(0, 20000)].filter(Boolean).join('\n').slice(0, 48000),
         facets: { kind: 'upload', ...(channel ? { channel } : {}), ...(row.duration_seconds ? { minutes: Math.max(1, Math.round(Number(row.duration_seconds) / 60)) } : {}) },
         authorship: 'human',
         publication_state: 'published',
