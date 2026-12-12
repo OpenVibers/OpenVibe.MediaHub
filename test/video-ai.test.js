@@ -71,6 +71,8 @@ const OUTPUT = {
         runs.push({ method: req.method, path: req.url, body, auth: req.headers.authorization });
         if (mode === 'fail') return { status: 503, body: { code: 'ai.unavailable' } };
         if (mode === 'running') return { status: 202, body: { run: { id: 'run_1', status: 'running' } } };
+        // An OpenVibe.AI from before media.analyze could see: it refuses the vision input as Contracts does.
+        if (mode === 'old' && req.method === 'POST' && body && body.input && body.input.vision) return { status: 422, body: { code: 'input.invalid', detail: 'input: must NOT have additional properties (vision)' } };
         return { status: req.method === 'GET' ? 200 : 201, body: { run: { id: 'run_1', status: 'succeeded', output: OUTPUT } } };
     });
     const live = await startStub(() => ({ body: { vods: [], clips: [], items: [], hasMore: false } }));
@@ -138,6 +140,18 @@ const OUTPUT = {
         const view = await vreq(t.base, `/u/${id}`, { cookie: kimCookie });
         assert.ok(view.text.includes(said), 'the page shows the overview as written');
         await t.ctx.s.db.query('UPDATE video_upload_ai SET overview = $1 WHERE upload_id = $2', [OUTPUT.overview.text, id]);
+    });
+
+    await check('an OpenVibe.AI that cannot see yet: the analysis goes on without vision (either may deploy first)', async () => {
+        await t.ctx.s.db.query("UPDATE video_upload_ai SET status = 'queued', next_at = $1 WHERE upload_id = $2", ['2000-01-01T00:00:00.000Z', id]);
+        mode = 'old';
+        const before = runs.length;
+        await t.ctx.videoAi.sweep();
+        const posts = runs.slice(before).filter((r) => r.method === 'POST');
+        assert.deepStrictEqual(posts.map((r) => !!r.body.input.vision), [true, false], 'asked with vision, then again without');
+        assert.match(posts[1].body.idempotency_key, /:no-vision$/, 'under a key of its own');
+        assert.strictEqual((await t.ctx.videoAi.forUpload({ id })).status, 'done');
+        mode = 'done';
     });
 
     await check('a failure waits and retries with a new key; four attempts at most', async () => {

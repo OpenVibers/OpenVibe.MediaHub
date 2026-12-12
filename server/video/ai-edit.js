@@ -86,6 +86,12 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
             signal: AbortSignal.timeout(75_000),
         });
         const body = await res.json().catch(() => null);
+        // An OpenVibe.AI from before media.analyze could see (12-12) refuses the vision input: the analysis goes on without
+        // it (speech, scenes, the overview), and the next attempt asks again. Either service may deploy first.
+        if (res.status === 422 && input.vision && /vision/.test(JSON.stringify(body || {}))) {
+            const { vision, ...rest } = input;
+            return await run(rest, `${idempotencyKey}:no-vision`, target);
+        }
         if (!res.ok && res.status !== 202) throw new Error(`OpenVibe.AI answered ${res.status}${body && body.code ? ` (${body.code})` : ''}`);
         return body && body.run;
     }
