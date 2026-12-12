@@ -615,6 +615,11 @@ a.ovv-channel-name:hover { text-decoration: underline; }
 .ovv-rec-tile span { color: var(--text-secondary, #96a7c2); font-size: .92rem; line-height: 1.4; }
 .ovv-rec-tile.is-primary { border-color: color-mix(in srgb, var(--ovv-accent, #2dd4bf) 55%, var(--border, #1f2d47)); background: color-mix(in srgb, var(--ovv-accent, #2dd4bf) 8%, var(--bg-card, #0f1729)); }
 .ovv-rec-tile:active { transform: scale(.98); }
+/* A tile says it starts the recording (12-12, Codex's phone walk, UI note 580: the cards did not say they start it). */
+.ovv-rec-go { align-self: end; margin-top: 4px; display: inline-flex; align-items: center; min-height: 32px; padding: 0 12px; border-radius: 999px; font-style: normal; font-weight: 800; font-size: .88rem; color: var(--ovv-accent, #2dd4bf); background: color-mix(in srgb, var(--ovv-accent, #2dd4bf) 12%, transparent); }
+.ovv-rec-tile.is-primary .ovv-rec-go { color: var(--on-accent, #062a26); background: var(--ovv-accent, #2dd4bf); }
+/* An empty status line takes no room (UI note 580: a blank band under Title before the fine print). */
+.ovv-record .ovv-upload-status:empty { display: none; }
 .ovv-rec-tile:disabled { opacity: .6; cursor: progress; }
 @media (hover: hover) { .ovv-rec-tile:hover { border-color: var(--ovv-accent, #2dd4bf); } }
 .ovv-rec-tile:focus-visible { outline: 2px solid var(--ovv-accent, #2dd4bf); outline-offset: 2px; }
