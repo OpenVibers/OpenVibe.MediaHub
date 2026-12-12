@@ -578,7 +578,10 @@ a.ovv-channel-name:hover { text-decoration: underline; }
 .ovv-myprocess { display: flex; align-items: center; gap: 7px; margin: 0; color: var(--ovv-dim); font-size: .82rem; }
 .ovv-pulse { width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--ovv-accent); animation: ovv-pulse 1.4s ease-in-out infinite; }
 @keyframes ovv-pulse { 50% { opacity: .35; transform: scale(.8); } }
-.ovv-myactions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 3px; }
+.ovv-myactions { grid-column: 2; display: flex; flex-wrap: wrap; gap: 6px; margin-top: -4px; }
+/* Delete sits apart at the row's end, never beside an edit (12-12, Codex's phone walk, UI note 579). */
+.ovv-myactions .ovv-mydelete { margin-left: auto; }
+.ovv-myrow > .ovv-mythumb { grid-row: span 2; align-self: start; }
 .ovv-my-empty { display: grid; justify-items: center; gap: 8px; margin-top: 18px; padding: 38px 20px; border: 1px dashed var(--ovv-line-strong); border-radius: 16px; text-align: center; }
 .ovv-my-empty > i { color: var(--ovv-accent); font-size: 1.8rem; }
 .ovv-my-empty h2, .ovv-my-empty p { margin: 0; }
@@ -586,6 +589,10 @@ a.ovv-channel-name:hover { text-decoration: underline; }
 .ovv-sheet-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 18px 0 0; }
 @media (max-width: 560px) {
   .ovv-myrow { grid-template-columns: 104px minmax(0, 1fr); gap: 10px; }
+  /* A phone: the actions take the card's whole width under the picture and the words, on one line (12-12, UI note 579:
+     two uneven rows beside an empty band under the thumbnail). */
+  .ovv-myrow > .ovv-mythumb { grid-row: auto; }
+  .ovv-myactions { grid-column: 1 / -1; margin-top: 0; }
   .ovv-mytitleline { display: grid; gap: 3px; }
   .ovv-mystate { justify-self: start; }
 }
