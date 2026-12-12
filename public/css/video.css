@@ -1130,3 +1130,7 @@ html[data-ov-motion=off] .ovv-follow--pop { animation: none; }
 .ovp-comment-undo { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin: 0 0 12px; padding: 10px 14px; border-radius: 14px; background: var(--bg-secondary, #151b27); border: 1px solid var(--border, rgba(255, 255, 255, .1)); }
 .ovp-comment-undo small { flex-basis: 100%; color: var(--text-muted, #93a0b4); }
 @media (min-width: 560px) { .ovp-comment-undo small { flex-basis: auto; margin-left: auto; } }
+
+/* The home's next page (12-12): kit-web.js loads it in place as the list ends; the link is the way on without it. */
+.ovv-feed-next { display: flex; justify-content: center; margin: 20px 0 8px; }
+.ovv-feed-next a.is-loading { opacity: .6; pointer-events: none; }

@@ -354,7 +354,7 @@ function createUploads({ s, media, config, log = console, events = null, sharing
         PART_SIZE, REASONS, UploadError, kindOf, addressId, canSee,
         byId, bySeq, byMediaVod, byWatchId, start, part, complete, refresh, update, remove, report, startRecording, chunk, importRecording, fillUsername, ensureWatchId, backfillWatchIds,
         mine: (owner, limit = 60) => s.db.many("SELECT * FROM video_uploads WHERE owner = $1 AND state <> 'removed' ORDER BY id DESC LIMIT $2", [owner, limit]),
-        latest: (limit = 12) => s.db.many("SELECT * FROM video_uploads WHERE visibility = 'public' AND status = 'ready' AND state = 'active' ORDER BY id DESC LIMIT $1", [limit]),
+        latest: (limit = 12, offset = 0) => s.db.many("SELECT * FROM video_uploads WHERE visibility = 'public' AND status = 'ready' AND state = 'active' ORDER BY id DESC LIMIT $1 OFFSET $2", [limit, Math.max(0, Math.min(100000, Number(offset) || 0))]),
         channel: (username, limit = 48) => s.db.many("SELECT * FROM video_uploads WHERE lower(owner_username) = lower($1) AND visibility = 'public' AND status = 'ready' AND state = 'active' ORDER BY id DESC LIMIT $2", [String(username), limit]),
         view: async (row) => { await s.db.query('UPDATE video_uploads SET views = views + 1 WHERE id = $1', [row.id]); },
         playback: async (row) => { const out = await media.vodGet(row.media_vod_id); return out.ok ? (out.data.vod || out.data) : null; },
