@@ -35,8 +35,9 @@ function startLive() {
         if (p === '/api/content/feed') return json(200, { items: url.searchParams.get('type') === 'clips' ? [feedClip] : [feedVod], next: null });
         if (p === '/api/vods/101') return json(200, { vod, clips: [] });
         if (p === '/api/clips/201') return json(200, { clip });
-        if (p === '/api/vods') return json(200, { vods: [], total: 0, hasMore: false });
-        if (p === '/api/clips') return json(200, { clips: [], total: 0, hasMore: false });
+        // The home pages through Live's public lists by offset (12-12), so the same recording and clip are there too.
+        if (p === '/api/vods') return json(200, { vods: Number(url.searchParams.get('offset') || 0) ? [] : [{ ...feedVod, is_public: 1 }], total: 1, hasMore: false });
+        if (p === '/api/clips') return json(200, { clips: Number(url.searchParams.get('offset') || 0) ? [] : [{ ...feedClip, is_public: 1 }], total: 1, hasMore: false });
         if (p === '/api/streams') return json(200, { streams: [] });
         if (p === '/api/v1/search') return json(200, { results: [], next_cursor: null, facets: { category: [], channel: [] } });
         return json(404, { error: 'not found' });
