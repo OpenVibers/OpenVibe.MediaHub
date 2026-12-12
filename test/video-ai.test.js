@@ -118,6 +118,10 @@ const OUTPUT = {
         assert.ok(page.text.includes('Use it as the description'));
         assert.ok(page.text.includes('The tide is coming in.'), 'the transcript');
         for (const tag of ['beach', 'sunset', 'gulls']) assert.ok(page.text.includes(`>${tag}<`) || page.text.includes(`>#${tag}<`), `what the picture shows, as a tag: ${tag}`);
+        // 12-12 (plan 10r c): its relatives on the other OpenVibe sites, asked by its title and first tags (Shared ov-related).
+        const rel = /<section class="ovv-related" data-ov-related data-q="([^"]+)" data-site="openvibe\.video" data-limit="6"><\/section>/.exec(page.text);
+        assert.ok(rel, 'the place for its relatives');
+        assert.ok(/ beach sunset gulls$/.test(rel[1]), `the title, then the tags (${rel[1]})`);
         const ai = await t.ctx.videoAi.forUpload({ id });
         assert.deepStrictEqual([ai.tags, ai.seen], [['beach', 'sunset', 'gulls'], [{ t: 12, description: 'A beach at sunset with gulls over the water.' }]]);
         assert.ok(page.text.includes('Look at those birds over the water'), 'the chapters');

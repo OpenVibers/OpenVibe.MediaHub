@@ -905,7 +905,10 @@ function createVideoRoutes(ctx) {
         const length = seconds ? seconds < 60 ? `${seconds} s` : seconds < 3600 ? `${Math.round(seconds / 60)} min` : `${Math.floor(seconds / 3600)} h ${Math.round((seconds % 3600) / 60)} min` : '';
         return html`<span>${count.toLocaleString('en-US')} ${count === 1 ? 'view' : 'views'}</span>${age ? html`<span>· ${age}</span>` : ''}${visibilityBadge(visibility)}${length ? html`<span>· ${length}</span>` : ''}`;
     };
-    const watchAbout = ({ facts, description, source = '', madeBy = '', ai = '', parts = '', from = '', chapters: chapterRows = [], path = '', tags = [] }) => html`<details class="ovv-about" id="about">
+    // 12-12 (plan 10r c): under the about block, the video's relatives on the other OpenVibe sites (Shared ov-related.js,
+    // loaded by the navbar from 4.419.0; an empty place before that, which takes no room). Its words: the title and tags.
+    const relatedPlace = (q) => (q ? html`<section class="ovv-related" data-ov-related data-q="${q}" data-site="openvibe.video" data-limit="6"></section>` : '');
+    const watchAbout = ({ facts, description, source = '', madeBy = '', ai = '', parts = '', from = '', chapters: chapterRows = [], path = '', tags = [], related = '' }) => html`<details class="ovv-about" id="about">
 <summary><div class="ovv-about-facts">${facts}</div>
 <span class="ovv-about-preview">${description || 'More about this video'}</span>
 ${source ? html`<div class="ovv-about-source">${source}</div>` : ''}
@@ -915,7 +918,7 @@ ${madeBy ? html`<p class="ovv-about-from">Made by ${madeBy}</p>` : ''}${parts}${
 ${chapterRows.length ? html`<div class="ovv-about-chapters"><h3>Chapters</h3>${chapterRows.map((m) => html`<a href="${path}${path.includes('?') ? '&' : '?'}t=${m.offset_seconds}">${clock(m.offset_seconds)} ${m.description}</a>`)}</div>` : ''}
 ${tags.length ? html`<p class="ovv-about-tags">${tags.map((tag) => html`<span>#${tag}</span>`)}</p>` : ''}
 ${ai ? html`<p class="ovv-about-text"><span class="ovv-ai-chip">AI summary</span> ${ai}</p>` : ''}
-    </div></details>`;
+    </div></details>${relatedPlace(String(related || '').replace(/\s+/g, ' ').trim().slice(0, 200))}`;
 
     /**
      * "Clip" in the action row: a finished recording, any signed-in viewer who can see it (Live's rule, as on Live). A
@@ -1760,7 +1763,7 @@ ${vod.is_recording ? html`<p class="ovv-recording" role="status"><i class="ovg-f
 </div>
 </div>
 ${manageable ? ownerPanel('vod', id, vod) : ''}
-${watchAbout({ facts, description: vod.description || about, ai: vod.ai_overview, chapters: side && mems && mems.length ? [] : mems, path: watchPath, tags: Array.isArray(vod.tags) ? vod.tags : [], from: channelName ? html`<p class="ovv-about-from">Streamed live on <a href="${liveChannel}">${channelName}'s OpenVibe.Live channel</a>${vod.stream_category ? html`, in ${String(vod.stream_category).charAt(0).toUpperCase()}${String(vod.stream_category).slice(1)}` : ''}.</p>` : '' })}
+${watchAbout({ related: vod.title, facts, description: vod.description || about, ai: vod.ai_overview, chapters: side && mems && mems.length ? [] : mems, path: watchPath, tags: Array.isArray(vod.tags) ? vod.tags : [], from: channelName ? html`<p class="ovv-about-from">Streamed live on <a href="${liveChannel}">${channelName}'s OpenVibe.Live channel</a>${vod.stream_category ? html`, in ${String(vod.stream_category).charAt(0).toUpperCase()}${String(vod.stream_category).slice(1)}` : ''}.</p>` : '' })}
 <section class="ovv-panel ovv-comments">${commentsHtml}${forumLink(threadUrl)}</section>
 </div>
 <aside class="ovv-col ovv-col--side">
@@ -1887,7 +1890,7 @@ ${channelRow(clip.source_streamer_username || clip.username, clip.source_streame
 </div>
 </div>
 ${manageable ? ownerPanel('clip', id, clip) : ''}
-${watchAbout({ facts, description: clip.description || clip.ai_overview || attribution, source: clipCredit, madeBy, ai: clip.ai_overview, tags: Array.isArray(clip.tags) ? clip.tags : [] })}
+${watchAbout({ related: clip.title, facts, description: clip.description || clip.ai_overview || attribution, source: clipCredit, madeBy, ai: clip.ai_overview, tags: Array.isArray(clip.tags) ? clip.tags : [] })}
 <section class="ovv-panel ovv-comments">${commentsHtml}${forumLink(threadUrl)}</section>
 </div>
 <aside class="ovv-col ovv-col--side">
