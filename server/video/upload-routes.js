@@ -338,9 +338,9 @@ ${cuts.length ? html`<ul class="ovv-cuts">${cuts.map(cutLine)}</ul>` : ''}
             return html`<h1>Record a video</h1>
 <p class="ovv-lede">Record yourself or your screen, trim it, and it is on Video. Nothing uploads until you say it is good.</p>
 <form class="ovv-record" data-video-upload data-video-record>
-<div class="ovv-rec-pick" role="group" aria-label="What to record">
-<button class="ovv-rec-tile is-primary" type="button" data-record-open="video"><i class="ovg-fill" data-ov-icon="video" aria-hidden="true"></i><b>Camera</b><span>You, with your Cam look: filters, frames and the camera you chose</span></button>
-<button class="ovv-rec-tile" type="button" data-record-open="screen"><i class="ovg-fill" data-ov-icon="window-restore" aria-hidden="true"></i><b>Screen</b><span>A tab, a window or your whole screen, with your voice</span></button>
+<div class="ovv-rec-pick" role="group" aria-label="What to record: pick one to start">
+<button class="ovv-rec-tile is-primary" type="button" data-record-open="video"><i class="ovg-fill" data-ov-icon="video" aria-hidden="true"></i><b>Camera</b><span>You, with your Cam look: filters, frames and the camera you chose</span><em class="ovv-rec-go">Start recording</em></button>
+<button class="ovv-rec-tile" type="button" data-record-open="screen"><i class="ovg-fill" data-ov-icon="window-restore" aria-hidden="true"></i><b>Screen</b><span>A tab, a window or your whole screen, with your voice</span><em class="ovv-rec-go">Start recording</em></button>
 </div>
 <p class="ovv-rec-cam"><i class="ovg-fill" data-ov-icon="wand" aria-hidden="true"></i><span><b>Recorded with OpenVibe.Cam.</b> Your camera, microphone, filters and frames come with you. <a href="https://openvibe.cam/app" rel="noopener">Change them on OpenVibe.Cam</a></span></p>
 <fieldset class="ovv-rec-who"><legend>Who can see it</legend><div class="ovv-rec-chips">${AUDIENCES.map(([v, label]) => html`<label class="ovv-rec-chip"><input type="radio" name="audience" value="${v}"${v === audience ? ' checked' : ''}><span>${label}</span></label>`)}</div></fieldset>

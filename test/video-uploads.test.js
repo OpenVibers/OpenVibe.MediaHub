@@ -230,6 +230,9 @@ function vreq(base, path, { method = 'GET', cookie, form, json, body, same = tru
         // 12-11 (the owner: "record a video featuring an interconnect with openvibe.cam and more better"): two big choices,
         // Cam named with a way to its settings, who can see it as chips with the person's default chosen.
         assert.ok(rec.text.includes('class="ovv-rec-tile is-primary" type="button" data-record-open="video"') && rec.text.includes('data-record-open="screen"'), 'Camera and Screen tiles');
+        // 12-12 (UI note 580): each tile says it starts the recording; an empty status line takes no room.
+        assert.strictEqual((rec.text.match(/<em class="ovv-rec-go">Start recording<\/em><\/button>/g) || []).length, 2, 'both tiles say Start recording');
+        assert.match(require('fs').readFileSync(require('path').join(__dirname, '..', 'public', 'css', 'video.css'), 'utf8'), /\.ovv-record \.ovv-upload-status:empty \{ display: none; \}/);
         assert.ok(rec.text.includes('Recorded with OpenVibe.Cam.') && rec.text.includes('href="https://openvibe.cam/app"'), 'Cam is named, with its settings');
         assert.ok(/<input type="radio" name="audience" value="public" checked>/.test(rec.text) && !rec.text.includes('<select name="audience">'), 'who can see it as chips, the default chosen');
         assert.ok(rec.text.includes('https://openvibe.cam/embed/cam-kit.js?v=') && rec.text.includes('integrity="sha384-'), 'Cam kit is pinned');
