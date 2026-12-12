@@ -478,6 +478,10 @@ function countOccurrences(haystack, needle) {
         assert.ok(r.text.includes('<span>49 views</span>') && r.text.includes('<span>· 10 s</span>'), 'clip stats use the short description line');
         assert.ok(/<summary>[\s\S]*Cut from <a href="\/v\/101\?t=5">/.test(r.text), 'the source link is in the short description');
         assert.ok(r.text.includes('Full recording</a>') && r.text.includes('title="Watch the recording it was cut from, from this moment"'));
+        // UI note #646 (12-12): on a phone the sixth tile ran into Playlist; it is a tile on a wide screen and a row in More.
+        assert.ok(r.text.includes('class="ovv-btn ovv-full-rec"') && r.text.includes('class="ovv-btn ovv-more-full"'), 'both the tile and the More row');
+        const vcss = require('fs').readFileSync(require('path').join(__dirname, '..', 'public', 'css', 'video.css'), 'utf8');
+        assert.match(vcss, /@media \(max-width: 600px\) \{\s*\.ovv-watch \.ovv-actions > a\.ovv-full-rec \{ display: none; \}\s*\.ovv-watch \.ovv-actions \.ovv-more-actions > a\.ovv-more-full \{ display: flex; \}/, 'a phone keeps five tiles');
         assert.ok(r.text.includes('/v/101?t=5'), 'the full recording link carries the clip start');
         assert.ok(r.text.includes('Discuss on OpenVibe.Community'));
         assert.ok(/<section class="ovv-panel ovv-comments">[\s\S]*class="ovv-forum-link"><a href="https:\/\/openvibe\.community\/t\//.test(r.text), 'a clip\'s comments open as a forum thread');
