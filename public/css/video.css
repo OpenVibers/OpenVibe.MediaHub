@@ -995,6 +995,13 @@ html[data-ov-motion=off] .ovv-stat:hover{transform: none}
   .ovv-watch .ovv-actions > * { min-width: 0; }
   .ovv-watch .ovv-actions > .ovv-btn, .ovv-watch .ovv-actions > details > summary.ovv-btn { flex-direction: column; gap: 5px; width: 100%; min-height: 58px; padding: 8px 2px; border-radius: 14px; font-size: .74rem; }
 }
+/* A clip's Full recording (12-12, UI note #646: a sixth tile on a phone, its words ran into Playlist): a tile beside the
+   others on a wide screen; on a phone it is a row in More, and the "Cut from …" line under the title links it too. */
+.ovv-watch .ovv-actions .ovv-more-actions > a.ovv-more-full { display: none; }
+@media (max-width: 600px) {
+  .ovv-watch .ovv-actions > a.ovv-full-rec { display: none; }
+  .ovv-watch .ovv-actions .ovv-more-actions > a.ovv-more-full { display: flex; }
+}
 @media (max-width: 600px) {
   /* Download's own button leaves the row (its menu stays, opened from More as a sheet). */
   .ovv-watch .ovv-actions > details.ovv-dl { position: absolute; width: 0; height: 0; }
