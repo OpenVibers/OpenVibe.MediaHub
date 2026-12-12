@@ -367,7 +367,7 @@ ${folder ? html`<input type="hidden" name="folder" value="${folder.id}">` : ''}
             title: q ? `Search: ${q} · Your files` : folder ? `${folder.name} · Your files` : 'Your files',
             // The one page script: the chunked, resumable upload (many files, dropped anywhere, a tray), the view and
             // sort it remembers, the instant filter. Every form here works without it.
-            scripts: ['js/upload.js'],
+            sharedScripts: ['ov-transfer.js'], scripts: ['js/upload.js'],
             css: ['css/drive.css'],
             body: html`<div class="dr" data-drive data-place="${title}">
 <aside class="dr-side" aria-label="Your drive">
@@ -427,7 +427,7 @@ ${showShares ? html`<section class="dr-sec" id="shared" aria-labelledby="h-share
         const labels = folderLabels(allFolders);
         return page(req, res, {
             title: 'Bin · Your files',
-            scripts: ['js/upload.js'],
+            sharedScripts: ['ov-transfer.js'], scripts: ['js/upload.js'],
             css: ['css/drive.css'],
             body: html`<div class="dr" data-drive data-place="Bin">
 <aside class="dr-side" aria-label="Your drive">
@@ -492,7 +492,7 @@ ${files.length ? html`<ul class="dr-files" data-items>${files.map((row) => ui.fi
         return page(req, res, {
             title: row.name,
             styles: ['kit.css'],
-            scripts: font ? ['js/upload.js', 'js/font-specimen.js'] : ['js/upload.js'],
+            sharedScripts: ['ov-transfer.js'], scripts: font ? ['js/upload.js', 'js/font-specimen.js'] : ['js/upload.js'],
             css: ['css/drive.css'],
             body: html`<div class="fv" data-drive>
 ${pathBar(path, row.name)}
