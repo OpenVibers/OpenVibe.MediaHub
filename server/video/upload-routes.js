@@ -632,7 +632,7 @@ ${ready ? html`<div class="ovv-actions-shell"><div class="ovv-actions">${likes ?
 </div>
 </div>
 ${ownerPanel}
-${watchAbout({ facts: watchFacts(row.views, row.created_at, row.duration_seconds, row.visibility), description: said || aiSummary || opening || (manage ? 'No description yet: add one with Edit.' : 'No description yet.'), ai: said ? aiSummary : '', path: watchPath, chapters: [],
+${watchAbout({ facts: watchFacts(row.views, row.created_at, row.duration_seconds, row.visibility), description: said || aiSummary || opening || (manage ? 'No description yet: add one with Edit.' : 'No description yet.'), ai: said ? aiSummary : '', path: watchPath, chapters: [], tags: aiDone && Array.isArray(ai.tags) ? ai.tags.filter((t) => typeof t === 'string' && t).slice(0, 12) : [],
         from: html`${!said && manage ? html`<p class="ovv-about-from"><a href="#manage" data-ovv-open="manage">Add a description</a>: the words people search for help them find it.</p>` : ''}${manage && ready && ai && (ai.status === 'queued' || ai.status === 'running') ? html`<p class="ovv-about-from">Captions, chapters and a summary are being made by OpenVibe.AI.</p>` : ''}` })}
 <section class="ovv-panel ovv-comments">${commentsHtml}</section>
 ${!own && ready ? html`<details class="ovv-panel ovv-report"><summary>Report this video</summary>

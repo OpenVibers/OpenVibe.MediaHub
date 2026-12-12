@@ -53,6 +53,8 @@ function vreq(base, path, { method = 'GET', cookie, form, json, body } = {}) {
 const OUTPUT = {
     duration_seconds: 300, analyzed_seconds: 300,
     overview: { text: 'A walk along the coast at sunset, talking about the tide and the birds.', source: 'local_model', provider: 'local', model: 'qwen' },
+    seen: [{ t: 12, description: 'A beach at sunset with gulls over the water.', tags: ['beach', 'sunset', 'gulls'] }],
+    tags: ['beach', 'sunset', 'gulls'],
     transcript: { available: true, language: 'en', text: 'hello', segments: [{ start: 0.5, end: 4, text: 'Hello from the coast.' }, { start: 4, end: 9.2, text: 'The tide is coming in.' }] },
     highlights: [{ start: 130, end: 140, score: 0.8, reasons: ['speech'], excerpt: 'Look at those birds over the water' }, { start: 40, end: 50, score: 0.9, reasons: ['loud'], excerpt: 'Waves' }, { start: 45, end: 55, score: 0.5, reasons: ['speech'], excerpt: 'too close to the last one' }],
 };
@@ -90,7 +92,8 @@ const OUTPUT = {
         assert.strictEqual(runs.length, 1);
         const r = runs[0];
         assert.strictEqual(r.body.workflow, 'media.analyze');
-        assert.deepStrictEqual(r.body.input, { media_url: 'https://openvibe.media/v/vod-1.mp4?exp=9999999999&sig=stand-in', language: 'auto', allow_paid: false });
+        // 12-12: and what the picture shows (vision: a frame of each scene, the route Live's stream frames use).
+        assert.deepStrictEqual(r.body.input, { media_url: 'https://openvibe.media/v/vod-1.mp4?exp=9999999999&sig=stand-in', language: 'auto', allow_paid: false, vision: true });
         assert.strictEqual(r.body.idempotency_key, `media-hub.video.analyze:${id}:1`);
         assert.match(r.path, /^\/api\/v1\/runs\?wait=60000$/);
         assert.ok(String(r.auth).startsWith('Bearer '));
@@ -112,6 +115,9 @@ const OUTPUT = {
         assert.ok(page.text.includes('A walk along the coast at sunset') && page.text.includes('AI summary'));
         assert.ok(page.text.includes('Use it as the description'));
         assert.ok(page.text.includes('The tide is coming in.'), 'the transcript');
+        for (const tag of ['beach', 'sunset', 'gulls']) assert.ok(page.text.includes(`>${tag}<`) || page.text.includes(`>#${tag}<`), `what the picture shows, as a tag: ${tag}`);
+        const ai = await t.ctx.videoAi.forUpload({ id });
+        assert.deepStrictEqual([ai.tags, ai.seen], [['beach', 'sunset', 'gulls'], [{ t: 12, description: 'A beach at sunset with gulls over the water.' }]]);
         assert.ok(page.text.includes('Look at those birds over the water'), 'the chapters');
         const vtt = await vreq(t.base, `/u/${id}/captions.vtt`, { cookie: kimCookie });
         assert.ok(vtt.text.startsWith('WEBVTT') && vtt.text.includes('00:00:04.000 --> 00:00:09.200'));

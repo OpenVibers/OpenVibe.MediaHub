@@ -163,8 +163,11 @@ const VERSE = 'Got some ashwagandha. Got me some magnesium. Got me some daba. Go
         assert.ok(page.text.includes('<track kind="captions"') && page.text.includes('Got some ashwagandha (2)'), 'the first run\'s captions and chapters stay while it is asked again');
         await db.query("UPDATE video_upload_ai SET status = 'done', attempts = 3, updated_at = $1 WHERE upload_id = $2", [at(90 * 60e3), main]);
         assert.strictEqual(await requeueSummaries(t.ctx.s), 0, 'the third: two hours after, not one and a half');
+        // Sixteen since 12-12: the measurement-only uploads get four more tries now that the analysis also looks at the picture.
         await db.query("UPDATE video_upload_ai SET attempts = 12, updated_at = $1 WHERE upload_id = $2", [at(3 * 86400e3), main]);
-        assert.strictEqual(await requeueSummaries(t.ctx.s), 0, 'twelve attempts in all');
+        assert.strictEqual(await requeueSummaries(t.ctx.s), 1, 'twelve is no longer the end');
+        await db.query("UPDATE video_upload_ai SET status = 'done', attempts = 16, updated_at = $1 WHERE upload_id = $2", [at(3 * 86400e3), main]);
+        assert.strictEqual(await requeueSummaries(t.ctx.s), 0, 'sixteen attempts in all');
     });
 
     await t.close();
