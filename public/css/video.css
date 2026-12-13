@@ -1141,3 +1141,7 @@ html[data-ov-motion=off] .ovv-follow--pop { animation: none; }
 /* The home's next page (12-12): kit-web.js loads it in place as the list ends; the link is the way on without it. */
 .ovv-feed-next { display: flex; justify-content: center; margin: 20px 0 8px; }
 .ovv-feed-next a.is-loading { opacity: .6; pointer-events: none; }
+
+/* 12-13 (the owner's phone: "Elsewhere on OpenVibe" sat above the video): on a phone the main column is display:
+   contents and its parts are ordered; the related strip had none, so it went first. After the video, its About and Up next. */
+@media (max-width: 1000px) { .ovv-watch .ovv-related { order: 5; } }
