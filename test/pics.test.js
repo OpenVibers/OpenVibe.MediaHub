@@ -162,6 +162,8 @@ function multipart(fields, file) {
             assert.ok(page.text.includes('[img]https://openvibe.pics'), 'the BBCode snippet is on the page');
             assert.ok(page.text.includes('data-ovk-copy'), 'the links have a copy button (the kit)');
             assert.ok(page.text.includes('noindex'));
+            // Elsewhere on OpenVibe (plan 10r(c), 12-12) is for public pictures only: this one's title never goes to a search.
+            assert.ok(!page.text.includes('data-ov-related'), 'no related search for a picture that is not public');
             assert.ok(page.text.includes(`content="https://openvibe.pics${direct}"`), 'og:image is the picture');
             assert.ok(page.text.includes('Report this picture'));
             assert.ok(!page.text.includes('Delete this picture'), 'no owner tools for a visitor');
