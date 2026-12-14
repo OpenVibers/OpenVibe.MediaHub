@@ -27,12 +27,19 @@ const { boot, check, done } = require('./helpers/boot');
             assert.ok(r.text.includes('Upload a picture'));
             assert.match(r.text, /kit\.css/);
         });
-        await check('a video that does not exist draws the kit empty state', async () => {
+        await check('a video that does not exist draws the shared not-found card', async () => {
             const r = await request('openvibe.video', '/v/zzzznotavideo');
             assert.strictEqual(r.status, 404);
-            assert.ok(r.text.includes('class="ovk-empty"'));
+            assert.match(r.text, /<section class="ovk-gone[^"]*"/, 'the shared not-found card (12-13)');
             assert.ok(r.text.includes('No page here'));
             assert.ok(r.text.includes('Open OpenVibe.Video'));
+            assert.match(r.text, /kit\.css/);
+        });
+        await check('an address nothing answers draws the shared not-found card (12-13, the owner: icons, layout)', async () => {
+            const r = await request('openvibe.video', '/ov-not-a-page-1213');
+            assert.strictEqual(r.status, 404);
+            assert.match(r.text, /<section class="ovk-gone[^"]*" aria-labelledby="ovk-gone-h">/, 'kit.gone');
+            for (const href of ['/', '/search', '/updates']) assert.match(r.text, new RegExp(`class="ovk-btn[^"]*"[^>]*href="${href.replace(/\//g, '\\/')}"|href="${href.replace(/\//g, '\\/')}"[^>]*class="ovk-btn`), `a way on to ${href}`);
             assert.match(r.text, /kit\.css/);
         });
         await check('a person with no album and no sync key draws the kit empty state', async () => {

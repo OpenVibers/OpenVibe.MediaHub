@@ -762,7 +762,14 @@ function createVideoRoutes(ctx) {
     const notFound = (req, res) => page(req, res, {
         title: 'Not found',
         cache: cache.htmlHeaders({ private: true }),
-        body: html`<h1>Not found</h1>${raw(kit.empty({ icon: 'play', title: 'No page here', text: 'This video page does not exist, or was taken down.', action: { href: '/', label: 'Open OpenVibe.Video', icon: 'play' } }))}`,
+        // The shared not-found card (12-13, the owner: "the button styles are lame, need icons, and the overall layout and
+        // design for these kinda pages needs overhaul").
+        body: html`${raw(kit.gone({
+            status: 404, title: 'No page here', icon: 'play', text: 'This video page does not exist, or was taken down.',
+            actions: [{ href: '/', label: 'Open OpenVibe.Video', icon: 'play' }, { href: '/search', label: 'Search videos', icon: 'search' }, { href: '/updates', label: 'Update log', icon: 'list' }],
+            search: { action: '/search', name: 'q', placeholder: 'Search videos, clips and channels', label: 'Search OpenVibe.Video' },
+            report: { href: 'https://openvibe.help/tickets/new?site=openvibe.video', label: 'Report a broken link' },
+        }))}`,
         styles: ['kit.css'],
     }, 404);
     const notFoundVtt = (_req, res) => res.status(404).set('Content-Type', 'text/plain; charset=utf-8').send('Not found');
