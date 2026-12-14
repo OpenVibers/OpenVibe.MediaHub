@@ -570,7 +570,7 @@ a.ovv-channel-name:hover { text-decoration: underline; }
 .ovv-mytitle { overflow-wrap: anywhere; color: inherit !important; font-weight: 700; text-decoration: none; }
 .ovv-mytitle:hover, .ovv-mytitle:focus-visible { text-decoration: underline; }
 .ovv-mystate { flex: none; padding: 2px 9px; border-radius: 999px; background: color-mix(in srgb, var(--text-primary, #e6edf7) 8%, transparent); color: var(--ovv-dim); font-size: .72rem; font-weight: 700; }
-.ovv-myrow[data-state=ready] .ovv-mystate { background: color-mix(in srgb, var(--success, #22c55e) 14%, transparent); color: var(--success, #22c55e); }
+.ovv-myrow[data-state=ready] .ovv-mystate { background: color-mix(in srgb, var(--success, #22c55e) 14%, transparent); color: var(--success-text, var(--success, #22c55e)); }
 .ovv-myrow[data-state=uploading] .ovv-mystate, .ovv-myrow[data-state=processing] .ovv-mystate { background: color-mix(in srgb, var(--ovv-accent) 16%, transparent); color: var(--accent-light, var(--ovv-accent)); }
 .ovv-myrow[data-state=hidden] .ovv-mystate, .ovv-myrow[data-state=failed] .ovv-mystate { background: color-mix(in srgb, var(--danger, #ef4444) 12%, transparent); color: var(--danger-text, var(--danger, #ef4444)); }
 .ovv-mymeta { margin: 0; color: var(--ovv-dim); font-size: .82rem; }
