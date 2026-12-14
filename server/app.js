@@ -37,7 +37,7 @@ const { createPics } = require('./pics/service');
 const { createServiceReadiness } = require('./observability');
 const { createCallerLimits } = require('./http/caller-limits');
 const { assetVersion, send } = require('./render/layout');
-const { html } = require('./render/html');
+const { html, raw } = require('./render/html');
 const store = require('./drive/store');
 const { createMediaClient } = require('./media/client');
 const { createIdentity } = require('./network/identity');
@@ -307,7 +307,16 @@ async function createApp(opts = {}) {
     }
     app.use(require('./link-header').linkHeader());   // SEO-24: the head's twin and llms.txt links, as a Link: header
     app.use(pageRoutes);
-    app.use((req, res) => send(res, 404, { viewer: req.viewer, config, path: req.originalUrl, title: 'Not found', body: html`<h1>Not found</h1><p>No page here. Try <a href="/">the home page</a> or <a href="/updates">the update log</a>.</p>` }));
+    // The page that is not here is openvibe-shared's kit.gone (12-13, the owner, of a not-found page on a phone: "the button
+    // styles are lame, need icons, and the overall layout and design for these kinda pages needs overhaul").
+    app.use((req, res) => send(res, 404, { viewer: req.viewer, config, path: req.originalUrl, title: 'Not found', styles: ['kit.css'],
+        body: html`${raw(require('openvibe-shared/kit').gone({
+            status: 404, title: 'Page not found', icon: 'link-off',
+            text: 'Nothing lives at this address on OpenVibe.Video. The link may be old or mistyped, or what it pointed to was removed.',
+            actions: [{ href: '/', label: 'Video home', icon: 'video' }, { href: '/search', label: 'Search videos', icon: 'search' }, { href: '/updates', label: 'Update log', icon: 'list' }],
+            search: { action: '/search', name: 'q', placeholder: 'Search videos, clips and pictures', label: 'Search OpenVibe.Video' },
+            report: { href: 'https://openvibe.help/tickets/new?site=openvibe.video', label: 'Report a broken link' },
+        }))}` }));
 
     // eslint-disable-next-line no-unused-vars
     app.use((err, req, res, _next) => {
