@@ -73,6 +73,12 @@ function startSearch() {
         assert.strictEqual(doc.canonical_url, `https://openvibe.video/watch?v=${'E'.repeat(11)}`);
         assert.strictEqual(doc.title, 'Trip to the coast');
         assert.deepStrictEqual(doc.facets, { kind: 'upload', channel: 'kim', minutes: 2 });
+        // 12-15: its picture for Search's results, Media's card-size WebP; never another host's.
+        const { documentFor } = require('../server/video/search-index');
+        const withPic = documentFor({ owner_username: 'kim', title: 'x', thumbnail_url: 'https://openvibe.media/o/med_01KZK5GRQ088Y3CW1TMEF4Z4RN' }, { videoUrl: 'https://openvibe.video' });
+        assert.strictEqual(withPic.facets.image, 'https://openvibe.media/o/med_01KZK5GRQ088Y3CW1TMEF4Z4RN?w=320&fmt=webp');
+        const elsewhere = documentFor({ owner_username: 'kim', title: 'x', thumbnail_url: 'https://evil.example/x.jpg' }, { videoUrl: 'https://openvibe.video' });
+        assert.ok(!('image' in elsewhere.facets), 'another host\'s picture is not sent');
         assert.strictEqual(doc.revision, 1);
     });
 

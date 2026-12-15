@@ -21,6 +21,17 @@ const KICK_MS = 30 * 1000;
 
 const hashOf = (doc) => crypto.createHash('sha256').update(JSON.stringify(doc)).digest('hex');
 
+/**
+ * Its picture for Search's results (12-15, the owner on the related cards: "previews don't work"): Media's card-size
+ * WebP of the thumbnail as facets.image, which OpenVibe.Search passes on as a result's image (openvibe.media only).
+ */
+function picture(thumb) {
+    const u = String(thumb || '');
+    if (!/^https:\/\/openvibe\.media\/[^\s"'<>?]+$/.test(u)) return {};
+    const sized = `${u}?w=320&fmt=webp`;
+    return sized.length <= 200 ? { image: sized } : {};
+}
+
 /** An upload row (and its AI edit, when done) → the document body; identity and revision are added by the caller. */
 function documentFor(row, { videoUrl, ai = null }) {
     const channel = row.owner_username || null;
@@ -36,7 +47,7 @@ function documentFor(row, { videoUrl, ai = null }) {
         title: String(row.title || 'Video').slice(0, 500),
         summary: String(row.description || overview || (channel ? `A video by @${channel} on OpenVibe.Video.` : 'A video on OpenVibe.Video.')).slice(0, 4000),
         body: [row.title, row.description, overview, seen, transcript.slice(0, 20000)].filter(Boolean).join('\n').slice(0, 48000),
-        facets: { kind: 'upload', ...(channel ? { channel } : {}), ...(row.duration_seconds ? { minutes: Math.max(1, Math.round(Number(row.duration_seconds) / 60)) } : {}) },
+        facets: { kind: 'upload', ...(channel ? { channel } : {}), ...(row.duration_seconds ? { minutes: Math.max(1, Math.round(Number(row.duration_seconds) / 60)) } : {}), ...picture(row.thumbnail_url) },
         authorship: 'human',
         publication_state: 'published',
         published_at: row.ready_at || row.created_at || null,
