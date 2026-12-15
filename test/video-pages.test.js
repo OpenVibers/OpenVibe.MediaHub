@@ -170,6 +170,12 @@ function startLive() {
             const username = url.searchParams.get('username');
             if (!username) return json(200, { vods: [vodListItem], total: 812, hasMore: true });
             if (username === 'streamer') return json(200, { vods: [vodListItem], total: 1, hasMore: false });
+            // A channel with 14 recordings (the third private), for "More from"'s next pages.
+            if (username === 'longchannel') {
+                const all = Array.from({ length: 14 }, (_, i) => ({ ...vodListItem, id: 900 + i, watch_id: null, title: `Long ${i}`, username: 'longchannel', visibility: i === 2 ? 'private' : 'public' }));
+                const off = Number(url.searchParams.get('offset') || 0), lim = Number(url.searchParams.get('limit') || 10);
+                return json(200, { vods: all.slice(off, off + lim), total: 14, hasMore: off + lim < 14 });
+            }
             return json(200, { vods: [], total: 0, hasMore: false });
         }
         if (p === '/api/clips') {
@@ -424,7 +430,9 @@ function countOccurrences(haystack, needle) {
         assert.ok(!r.text.includes('Edit this recording'), 'owner tools only for the channel (video-owner.test.js)');
         assert.ok(r.text.includes('Discuss on OpenVibe.Community'));
         // The comment section opens its Community thread as a forum thread (plan AD.43 D).
-        assert.ok(/<section class="ovv-panel ovv-comments">[\s\S]*<p class="ovv-forum-link"><a href="https:\/\/openvibe\.community\/t\/vod-101">/.test(r.text), 'the comments open as a forum thread');
+        // 12-15 (the owner: "this should happen automatically"): the comments are the forum thread; one way to it, the
+        // thread's own head, and no second line under them.
+        assert.ok(/<section class="ovv-panel ovv-comments">/.test(r.text) && !/ovv-forum-link|Open as a forum thread/.test(r.text), 'the comments say once that they are the forum thread');
         assert.ok(r.text.includes('data-ovv-chapter'));
         // 11-28 (openvibe.report/traffic): chapter links were /watch?v=ID?t=31, whose id is "ID?t=31", a 404 for everyone.
         const chapterLinks = r.text.match(/<a href="[^"]*" data-ovv-chapter/g) || [];
@@ -484,7 +492,7 @@ function countOccurrences(haystack, needle) {
         assert.match(vcss, /@media \(max-width: 600px\) \{\s*\.ovv-watch \.ovv-actions > a\.ovv-full-rec \{ display: none; \}\s*\.ovv-watch \.ovv-actions \.ovv-more-actions > a\.ovv-more-full \{ display: flex; \}/, 'a phone keeps five tiles');
         assert.ok(r.text.includes('/v/101?t=5'), 'the full recording link carries the clip start');
         assert.ok(r.text.includes('Discuss on OpenVibe.Community'));
-        assert.ok(/<section class="ovv-panel ovv-comments">[\s\S]*class="ovv-forum-link"><a href="https:\/\/openvibe\.community\/t\//.test(r.text), 'a clip\'s comments open as a forum thread');
+        assert.ok(/<section class="ovv-panel ovv-comments">/.test(r.text) && !/ovv-forum-link/.test(r.text), 'a clip\'s comments: no second forum line');
         assert.ok(!r.text.includes('Edit this clip'), 'owner tools only for its maker or channel (video-owner.test.js)');
     });
 
@@ -796,6 +804,23 @@ function countOccurrences(haystack, needle) {
         assert.ok(r.text.includes('The first 1,000 messages are shown here; the download has all 1,005.'), 'the cap note names the count');
         assert.strictEqual(countOccurrences(r.text, 'class="ovv-chat-row"'), 1000, 'exactly 1,000 rows render');
         assert.ok(r.text.includes('1005 messages'), 'the Download menu counts every message');
+    });
+
+    await check('More from a channel keeps going: the next recordings as cards, then the end (12-15, lazy infinite scroll)', async () => {
+        const a = await getVideo('/@longchannel/more?offset=4&not=905');
+        assert.strictEqual(a.status, 200);
+        const j = JSON.parse(a.text);
+        const titles = [...j.html.matchAll(/class="ovv-card-title"><a href="[^"]+">([^<]+)</g)].map((m) => m[1]);
+        assert.deepStrictEqual(titles, ['Long 4', 'Long 6', 'Long 7', 'Long 8', 'Long 9'], 'the next six, without the one playing');
+        assert.strictEqual(j.next, 10, 'where the page after starts');
+        const b = JSON.parse((await getVideo('/@longchannel/more?offset=10')).text);
+        assert.strictEqual((b.html.match(/class="ovv-card"/g) || []).length, 4, 'the last four');
+        assert.strictEqual(b.next, null, 'and then the end');
+        const p = JSON.parse((await getVideo('/@longchannel/more?offset=0')).text);
+        assert.ok(!/Long 2</.test(p.html), 'a private recording never comes');
+        assert.strictEqual((await getVideo('/@bad name/more')).status, 404);
+        // A channel with nothing past what the page shows has no next page to ask for.
+        assert.ok(!/data-ov-more=/.test((await getVideo('/v/101')).text), 'no more to load for a channel of one');
     });
 
     await check('the VOD page renders replies, targets, attachments, order and the Community link', async () => {

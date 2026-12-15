@@ -655,4 +655,39 @@
             });
         }
     });
+
+    // More from the channel keeps going (12-15, the owner: "add lazy infinite scroll"): when the reader nears the end of
+    // the list, the next recordings come from GET /@:username/more (data-ov-more says where), until the channel has no
+    // more. Each page is the server's own cards, drawn as the page draws them.
+    function moreFromChannel() {
+        const grid = document.querySelector('.ovv-also [data-ov-more]');
+        if (!grid || typeof IntersectionObserver !== 'function' || typeof fetch !== 'function') return;
+        const sentinel = document.createElement('div');
+        sentinel.className = 'ovv-more-sentinel';
+        sentinel.setAttribute('aria-hidden', 'true');
+        grid.after(sentinel);
+        let busy = false;
+        const io = new IntersectionObserver(async (entries) => {
+            if (busy || !entries.some((e) => e.isIntersecting)) return;
+            const url = grid.getAttribute('data-ov-more');
+            if (!url) { io.disconnect(); sentinel.remove(); return; }
+            busy = true;
+            grid.setAttribute('aria-busy', 'true');
+            try {
+                const r = await fetch(url, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
+                const j = r.ok ? await r.json() : null;
+                if (j && typeof j.html === 'string' && j.html) grid.insertAdjacentHTML('beforeend', j.html);
+                const next = j && Number.isFinite(Number(j.next)) && j.next !== null ? url.replace(/offset=\d+/, 'offset=' + Number(j.next)) : '';
+                if (next) grid.setAttribute('data-ov-more', next); else { grid.removeAttribute('data-ov-more'); io.disconnect(); sentinel.remove(); }
+            } catch (e) {
+                io.disconnect(); sentinel.remove();
+            } finally {
+                busy = false;
+                grid.removeAttribute('aria-busy');
+            }
+        }, { rootMargin: '600px 0px' });
+        io.observe(sentinel);
+    }
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', moreFromChannel, { once: true });
+    else moreFromChannel();
 })();
