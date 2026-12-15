@@ -40,12 +40,10 @@ const { html, raw, notice, askAgent } = require('../render/html');
 
 /**
  * The comments under a video or a clip are an OpenVibe.Community thread (plan AD.43 D, the owner 12-05: "interconnected
- * with the forum … the forum thread version … old school forum feel"): the section opens it as a forum thread, with
- * its numbered posts and quotes. The More menu keeps its own link.
+ * with the forum … the forum thread version … old school forum feel"). 12-15 (the owner, crossing out "Open as a forum
+ * thread on OpenVibe.Community": "this should happen automatically"): they are that thread already, so the section
+ * says it once, as the thread's own forum button in its head; the More menu keeps its own link.
  */
-const forumLink = (url) => (url
-    ? html`<p class="ovv-forum-link"><a href="${url}"><i class="ovg-fill" data-ov-icon="chat" aria-hidden="true"></i> Open as a forum thread <span class="ovv-forum-site">on OpenVibe.Community</span></a></p>`
-    : '');
 const kit = require('openvibe-shared/kit');
 // A recording's or clip's AI overview comes from Live, which filters it; read through the same filter here too.
 const frame = require('openvibe-shared/frame');
@@ -1293,11 +1291,16 @@ ${labelsUi.picker(item, { what: `the ${what}`, id: `labels-${kind}` })}
             Promise.resolve().then(() => live.vodsByUser(username, { limit: 7 })).catch(() => null),
             Promise.resolve().then(() => live.clipsByUser(username, { limit: 7 })).catch(() => null),
         ]);
-        const vods = (Array.isArray(v && v.vods) ? v.vods : []).filter(pub).filter((x) => !(kind === 'vod' && Number(x.id) === Number(id))).slice(0, 4);
+        const raw = Array.isArray(v && v.vods) ? v.vods : [];
+        const vods = raw.filter(pub).filter((x) => !(kind === 'vod' && Number(x.id) === Number(id))).slice(0, 4);
+        // 12-15 (the owner: "add lazy infinite scroll"): the next recordings come as the reader nears the end of the list,
+        // from where these stopped (the channel's list, newest first, GET /@:username/more).
+        const used = vods.length ? raw.indexOf(vods[vods.length - 1]) + 1 : raw.length;
+        const nextAt = v && (v.hasMore || raw.length > used) ? used : null;
         // On a recording, its own clips are in "Clips from this stream" already: only the channel's other clips here.
         const clipsOf = (Array.isArray(c && c.clips) ? c.clips : []).filter(pub).filter((x) => !(kind === 'clip' && Number(x.id) === Number(id)) && !(kind === 'vod' && Number(x.vod_id) === Number(id))).slice(0, 4);
         if (!vods.length && !clipsOf.length) return '';
-        return html`<section class="ovv-panel ovv-also" aria-labelledby="h-more"><header class="ovv-panel-head"><h2 id="h-more">More from ${name || username}</h2><a class="ovv-panel-link" href="/@${username}">All videos</a></header><div class="ovv-grid ovv-grid--side">${vods.map(vodCard)}${clipsOf.map(clipCard)}</div></section>`;
+        return html`<section class="ovv-panel ovv-also" aria-labelledby="h-more"><header class="ovv-panel-head"><h2 id="h-more">More from ${name || username}</h2><a class="ovv-panel-link" href="/@${username}">All videos</a></header><div class="ovv-grid ovv-grid--side"${nextAt != null ? html` data-ov-more="/@${username}/more?offset=${nextAt}${kind === 'vod' ? `&not=${id}` : ''}"` : ''}>${vods.map(vodCard)}${clipsOf.map(clipCard)}</div></section>`;
     }
 
     async function upNext(req, kind, id) {
@@ -1795,7 +1798,7 @@ ${vod.is_recording ? html`<p class="ovv-recording" role="status"><i class="ovg-f
 </div>
 ${manageable ? ownerPanel('vod', id, vod) : ''}
 ${watchAbout({ related: vod.title, facts, description: vod.description || about, ai: vod.ai_overview, chapters: side && mems && mems.length ? [] : mems, path: watchPath, tags: Array.isArray(vod.tags) ? vod.tags : [], from: channelName ? html`<p class="ovv-about-from">Streamed live on <a href="${liveChannel}">${channelName}'s OpenVibe.Live channel</a>${vod.stream_category ? html`, in ${String(vod.stream_category).charAt(0).toUpperCase()}${String(vod.stream_category).slice(1)}` : ''}.</p>` : '' })}
-<section class="ovv-panel ovv-comments">${commentsHtml}${forumLink(threadUrl)}</section>
+<section class="ovv-panel ovv-comments">${commentsHtml}</section>
 </div>
 <aside class="ovv-col ovv-col--side">
 ${side || ''}
@@ -1922,7 +1925,7 @@ ${channelRow(clip.source_streamer_username || clip.username, clip.source_streame
 </div>
 ${manageable ? ownerPanel('clip', id, clip) : ''}
 ${watchAbout({ related: clip.title, facts, description: clip.description || clip.ai_overview || attribution, source: clipCredit, madeBy, ai: clip.ai_overview, tags: Array.isArray(clip.tags) ? clip.tags : [] })}
-<section class="ovv-panel ovv-comments">${commentsHtml}${forumLink(threadUrl)}</section>
+<section class="ovv-panel ovv-comments">${commentsHtml}</section>
 </div>
 <aside class="ovv-col ovv-col--side">
 ${side || ''}
@@ -2038,6 +2041,22 @@ ${more || ''}
         } catch (err) { return ownerRefused(req, res, err, back); }
         live.forget('clip', id);
         return res.redirect(303, req.viewer.username && live.isUsername(req.viewer.username) ? `/@${req.viewer.username}?deleted=1` : '/?deleted=1');
+    });
+
+    // The next recordings of a channel for a watch page's "More from" (12-15, lazy infinite scroll): { html, next }, the
+    // cards as the page draws them and the offset of the page after (null at the end). Public recordings only.
+    const MORE_PAGE = 6;
+    r.get('/@:username/more', async (req, res) => {
+        const username = String(req.params.username || '');
+        if (!live.isUsername(username)) return res.status(404).json({ error: 'Not found' });
+        const offset = Math.max(0, Math.min(5000, parseInt(req.query.offset, 10) || 0));
+        const not = /^\d{1,12}$/.test(String(req.query.not || '')) ? Number(req.query.not) : null;
+        let out = null;
+        try { out = await live.vodsByUser(username, { limit: MORE_PAGE, offset }); } catch { out = null; }
+        const raw = Array.isArray(out && out.vods) ? out.vods : [];
+        const vods = raw.filter((x) => x && x.visibility !== 'private' && x.visibility !== 'unlisted' && Number(x.id) !== not);
+        res.set('Cache-Control', 'public, max-age=60');
+        return res.json({ html: String(html`${vods.map(vodCard)}`), next: out && out.hasMore && raw.length ? offset + raw.length : null });
     });
 
     r.get('/@:username', async (req, res) => {
