@@ -1023,6 +1023,13 @@ html[data-ov-motion=off] .ovv-stat:hover{transform: none}
 .ovv-watch .ovv-ownerbar .ovv-deleter > summary.ovv-btn { color: var(--live-red, #ef4444); border-color: color-mix(in srgb, var(--live-red, #ef4444) 40%, var(--ovv-line)); }
 .ovv-watch .ovv-ownerbar .ovv-deleter > summary.ovv-btn:hover { background: color-mix(in srgb, var(--live-red, #ef4444) 12%, transparent); }
 .ovv-watch .ovv-ownerbar .ovv-deleter .ovv-pop-panel { left: auto; right: 0; }
+/* 12-15 (the owner: "these button styles are whack", "some icons are hard to see"): the filled Edit's pencil kept the plain
+   Edit's accent colour (teal on teal), and Delete's red lost to the base button's white !important (white words in a red
+   edge). A button's icon is its words' colour; Delete is the quiet danger: red words and bin, a faint red edge, a red
+   wash on hover. */
+.ovv-btn--primary i, .ovv-watch .ovv-ownerbar .ovv-btn--edit i { color: inherit; }
+.ovv-watch .ovv-ownerbar .ovv-deleter > summary.ovv-btn { color: var(--danger-text, var(--live-red, #ef4444)) !important; background: transparent; }
+.ovv-watch .ovv-ownerbar .ovv-deleter > summary.ovv-btn i { color: inherit; }
 .ovv-watch .ovv-ownerbar-tools > .ovv-btn:active, .ovv-watch .ovv-ownerbar-tools > details > summary.ovv-btn:active { transform: scale(.97); }
 @keyframes ovv-ownerbar-in { from { opacity: 0; transform: translateY(calc(6px * var(--ov-move, 1))); } }
 html[data-ov-motion=off] .ovv-watch .ovv-ownerbar { animation: none; }

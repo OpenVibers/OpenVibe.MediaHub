@@ -90,6 +90,11 @@ function vreq(base, path, { method = 'GET', cookie, form, same = true } = {}) {
         // The owner's own bar under the title, Edit and Delete in plain sight (11-17, Maticus: "the 'edit' button is
         // buried … and delete below that"): never in More, and before the action row.
         assert.ok(/class="ovv-ownerbar"[^>]*aria-label="Your recording"[\s\S]*?class="ovv-btn ovv-btn--edit" href="#manage" data-ovv-open="manage"[\s\S]*?class="ovv-pop ovv-deleter"/.test(mine.text), 'Edit and Delete in the owner bar');
+        // 12-15 (the owner: "these button styles are whack", "some icons are hard to see"): a filled button's icon is its
+        // words' colour (the pencil was the accent on the accent), and Delete's words and bin are red.
+        const css = require('fs').readFileSync(require('path').join(__dirname, '..', 'public', 'css', 'video.css'), 'utf8');
+        assert.ok(/\.ovv-btn--primary i, \.ovv-watch \.ovv-ownerbar \.ovv-btn--edit i \{ color: inherit; \}/.test(css), 'Edit\'s icon is its words\' colour');
+        assert.ok(/\.ovv-ownerbar \.ovv-deleter > summary\.ovv-btn \{ color: var\(--danger-text, var\(--live-red, #ef4444\)\) !important;/.test(css), 'Delete is red, over the base button\'s white');
         assert.ok(mine.text.indexOf('class="ovv-ownerbar"') < mine.text.indexOf('class="ovv-actions"'), 'the bar is above the action row');
         const more = mine.text.slice(mine.text.indexOf('class="ovv-more-actions"'));
         assert.ok(!/ovv-btn--edit|ovv-deleter/.test(more.slice(0, more.indexOf('</details>'))), 'not in More');
