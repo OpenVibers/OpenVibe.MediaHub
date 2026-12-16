@@ -44,7 +44,7 @@ async function startMedia({ maxSingle = 256 * 1024 * 1024 } = {}) {
     let vodSeq = 0;
     // The id a row answers to at openvibe.video/watch?v=: 11 URL-safe base64 characters, minted once per VOD.
     const watchIdOf = (id) => crypto.createHash('sha256').update(`watch:${id}`).digest('base64url').slice(0, 11);
-    const state = { down: false, tokenRejects: false };
+    const state = { down: false, tokenRejects: false, downloadBusy: 0, downloadCalls: 0 };
     let seq = 0;
 
     const json = (res, status, body) => {
@@ -322,9 +322,18 @@ async function startMedia({ maxSingle = 256 * 1024 * 1024 } = {}) {
         if (!sub.length && req.method === 'GET') return json(res, 200, publicObject(obj));
         // GET /objects/:id/download
         if (sub.length === 1 && sub[0] === 'download' && req.method === 'GET') {
+            state.downloadCalls += 1;
+            if (state.downloadBusy > 0) {
+                state.downloadBusy -= 1;
+                const body = JSON.stringify({ type: 'https://openvibe.media/problems/rate_limited', title: 'Too Many Requests', status: 429, code: 'media.rate_limited', detail: 'slow down' });
+                res.writeHead(429, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body), 'Retry-After': '7' });
+                return res.end(body);
+            }
             if (obj.lifecycle_status === 'deleted') return problem(res, 410, 'media.object.deleted', 'Object was deleted');
             if (obj.lifecycle_status !== 'ready') return problem(res, 409, 'media.object.not_ready', `Object is ${obj.lifecycle_status}`);
-            const exp = Math.floor(Date.now() / 1000) + 300;
+            const asked = Number(url.searchParams.get('ttl'));
+            const ttl = Number.isFinite(asked) && asked > 0 ? Math.min(3600, Math.max(30, asked)) : 300;
+            const exp = Math.floor(Date.now() / 1000) + ttl;
             return json(res, 200, { url: `https://media.test/o/${encodeURIComponent(obj.id)}?exp=${exp}&sig=${sign(obj.id, exp)}`, expires_at: new Date(exp * 1000).toISOString(), public: false });
         }
         // POST /objects/:id/rotate
@@ -370,6 +379,8 @@ async function startMedia({ maxSingle = 256 * 1024 * 1024 } = {}) {
         objectOf: (id) => objects.get(id) || null,
         setDown: (v) => { state.down = v; },
         setTokenRejects: (v) => { state.tokenRejects = v; },
+        downloadCalls: () => state.downloadCalls,
+        busyDownloads: (n = 1) => { state.downloadBusy = n; },
         reset: () => { requests.length = 0; },
         close: () => new Promise((r) => server.close(r)),
     };
