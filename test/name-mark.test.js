@@ -1,0 +1,36 @@
+'use strict';
+// 12-16, the owner: "users are still missing their hats/equips/name effects and other shit they have setup in their
+// network inventory account … that needs to applies to user's names everywhere across all sites": names carry their
+// valid subject first, else their username, and nothing for AI, relayed, system, anonymous or invalid people.
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+const { nameAttr, markAttr, subjectOf, usernameOf } = require('../server/render/name-mark');
+
+const S = 'usr_01JZ0000000000000000000AAA';
+assert.strictEqual(nameAttr({ subject: S, username: 'ana' }), ` data-ov-subject="${S}"`);
+assert.strictEqual(nameAttr({ subject_id: S, username: 'ana' }), ` data-ov-subject="${S}"`, 'a signed-in viewer carries subject');
+assert.strictEqual(nameAttr({ username: 'ana' }), ' data-ov-user="ana"');
+assert.strictEqual(nameAttr({ subject: 'not-a-subject', username: 'ana' }), ' data-ov-user="ana"', 'invalid subject falls back to username');
+assert.strictEqual(nameAttr({ username: 'not a user' }), '', 'invalid username is not marked');
+assert.strictEqual(nameAttr({}), '');
+assert.strictEqual(subjectOf({ subject: S, is_anon: true }), S, 'anonymous has no valid subject anyway');
+for (const p of [{ subject: S, username: 'ana', is_ai: true }, { subject: S, username: 'ana', origin: 'ai' }, { subject: S, username: 'ana', is_relay: true }, { subject: S, username: 'ana', is_system: true }, { username: 'ana', is_anon: true }]) {
+    assert.strictEqual(nameAttr(p), '', JSON.stringify(p));
+}
+assert.strictEqual(usernameOf({ username: 'ana' }), 'ana');
+assert.strictEqual(String(markAttr({ username: 'ana' })), ' data-ov-user="ana"');
+assert.strictEqual(String(markAttr({ username: 'not a user' })), '');
+
+// Server pages put the mark on the element that holds the name text only.
+const read = (rel) => fs.readFileSync(path.join(__dirname, '..', rel), 'utf8');
+assert.match(read('server/render/layout.js'), /<strong\$\{markAttr\(\{ subject: viewer\.subject, username: viewer\.username \}\)\}>/, 'the signed-in name wears the mark');
+assert.match(read('server/video/layout.js'), /<strong\$\{markAttr\(\{ subject: viewer\.subject, username: viewer\.username \}\)\}>/, 'the video layout signed-in name wears the mark');
+assert.match(read('server/pics/layout.js'), /<strong\$\{markAttr\(\{ subject: viewer\.subject, username: viewer\.username \}\)\}>/, 'the pics layout signed-in name wears the mark');
+assert.match(read('server/video/pages.js'), /ovv-channel-name" href="\$\{channel\}"\$\{markAttr\(\{ username \}\)\}>@\$\{username\}/, 'the channel byline is marked');
+assert.match(read('server/video/pages.js'), /<span class="ovv-comment-author"\$\{markAttr\(\{ username: c\.username/, 'a comment author is marked');
+assert.match(read('server/video/pages.js'), /<a href="\$\{o\.channelHref\}"\$\{markAttr\(\{ username: o\.channel \}\)\}>/, 'a card channel is marked');
+assert.match(read('server/video/pages.js'), /<h1\$\{markAttr\(\{ username \}\)\}>@\$\{username\}<\/h1>/, 'the channel page heading is marked');
+assert.match(read('server/video/upload-routes.js'), /ovv-channel-name" href="\/@\$\{channel\}"\$\{markAttr\(\{ username: channel \}\)\}>/, 'an upload channel byline is marked');
+assert.match(read('server/http/pages.js'), /Shared by <code\$\{it\.row\.owner_username \? markAttr\(\{ username: it\.row\.owner_username \}\) : ''\}>/, 'the staff share owner is marked');
+console.log('name-mark passed');

@@ -16,6 +16,7 @@ const shell = require('openvibe-shared/shell');
 const cache = require('openvibe-shared/cache-policy');
 const ovServe = require('openvibe-shared/serve');
 const { html, raw, esc, render } = require('../render/html');
+const { markAttr } = require('../render/name-mark');
 
 const NETWORK_URL = 'https://openvibe.network';
 const SITE_NAME = 'OpenVibe.Pics';
@@ -62,7 +63,7 @@ ${(o.localStyles || []).map((rel) => `<link rel="stylesheet" href="${asset(rel)}
 ${(o.scripts || []).map((rel) => `<script src="${asset(rel)}" defer></script>`).join('\n')}
 ${(o.sharedScripts || []).map((rel) => `<script src="${ovServe.url(rel)}" defer></script>`).join('\n')}`;
     const account = signedIn
-        ? html`Signed in as <strong>${viewer.displayName || viewer.username || 'you'}</strong> · <a href="/auth/logout?next=${encodeURIComponent(pathNow)}">Sign out</a>`
+        ? html`Signed in as <strong${markAttr({ subject: viewer.subject, username: viewer.username })}>${viewer.displayName || viewer.username || 'you'}</strong> · <a href="/auth/logout?next=${encodeURIComponent(pathNow)}">Sign out</a>`
         : html`<a href="/auth/login?next=${encodeURIComponent(pathNow)}">Sign in with OpenVibe</a>`;
     const body = `<a class="skip" href="#main">Skip to content</a>
 <div id="navbar-mount"></div>

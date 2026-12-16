@@ -160,7 +160,7 @@ function startLive() {
             assert.ok(line.includes('Cut from'), line);
             assert.ok(line.includes('A long recording'), 'the title of the recording it came from: ' + line);
             assert.ok(line.includes('href="/v/501?t=65"'), 'a link back to the recording, at the clip\'s moment: ' + line);
-            assert.ok(line.includes("Streamer's stream"), 'whose recording it was: ' + line);
+            assert.ok(line.includes('<span data-ov-user="streamer">Streamer</span>\'s stream'), 'whose recording it was, marked: ' + line);
             assert.ok(line.includes('at 1:05'), 'where the clip starts in it: ' + line);
         });
 
