@@ -112,7 +112,7 @@ function vreq(base, path, { method = 'GET', cookie, form, same = true } = {}) {
         const ada = t.network.addUser('ada-staff', { role: 'admin' });
         const staff = await vreq(t.base, '/v/101', { cookie: t.signIn(ada) });
         assert.ok(/class="ovv-ownerbar is-staff"[^>]*aria-label="Staff tools on this recording"/.test(staff.text), 'the staff bar');
-        assert.ok(/As staff · @kim(&#x27;|&#39;|')s recording/.test(staff.text), 'whose it is');
+        assert.ok(/As staff · (?:<span data-ov-(?:subject|user)="[^"]*">)?@kim(?:<\/span>)?(?:&#x27;|&#39;|')s recording/.test(staff.text), 'whose it is');
         assert.ok(!/Your recording/.test(staff.text), 'never Your recording, as staff');
         assert.ok(staff.text.includes('ovv-btn--edit'), 'staff keep Edit');
         const anon = await vreq(t.base, '/v/101');
