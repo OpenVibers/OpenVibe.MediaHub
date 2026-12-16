@@ -166,11 +166,11 @@ a.ovv-channel-name:hover { text-decoration: underline; }
 .ovv-transcript-body p { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px; margin: 0; padding: 4px 0; line-height: 1.5; }
 .ovv-seek { all: unset; cursor: pointer; font-variant-numeric: tabular-nums; font-size: .8rem; font-weight: 700; color: var(--accent-light, var(--ovv-accent)); padding-top: 2px; }
 .ovv-seek:hover, .ovv-seek:focus-visible { text-decoration: underline; }
-/* On a touch screen the whole line jumps to its time, as in other players (12-16, UI note #1461: the times were 26 x 22
-   px at 390 px): each line is at least 44 px tall and its time's tap covers it. */
+/* On a touch screen the whole line jumps to its time, as in other players (12-16, UI note #1461): the line is the
+   seek button and each line is at least 44 px tall. */
 @media (pointer: coarse) {
-  .ovv-transcript-body p { position: relative; min-height: 44px; align-items: start; }
-  .ovv-transcript-body p .ovv-seek::after { content: ''; position: absolute; inset: 0; }
+  .ovv-transcript-body .ovv-line { position: relative; min-height: 44px; align-items: start; }
+  .ovv-transcript-body .ovv-line::after { content: ''; position: absolute; inset: 0; }
 }
 .ovv-grid--side { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 14px 12px; }
 .ovv-grid--side .ovv-card-title { font-size: .88rem; }
@@ -446,7 +446,9 @@ a.ovv-channel-name:hover { text-decoration: underline; }
 .ovv-chapter-list a:hover, .ovv-chapter-list a:focus-visible { background: var(--bg-hover, #1c2a44); }
 .ovv-chapter-list a.is-current { background: color-mix(in srgb, var(--ovv-accent) 14%, transparent); }
 .ovv-chapter-title { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.ovv-line { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px; margin: 0; padding: 4px 6px; border-radius: 7px; line-height: 1.5; font-size: .92rem; }
+.ovv-line { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px; width: 100%; margin: 0; padding: 4px 0; border: 0; border-radius: 7px; background: none; color: inherit; font: inherit; font-size: .92rem; line-height: 1.5; text-align: left; cursor: pointer; }
+.ovv-line .ovv-time { padding-top: 2px; }
+.ovv-line:hover .ovv-time, .ovv-line:focus-visible .ovv-time { text-decoration: underline; }
 .ovv-line[hidden] { display: none; }
 .ovv-line.is-current { background: color-mix(in srgb, var(--ovv-accent) 13%, transparent); }
 .ovv-chat-row.is-current { background: none; }
