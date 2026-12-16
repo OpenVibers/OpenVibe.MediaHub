@@ -158,9 +158,9 @@ function hreq(base, host, path, { method = 'GET', cookie, form, body, type, same
         await check('cards: the picture in a cover outside the hidden link, the chips under the title', async () => {
             const r = await video('/@kim');
             assert.strictEqual(r.status, 200, r.text.slice(0, 300));
-            assert.ok(r.text.includes('<article class="ovv-card" data-ov-labels="nudity,18+" data-ov-labels-owner="@kim">'), 'the card is labelled');
+            assert.match(r.text, /<article class="ovv-card" data-ov-view="media:vod:301" data-ov-labels="nudity,18\+" data-ov-labels-owner="@kim">/, 'the card is labelled');
             assert.ok(/<div class="ovv-card-cover" data-ov-labels-media><a class="ovv-card-media" href="\/v\/301" tabindex="-1" aria-hidden="true">/.test(r.text), 'the cover wraps the link, so Show is never inside aria-hidden');
-            assert.ok(r.text.includes('<article class="ovv-card" data-ov-labels="spoilers" data-ov-labels-owner="@kim">'), 'the clip card too');
+            assert.match(r.text, /<article class="ovv-card" data-ov-view="media:clip:401" data-ov-labels="spoilers" data-ov-labels-owner="@kim">/, 'the clip card too');
             const page = await video('/v/301');
             assert.ok(page.text.includes('<div class="ovv-card-cover" data-ov-labels-media><a class="ovv-card-media" href="/c/401"'), 'the clips beside the player');
         });
