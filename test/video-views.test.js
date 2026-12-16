@@ -12,7 +12,15 @@ assert.ok(pages.includes('data-ovv-kind="vod" data-ovv-id="${id}"'), 'the VOD vi
 assert.ok(pages.includes('data-ovv-kind="clip" data-ovv-id="${id}"'), 'the clip video carries its ref kind and id');
 assert.ok(pages.includes('await subjectOf(vod.username)') && pages.includes('await subjectOf(clip.username)'), 'the creator\'s canonical subject is resolved when known');
 assert.ok(js.includes('window.OpenVibeViews') && js.includes('viewsApi.player(video, ref)'), 'the player calls OpenVibeViews.player');
-assert.ok(js.includes("service: 'media', kind: vKind, id: String(vId)"));
+assert.ok(js.includes("service: 'media', kind: vKind, id: String(vId), site: 'video'"));
+assert.ok(pages.includes('viewRef: item.kind === \'clip\' ? `media:clip:${item.id}` : (item.kind === \'vod\' ? `media:vod:${item.id}` : null)'), 'feed cards carry data-ov-view for VODs and clips');
+assert.ok(pages.includes('viewRef: /^\\d{1,15}$/.test(String(v.id || \'\')) ? `media:vod:${v.id}` : null'), 'VOD cards carry media:vod');
+assert.ok(pages.includes('viewRef: /^\\d{1,15}$/.test(String(c.id || \'\')) ? `media:clip:${c.id}` : null'), 'clip cards carry media:clip');
+assert.ok(pages.includes('${viewRef}') && pages.includes('data-ov-view="${o.viewRef}"'), 'the card renders data-ov-view');
+assert.ok(pages.includes('publicViewsOf(vod)') && pages.includes('publicViewsOf(clip)'), 'the player count prefers Media public views over Live view_count');
+assert.ok(pages.includes('ownerWatchedOf(req, res, \'vod\', id, vod)') && pages.includes('ownerWatchedOf(req, res, \'clip\', id, clip)'), 'the owner watched count is fetched on the watch pages');
+assert.ok(pages.includes('sameName(req.viewer.username, item && item.username)') && pages.includes('viewerRealCounts(kind, id, token)'), 'watched is fetched only for the owner, with their own token');
+assert.ok(pages.includes('watchedCount.toLocaleString(\'en-US\')} watched'), 'the facts show · N watched for the owner');
 assert.ok(js.includes("ref.creator = creator") && js.includes('data-ovv-subject'), 'the creator subject is passed when present');
 assert.ok(js.includes('catch (e) { /* counting is optional */ }'), 'a missing or throwing view client changes nothing');
 console.log('video views: ok');

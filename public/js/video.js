@@ -518,7 +518,7 @@
             const vKind = video.getAttribute('data-ovv-kind');
             const vId = video.getAttribute('data-ovv-id');
             if (viewsApi && typeof viewsApi.player === 'function' && (vKind === 'vod' || vKind === 'clip') && /^\d{1,15}$/.test(String(vId || ''))) {
-                const ref = { service: 'media', kind: vKind, id: String(vId) };
+                const ref = { service: 'media', kind: vKind, id: String(vId), site: 'video' };
                 const creator = video.getAttribute('data-ovv-subject');
                 if (creator && /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(creator)) ref.creator = creator;
                 viewsApi.player(video, ref);
