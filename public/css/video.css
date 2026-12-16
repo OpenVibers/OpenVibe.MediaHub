@@ -354,7 +354,9 @@ a.ovv-channel-name:hover { text-decoration: underline; }
    order). Server-rendered and complete without JavaScript: the tabs then list one after another. */
 .ovv-watch { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 22px 28px; align-items: start; }
 .ovv-watch--clip:not(:has(.ovv-col--side > *)) { grid-template-columns: minmax(0, 960px); justify-content: center; }
-.ovv-col { display: grid; gap: 18px; min-width: 0; align-content: start; }
+/* One track as wide as the column (12-16, UI note #1333): an auto track grew to the player's own width (its height cap
+   times a wide recording's ratio, 954 px in an 824 px column) and the player covered the transcript beside it. */
+.ovv-col { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; min-width: 0; align-content: start; }
 .ovv-col > .ovv-panel, .ovv-col > .ovv-about { margin-top: 0; }
 .ovv-head { margin-top: 14px; }
 .ovv-head .ovv-title { margin: 0 0 12px; }
