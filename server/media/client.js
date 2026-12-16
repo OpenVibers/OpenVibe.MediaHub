@@ -43,11 +43,15 @@ function subjectHeader(requester) {
     return ids.isSubjectId('user', bare) ? bare : null;
 }
 
-function createMediaClient({ config, fetchImpl = globalThis.fetch, log = console }) {
+function createMediaClient({ config, fetchImpl = globalThis.fetch, log = console, now = () => Date.now() }) {
     const media = config.media;
     const base = () => `${media.url}/api/v2/${encodeURIComponent(media.app)}/objects`;
     const enabled = Boolean(config.oauth.clientSecret);
     let tokens;
+    const SIGNED_TTL_S = 3600; // Media's longest signed URL
+    const URLS_KEPT_MAX = 20000;
+    const urlsKept = new Map(); // object id -> { url, expires_at, until }
+    const urlsAsked = new Map(); // object id -> the call in flight
 
     function tokenClient() {
         if (!tokens) tokens = createServiceTokenClient({
@@ -84,9 +88,43 @@ function createMediaClient({ config, fetchImpl = globalThis.fetch, log = console
         const data = await res.json().catch(() => null);
         if (!res.ok) {
             const p = (data && (data.problem || data)) || {};
-            return { ok: false, status: res.status, code: p.code || `media.http_${res.status}`, detail: p.detail || 'OpenVibe.Media refused the request' };
+            const wait = Number(res.headers && res.headers.get && res.headers.get('retry-after'));
+            const waitBody = Number(p.retry_after_seconds != null ? p.retry_after_seconds : p.retryAfter);
+            const retryAfter = Number.isFinite(wait) && wait > 0 ? Math.min(60, Math.ceil(wait))
+                : Number.isFinite(waitBody) && waitBody > 0 ? Math.min(60, Math.ceil(waitBody)) : null;
+            return { ok: false, status: res.status, code: p.code || `media.http_${res.status}`, detail: p.detail || 'OpenVibe.Media refused the request',
+                ...(retryAfter ? { retryAfter } : {}) };
         }
         return { ok: true, status: res.status, data };
+    }
+
+    async function askDownload(objectId) {
+        const r = await call(`/${encodeURIComponent(objectId)}/download?format=json&ttl=${SIGNED_TTL_S}`);
+        if (!r.ok) return r;
+        const url = r.data && r.data.url;
+        if (!url) return { ok: false, status: 502, code: 'media.no_url', detail: 'OpenVibe.Media gave no download URL' };
+        let rewritten;
+        try {
+            const u = new URL(url);
+            rewritten = `${media.url}/o/${encodeURIComponent(objectId)}${u.search}`;
+        } catch {
+            return { ok: false, status: 502, code: 'media.no_url', detail: 'OpenVibe.Media gave an unusable download URL' };
+        }
+        return { ok: true, status: 200, url: rewritten, expires_at: (r.data && r.data.expires_at) || null };
+    }
+
+    function keepUrl(key, out) {
+        const exp = out.expires_at ? Date.parse(out.expires_at) : NaN;
+        const until = Number.isFinite(exp) ? exp - 60_000 : now() + 10 * 60_000;
+        if (until <= now()) return;
+        if (urlsKept.size >= URLS_KEPT_MAX) urlsKept.delete(urlsKept.keys().next().value);
+        urlsKept.set(key, { url: out.url, expires_at: out.expires_at || null, until });
+    }
+
+    function invalidateUrl(objectId) {
+        const key = String(objectId);
+        urlsKept.delete(key);
+        urlsAsked.delete(key);
     }
 
     const vods = () => `${media.url}/api/v1/${encodeURIComponent(media.app)}/vods`;
@@ -201,26 +239,30 @@ function createMediaClient({ config, fetchImpl = globalThis.fetch, log = console
             json: { degrees },
         }),
 
-        remove: (objectId) => call(`/${encodeURIComponent(objectId)}`, { method: 'DELETE' }),
+        remove: (objectId) => { invalidateUrl(objectId); return call(`/${encodeURIComponent(objectId)}`, { method: 'DELETE' }); },
 
         /**
          * Media's short-lived signed URL for an object's bytes, rewritten onto the configured Media host.
          * The signature covers the object id and the expiry, not the host, so the bytes are read from
          * MEDIAHUB_MEDIA_URL — the only host this service fetches bytes from.
+         *
+         * A signed URL is kept until a minute before its expires_at (12-16: asking for a new one on every
+         * picture request spent Media's 120-reads-a-minute allowance and got 429), and concurrent lookups
+         * for the same object share one call.
          */
         async downloadUrl(objectId) {
-            const r = await call(`/${encodeURIComponent(objectId)}/download?format=json`);
-            if (!r.ok) return r;
-            const url = r.data && r.data.url;
-            if (!url) return { ok: false, status: 502, code: 'media.no_url', detail: 'OpenVibe.Media gave no download URL' };
-            let rewritten;
-            try {
-                const u = new URL(url);
-                rewritten = `${media.url}/o/${encodeURIComponent(objectId)}${u.search}`;
-            } catch {
-                return { ok: false, status: 502, code: 'media.no_url', detail: 'OpenVibe.Media gave an unusable download URL' };
+            const key = String(objectId);
+            const kept = urlsKept.get(key);
+            if (kept && kept.until > now()) return { ok: true, status: 200, url: kept.url, expires_at: kept.expires_at };
+            if (kept) urlsKept.delete(key);
+            let asking = urlsAsked.get(key);
+            if (!asking) {
+                asking = askDownload(key)
+                    .then((out) => { if (out.ok) keepUrl(key, out); return out; })
+                    .finally(() => urlsAsked.delete(key));
+                urlsAsked.set(key, asking);
             }
-            return { ok: true, status: 200, url: rewritten, expires_at: (r.data && r.data.expires_at) || null };
+            return await asking;
         },
 
         /**
@@ -238,7 +280,17 @@ function createMediaClient({ config, fetchImpl = globalThis.fetch, log = console
                     redirect: 'follow',   // Media may hand the read to its own storage provider; that is Media's choice
                     signal: AbortSignal.timeout(media.timeoutMs),
                 });
-                return { ok: res.ok || res.status === 206, status: res.status, res };
+                if (res.status === 429 || res.status >= 500) {
+                    const wait = Number(res.headers.get('retry-after'));
+                    if (res.body && res.body.cancel) res.body.cancel().catch(() => {});
+                    return { ok: false, status: res.status, code: res.status === 429 ? 'media.busy' : 'media.unavailable',
+                        detail: 'OpenVibe.Media is busy', ...(Number.isFinite(wait) && wait > 0 ? { retryAfter: Math.min(60, Math.ceil(wait)) } : {}) };
+                }
+                if (!(res.ok || res.status === 206)) {
+                    if (res.body && res.body.cancel) res.body.cancel().catch(() => {});
+                    return { ok: false, status: res.status, code: `media.http_${res.status}`, detail: 'OpenVibe.Media could not serve the bytes' };
+                }
+                return { ok: true, status: res.status, res };
             } catch (err) {
                 log.warn('[MediaHub] Media bytes fetch failed:', (err && err.message) || '');
                 return { ok: false, status: 502, code: 'media.unreachable', detail: 'OpenVibe.Media did not answer' };

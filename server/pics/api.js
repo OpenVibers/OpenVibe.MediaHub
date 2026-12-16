@@ -189,7 +189,14 @@ function createPicsApi(ctx) {
         const row = await load(req, res);
         if (!row) return;
         const got = await ctx.media.bytes(row.object_id);
-        if (!got.ok) return problem(req, res, 502, 'pics.storage', 'Picture storage is unavailable.');
+        if (!got.ok) {
+            const busy = require('../http/media-busy');
+            if (busy.isMediaBusy(got)) {
+                busy.busyHeaders(res, got);
+                return problem(req, res, 503, 'pics.media_busy', 'OpenVibe.Media is busy. Try again in a moment.');
+            }
+            return problem(req, res, 502, 'pics.storage', 'Picture storage is unavailable.');
+        }
         res.set({ 'Content-Type': row.mime_type, 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; sandbox", 'Cache-Control': 'private, no-store' });
         return res.send(Buffer.from(await got.res.arrayBuffer()));
     });

@@ -8,10 +8,15 @@
 const { Readable } = require('stream');
 const { pipeline } = require('stream/promises');
 const rules = require('../drive/rules');
+const { isMediaBusy, busyHeaders } = require('./media-busy');
 
 async function sendDriveFile(media, req, res, row) {
     const got = await media.bytes(row.object_id, { range: req.get('range') });
     if (!got.ok) {
+        if (isMediaBusy(got)) {
+            busyHeaders(res, got);
+            return res.status(503).type('text/plain').send('OpenVibe.Media is busy. Try again in a moment.');
+        }
         // Media's own words for "there is nothing to send": the file is gone, not our problem to hide.
         const gone = got.status === 404 || got.status === 410 || got.code === 'media.object.deleted' || got.code === 'media.object.not_found';
         const status = gone ? 410 : 502;

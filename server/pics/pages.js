@@ -160,7 +160,14 @@ function createPicsRoutes(ctx) {
     // ── The files ───────────────────────────────────────────
     async function serveObject(req, res, row, objectId, type) {
         const got = await media.bytes(objectId);
-        if (!got.ok) return res.status(got.status === 404 || got.status === 410 ? 404 : 502).set('Cache-Control', 'no-store').type('text/plain').send(got.status === 404 || got.status === 410 ? 'Not found' : 'OpenVibe.Media did not answer.');
+        if (!got.ok) {
+            const busy = require('../http/media-busy');
+            if (busy.isMediaBusy(got)) {
+                busy.busyHeaders(res, got);
+                return res.status(503).type('text/plain').send('OpenVibe.Media is busy. Try again in a moment.');
+            }
+            return res.status(got.status === 404 || got.status === 410 ? 404 : 502).set('Cache-Control', 'no-store').type('text/plain').send(got.status === 404 || got.status === 410 ? 'Not found' : 'OpenVibe.Media did not answer.');
+        }
         const up = got.res;
         res.status(200).set({
             'Content-Type': type,
@@ -211,7 +218,14 @@ function createPicsRoutes(ctx) {
         const { row, status } = await picture(req, res);
         if (!row || status !== 200 || row.state !== 'active') return res.status(status === 410 ? 410 : 404).set('Cache-Control', 'public, max-age=60').type('text/plain').send('Not found');
         const v = await variants.get(row, Number(req.params[1]), req.params[2]);
-        if (v.status !== 200) return res.status(v.status).set('Cache-Control', 'public, max-age=60').type('text/plain').send(v.status === 400 ? 'That size or format is not offered for this picture.' : 'Not available.');
+        if (v.status !== 200) {
+            if (v.status === 503) {
+                const busy = require('../http/media-busy');
+                busy.busyHeaders(res, v);
+                return res.status(503).type('text/plain').send('OpenVibe.Media is busy. Try again in a moment.');
+            }
+            return res.status(v.status).set('Cache-Control', 'public, max-age=60').type('text/plain').send(v.status === 400 ? 'That size or format is not offered for this picture.' : 'Not available.');
+        }
         res.status(200).set({
             'Content-Type': v.type,
             'X-Content-Type-Options': 'nosniff',

@@ -58,7 +58,14 @@ function createRadioRoutes({ s, drive, media, config }) {
             const t = await row(req.params.id);
             if (!t) return res.status(404).end();
             const got = await media.bytes(t.object_id, { range: req.get('range') });
-            if (!got.ok) return res.status(got.status === 404 || got.status === 410 ? 410 : 502).end();
+            if (!got.ok) {
+                const busy = require('../http/media-busy');
+                if (busy.isMediaBusy(got)) {
+                    busy.busyHeaders(res, got);
+                    return res.status(503).end();
+                }
+                return res.status(got.status === 404 || got.status === 410 ? 410 : 502).end();
+            }
             const up = got.res;
             res.status(up.status === 206 ? 206 : 200).set({ 'Content-Type': t.content_type, 'Accept-Ranges': 'bytes',
                 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; sandbox" });

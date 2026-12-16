@@ -41,7 +41,11 @@ function createPicVariants({ media, sharp = require('sharp'), maxBytes = 64 * 10
 
     async function make(row, w, fmt) {
         const got = await media.bytes(row.object_id);
-        if (!got.ok) return { status: got.status === 404 || got.status === 410 ? 404 : 502 };
+        if (!got.ok) {
+            const busy = require('../http/media-busy');
+            if (busy.isMediaBusy(got)) return { status: 503, retryAfter: busy.retryAfterOf(got) };
+            return { status: got.status === 404 || got.status === 410 ? 404 : 502 };
+        }
         const source = Buffer.from(await got.res.arrayBuffer());
         if (source.length > maxSourceBytes) return { status: 413 };
         const animated = Boolean(row.animated) && fmt === 'webp';

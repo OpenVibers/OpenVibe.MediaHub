@@ -778,6 +778,10 @@ ${agentGrants.length ? html`<h3 class="fv-h3">Agent grants for this file</h3><ul
         if (!row || !rules.isPreviewable(row.content_type)) return res.status(404).type('text/plain').send('No preview.');
         const w = rules.PREVIEW_WIDTHS.includes(Number(req.query.w)) ? Number(req.query.w) : rules.PREVIEW_WIDTHS[0];
         const got = await media.bytes(row.object_id, { variant: { w, fmt: 'webp' } });
+        if (!got.ok && require('./media-busy').isMediaBusy(got)) {
+            require('./media-busy').busyHeaders(res, got);
+            return res.status(503).type('text/plain').send('OpenVibe.Media is busy. Try again in a moment.');
+        }
         const type = got.ok ? String(got.res.headers.get('content-type') || '') : '';
         if (!got.ok || !rules.isPreviewable(type)) return res.status(got.ok ? 404 : 502).type('text/plain').send('No preview.');
         res.status(200).set({
@@ -799,7 +803,14 @@ ${agentGrants.length ? html`<h3 class="fv-h3">Agent grants for this file</h3><ul
         const type = row && rules.fontType(row.content_type, row.name);
         if (!type) return res.status(404).type('text/plain').send('Not a font.');
         const got = await media.bytes(row.object_id);
-        if (!got.ok) return res.status(got.status === 404 || got.status === 410 ? 404 : 502).type('text/plain').send('No font.');
+        if (!got.ok) {
+            const busy = require('./media-busy');
+            if (busy.isMediaBusy(got)) {
+                busy.busyHeaders(res, got);
+                return res.status(503).type('text/plain').send('OpenVibe.Media is busy. Try again in a moment.');
+            }
+            return res.status(got.status === 404 || got.status === 410 ? 404 : 502).type('text/plain').send('No font.');
+        }
         res.status(200).set({
             'Content-Type': type,
             'X-Content-Type-Options': 'nosniff',
