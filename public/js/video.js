@@ -510,6 +510,20 @@
         const video = document.querySelector('video[data-ovv-video]');
         transcript(video);
         if (!video) return;
+        // Views (Task 14, 12-16): the VOD and clip players call openvibe-shared's OpenVibeViews.player (4.457.0; the
+        // watch pages load ov-views.js through sharedScripts). Guarded so it does nothing when the script is missing.
+        // The creator's canonical subject rides on the video when the page resolved it; otherwise it is left out.
+        try {
+            const viewsApi = window.OpenVibeViews;
+            const vKind = video.getAttribute('data-ovv-kind');
+            const vId = video.getAttribute('data-ovv-id');
+            if (viewsApi && typeof viewsApi.player === 'function' && (vKind === 'vod' || vKind === 'clip') && /^\d{1,15}$/.test(String(vId || ''))) {
+                const ref = { service: 'media', kind: vKind, id: String(vId) };
+                const creator = video.getAttribute('data-ovv-subject');
+                if (creator && /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(creator)) ref.creator = creator;
+                viewsApi.player(video, ref);
+            }
+        } catch (e) { /* counting is optional */ }
         agentOverlay(video);
         // Keep one local resume point for the app home. The URL and time stay on this device.
         let lastResumeWrite = 0;
