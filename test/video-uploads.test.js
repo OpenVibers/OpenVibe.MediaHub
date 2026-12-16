@@ -132,7 +132,7 @@ function vreq(base, path, { method = 'GET', cookie, form, json, body, same = tru
         assert.ok(page.text.includes('<h1 class="ovv-title">Trip to the coast</h1>'));
         assert.ok(page.text.includes('src="https://openvibe.media/v/vod-1.mp4"') && page.text.includes('data-ovv-hls="https://openvibe.media/o/med_vod1/master.m3u8"'), 'the file, and HLS on the same origin');
         assert.ok(page.text.includes('Line one\nLine two'));
-        assert.ok(page.text.includes('<a class="ovv-channel-name" href="/@kim">@kim</a>'));
+        assert.ok(page.text.includes('<a class="ovv-channel-name" href="/@kim" data-ov-user="kim">@kim</a>'));
         // The upload's watch page carries the Ask your agent chip beside Share too.
         const asks = page.text.match(/<button[^>]*data-ov-ask[^>]*>/g) || [];
         assert.strictEqual(asks.length, 1, 'one Ask your agent chip: ' + asks.join(' | '));

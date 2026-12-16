@@ -40,6 +40,7 @@ const { createDiscoveryRoutes, homeJsonLd, homeDescription } = require('./discov
 const { TWIN_PATHS } = require('../drive/agent-pages');
 const { sameOrigin } = require('./principal');
 const { html, raw, table, notice, time, badge, shareButton, askAgent } = require('../render/html');
+const { markAttr } = require('../render/name-mark');
 const { send } = require('../render/layout');
 const rules = require('../drive/rules');
 const ui = require('../drive/ui');
@@ -869,7 +870,7 @@ ${agentGrants.length ? html`<h3 class="fv-h3">Agent grants for this file</h3><ul
             page(req, res, {
                 title: 'Not shared with you',
                 crumbs: [{ label: 'Home', href: '/' }, { label: 'Share link' }],
-                body: html`<h1>This link is not for you</h1><p class="muted">It was shared with particular OpenVibe accounts. You are signed in as <strong>${req.viewer.username || 'you'}</strong>. <a href="/files">Your files</a>.</p>`,
+                body: html`<h1>This link is not for you</h1><p class="muted">It was shared with particular OpenVibe accounts. You are signed in as <strong${markAttr({ subject: req.viewer.subject, username: req.viewer.username })}>${req.viewer.username || 'you'}</strong>. <a href="/files">Your files</a>.</p>`,
             }, 403);
             return null;
         }
@@ -913,7 +914,7 @@ ${agentGrants.length ? html`<h3 class="fv-h3">Agent grants for this file</h3><ul
                 styles: ['kit.css'],
                 crumbs: [{ label: 'Home', href: '/' }, { label: 'Shared file' }],
                 body: html`<h1>${file.name}</h1>
-${notice(`Shared ${share.public ? 'publicly' : 'with you'} by ${share.owner_username ? `@${share.owner_username}` : 'an OpenVibe member'}.`, 'info')}
+${notice(share.owner_username ? html`Shared ${share.public ? 'publicly' : 'with you'} by <span${markAttr({ username: share.owner_username })}>@${share.owner_username}</span>.` : `Shared ${share.public ? 'publicly' : 'with you'} by an OpenVibe member.`, 'info')}
 ${rules.isPreviewable(file.content_type) ? html`<figure class="file-preview"><img src="/s/${share.slug}/preview?w=640" alt="${file.name}" decoding="async"></figure>` : ''}
 ${table(['Size', 'Type', 'Expires', 'Downloads'], [[fileSize(file), file.content_type, time(share.expires_at), String(Number(share.downloads) || 0)]])}
 <p><a class="sc-btn sc-primary" href="/s/${share.slug}/download">Download</a> ${raw(shareButton({ url: `${config.baseUrl}/s/${share.slug}`, title: file.name, text: `${file.name} — shared by ${share.owner_username ? `@${share.owner_username}` : 'an OpenVibe member'} on ${SITE_NAME}.`, image: rules.isPreviewable(file.content_type) ? `${config.baseUrl}/s/${share.slug}/preview?w=640` : '' }))}</p>
@@ -929,7 +930,7 @@ ${mine ? '' : reportForm(share)}
             styles: ['kit.css'],
             crumbs: [{ label: 'Home', href: '/' }, { label: 'Shared folder' }],
             body: html`<h1>${folder ? folder.name : 'A folder'}</h1>
-${notice(`Shared ${share.public ? 'publicly' : 'with you'} by ${share.owner_username ? `@${share.owner_username}` : 'an OpenVibe member'}.`, 'info')}
+${notice(share.owner_username ? html`Shared ${share.public ? 'publicly' : 'with you'} by <span${markAttr({ username: share.owner_username })}>@${share.owner_username}</span>.` : `Shared ${share.public ? 'publicly' : 'with you'} by an OpenVibe member.`, 'info')}
 <p class="small muted">${files.length} file${files.length === 1 ? '' : 's'} · expires ${time(share.expires_at)} ${raw(shareButton({ url: `${config.baseUrl}/s/${share.slug}`, title: folder ? folder.name : 'A shared folder', text: `A folder shared by ${share.owner_username ? `@${share.owner_username}` : 'an OpenVibe member'} on ${SITE_NAME}.` }))}</p>
 ${files.length ? html`<ul class="file-list">${files.map((f) => html`<li class="file"><span class="file-main"><span class="file-name">${f.name}</span><span class="file-meta small muted">${fileSize(f)} · ${f.content_type}</span></span><a class="sc-btn" href="/s/${share.slug}/f/${f.id}/download">Download</a></li>`)}</ul>` : html`<p class="muted">The folder is empty.</p>`}
 ${mine ? '' : reportForm(share)}`,
@@ -1060,7 +1061,7 @@ ${notice(out.suspended
 <p class="sc-lede">${counts.reported} share link${counts.reported === 1 ? '' : 's'} reported, ${counts.suspended} suspended, ${counts.revoked} revoked by their owner. A share is suspended at ${rules.SUSPEND_AT_REPORTS} distinct reports, or at once for illegal content.</p>
 ${items.length ? items.map((it) => html`<section class="card staff-item">
 <h2><a href="/s/${it.row.slug}">/s/${it.row.slug}</a> ${shareBadge(drive.stateOf(it.row, s.iso()))}</h2>
-<p class="small muted">Shared by <code>${it.row.owner_username ? `@${it.row.owner_username}` : it.row.owner}</code> · expires ${time(it.row.expires_at)} · ${Number(it.row.downloads)} downloads · ${Number(it.row.report_count)} report${Number(it.row.report_count) === 1 ? '' : 's'}</p>
+<p class="small muted">Shared by <code${it.row.owner_username ? markAttr({ username: it.row.owner_username }) : ''}>${it.row.owner_username ? `@${it.row.owner_username}` : it.row.owner}</code> · expires ${time(it.row.expires_at)} · ${Number(it.row.downloads)} downloads · ${Number(it.row.report_count)} report${Number(it.row.report_count) === 1 ? '' : 's'}</p>
 ${it.file ? html`<p><b>${it.file.name}</b> · ${rules.formatBytes(it.file.size)} · ${it.file.content_type} · object <code>${it.file.object_id}</code></p>` : html`<p class="muted">The file behind this link is gone, or it is a folder share.</p>`}
 <ul class="report-list small">${it.reports.map((rp) => html`<li><b>${rp.reason}</b> · <code>${rp.reporter}</code> · ${time(rp.created_at)}${rp.note ? html` — ${rp.note}` : ''}</li>`)}</ul>
 <form class="inline" method="post" action="/staff/${it.row.slug}/restore"><button class="sc-btn" type="submit">Restore it</button></form>

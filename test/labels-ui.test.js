@@ -151,7 +151,7 @@ function hreq(base, host, path, { method = 'GET', cookie, form, body, type, same
             assert.ok(!/Kim clip/.test(more), 'its own clips are in Clips from this stream, not again here');
             const c = await video('/c/401');
             const moreC = (c.text.split('<section class="ovv-panel ovv-also"')[1] || '').split('</section>')[0];
-            assert.ok(moreC.includes('More from Kim'), 'the section names the channel');
+            assert.ok(moreC.includes('More from <span data-ov-user="kim">Kim</span>'), 'the section names the channel, marked');
             assert.ok(/Kim labelled/.test(moreC) && !/Kim clip/.test(moreC), 'on a clip: the channel\'s recording, not the clip playing');
         });
 
