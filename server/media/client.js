@@ -116,6 +116,22 @@ function createMediaClient({ config, fetchImpl = globalThis.fetch, log = console
         vodComplete: (vodId) => call(`/${Number(vodId)}/complete`, { root: vods(), method: 'POST', json: {}, timeoutMs: 30 * 60_000 }),
         vodGet: (vodId) => call(`/${Number(vodId)}`, { root: vods() }),
         /**
+         * A person's own real numbers for one item: Media's /api/v1/views/counts?…&real=1 with their own Network token
+         * as the Bearer (never MediaHub's service token). Null when Media refuses, is down or has no real numbers.
+         */
+        async viewerRealCounts(kind, id, token) {
+            if (!token || !['vod', 'clip'].includes(kind) || !/^\d{1,15}$/.test(String(id || ''))) return null;
+            const u = new URL(`${media.url}/api/v1/views/counts`);
+            u.searchParams.set('service', 'media'); u.searchParams.set('kind', kind); u.searchParams.set('id', String(id)); u.searchParams.set('real', '1');
+            try {
+                const res = await fetchImpl(u.href, { headers: { Accept: 'application/json', Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(2500) });
+                if (!res || !res.ok) return null;
+                const data = await res.json().catch(() => null);
+                const real = data && data.counts && data.counts.real;
+                return real && typeof real === 'object' ? real : null;
+            } catch { return null; }
+        },
+        /**
          * Which VOD or clip a watch id names ({ kind: 'vod' | 'clip', id }), the id openvibe.video addresses a page
          * by. One id space across Media's VODs and clips; a 404 means no row holds it. The caller then reads the item
          * through its own scoped read, exactly as it did by the numeric id.
