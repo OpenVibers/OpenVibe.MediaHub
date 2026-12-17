@@ -210,6 +210,7 @@ function sizeLabel(bytes) {
 
 /** The file extension a video download will have (Media adds the real one; MP4 unless the file says otherwise). */
 function videoExt(item) {
+    if (String((item && item.content_type) || '') === 'video/webm') return 'webm';
     const p = String((item && (item.file_path || item.file_url)) || '');
     return /\.webm(\?|$)/i.test(p) ? 'webm' : 'mp4';
 }
@@ -227,7 +228,7 @@ function wholeParts(item) {
 }
 
 function downloadMenu({ kind, id, item, has }) {
-    const at = `/${kind === 'clip' ? 'c' : 'v'}/${id}/download`;
+    const at = kind === 'clip' ? `/c/${id}/download` : kind === 'upload' ? `/u/${id}/download` : `/v/${id}/download`;
     const ready = !item.is_recording && (kind === 'vod' || !item.status || item.status === 'ready');
     const rows = [];
     const parts = wholeParts(item);
@@ -239,7 +240,7 @@ function downloadMenu({ kind, id, item, has }) {
     } else if (ready) {
         const size = sizeLabel(item.file_size);
         const ext = videoExt(item);
-        rows.push(row({ icon: 'film', label: 'Video', about: [kind === 'clip' ? 'The clip' : 'The whole recording', size].filter(Boolean).join(' · '), links: [{ href: `${at}/video`, ext, main: true }] }));
+        rows.push(row({ icon: 'film', label: 'Video', about: [kind === 'clip' ? 'The clip' : kind === 'upload' ? 'The uploaded video' : 'The whole recording', size].filter(Boolean).join(' · '), links: [{ href: `${at}/video`, ext, main: true }] }));
     }
     if (has.transcript) rows.push(row({ icon: 'cc', label: 'Transcript', about: `${has.transcript} lines, written by AI`, links: [
         { href: `${at}/transcript.txt`, ext: 'txt', purpose: 'to read' },
@@ -279,6 +280,16 @@ const CLIP_FILES = new Set(['video', 'thumbnail', 'info.json', 'all.zip', 'trans
  * Mount /v/:id/download/:file and /c/:id/download/:file. `deps` are the watch pages' own readers, so a file holds
  * exactly what the page shows.
  */
+function sendText(res, own, file, ext, body) {
+    res.set({
+        'Content-Type': TYPES[ext], 'Content-Disposition': disposition(file), 'X-Robots-Tag': 'noindex',
+        // Public downloads revalidate on every serve: max-age=0, no stale window, so a shared cache
+        // can never keep serving a file after the item goes private (as #696 does for recordings).
+        'Cache-Control': own ? 'private, no-store' : 'public, max-age=0, stale-while-revalidate=0', 'X-Content-Type-Options': 'nosniff',
+    });
+    return res.send(body);
+}
+
 function mountDownloads(r, deps) {
     const { live, chat, ownView, currentItem, asPerson, notFound, base, httpsUrl, fetchImpl, log, storedChapters,
         transcriptSegments, chatMessageRows, renderCaptionsVtt, renderChaptersVtt } = deps;
@@ -329,13 +340,6 @@ function mountDownloads(r, deps) {
         } catch { return []; }
     }
 
-    function sendText(res, own, file, ext, body) {
-        res.set({
-            'Content-Type': TYPES[ext], 'Content-Disposition': disposition(file), 'X-Robots-Tag': 'noindex',
-            'Cache-Control': own ? 'private, no-store' : 'public, max-age=300', 'X-Content-Type-Options': 'nosniff',
-        });
-        return res.send(body);
-    }
     const missing = (res) => res.status(404).set({ 'Content-Type': 'text/plain; charset=utf-8', 'X-Robots-Tag': 'noindex' }).send('Not found');
 
     /** The cover picture's bytes (Media's thumbnail), or null. Only an https URL from Live is fetched. */
@@ -458,6 +462,6 @@ function mountDownloads(r, deps) {
 }
 
 module.exports = {
-    mountDownloads, downloadMenu, fileBase, disposition, clockLabel, srtTime, csvCell, zip, crc32, sizeLabel,
+    mountDownloads, downloadMenu, sendText, fileBase, disposition, clockLabel, srtTime, csvCell, zip, crc32, sizeLabel,
     transcriptFormats, chatFormats, chapterFormats, infoJson, CHAPTER_TXT_HELP,
 };
