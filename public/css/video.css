@@ -1163,3 +1163,8 @@ html[data-ov-motion=off] .ovv-follow--pop { animation: none; }
 /* 12-13 (the owner's phone: "Elsewhere on OpenVibe" sat above the video): on a phone the main column is display:
    contents and its parts are ordered; the related strip had none, so it went first. After the video, its About and Up next. */
 @media (max-width: 1000px) { .ovv-watch .ovv-related { order: 5; } }
+
+/* Task 110 (12-16): watch page footer, chips and compact controls reach 44 px on touch (#496, #658, #1493). */
+@media (pointer: coarse) {
+  #ov-footer a, .ovv-chips a, .ovv-dl-format, .ovv-btn--small, .ovv-search input[type=search], .ovv-channel-name { display: inline-flex; align-items: center; min-height: 44px; }
+}
