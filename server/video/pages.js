@@ -745,7 +745,7 @@ function createVideoRoutes(ctx) {
     const sendVtt = (res, body) => res.set('Content-Type', 'text/vtt; charset=utf-8').set('Cache-Control', cache.htmlHeaders({ maxAge: 300 })).send(body);
 
     const cleanCaptionLang = (v) => (ctx.videoAi && ctx.videoAi.canonicalTag ? ctx.videoAi.canonicalTag(v) : (/^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$/.test(String(v || '')) ? String(v) : null));
-    const langNameOf = (tag) => { try { return new Intl.DisplayNames(['en'], { type: 'language' }).format(tag); } catch { return String(tag).split('-')[0].toUpperCase(); } };
+    const langNameOf = (tag) => { try { return new Intl.DisplayNames(['en'], { type: 'language' }).of(tag); } catch { return String(tag).split('-')[0].toUpperCase(); } };
 
     /** Stored caption languages for a Media object by legacy ref (M36): resolve the object
      *  authoritatively, then read AI's track inventory. Any failure = no translations. */
