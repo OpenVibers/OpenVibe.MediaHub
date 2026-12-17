@@ -67,8 +67,13 @@ function renderPage(o) {
     const crumbs = (o.crumbs || []).length
         ? html`<nav class="crumbs" aria-label="Breadcrumbs">${o.crumbs.map((c, i) => html`${i ? ' / ' : ''}${c.href ? html`<a href="${c.href}">${c.label}</a>` : c.label}`)}</nav>`
         : '';
+    const feedLinks = [
+        seo.feedLinkTags({ rss: '/feed.xml', title: `${SITE_NAME}: newest videos (RSS)` }),
+        seo.feedLinkTags({ atom: '/feed.atom', title: `${SITE_NAME}: newest videos (Atom)` }),
+    ].join('\n');
     const head = `<meta name="referrer" content="strict-origin-when-cross-origin">
 ${appIcon.headTags({ site: 'media-hub' })}
+${feedLinks}
 <link rel="stylesheet" href="${asset('css/app.css')}">
 <link rel="stylesheet" href="${asset('css/video.css')}">
 ${(o.styles || []).map((name) => `<link rel="stylesheet" href="${ovServe.url(name)}">`).join('\n')}

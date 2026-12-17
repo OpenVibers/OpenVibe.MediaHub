@@ -10,6 +10,7 @@ const assert = require('assert');
 const http = require('http');
 const { boot, check, done } = require('./helpers/boot');
 let liveFeedSlowMs = 0;   // the fake Live's content feed answers this late while set (the sitemap's stale answer)
+let feedExtra = false;    // add non-public items to the list answers for the feed exclusion check
 
 function graphOf(html) {
     const scripts = [...html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)];
@@ -168,7 +169,7 @@ function startLive() {
         }
         if (p === '/api/vods') {
             const username = url.searchParams.get('username');
-            if (!username) return json(200, { vods: [vodListItem], total: 812, hasMore: true });
+            if (!username) return json(200, { vods: feedExtra ? [vodListItem, { ...vodListItem, id: 102, title: 'An unlisted recording', visibility: 'unlisted', watch_id: null, created_at: '2026-10-13T00:00:00.000Z' }, { ...vodListItem, id: 103, title: 'A private recording', visibility: 'private', watch_id: null, created_at: '2026-10-13T01:00:00.000Z' }] : [vodListItem], total: 812, hasMore: true });
             if (username === 'streamer') return json(200, { vods: [vodListItem], total: 1, hasMore: false });
             // A channel with 14 recordings (the third private), for "More from"'s next pages.
             if (username === 'longchannel') {
@@ -180,7 +181,7 @@ function startLive() {
         }
         if (p === '/api/clips') {
             const username = url.searchParams.get('username');
-            if (!username) return json(200, { clips: [clipListItem], total: 399, hasMore: true });
+            if (!username) return json(200, { clips: feedExtra ? [clipListItem, { ...clipListItem, id: 202, title: 'A private clip', visibility: 'private', watch_id: null, created_at: '2026-10-13T02:00:00.000Z' }] : [clipListItem], total: 399, hasMore: true });
             if (username === 'streamer') return json(200, { clips: [clipListItem], total: 1, hasMore: false });
             return json(200, { clips: [], total: 0, hasMore: false });
         }
@@ -729,6 +730,39 @@ function countOccurrences(haystack, needle) {
             if (thumb) assert.deepStrictEqual(image && image[1], thumb[1], `the image is the video's own thumbnail: ${body.slice(0, 160)}`);
             else assert.strictEqual(image, null, `no image without a thumbnail: ${body.slice(0, 160)}`);
         }
+    });
+
+    await check('RSS and Atom feeds list the newest public videos, with cache validators, head links and llms Feeds line', async () => {
+        feedExtra = true;
+        try {
+            const rss = await getVideo('/feed.xml');
+            assert.strictEqual(rss.status, 200, rss.text);
+            assert.match(rss.headers['content-type'], /^application\/rss\+xml/);
+            assert.strictEqual(rss.headers['cache-control'], 'public, max-age=300');
+            assert.ok(rss.headers.etag, 'RSS has an ETag');
+            assert.match(rss.text, /<rss version="2\.0"/);
+            assert.match(rss.text, /<title>A public recording<\/title><link>https:\/\/openvibe\.video\/v\/101<\/link>/);
+            assert.match(rss.text, /<guid isPermaLink="false">urn:openvibe\.video:vod:101<\/guid>/);
+            assert.match(rss.text, /<description>A public stream<\/description><pubDate>/);
+            assert.ok(!rss.text.includes('An unlisted recording') && !rss.text.includes('A private recording') && !rss.text.includes('A private clip'), 'non-public items stay out');
+            const atom = await getVideo('/feed.atom');
+            assert.strictEqual(atom.status, 200, atom.text);
+            assert.match(atom.headers['content-type'], /^application\/atom\+xml/);
+            assert.strictEqual(atom.headers['cache-control'], 'public, max-age=300');
+            assert.ok(atom.headers.etag, 'Atom has an ETag');
+            assert.match(atom.text, /<feed xmlns="http:\/\/www\.w3\.org\/2005\/Atom"/);
+            assert.match(atom.text, /<title>A clip<\/title><link href="https:\/\/openvibe\.video\/c\/201"\/>/);
+            assert.ok(atom.text.indexOf('A clip') < atom.text.indexOf('A public recording'), 'newest first');
+            const cached = await request(t.base, '/feed.atom', 'openvibe.video', { headers: { 'If-None-Match': atom.headers.etag } });
+            assert.strictEqual(cached.status, 304, 'If-None-Match revalidates with 304');
+            for (const p of ['/', '/category/gaming']) {
+                const page = await getVideo(p);
+                assert.ok(page.text.includes('<link rel="alternate" type="application/rss+xml" title="OpenVibe.Video: newest videos (RSS)" href="/feed.xml">'), `${p}: RSS head link`);
+                assert.ok(page.text.includes('<link rel="alternate" type="application/atom+xml" title="OpenVibe.Video: newest videos (Atom)" href="/feed.atom">'), `${p}: Atom head link`);
+            }
+            const llms = (await getVideo('/llms.txt')).text;
+            assert.ok(llms.includes('- [Feeds](https://openvibe.video/feed.xml): RSS and Atom (https://openvibe.video/feed.atom) for the newest public videos'), llms);
+        } finally { feedExtra = false; }
     });
 
     await check('robots.txt and llms.txt answer on the video host', async () => {

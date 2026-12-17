@@ -21,6 +21,7 @@
  * An unlisted item (visibility 'unlisted') is reachable by id but noindex and never in a list or
  * the sitemap. A private item is missing (Live already answers 404) and becomes a 404 here.
  */
+const crypto = require('crypto');
 const express = require('express');
 const rateLimit = require('express-rate-limit');
 const path = require('path');
@@ -2401,6 +2402,64 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
     // RFC 9116, canonical to this host (openvibe.video), not the drive's.
     r.get('/.well-known/security.txt', securityTxt.handler(base));
 
+    // Newest public videos (recordings, clips and uploads), for RSS and Atom through openvibe-shared/seo.feedXml.
+    const sendFeed = (req, res, type, xml) => {
+        const etag = `"${crypto.createHash('sha256').update(xml).digest('hex').slice(0, 32)}"`;
+        res.type(type).set('Cache-Control', 'public, max-age=300').set('ETag', etag);
+        const inm = req.headers && req.headers['if-none-match'];
+        if (inm && String(inm).split(',').some((t) => t.trim() === etag || t.trim() === `W/${etag}`)) return res.status(304).end();
+        return res.send(xml);
+    };
+    const feedTime = (v) => { const n = typeof v === 'number' ? v : Date.parse(String(v || '')); return Number.isFinite(n) ? n : 0; };
+    async function newestPublicForFeed(limit = 50) {
+        const take = limit + 1;
+        const [vods, clips, uploaded] = await Promise.all([
+            live.list('vods', { limit: take, offset: 0 }).catch(() => null),
+            live.list('clips', { limit: take, offset: 0 }).catch(() => null),
+            ctx.videoUploads ? ctx.videoUploads.latest(take, 0).catch(() => []) : [],
+        ]);
+        const rows = [];
+        const add = (kind, item) => {
+            if (!item || item.id == null) return;
+            if (item.visibility && item.visibility !== 'public') return;
+            if (item.deleted || item.is_deleted) return;
+            if (kind === 'upload' && (item.status !== 'ready' || item.state !== 'active')) return;
+            rows.push({ kind, item, at: item.created_at || item.ready_at || item.published_at });
+        };
+        for (const x of (vods && Array.isArray(vods.vods)) ? vods.vods : []) add('vod', x);
+        for (const x of (clips && Array.isArray(clips.clips)) ? clips.clips : []) add('clip', x);
+        for (const x of Array.isArray(uploaded) ? uploaded : []) add('upload', x);
+        rows.sort((a, b) => feedTime(b.at) - feedTime(a.at));
+        return rows.slice(0, limit).map(({ kind, item }) => {
+            const title = String(item.title || (kind === 'clip' ? 'Clip' : kind === 'upload' ? 'Video' : 'Stream recording'));
+            const href = watchHref(kind, item.id, item.watch_id);
+            const summaryRaw = kind === 'upload' ? (item.description || item.title) : (item.description || item.ai_summary || item.excerpt || item.summary || '');
+            const summary = String(summaryRaw || '').replace(/\s+/g, ' ').trim().slice(0, 500) || `${title} on OpenVibe.Video.`;
+            const author = kind === 'upload' ? (item.owner_username || item.owner_name) : (item.username || (item.channel && item.channel.username));
+            const created = item.created_at || item.ready_at || item.published_at;
+            return {
+                title, link: `${base}${href}`, guid: `urn:openvibe.video:${kind}:${item.id}`,
+                description: summary, published: created, updated: item.updated_at || created,
+                ...(author ? { author: String(author) } : {}),
+            };
+        });
+    }
+    async function sendVideoFeed(req, res, format) {
+        const items = await newestPublicForFeed(50);
+        const self = `${base}/feed.${format === 'rss' ? 'xml' : 'atom'}`;
+        const xml = seo.feedXml({
+            title: 'OpenVibe.Video: newest videos',
+            link: `${base}/`,
+            description: 'The newest public recordings, clips and uploads on OpenVibe.Video.',
+            language: 'en',
+            selfUrl: self,
+            items,
+        }, { format });
+        return sendFeed(req, res, format === 'rss' ? 'application/rss+xml' : 'application/atom+xml', xml);
+    }
+    r.get('/feed.xml', (req, res, next) => sendVideoFeed(req, res, 'rss').catch(next));
+    r.get('/feed.atom', (req, res, next) => sendVideoFeed(req, res, 'atom').catch(next));
+
     // The site as llms.txt describes it, with the latest recordings and clips (shared by /llms-full.txt, SEO-33).
     async function llmsSite() {
         const [vods, clips] = await Promise.all([
@@ -2426,6 +2485,7 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
             // llmstxt.org's "## Optional": what an agent may skip when it needs a shorter context.
             optional: [
                 { title: 'Sitemap', url: `${base}/sitemap.xml`, note: 'the watch pages Video is the canonical home of' },
+                { title: 'Feeds', url: `${base}/feed.xml`, note: `RSS and Atom (${base}/feed.atom) for the newest public videos` },
                 { title: 'Full text for language models', url: `${base}/llms-full.txt` },
             ],
         };
