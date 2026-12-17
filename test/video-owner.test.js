@@ -82,6 +82,7 @@ function vreq(base, path, { method = 'GET', cookie, form, same = true } = {}) {
     const sam = t.network.addUser('sam');
     const kimCookie = t.signIn(kim);
     live.vods[101].creator_subject_id = kim.subject;   // as Live's withUserFields overlay sends it (M38)
+    live.vods[103].creator_subject_id = kim.subject;
     const samCookie = t.signIn(sam);
 
     await check('only the channel sees the Manage panel', async () => {
@@ -228,6 +229,18 @@ function vreq(base, path, { method = 'GET', cookie, form, same = true } = {}) {
         assert.ok(!squatterPage.text.includes('name="chapters_text"'), 'the squatter sees no chapter editor');
         const renamedVtt = await vreq(t.base, '/v/101/chapters.vtt');
         assert.ok(renamedVtt.text.includes('Renamed save') && !renamedVtt.text.includes('Squatted'), "only the verified owner's save landed");
+        const renamedPage = await vreq(t.base, '/v/101', { cookie: t.signIn(renamedKim) });
+        assert.ok(renamedPage.text.includes('name="chapters_text"'), 'the renamed owner still sees the editor (subject gate, not username)');
+
+        // Private recording (round 2 boundary): the owner edits and reads the standalone track;
+        // everyone else finds neither.
+        r = await vreq(t.base, '/v/103/chapters', { method: 'POST', cookie: kimCookie, form: { chapters_text: '0:00 Secret start\n0:10 Hidden gem' } });
+        assert.strictEqual(r.status, 302, `the owner edits a private recording's chapters (${r.status})`);
+        const privVtt = await vreq(t.base, '/v/103/chapters.vtt', { cookie: kimCookie });
+        assert.strictEqual(privVtt.status, 200, 'the private owner reads their chapters.vtt');
+        assert.ok(privVtt.text.includes('Hidden gem'));
+        assert.strictEqual((await vreq(t.base, '/v/103/chapters.vtt')).status, 404, 'anonymous finds no private chapters.vtt');
+        assert.strictEqual((await vreq(t.base, '/v/103/chapters.vtt', { cookie: samCookie })).status, 404, 'a stranger finds no private chapters.vtt');
 
         r = await vreq(t.base, '/v/101/chapters', { method: 'POST', cookie: kimCookie, form: { chapters_text: '' } });
         assert.strictEqual(r.status, 302);

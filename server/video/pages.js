@@ -513,7 +513,7 @@ function chapterLineTime(tok) {
     if (/^\d+(?:\.\d+)?$/.test(t)) return Number(t);
     const m = /^(?:(\d+):)?([0-5]?\d):([0-5]\d)(?:\.(\d{1,3}))?$/.exec(t);
     if (!m) return NaN;
-    return Number(m[1] || 0) * 3600 + Number(m[2]) * 60 + Number(m[3]) + (m[4] ? Number(m[4]) / 1000 : 0);
+    return Number(m[1] || 0) * 3600 + Number(m[2]) * 60 + Number(m[3]) + (m[4] ? Number(m[4].padEnd(3, '0')) / 1000 : 0);
 }
 
 /** Parse the chapter editor's lines ("12:30 Building the robot") → { chapters } or { error } (M38). */
@@ -529,8 +529,8 @@ function parseChaptersText(text, durationSeconds) {
         const title = gap > 0 ? line.slice(gap + 1).replace(/\s+/g, ' ').trim().slice(0, 120) : '';
         if (!Number.isFinite(sec) || sec < 0) return { error: `That line does not start with a time: "${line.slice(0, 60)}"` };
         if (!title) return { error: `That chapter has no title: "${line.slice(0, 60)}"` };
-        if (length > 0 && sec >= length) return { error: `"${title}" starts after the recording ends.` };
         const at = Math.round(sec);
+        if (length > 0 && at >= length) return { error: `"${title}" starts after the recording ends.` };
         if (seen.has(at)) continue;
         seen.add(at);
         out.push({ offset_seconds: at, description: title });
@@ -1671,7 +1671,11 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
     r.get('/v/:id/chapters.vtt', async (req, res) => {
         const id = String(req.params.id || '');
         if (!live.isId(id)) return notFoundVtt(req, res);
-        const data = await live.vod(id);
+        // Boundary (M38 round 2): the standalone track follows the same gate as the watch page and
+        // downloads — public reads for everyone, a private recording's track for its verified owner
+        // (subject-matched own view) and staff. A stranger never learns it exists.
+        let data = await live.vod(id);
+        if (!data || !data.vod) data = await ownView(req, res, 'vod', id);
         if (!data || !data.vod) return notFoundVtt(req, res);
         const vod = data.vod;
         const resolved = await resolveChapters({ id, vod, live, chat, stored: await storedChaptersOf(id) });
@@ -1859,7 +1863,7 @@ ${channelRow(vod.username, channelName, vod.follower_count)}
 ${vod.is_recording ? html`<p class="ovv-recording" role="status"><i class="ovg-fill" data-ov-icon="circle" aria-hidden="true"></i> This recording is still in progress. <a href="${liveChannel}">Watch the live channel</a>.</p>` : ''}
 </div>
 </div>
-${manageable ? ownerPanel('vod', id, vod, ownChaptersText, chapterEditor) : ''}
+${manageable || chapterEditor ? ownerPanel('vod', id, vod, ownChaptersText, chapterEditor) : ''}
 ${watchAbout({ related: vod.title, facts, description: vod.description || about, ai: vod.ai_overview, chapters: side && mems && mems.length ? [] : mems, path: watchPath, tags: Array.isArray(vod.tags) ? vod.tags : [], from: channelName ? html`<p class="ovv-about-from">Streamed live on <a href="${liveChannel}"><span${markAttr({ username: vod.username })}>${channelName}</span>'s OpenVibe.Live channel</a>${vod.stream_category ? html`, in ${String(vod.stream_category).charAt(0).toUpperCase()}${String(vod.stream_category).slice(1)}` : ''}.</p>` : '' })}
 <section class="ovv-panel ovv-comments">${commentsHtml}</section>
 </div>

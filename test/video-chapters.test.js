@@ -33,6 +33,10 @@ assert.ok(parseChaptersText('soon-ish Nope', 300).error, 'a line without a time 
 assert.ok(parseChaptersText('99:99 Nope', 300).error, 'an impossible time is refused');
 assert.ok(parseChaptersText('10:00 Past the end', 300).error, 'a chapter past the end is refused');
 assert.ok(parseChaptersText('0:10', 300).error, 'a chapter without a title is refused');
+// Fractions are decimal fractions of a second, and rounding happens before the end check (round 2).
+assert.deepStrictEqual(parseChaptersText('0:00.5 Half a second', 300).chapters, [{ offset_seconds: 1, description: 'Half a second' }]);
+assert.ok(parseChaptersText('0:44.6 Past the end after rounding', 45).error, 'a time that rounds to the end is refused');
+assert.deepStrictEqual(parseChaptersText('0:44.4 Just inside', 45).chapters, [{ offset_seconds: 44, description: 'Just inside' }]);
 assert.strictEqual(streamEventTitle({ kind: 'device', device: 'phone', from_device: 'desktop', orientation: 'portrait' }), 'Switched desktop → phone · portrait');
 assert.strictEqual(streamEventTitle({ kind: 'device', device: 'tablet' }), 'Switched to tablet');
 assert.strictEqual(streamEventTitle({ kind: 'orientation', orientation: 'landscape' }), 'Turned landscape');
