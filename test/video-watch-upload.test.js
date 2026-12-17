@@ -11,6 +11,14 @@ const assert = require('assert');
 const http = require('http');
 const { boot, check, done } = require('./helpers/boot');
 
+function graphOf(html) {
+    const scripts = [...html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)];
+    assert.strictEqual(scripts.length, 1, 'one JSON-LD script');
+    const graph = JSON.parse(scripts[0][1]);
+    assert.strictEqual(graph['@context'], 'https://schema.org');
+    return graph['@graph'];
+}
+
 function vreq(base, path, { method = 'GET', cookie, json, body, form } = {}) {
     return new Promise((resolve, reject) => {
         const u = new URL(base + path);
@@ -199,6 +207,25 @@ const VERSE = 'Got some ashwagandha. Got me some magnesium. Got me some daba. Go
         assert.ok(!(await vreq(t.base, otherPath, { cookie: samCookie })).text.includes('Clip the best moment'), 'a short highlight on an oversized source shows no clip button');
         await db.query('UPDATE video_uploads SET duration_seconds = 300 WHERE id = $1', [kimOther]);
         assert.ok((await vreq(t.base, otherPath, { cookie: samCookie })).text.includes('Clip the best moment'), 'back inside the limit, the button returns');
+    });
+
+    await check('upload VideoObject structured data (M43): listed uploads only, chapters as parts', async () => {
+        await db.query('UPDATE video_uploads SET duration_seconds = 300 WHERE id = $1', [kimOther]);
+        await db.query(`INSERT INTO video_upload_ai (upload_id, status, attempts, overview, chapters, segments, highlights, language, updated_at)
+                        VALUES ($1, 'done', 1, '', $2, '[]', '[]', 'en', '2026-01-01T00:00:00.000Z')
+                        ON CONFLICT (upload_id) DO UPDATE SET status = 'done', chapters = $2, updated_at = EXCLUDED.updated_at`,
+            [kimOther, JSON.stringify([{ start: 0, title: 'Opening' }, { start: 30, title: 'The middle' }])]);
+        const otherPath = `/watch?v=${await watchOf(kimOther)}`;
+        const ld = graphOf((await vreq(t.base, otherPath)).text).find((x) => x['@type'] === 'VideoObject');
+        assert.ok(ld, 'a VideoObject on a listed upload');
+        assert.strictEqual(ld.url, `https://openvibe.video${otherPath}`);
+        assert.strictEqual(ld.name, 'Cat on the stairs');
+        assert.ok(Array.isArray(ld.hasPart) && ld.hasPart[1].name === 'The middle' && ld.hasPart[1].startOffset === 30, 'chapters ride as Clip parts');
+        const anyLd = (html) => [...html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)].flatMap((m) => { try { return JSON.parse(m[1])['@graph'] || []; } catch { return []; } });
+        for (const [path, cookie, what] of [[`/watch?v=${await watchOf(main)}`, null, 'unlisted'], [`/u/${kimPrivate}`, kimCookie, 'private']]) {
+            const page = await vreq(t.base, path, cookie ? { cookie } : {});
+            assert.ok(!anyLd(page.text).some((x) => x['@type'] === 'VideoObject'), `no VideoObject on a ${what} upload`);
+        }
     });
 
     await t.close();

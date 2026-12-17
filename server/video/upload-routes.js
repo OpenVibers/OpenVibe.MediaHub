@@ -222,7 +222,7 @@ function createUploadApi({ ctx, config }) {
 /** The pages; `h` carries the video site's helpers (page, notFound, signedIn, ownerOf, mustSignIn, sameSite, isStaff, cards). */
 function mountUploadPages(r, h) {
     const { ctx, page, notFound, signedIn, ownerOf, mustSignIn, sameSite, isStaff, visibilityOptions, visibilityLabel, durationLabel, dateLabel, httpsUrl, fileOf, hlsAttrs, grid, card, renderCaptionsVtt, renderChaptersVtt, vttTime, sendVtt, notFoundVtt, playlistForm, upNext, whatItIs, shareButton, renderVod, renderClip, parseClock,
-        titleLine, watchFacts, watchAbout, watchMore, visibilityChoices, visibilityBadge, editButton, partyLink, likeButton, likesOf } = h;
+        titleLine, watchFacts, watchAbout, watchMore, visibilityChoices, visibilityBadge, editButton, partyLink, likeButton, likesOf, videoLd } = h;
     const up = ctx.videoUploads;
     const comments = createCommentsClient({ config: ctx.config, fetchImpl: ctx.fetchImpl || globalThis.fetch });
     const commentLimit = rateLimit({ windowMs: 60_000, limit: 10, standardHeaders: true, legacyHeaders: false });
@@ -642,6 +642,7 @@ ${cutsOn ? cutPanel(row, cuts, cutBusy, reel) : ''}
             description: about,
             canonical: `${ctx.config.video.url}${watchPath}`,
             ...(listed && thumb ? { image: thumb, ogType: 'video.other' } : {}),
+            ...(listed ? { jsonLd: [videoLd({ base: ctx.config.video.url, path: watchPath, item: { ...row, ...(vod || {}), username: row.owner_username, display_name: channel, view_count: row.views }, title: row.title, description: about, chapterList })] } : {}),
             sharedScripts: ready ? ['ov-thread.js'] : [],
             scripts: ready ? ['js/video.js', 'js/comments.js'] : [],
             player: !!(ready && vod),
