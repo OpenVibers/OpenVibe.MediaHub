@@ -76,7 +76,9 @@
 
         const timelineObj = (durationMs) => ({
             start: 0,
-            ranges: serverRanges && serverRanges.length ? serverRanges : [{ from: 0, to: durationMs }],
+            // A snapshot that answered with ranges (even an empty list: nothing watchable yet) is
+            // authoritative; only a snapshot not yet loaded falls back to the file's own span.
+            ranges: serverRanges !== null ? serverRanges : [{ from: 0, to: durationMs }],
             liveEdge: durationMs,
             windowEnd: durationMs,
             ...(serverGaps && serverGaps.length ? { gaps: serverGaps } : {}),
@@ -122,7 +124,7 @@
                 .then((body) => {
                     if (!body) return;
                     const frames = body.frames || null;
-                    if (Array.isArray(body.ranges) && body.ranges.length) {
+                    if (Array.isArray(body.ranges)) {
                         serverRanges = body.ranges
                             .map((r) => ({ from: Number.isFinite(+r.from_ms) ? +r.from_ms : +r.from, to: Number.isFinite(+r.to_ms) ? +r.to_ms : +r.to }))
                             .filter((r) => Number.isFinite(r.from) && Number.isFinite(r.to) && r.to > r.from);

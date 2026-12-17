@@ -106,6 +106,7 @@ const server = http.createServer((req, res) => {
         res.end(fs.readFileSync(p === '/ov-timeline.js' ? timelineJs : path.join(root, 'public', 'js', 'video-timeline.js')));
         return;
     }
+    if (p === '/v1/timelines/med_test' && globalThis.__emptyRanges) { res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ ranges: [], gaps: [], markers: [], frames: framesIx.frames })); }
     if (p === '/v1/timelines/med_test') {
         res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
         res.end(JSON.stringify(framesIx));
@@ -204,7 +205,24 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
         assert.ok(Math.abs(ct - duration * 0.75) < 1.2, `the bar scrub seeks the video (${ct.toFixed(2)}s of ${duration.toFixed(2)}s)`);
 
         assert.deepStrictEqual(errors, [], `no page errors (${errors.join('; ')})`);
-        console.log('video-timeline-chrome: bar mounts, paused still, playing sheet tile once, bar scrub seeks');
+        // Batch 7: a snapshot that confirms no ranges is authoritative — the bar draws nothing
+        // seekable and a scrub click does not move the video (never a full-duration invention).
+        globalThis.__emptyRanges = true;
+        await page.reload();
+        await wait(700);
+        const emptyState = await page.evaluate(() => ({
+            ct: document.getElementById('main').currentTime,
+            seekableSpans: document.querySelectorAll('.ovtl-seg.is-range').length,
+        }));
+        const bar2 = await page.$eval('.ovtl-track', (el) => { const r = el.getBoundingClientRect(); return { x: r.x, y: r.y + r.height / 2 }; });
+        await page.mouse.click(bar2.x + 40, bar2.y);
+        await wait(400);
+        const ctAfter = await page.evaluate(() => document.getElementById('main').currentTime);
+        assert.strictEqual(emptyState.seekableSpans, 0, 'no seekable span is drawn for a confirmed-empty snapshot');
+        assert.ok(Math.abs(ctAfter) < 1, `a scrub on an empty snapshot does not seek (${ctAfter}s)`);
+        globalThis.__emptyRanges = false;
+
+        console.log('video-timeline-chrome: bar mounts, paused still, playing sheet tile once, bar scrub seeks, confirmed-empty ranges stay empty');
     } finally {
         await browser.close().catch(() => {});
         server.close();
