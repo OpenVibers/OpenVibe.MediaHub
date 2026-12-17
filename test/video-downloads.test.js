@@ -37,7 +37,7 @@ globalThis.fetch = async (url, opts) => {
 function startLive() {
     const transcript = JSON.stringify([{ start: 11, end: 14.5, text: 'What is up, "guys"' }, { start: 20, end: 22, text: 'Bird drama' }]);
     const vods = {
-        6026: { id: 6026, object_id: 'med_01M37V0D6026ABJECT00000001', stream_id: 2795, title: 'BIRD DRAMA (Part 2)', duration_seconds: 1921, file_size: 570688809, created_at: '2026-10-26 21:05:28',
+        6026: { id: 6026, object_id: 'med_01M37V0D6026ABJECT00000001', stream_id: 2795,   // object_id as Live's M41 detail projection sends it title: 'BIRD DRAMA (Part 2)', duration_seconds: 1921, file_size: 570688809, created_at: '2026-10-26 21:05:28',
             stream_started_at: '2026-10-26 20:53:39', stream_ended_at: '2026-10-26 21:37:29', stream_offset_sec: 709, part: 2,
             playback_url: 'https://openvibe.media/v/6026', file_url: 'https://openvibe.media/v/6026', thumbnail_url: 'https://media.test/t/vod-6026.jpg',
             visibility: 'public', username: 'Maticus', display_name: 'Maticus', ai_transcript_json: transcript, stream_category: 'outdoors' },
@@ -387,6 +387,8 @@ function unzip(buf) {
             assert.ok(asOwner.text.includes('Secreto traducido'));
             assert.strictEqual((await t.get('/v/6030/download/transcript.es.vtt', { as: sam })).status, 404, 'a stranger finds no translation of a private recording');
             assert.ok(probeTokens.some(Boolean), 'the private probe rode the viewer token');
+            // Without the projection (pre-M41 Live shape) translations degrade away entirely.
+            assert.deepStrictEqual(await dl.translationEntriesFor({ videoAi: t.ctx.videoAi }, 'vod', { id: 6026 }, null), [], 'no projected object id -> no translations, never a guess');
         } finally {
             if (realLangs) t.ctx.videoAi.objectCaptionLangs = realLangs; else delete t.ctx.videoAi.objectCaptionLangs;
         }
