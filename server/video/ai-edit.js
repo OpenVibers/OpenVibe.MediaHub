@@ -186,10 +186,10 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
      * probe behind MediaHub's VOD translation tracks. Returns [{ lang, source_lang }]
      * canonicalized; [] on any failure (AI off, unreachable, refused) — source-only page.
      */
-    async function objectCaptionLangs(objectId) {
+    async function objectCaptionLangs(objectId, viewerToken = null) {
         if (!enabled || !objectId) return [];
         try {
-            const token = await tokens.getToken();
+            const token = viewerToken || await tokens.getToken();
             const res = await fetchImpl(`${url}/v1/audio/captions`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', Accept: 'application/json', Authorization: `Bearer ${token}` },

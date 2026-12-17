@@ -749,18 +749,25 @@ function createVideoRoutes(ctx) {
 
     /** Stored caption languages for a VOD (M35): resolve the Media object authoritatively by
      *  legacy ref, then read AI's track inventory. Any failure = no translations (source only). */
-    async function vodCaptionLangs(id) {
+    async function vodCaptionLangs(vod, token = null) {
         try {
-            if (!ctx.media || !ctx.media.objectByRef || !ctx.videoAi || !ctx.videoAi.objectCaptionLangs) return { entries: [], sourceBase: null };
-            const resolved = await ctx.media.objectByRef(`legacy:live:vod:${id}`);
-            if (!resolved || !resolved.ok || !resolved.id) return { entries: [], sourceBase: null };
-            const entries = await ctx.videoAi.objectCaptionLangs(resolved.id);
+            if (!ctx.videoAi || !ctx.videoAi.objectCaptionLangs) return { entries: [], sourceBase: null };
+            // Object id from the authorized vod payload itself (never a cross-tenant lookup:
+            // MediaHub's service credential cannot resolve Live-owned objects in Media's live tenant).
+            const objectId = vod && /^med_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(vod.object_id || '')) ? String(vod.object_id) : null;
+            if (!objectId) return { entries: [], sourceBase: null };
+            const entries = await ctx.videoAi.objectCaptionLangs(objectId, token);
             const source = entries.map((e) => e.source_lang).find(Boolean);
             return { entries: entries || [], sourceBase: source ? String(source).split('-')[0].toLowerCase() : null };
         } catch { return { entries: [], sourceBase: null }; }
     }
 
     const signedIn = (req) => Boolean(req.viewer && req.viewer.kind === 'user' && req.viewer.subject);
+    /** The signed-in viewer's own token for viewer-authorized downstream reads, or null. */
+    async function viewerTokenFor(req, res) {
+        if (!signedIn(req)) return null;
+        try { return await asPerson(req, res, async (token) => token); } catch { return null; }
+    }
     const ownerOf = (req) => `user:${req.viewer.subject}`;
     async function likesOf(req, kind, id) {
         const count = await ctx.s.db.one('SELECT COUNT(*)::int AS n FROM video_likes WHERE kind = $1 AND item_id = $2', [kind, Number(id)]);
@@ -1615,11 +1622,11 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         // never relabelled.
         const reqLang = cleanVodLang(req.query && req.query.lang);
         if (reqLang) {
-            const { entries, sourceBase } = await vodCaptionLangs(id);
+            const { entries, sourceBase } = await vodCaptionLangs(data.vod, await viewerTokenFor(req, res));
             const isSource = sourceBase && reqLang.split('-')[0].toLowerCase() === sourceBase;
             if (!isSource) {
                 if (!entries.some((e) => e.lang === reqLang) || !ctx.media || !ctx.media.vodCaptionsText) return notFoundVtt(req, res);
-                const text = await ctx.media.vodCaptionsText(id, reqLang);
+                const text = await ctx.media.vodCaptionsText(id, reqLang, await viewerTokenFor(req, res));
                 return text ? sendVtt(res, text) : notFoundVtt(req, res);
             }
         }
@@ -1712,7 +1719,7 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         const clips = Array.isArray(data.clips) ? data.clips.filter((c) => c && c.visibility !== 'private') : [];
 
         const segs = transcriptSegments(vod);
-        const captionLangs = segs.length ? await vodCaptionLangs(id) : { entries: [], sourceBase: null };
+        const captionLangs = segs.length ? await vodCaptionLangs(vod, await viewerTokenFor(req, res)) : { entries: [], sourceBase: null };
         const translationTracks = captionLangs.entries.filter((e) => !captionLangs.sourceBase || e.lang.split('-')[0].toLowerCase() !== captionLangs.sourceBase);
         // Chapters, comments, chat replay, the playlist form and up next do not depend on each other: asked together
         // (one after another, five services' answers in turn, the page's p95 was 581 ms on 2026-10-17).

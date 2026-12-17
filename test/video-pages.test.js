@@ -33,7 +33,7 @@ function startLive() {
         thumbnail_url: null, excerpt: 'A clip overview', ai: false,
         channel: { username: 'clipper', display_name: 'Clipper', avatar_url: null, profile_color: null },
     };
-    const publicVod = {
+    const publicVod = { object_id: 'med_01M35V0D101ABJECT000000001',
         id: 101, title: 'A public recording', description: 'A public stream', duration_seconds: 45,
         created_at: '2026-10-12T10:00:00.000Z', thumbnail_url: 'https://openvibe.media/t/101.jpg',
         playback_url: 'https://openvibe.media/v/101', hls_url: 'https://openvibe.media/o/med_101/master.m3u8', visibility: 'public',
@@ -893,15 +893,15 @@ function countOccurrences(haystack, needle) {
     });
 
     await check('VOD translation tracks: page advertises stored languages, ?lang= proxies Media, unknown language 404s (M35)', async () => {
-        t.media.objects.set('med_01M35VOD101OBJECT00000001', {
-            id: 'med_01M35VOD101OBJECT00000001', legacy_ref: 'legacy:live:vod:101',
+        t.media.objects.set('med_01M35V0D101ABJECT000000001', {
+            id: 'med_01M35V0D101ABJECT000000001', legacy_ref: 'legacy:live:vod:101',
             visibility: 'public', lifecycle_status: 'ready', mime_type: 'video/webm', size_bytes: 10,
             content_hash: 'x', owner_subject: 'user:streamer1', filename: 'vod101.webm', created_at: '2026-10-12T10:00:00.000Z',
         });
         t.media.seedVodCaptions(101, 'es', 'WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nHola a todos\n');
         const realLangs = t.ctx.videoAi.objectCaptionLangs;
         t.ctx.videoAi.objectCaptionLangs = async (objectId) => {
-            assert.strictEqual(objectId, 'med_01M35VOD101OBJECT00000001', 'the probe asks for the resolved object');
+            assert.strictEqual(objectId, 'med_01M35V0D101ABJECT000000001', 'the probe asks for the resolved object');
             return [{ lang: 'en', source_lang: 'en' }, { lang: 'es', source_lang: 'en' }];
         };
         try {
