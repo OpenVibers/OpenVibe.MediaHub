@@ -7,14 +7,21 @@
     'use strict';
     if (!window.OVPlayerPrefs) return;
 
+    // The saved quality is a height cap: pick the best eligible level at or under it, whichever order the
+    // manifest lists them in (a <secret:10> one starts at the top rendition). No level fits under the cap:
+    // leave the player on auto rather than forcing the first (highest) one.
     function applyQuality(video) {
         const h = video._ovvHls;
         if (!h || !h.levels || !h.levels.length) return;
         const q = window.OVPlayerPrefs.get('quality');
         if (q === 'auto') { h.currentLevel = -1; return; }
-        let best = 0;
+        let best = -1;
         h.levels.forEach((l, i) => {
-            if (l.height && l.height <= q && (!h.levels[best] || (h.levels[best].height || 0) < l.height)) best = i;
+            const lh = Number(l.height) || 0;
+            if (!lh || lh > q) return;
+            if (best < 0) { best = i; return; }
+            const bh = Number(h.levels[best].height) || 0;
+            if (lh > bh || (lh === bh && (Number(l.bitrate) || 0) > (Number(h.levels[best].bitrate) || 0))) best = i;
         });
         h.currentLevel = best;
     }
@@ -50,16 +57,27 @@
             const r = video.playbackRate;
             if (Math.abs(r * 4 - Math.round(r * 4)) < 0.01 && Math.abs(window.OVPlayerPrefs.get('rate') - r) > 0.01) window.OVPlayerPrefs.set('rate', r);
         });
-        // Quality applies whenever HLS shows up (native HLS has no level API; the pref still stores).
-        let tries = 0;
+        // Quality applies whenever HLS shows up — and again when the player is rebuilt around the same
+        // <video> (a PIP swap replaces the instance): the watch follows the instance identity, not the
+        // first one seen, and stops giving up after 30 s only if no instance ever appeared. (Native HLS
+        // has no level API; the pref still stores.)
+        let seenHls = null;
+        let hlsTries = 0;
         const hlsWatch = setInterval(() => {
-            if (video._ovvHls) {
-                clearInterval(hlsWatch);
+            if (!video.isConnected) { clearInterval(hlsWatch); return; }
+            const h = video._ovvHls;
+            if (h && h !== seenHls) {
+                seenHls = h;
                 applyQuality(video);
-                try { if (window.Hls) video._ovvHls.on(window.Hls.Events.MANIFEST_PARSED, () => applyQuality(video)); } catch { /* */ }
+                try {
+                    if (window.Hls && !h.__ovvPrefsBound) {
+                        h.__ovvPrefsBound = true;
+                        h.on(window.Hls.Events.MANIFEST_PARSED, () => { if (video._ovvHls === h) applyQuality(video); });
+                    }
+                } catch { /* */ }
                 return;
             }
-            if (++tries > 60) clearInterval(hlsWatch);
+            if (!seenHls && ++hlsTries > 60) clearInterval(hlsWatch);
         }, 500);
         // Captions through the shared renderer once the video carries a captions track.
         let capTried = false;

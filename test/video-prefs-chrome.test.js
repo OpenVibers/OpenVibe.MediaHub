@@ -116,8 +116,25 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
         const off = await page.evaluate(() => document.querySelector('.ovc-lines').classList.contains('is-off'));
         assert.ok(off, 'captions off hides the lines');
 
+        // Quality (M25 review): the saved height caps the ladder whatever the manifest order — a
+        // <secret:10> one keeps the 720 level, not level 0 (1080) — and a replacement HLS instance on the
+        // same <video> (a PIP swap) picks the saved quality up again instead of the watcher having stopped.
+        await page.evaluate(() => window.OVPlayerPrefs.set('quality', 720));
+        await page.evaluate(() => { document.getElementById('main')._ovvHls = { levels: [{ height: 1080, bitrate: 4000 }, { height: 720, bitrate: 2000 }, { height: 360, bitrate: 800 }], currentLevel: -99, on() {} }; });
+        await wait(900);
+        let level = await page.evaluate(() => document.getElementById('main')._ovvHls.currentLevel);
+        assert.strictEqual(level, 1, `a descending manifest picks the saved 720, not level 0 (${level})`);
+        await page.evaluate(() => { document.getElementById('main')._ovvHls = { levels: [{ height: 360, bitrate: 800 }, { height: 1080, bitrate: 4000 }, { height: 720, bitrate: 2000 }], currentLevel: -99, on() {} }; });
+        await wait(900);
+        level = await page.evaluate(() => document.getElementById('main')._ovvHls.currentLevel);
+        assert.strictEqual(level, 2, `a replacement instance re-applies the saved quality (${level})`);
+        await page.evaluate(() => window.OVPlayerPrefs.set('quality', 240));
+        await wait(300);
+        level = await page.evaluate(() => document.getElementById('main')._ovvHls.currentLevel);
+        assert.strictEqual(level, -1, `no level under the cap stays on auto, never forced to level 0 (${level})`);
+
         assert.deepStrictEqual(errors, [], `no page errors (${errors.join('; ')})`);
-        console.log('video-prefs-chrome: volume/rate apply, VTT cues render, mute writes back, captions off');
+        console.log('video-prefs-chrome: volume/rate apply, VTT cues render, mute writes back, captions off, quality cap + replacement instance');
     } finally {
         await browser.close().catch(() => {});
         server.close();
