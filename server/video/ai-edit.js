@@ -69,7 +69,7 @@ function highlightsOf(highlights) {
         .slice(0, 10);
 }
 
-function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = console }) {
+function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = console, sharing = null, indexnow = null }) {
     const url = String(config.ai.internalUrl || '').replace(/\/+$/, '');
     const enabled = Boolean(url && config.oauth.clientSecret && config.ai.videoAnalysis);
     const tokens = enabled ? createServiceTokenClient({
@@ -113,6 +113,33 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
         return s.db.query(`UPDATE video_upload_ai SET ${cols.map((c, i) => `${c} = $${i + 3}`).join(', ')}, updated_at = $2 WHERE upload_id = $1`, [id, s.iso(), ...cols.map((c) => patch[c])]);
     };
 
+    /** Tell IndexNow the watch page and its chapter moments now exist (M46) — only while the upload is
+     *  effectively public right now (the share row decides; a failed lookup announces nothing, as the page
+     *  itself 404s then). Best-effort: the edit has already landed. */
+    async function announce(upload, chapters) {
+        if (!indexnow || !indexnow.pingSoon || !upload) return;
+        try {
+            if (upload.state !== 'active' || upload.status !== 'ready') return;
+            let pub;
+            if (sharing && sharing.shareOf) {
+                const share = await sharing.shareOf('video', upload.id).catch(() => undefined);
+                if (share === undefined) return;
+                pub = share ? share.audience === 'public' : upload.visibility === 'public';
+            } else pub = upload.visibility === 'public';
+            if (!pub) return;
+            const base = String(config.video.url || '').replace(/\/+$/, '');
+            if (!base) return;
+            const at = upload.watch_id ? `/watch?v=${upload.watch_id}` : `/u/${upload.id}`;
+            const cut = at.includes('?') ? '&' : '?';
+            const urls = [`${base}${at}`];
+            for (const c of (chapters || []).slice(0, 200)) {
+                const off = Number(c && (c.offset_seconds != null ? c.offset_seconds : c.start));
+                if (Number.isFinite(off) && off >= 0) urls.push(`${base}${at}${cut}t=${off}`);
+            }
+            indexnow.pingSoon(urls);
+        } catch { /* announcing is best-effort */ }
+    }
+
     async function work(ai) {
         const upload = await s.db.maybe('SELECT * FROM video_uploads WHERE id = $1', [ai.upload_id]);
         if (!upload || upload.state === 'removed' || upload.status !== 'ready') return save(ai.upload_id, { status: 'failed', error: 'The video is gone.', next_at: null });
@@ -134,16 +161,19 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
             if (!out || !out.transcript || !Array.isArray(out.transcript.segments)) throw new Error((r && r.error && (r.error.code || r.error.detail)) || (r && r.status) || 'no result');
             const segments = out.transcript.segments.filter((x) => x && Number.isFinite(Number(x.start)) && Number.isFinite(Number(x.end)) && clean(x.text, 500))
                 .map((x) => ({ start: Number(x.start), end: Number(x.end), text: clean(x.text, 500) })).slice(0, 5000);
-            return save(ai.upload_id, {
+            const chapters = chaptersOf(out.highlights);
+            const saved = await save(ai.upload_id, {
                 status: 'done', run_id: r.id || null, error: null, next_at: null,
                 overview: out.overview && out.overview.text ? (clean(out.overview.text, 1500).trim() || null) : null,
-                chapters: JSON.stringify(chaptersOf(out.highlights)), segments: JSON.stringify(segments),
+                chapters: JSON.stringify(chapters), segments: JSON.stringify(segments),
                 highlights: JSON.stringify(highlightsOf(out.highlights)),
                 language: out.transcript.language ? clean(out.transcript.language, 8) : null,
                 tags: JSON.stringify((Array.isArray(out.tags) ? out.tags : []).map((t) => clean(t, 40).toLowerCase()).filter(Boolean).slice(0, 12)),
                 seen: JSON.stringify((Array.isArray(out.seen) ? out.seen : []).filter((f) => f && Number.isFinite(Number(f.t)) && clean(f.description, 400))
                     .map((f) => ({ t: Number(f.t), description: clean(f.description, 400) })).slice(0, 8)),
             });
+            await announce(upload, chapters);
+            return saved;
         } catch (err) {
             log.warn(`[OpenVibe.Video] AI edit of ${ai.upload_id} (attempt ${attempt}):`, err.message);
             // Asked again only for a model's summary (the first run's was the analyser's facts): a failure keeps what that

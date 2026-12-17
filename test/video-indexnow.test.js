@@ -75,6 +75,25 @@ function request(base, path, host) {
         assert.deepStrictEqual(indexnow.pinged, []);
     });
 
+    await check('a new recording also announces its chapter moments; a memories failure still announces the page (M46)', async () => {
+        const feeds = { vods: [item('vod', 101, 'streamer')], clips: [] };
+        const live = fakeLive(feeds);
+        live.vodMemories = async (id) => {
+            if (id === 102) return { memories: [{ offset_seconds: 0 }, { offset_seconds: 31 }, { offset_seconds: 95 }] };
+            throw new Error('memories down');
+        };
+        const indexnow = fakeIndexNow();
+        const v = createVideoIndexNow({ config, live, indexnow, log: quiet });
+        assert.deepStrictEqual(await v.sweep(), { pinged: 0 }, 'priming announces nothing, moments included');
+        feeds.vods.unshift(item('vod', 103, 'streamer'), item('vod', 102, 'streamer'));
+        assert.deepStrictEqual(await v.sweep(), { pinged: 2 });
+        assert.deepStrictEqual(indexnow.pinged, [
+            'https://openvibe.video/v/103', 'https://openvibe.video/@streamer',
+            'https://openvibe.video/v/102', 'https://openvibe.video/v/102?t=0', 'https://openvibe.video/v/102?t=31', 'https://openvibe.video/v/102?t=95', 'https://openvibe.video/@streamer',
+            'https://openvibe.video/sitemap.xml',
+        ], 'moments ride beside their watch page; a failed memories read loses only the moments');
+    });
+
     await check('without a key nothing is read and nothing starts', async () => {
         const live = fakeLive({ vods: [], clips: [] });
         const v = createVideoIndexNow({ config, live, indexnow: fakeIndexNow(false), log: quiet });

@@ -5,7 +5,8 @@
  * Live publishes the recordings and clips, and nothing tells this service when one becomes public, so a sweep reads
  * Live's public feed (the newest recordings and clips, signed out) every few minutes. The first read only remembers
  * what is already there; each later read pings the pages it has not seen before: the watch page, its channel page and
- * the sitemap, in one batch. A restart remembers afresh, so a page published while the process was down reaches the
+ * the sitemap, in one batch. A new recording also announces each chapter moment (M46: /watch?v=...&t=<offset>, the
+ * addresses its VideoObject Clip parts already carry); clips announce no moments, their VideoObject has no parts. A restart remembers afresh, so a page published while the process was down reaches the
  * engines through the sitemap instead of a ping. A sweep that cannot read both feeds pings nothing and remembers
  * nothing, so a Live outage never primes the memory with half a feed.
  *
@@ -43,6 +44,15 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
                 if (!primed) continue;
                 fresh++;
                 urls.push(`${base}${path}`);
+                if (it.kind === 'vod' && live.vodMemories) {
+                    try {
+                        const mem = await live.vodMemories(id);
+                        for (const m of (mem && Array.isArray(mem.memories) ? mem.memories : []).slice(0, 200)) {
+                            const off = Number(m && m.offset_seconds);
+                            if (Number.isFinite(off) && off >= 0) urls.push(`${base}${path}${path.includes('?') ? '&' : '?'}t=${off}`);
+                        }
+                    } catch { /* moments are best-effort; the watch page announcement above stands */ }
+                }
                 const u = it.channel && it.channel.username;
                 if (u && USERNAME_RE.test(u)) urls.push(`${base}/@${u}`);
             }

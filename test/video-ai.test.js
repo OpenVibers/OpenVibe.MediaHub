@@ -76,7 +76,9 @@ const OUTPUT = {
         return { status: req.method === 'GET' ? 200 : 201, body: { run: { id: 'run_1', status: 'succeeded', output: OUTPUT } } };
     });
     const live = await startStub(() => ({ body: { vods: [], clips: [], items: [], hasMore: false } }));
-    const t = await boot({ env: { MEDIAHUB_VIDEO_URL: 'https://openvibe.video', MEDIAHUB_LIVE_URL: live.url, MEDIAHUB_LIVE_PUBLIC_URL: 'https://openvibe.live', MEDIAHUB_CHAT_URL: live.url, OV_AI_INTERNAL_URL: ai.url } });
+    const pinged = [];
+    const fakeIndexNow = { enabled: true, pingSoon: (urls) => { pinged.push(...urls); return urls.length; }, keyFile: (req, res, next) => next() };
+    const t = await boot({ env: { MEDIAHUB_VIDEO_URL: 'https://openvibe.video', MEDIAHUB_LIVE_URL: live.url, MEDIAHUB_LIVE_PUBLIC_URL: 'https://openvibe.live', MEDIAHUB_CHAT_URL: live.url, OV_AI_INTERNAL_URL: ai.url }, indexnow: fakeIndexNow });
     const kim = t.network.addUser('kim');
     const sam = t.network.addUser('sam');
     const kimCookie = t.signIn(kim);
@@ -107,6 +109,22 @@ const OUTPUT = {
         await t.ctx.videoAi.sweep();
         assert.deepStrictEqual([runs[1].method, runs[1].path], ['GET', '/api/v1/runs/run_1'], 'read, not a second analysis');
         assert.strictEqual((await t.ctx.videoAi.forUpload({ id })).status, 'done');
+    });
+
+    await check('IndexNow (M46): the private upload above announced nothing; a public one announces its page and moments when its edit lands', async () => {
+        assert.deepStrictEqual(pinged, [], 'nothing announced for the private upload');
+        const start = await vreq(t.base, '/api/v1/videos', { method: 'POST', json: { title: 'Public coast', size: 10, content_type: 'video/mp4', name: 'c.mp4', visibility: 'public' }, cookie: kimCookie });
+        const pubId = start.json().upload.id;
+        await vreq(t.base, `/api/v1/videos/${pubId}/parts/1`, { method: 'PUT', body: Buffer.alloc(10, 1), cookie: kimCookie });
+        await vreq(t.base, `/api/v1/videos/${pubId}/complete`, { method: 'POST', cookie: kimCookie });
+        for (let i = 0; i < 20 && !(await vreq(t.base, `/u/${pubId}`, { cookie: kimCookie })).text.includes('data-ovv-video'); i++) await new Promise((r) => setTimeout(r, 50));
+        mode = 'done';
+        await t.ctx.videoAi.sweep();
+        assert.strictEqual((await t.ctx.videoAi.forUpload({ id: pubId })).status, 'done');
+        const up = await t.ctx.videoUploads.byId(pubId);
+        const at = up.watch_id ? `/watch?v=${up.watch_id}` : `/u/${pubId}`;
+        const cut = at.includes('?') ? '&' : '?';
+        assert.deepStrictEqual(pinged, [`https://openvibe.video${at}`, ...chaptersOf(OUTPUT.highlights).map((c) => `https://openvibe.video${at}${cut}t=${c.start}`)], 'the watch page and each chapter moment, once');
     });
 
     await check('the page: captions and chapters tracks, the transcript, the chapters, the summary and the owner\'s button', async () => {
