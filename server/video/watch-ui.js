@@ -30,6 +30,11 @@ function clockOf(seconds, long = false) {
     return h || long ? `${h}:${String(m).padStart(2, '0')}:${s}` : `${m}:${s}`;
 }
 
+/** Exact seconds for a form value: 4.8 stays 4.8, float noise goes (0.30000000000000004 -> 0.3). */
+function secsOf(n) {
+    return String(Math.round((Number(n) || 0) * 1000) / 1000);
+}
+
 /** 31 → "31 seconds", 754 → "13 minutes", 7500 → "2 hours 5 minutes". */
 function lengthWords(s) {
     const n = Math.max(0, Math.round(Number(s) || 0));
@@ -163,10 +168,13 @@ function downloadsFor(kind, id, what) {
 
 /**
  * Chat replay, chapters and transcript in one panel. `chat` = { rows, leftOut } (rows: { offset, name, text }) or
- * null; `chapters` = [{ offset_seconds, description }]; `transcript` = [{ start, text }]; `long` = the video is an
- * hour or longer. Null when there is none of the three.
+ * null; `chapters` = [{ offset_seconds, description }]; `transcript` = [{ start, text }] (an `end` too, where the
+ * caller has one; else a line ends where the next begins); `long` = the video is an hour or longer. Null when there
+ * is none of the three. `lineClip` = { action, cap } (a public upload a signed-in viewer may clip): each line no
+ * longer than the cap gets a one-tap clip form posting its exact range there (M44); the last line, having no end
+ * here, gets none.
  */
-function companion({ kind, id, watchId = null, chat, chapters, transcript, long, downloads = true, notes = {} }) {
+function companion({ kind, id, watchId = null, chat, chapters, transcript, long, downloads = true, notes = {}, lineClip = null }) {
     // A chapter is a moment on the item's watch page: /watch?v=<watch id>&t=<seconds>, or the numbered page until it has
     // an id (which redirects). The downloads below stay the numeric routes the files are served on.
     const at = watchId ? `/watch?v=${watchId}` : `/${kind === 'clip' ? 'c' : kind === 'upload' ? 'u' : 'v'}/${id}`;
@@ -191,7 +199,13 @@ function companion({ kind, id, watchId = null, chat, chapters, transcript, long,
             key: 'transcript', tab: 'Transcript', title: 'Transcript', count: transcript.length,
             note: notes.transcript || 'Written by AI from the audio — it can be wrong',
             search: true,
-            body: html`<div class="ovv-tp-body ovv-transcript-body" data-ovv-transcript>${transcript.map((s) => html`<button type="button" class="ovv-line" data-ovv-at="${Math.floor(s.start)}" data-ovv-seek="${s.start}" title="Play from here"><span class="ovv-time">${clockOf(s.start, long)}</span><span>${s.text}</span></button>`)}<p class="ovv-tp-empty" hidden data-ovv-search-empty>No line has that.</p></div>`,
+            body: html`<div class="ovv-tp-body ovv-transcript-body" data-ovv-transcript>${transcript.map((s, i) => {
+                const line = html`<button type="button" class="ovv-line" data-ovv-at="${Math.floor(s.start)}" data-ovv-seek="${s.start}" title="Play from here"><span class="ovv-time">${clockOf(s.start, long)}</span><span>${s.text}</span></button>`;
+                const end = s.end != null ? Number(s.end) : i + 1 < transcript.length ? Number(transcript[i + 1].start) : null;
+                if (!lineClip || end == null || !(end > s.start) || end - s.start > lineClip.cap) return line;
+                const form = html`<form class="ovv-line-clip" method="post" action="${lineClip.action}"><input type="hidden" name="start" value="${secsOf(s.start)}"><input type="hidden" name="end" value="${secsOf(end)}"><button type="submit" class="ovv-mini-btn" title="Clip this line" aria-label="Clip this line"><i class="ovg-fill" data-ov-icon="scissors" aria-hidden="true"></i></button></form>`;
+                return html`<div class="ovv-line-row">${line}${form}</div>`;
+            })}<p class="ovv-tp-empty" hidden data-ovv-search-empty>No line has that.</p></div>`,
         });
     }
     if (!tabs.length) return null;

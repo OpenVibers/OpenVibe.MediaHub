@@ -450,6 +450,10 @@ a.ovv-channel-name:hover { text-decoration: underline; }
 .ovv-line .ovv-time { padding-top: 2px; }
 .ovv-line:hover .ovv-time, .ovv-line:focus-visible .ovv-time { text-decoration: underline; }
 .ovv-line[hidden] { display: none; }
+.ovv-line-row { display: flex; align-items: start; gap: 6px; }
+.ovv-line-row .ovv-line { flex: 1 1 auto; width: auto; min-width: 0; }
+.ovv-line-row[hidden] { display: none; }
+.ovv-line-clip { flex: none; margin: 2px 0 0; }
 .ovv-line.is-current { background: color-mix(in srgb, var(--ovv-accent) 13%, transparent); }
 .ovv-chat-row.is-current { background: none; }
 

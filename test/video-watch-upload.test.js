@@ -28,7 +28,7 @@ function vreq(base, path, { method = 'GET', cookie, json, body, form } = {}) {
             res.on('end', () => {
                 if (res.statusCode === 301 && method === 'GET' && res.headers.location) { vreq(base, res.headers.location, { cookie }).then(resolve, reject); return; }
                 const text = Buffer.concat(chunks).toString('utf8');
-                resolve({ status: res.statusCode, text, json: () => JSON.parse(text) });
+                resolve({ status: res.statusCode, headers: res.headers, text, json: () => JSON.parse(text) });
             });
         });
         req.on('error', reject);
@@ -199,6 +199,42 @@ const VERSE = 'Got some ashwagandha. Got me some magnesium. Got me some daba. Go
         assert.ok(!(await vreq(t.base, otherPath, { cookie: samCookie })).text.includes('Clip the best moment'), 'a short highlight on an oversized source shows no clip button');
         await db.query('UPDATE video_uploads SET duration_seconds = 300 WHERE id = $1', [kimOther]);
         assert.ok((await vreq(t.base, otherPath, { cookie: samCookie })).text.includes('Clip the best moment'), 'back inside the limit, the button returns');
+    });
+
+    await check('a transcript line can be clipped in one tap (M44)', async () => {
+        // kimOther gets AI lines of its own: two short, one far over the clip cap, one last (no end here).
+        await db.query("UPDATE video_uploads SET duration_seconds = 300 WHERE id = $1", [kimOther]);
+        await db.query(`INSERT INTO video_upload_ai (upload_id, status, attempts, overview, chapters, segments, highlights, language, updated_at) VALUES ($1, 'done', 1, $2, '[]', $3, '[]', 'en', $4)
+                        ON CONFLICT (upload_id) DO UPDATE SET status = 'done', attempts = 1, overview = $2, chapters = '[]', segments = $3, updated_at = $4`,
+        [kimOther, FACTS, JSON.stringify([
+            { start: 0, end: 5, text: 'Hello stairs world.' },
+            { start: 5, end: 9, text: 'The cat descends.' },
+            { start: 9, end: 200, text: 'One very long sentence that keeps going and going and going.' },
+            { start: 200, end: 205, text: 'The final line here.' },
+        ]), '2026-01-01T00:00:00.000Z']);
+        const otherPath = `/watch?v=${await watchOf(kimOther)}`;
+        const asViewer = await vreq(t.base, otherPath, { cookie: samCookie });
+        assert.strictEqual(asViewer.status, 200);
+        const forms = [...asViewer.text.matchAll(/<form class="ovv-line-clip" method="post" action="\/u\/([0-9A-Za-z_]+)\/clip"><input type="hidden" name="start" value="([\d.]+)"><input type="hidden" name="end" value="([\d.]+)">/g)];
+        assert.deepStrictEqual(forms.map((m) => [m[2], m[3]]), [['0', '5'], ['5', '9']], 'each short line posts its exact range; the over-cap and last lines get none');
+        assert.ok(forms.every((m) => m[1] === kimOther), 'every line form posts to this upload');
+        // Posting the first line's range makes the viewer's clip, through the same endpoint as the panel.
+        const made = await new Promise((resolve, reject) => {
+            const u = new URL(t.base + `/u/${kimOther}/clip`);
+            const data = Buffer.from(new URLSearchParams({ start: forms[0][2], end: forms[0][3] }).toString());
+            const rq = http.request({ hostname: u.hostname, port: u.port, path: u.pathname, method: 'POST', headers: { Host: 'openvibe.video', cookie: samCookie, 'sec-fetch-site': 'same-origin', 'content-type': 'application/x-www-form-urlencoded', 'content-length': data.length } }, (res) => { res.resume(); res.on('end', () => resolve(res)); });
+            rq.on('error', reject);
+            rq.write(data); rq.end();
+        });
+        assert.strictEqual(made.statusCode, 303, 'the line clip is accepted');
+        assert.strictEqual(made.headers.location, '/me/videos?clipped=1', 'and lands with the clips of the person who made it');
+        const cut = await db.maybe('SELECT * FROM video_cuts WHERE upload_id = $1 AND owner = $2 ORDER BY created_at DESC LIMIT 1', [kimOther, `user:${sam.subject}`]);
+        assert.ok(cut && cut.mode === 'trim', 'the viewer clip is queued against this upload');
+        // A guest gets no forms; the owner keeps Studio, also none. (The panel form itself is video-cut's check.)
+        const asGuest = await vreq(t.base, otherPath);
+        assert.ok(!asGuest.text.includes('ovv-line-clip'), 'no line clip for a guest');
+        const asOwner = await vreq(t.base, `/u/${kimOther}`, { cookie: kimCookie });
+        assert.ok(!asOwner.text.includes('ovv-line-clip'), 'no line clip for the owner');
     });
 
     await t.close();
