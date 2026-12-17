@@ -744,6 +744,22 @@ function createVideoRoutes(ctx) {
     const notFoundVtt = (_req, res) => res.status(404).set('Content-Type', 'text/plain; charset=utf-8').send('Not found');
     const sendVtt = (res, body) => res.set('Content-Type', 'text/vtt; charset=utf-8').set('Cache-Control', cache.htmlHeaders({ maxAge: 300 })).send(body);
 
+    const cleanVodLang = (v) => (ctx.videoAi && ctx.videoAi.canonicalTag ? ctx.videoAi.canonicalTag(v) : (/^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$/.test(String(v || '')) ? String(v) : null));
+    const langNameOf = (tag) => { try { return new Intl.DisplayNames(['en'], { type: 'language' }).format(tag); } catch { return String(tag).split('-')[0].toUpperCase(); } };
+
+    /** Stored caption languages for a VOD (M35): resolve the Media object authoritatively by
+     *  legacy ref, then read AI's track inventory. Any failure = no translations (source only). */
+    async function vodCaptionLangs(id) {
+        try {
+            if (!ctx.media || !ctx.media.objectByRef || !ctx.videoAi || !ctx.videoAi.objectCaptionLangs) return { entries: [], sourceBase: null };
+            const resolved = await ctx.media.objectByRef(`legacy:live:vod:${id}`);
+            if (!resolved || !resolved.ok || !resolved.id) return { entries: [], sourceBase: null };
+            const entries = await ctx.videoAi.objectCaptionLangs(resolved.id);
+            const source = entries.map((e) => e.source_lang).find(Boolean);
+            return { entries: entries || [], sourceBase: source ? String(source).split('-')[0].toLowerCase() : null };
+        } catch { return { entries: [], sourceBase: null }; }
+    }
+
     const signedIn = (req) => Boolean(req.viewer && req.viewer.kind === 'user' && req.viewer.subject);
     const ownerOf = (req) => `user:${req.viewer.subject}`;
     async function likesOf(req, kind, id) {
@@ -1594,6 +1610,19 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         if (!live.isId(id)) return notFoundVtt(req, res);
         const data = await live.vod(id);
         if (!data || !data.vod) return notFoundVtt(req, res);
+        // A translation language proxies Media's stored track (M35); the source language
+        // (or no ask) serves Live's transcript below. Unknown languages 404 — a track is
+        // never relabelled.
+        const reqLang = cleanVodLang(req.query && req.query.lang);
+        if (reqLang) {
+            const { entries, sourceBase } = await vodCaptionLangs(id);
+            const isSource = sourceBase && reqLang.split('-')[0].toLowerCase() === sourceBase;
+            if (!isSource) {
+                if (!entries.some((e) => e.lang === reqLang) || !ctx.media || !ctx.media.vodCaptionsText) return notFoundVtt(req, res);
+                const text = await ctx.media.vodCaptionsText(id, reqLang);
+                return text ? sendVtt(res, text) : notFoundVtt(req, res);
+            }
+        }
         const segs = transcriptSegments(data.vod);
         if (!segs.length) return notFoundVtt(req, res);
         // What was heard rides along: "[laughter]", "[applause]", "[music]". Live down or an older Live: speech only.
@@ -1683,6 +1712,8 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         const clips = Array.isArray(data.clips) ? data.clips.filter((c) => c && c.visibility !== 'private') : [];
 
         const segs = transcriptSegments(vod);
+        const captionLangs = segs.length ? await vodCaptionLangs(id) : { entries: [], sourceBase: null };
+        const translationTracks = captionLangs.entries.filter((e) => !captionLangs.sourceBase || e.lang.split('-')[0].toLowerCase() !== captionLangs.sourceBase);
         // Chapters, comments, chat replay, the playlist form and up next do not depend on each other: asked together
         // (one after another, five services' answers in turn, the page's p95 was 581 ms on 2026-10-17).
         const fail = Symbol('failed');
@@ -1776,7 +1807,7 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
 <div class="ovv-col ovv-col--main">
 <div class="ovv-stage">
 ${savedNotice(req)}${ownOnly ? notice('Private: only you (and OpenVibe staff) can see this recording.', 'info') : ''}
-<div class="ovv-player-wrap"${labelsUi.attrs(labelsUi.inForce(vod), { owner: vod.username, opened: true })}><video class="ovv-player" data-ov-player${miniAttr(vod.title || 'Stream recording', channelName || vod.username, watchPath, fileOf(vod))} controls preload="metadata" playsinline${posterAttr(httpsUrl(vod.thumbnail_url))}${avatarAttr(vod.username, config.networkUrl)}${shapeAttr} src="${fileOf(vod) || ''}" data-ovv-video${viewsRefAttr}${nextAttr}${viewAttr}${hlsAttr}>${segs.length ? html`<track kind="captions" label="Transcript (AI)" src="/v/${id}/captions.vtt" default>` : ''}${mems.length && !ownOnly ? html`<track kind="chapters" src="/v/${id}/chapters.vtt">` : ''}</video>${pipsTag(pips)}${stageTag(vod.stage_tape, config.video.botUrl)}${agentSteps ? html`<div class="ovv-agent-overlay" data-ovv-agent="${JSON.stringify(agentSteps.map((s) => ({ at: Number(s.offset_seconds), title: s.title, status: s.status, tests: s.tests, cost: s.cost_usd })))}"><strong>AI agent</strong><span class="ovv-agent-task">${agent.task || vod.title}</span><span class="ovv-agent-current" aria-live="polite">Waiting for the first step</span><span class="ovv-agent-ticks" aria-label="Step timeline"></span><span class="ovv-agent-meta"></span></div>` : ''}</div>
+<div class="ovv-player-wrap"${labelsUi.attrs(labelsUi.inForce(vod), { owner: vod.username, opened: true })}><video class="ovv-player" data-ov-player${miniAttr(vod.title || 'Stream recording', channelName || vod.username, watchPath, fileOf(vod))} controls preload="metadata" playsinline${posterAttr(httpsUrl(vod.thumbnail_url))}${avatarAttr(vod.username, config.networkUrl)}${shapeAttr} src="${fileOf(vod) || ''}" data-ovv-video${viewsRefAttr}${nextAttr}${viewAttr}${hlsAttr}>${segs.length ? html`<track kind="captions" label="Transcript (AI)" src="/v/${id}/captions.vtt" default>` : ''}${raw(translationTracks.map((e) => html`<track kind="captions" srclang="${e.lang}" label="Captions (${langNameOf(e.lang)})" src="/v/${id}/captions.vtt?lang=${encodeURIComponent(e.lang)}">`).join(''))}${mems.length && !ownOnly ? html`<track kind="chapters" src="/v/${id}/chapters.vtt">` : ''}</video>${pipsTag(pips)}${stageTag(vod.stage_tape, config.video.botUrl)}${agentSteps ? html`<div class="ovv-agent-overlay" data-ovv-agent="${JSON.stringify(agentSteps.map((s) => ({ at: Number(s.offset_seconds), title: s.title, status: s.status, tests: s.tests, cost: s.cost_usd })))}"><strong>AI agent</strong><span class="ovv-agent-task">${agent.task || vod.title}</span><span class="ovv-agent-current" aria-live="polite">Waiting for the first step</span><span class="ovv-agent-ticks" aria-label="Step timeline"></span><span class="ovv-agent-meta"></span></div>` : ''}</div>
 <div class="ovv-head">
 ${titleLine('Stream recording', vod.title || 'Stream recording')}
 ${labelsUi.chips(labelsUi.inForce(vod))}

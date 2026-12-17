@@ -892,6 +892,35 @@ function countOccurrences(haystack, needle) {
         assert.ok(r.text.includes('href="https://openvibe.community/t/vod-102"'));
     });
 
+    await check('VOD translation tracks: page advertises stored languages, ?lang= proxies Media, unknown language 404s (M35)', async () => {
+        t.media.objects.set('med_01M35VOD101OBJECT00000001', {
+            id: 'med_01M35VOD101OBJECT00000001', legacy_ref: 'legacy:live:vod:101',
+            visibility: 'public', lifecycle_status: 'ready', mime_type: 'video/webm', size_bytes: 10,
+            content_hash: 'x', owner_subject: 'user:streamer1', filename: 'vod101.webm', created_at: '2026-10-12T10:00:00.000Z',
+        });
+        t.media.seedVodCaptions(101, 'es', 'WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nHola a todos\n');
+        const realLangs = t.ctx.videoAi.objectCaptionLangs;
+        t.ctx.videoAi.objectCaptionLangs = async (objectId) => {
+            assert.strictEqual(objectId, 'med_01M35VOD101OBJECT00000001', 'the probe asks for the resolved object');
+            return [{ lang: 'en', source_lang: 'en' }, { lang: 'es', source_lang: 'en' }];
+        };
+        try {
+            const page = await getVideo('/v/101');
+            assert.strictEqual(page.status, 200);
+            assert.ok(page.text.includes('srclang="es"') && page.text.includes('/v/101/captions.vtt?lang=es'), 'the es track is advertised');
+            assert.ok(page.text.includes('<track kind="captions" label="Transcript (AI)" src="/v/101/captions.vtt" default>'), 'the source track stays default');
+            const es = await getVideo('/v/101/captions.vtt?lang=es');
+            assert.strictEqual(es.status, 200, `the es track proxies (${es.status})`);
+            assert.ok(es.text.includes('Hola a todos'));
+            assert.strictEqual((await getVideo('/v/101/captions.vtt?lang=fr')).status, 404, 'an unstored language 404s, never relabelled');
+            const en = await getVideo('/v/101/captions.vtt?lang=en');
+            assert.strictEqual(en.status, 200);
+            assert.ok(en.text.includes('Hi &amp; bye'), 'the source language serves the Live transcript');
+        } finally {
+            t.ctx.videoAi.objectCaptionLangs = realLangs;
+        }
+    });
+
     await t.close();
     await live.close();
     done();
