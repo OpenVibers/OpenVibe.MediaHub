@@ -319,7 +319,9 @@ function unzip(buf) {
         const txt = await t.get('/c/505/download/chapters.txt');
         assert.strictEqual(txt.status, 200);
         assert.ok(txt.text.includes('A robot drives by'), 'TXT carries the rebased chapters');
+        assert.ok(/max-age=0/.test(txt.headers.get('cache-control') || '') && !/max-age=300/.test(txt.headers.get('cache-control') || ''), 'public chapter downloads revalidate on every serve, never shared-served stale after revocation');
         const z = await t.get('/c/505/download/all.zip');
+        assert.ok(/max-age=0/.test(z.headers.get('cache-control') || ''), 'the public ZIP revalidates on every serve too');
         assert.strictEqual(z.status, 200);
         const files = unzip(z.buffer);
         const names = Object.keys(files);

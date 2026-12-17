@@ -355,7 +355,9 @@ function mountDownloads(r, deps) {
     function sendText(res, own, file, ext, body) {
         res.set({
             'Content-Type': TYPES[ext], 'Content-Disposition': disposition(file), 'X-Robots-Tag': 'noindex',
-            'Cache-Control': own ? 'private, no-store' : 'public, max-age=300', 'X-Content-Type-Options': 'nosniff',
+            // Public downloads revalidate on every serve (re-check): max-age=0, no stale window, so a
+            // shared cache can never keep serving chapters or a ZIP after the item goes private.
+            'Cache-Control': own ? 'private, no-store' : 'public, max-age=0, stale-while-revalidate=0', 'X-Content-Type-Options': 'nosniff',
         });
         return res.send(body);
     }
