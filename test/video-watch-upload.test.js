@@ -202,6 +202,13 @@ const VERSE = 'Got some ashwagandha. Got me some magnesium. Got me some daba. Go
     });
 
     await check('a transcript line can be clipped in one tap (M44)', async () => {
+        // kimOther state isolated to this check (rebase on #698): reset whatever earlier checks left
+        // on the shared upload (visibility, duration, share row) before setting this check's own state.
+        await db.query("UPDATE video_uploads SET visibility = 'public', duration_seconds = 300 WHERE id = $1", [kimOther]);
+        await db.query("DELETE FROM shares WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [kimOther]);
+        // Sam's earlier best-moment clip (M41 check above) may still be pending — one pending cut per
+        // person would refuse this check's post with cut.busy. Settle it; this check posts its own.
+        await db.query("UPDATE video_cuts SET status = 'failed' WHERE owner = $1 AND status IN ('queued', 'measuring', 'rendering')", [`user:${sam.subject}`]);
         // kimOther gets AI lines of its own: a fractional cue before a gap, a short one, one far over the clip
         // cap, and a last cue whose known end still counts.
         await db.query("UPDATE video_uploads SET duration_seconds = 300 WHERE id = $1", [kimOther]);
