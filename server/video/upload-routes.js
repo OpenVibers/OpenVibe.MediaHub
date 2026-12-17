@@ -25,7 +25,7 @@ const cache = require('openvibe-shared/cache-policy');
 const { sameOrigin } = require('../http/principal');
 const { html, raw, notice, askAgent } = require('../render/html');
 const { markAttr } = require('../render/name-mark');
-const { companion, deleteAction } = require('./watch-ui');
+const { companion, deleteAction, actionMenu } = require('./watch-ui');
 
 /** An AI overview that is the analyser's own measurements (no model wrote it: "Length analysed: 2:13. Streams: …"),
  *  never shown as the video's summary (the owner's phone, 11-18). ai-edit.js asks for a model's summary again. */
@@ -221,7 +221,7 @@ function createUploadApi({ ctx, config }) {
 
 /** The pages; `h` carries the video site's helpers (page, notFound, signedIn, ownerOf, mustSignIn, sameSite, isStaff, cards). */
 function mountUploadPages(r, h) {
-    const { ctx, page, notFound, signedIn, ownerOf, mustSignIn, sameSite, isStaff, visibilityOptions, visibilityLabel, durationLabel, dateLabel, httpsUrl, fileOf, hlsAttrs, grid, card, renderCaptionsVtt, renderChaptersVtt, vttTime, sendVtt, notFoundVtt, playlistForm, upNext, whatItIs, shareButton, renderVod, renderClip,
+    const { ctx, page, notFound, signedIn, ownerOf, mustSignIn, sameSite, isStaff, visibilityOptions, visibilityLabel, durationLabel, dateLabel, httpsUrl, fileOf, hlsAttrs, grid, card, renderCaptionsVtt, renderChaptersVtt, vttTime, sendVtt, notFoundVtt, playlistForm, upNext, whatItIs, shareButton, renderVod, renderClip, parseClock,
         titleLine, watchFacts, watchAbout, watchMore, visibilityChoices, visibilityBadge, editButton, partyLink, likeButton, likesOf } = h;
     const up = ctx.videoUploads;
     const comments = createCommentsClient({ config: ctx.config, fetchImpl: ctx.fetchImpl || globalThis.fetch });
@@ -547,6 +547,22 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
         const nextAttr = inList.nextUrl ? html` data-ovv-next="${inList.nextUrl}"` : '';
         // The AI cut (server/video/cut.js): the owner's panel, and the original an edited copy came from.
         const cutsOn = Boolean(own && ctx.videoCuts && ctx.videoCuts.enabled && ready && row.state === 'active' && !row.edited_from);
+        // A viewer's clip of a public upload (M39): the owner keeps Studio; anyone signed in may cut
+        // up to the clip cap from a public original, credited to them as a private copy of their own.
+        const clipCap = (ctx.config.videoCuts && ctx.config.videoCuts.clipMaxSeconds) || 60;
+        const effPublic = ctx.videoCuts && ctx.videoCuts.effectivePublic ? await ctx.videoCuts.effectivePublic(row) : row.visibility === 'public';
+        const viewerClip = ready && row.state === 'active' && !row.edited_from && effPublic && !own && ctx.videoCuts && ctx.videoCuts.enabled;
+        const clipForm = !viewerClip ? '' : signedIn(req)
+            ? actionMenu({ icon: 'scissors', label: 'Clip', title: `Make a clip of up to ${clipCap} seconds`, cls: 'ovv-clipper', body: html`<p class="ovv-pop-title">Make a clip</p>
+<form class="ovv-owner-form" method="post" action="/u/${row.id}/clip">
+<div class="ovv-clip-times">
+<label class="ovv-field"><span>Start</span><input name="start" type="text" inputmode="numeric" placeholder="0:00" pattern="[0-9:.]{1,12}" required></label>
+<label class="ovv-field"><span>End</span><input name="end" type="text" inputmode="numeric" placeholder="0:30" pattern="[0-9:.]{1,12}" required></label>
+</div>
+<p class="ovv-fine">Up to ${clipCap} seconds${row.duration_seconds ? `, within ${durationLabel(row.duration_seconds)}` : ''}. Times are m:ss or h:mm:ss. The clip is yours, private until you publish it.</p>
+<button class="ovv-btn ovv-btn--primary" type="submit"><i class="ovg-fill" data-ov-icon="scissors" aria-hidden="true"></i> Make clip</button>
+</form>` })
+            : html`<a class="ovv-btn" href="/auth/login?next=${encodeURIComponent(req.originalUrl)}" title="Sign in to make a clip of up to ${clipCap} seconds"><i class="ovg-fill" data-ov-icon="scissors" aria-hidden="true"></i> Clip</a>`;
         const cuts = cutsOn ? await ctx.videoCuts.forUpload(row) : [];
         const cutBusy = cuts.some((c) => ['queued', 'measuring', 'rendering'].includes(c.status));
         const reel = cutsOn ? await ctx.videoCuts.highlightsPlan(row) : null;
@@ -628,7 +644,7 @@ ${titleLine('Upload', row.title)}
 ${ownerBar}
 <div class="ovv-head-row">
 ${channel ? html`<div class="ovv-byline"><a class="ovv-avatar" href="/@${channel}" aria-hidden="true" tabindex="-1">${channel.slice(0, 1).toUpperCase()}${/^[A-Za-z0-9_]{1,32}$/.test(channel) ? html`<img src="${ctx.config.networkUrl}/avatar/${channel}" alt="" loading="lazy">` : ''}</a><div class="ovv-byline-text"><a class="ovv-channel-name" href="/@${channel}"${markAttr({ username: channel })}>@${channel}</a><span class="ovv-meta">${channelCount > 48 ? '48+ videos' : `${channelCount} ${channelCount === 1 ? 'video' : 'videos'}`}<span data-ovv-followers="${channel}" hidden></span></span></div>${own ? '' : html`<a class="ovv-btn ovv-follow" href="${livePublic}/@${channel}" data-ovv-follow="${channel}" title="Follow @${channel}"><i class="ovg-fill" data-ov-icon="plus" aria-hidden="true"></i> <span class="ovv-follow-w">Follow</span></a>`}</div>` : ''}
-${ready ? html`<div class="ovv-actions-shell"><div class="ovv-actions">${likes ? likeButton(likes, 'upload', row.seq) : ''}${saveForm}${raw(shareButton({ cls: 'ovv-btn', url: `${ctx.config.video.url}${watchPath}`, title: row.title, text: about, image: thumb || '', timeFrom: vod ? '.ovv-player' : null, kind: 'video', id: row.id }))}${watchMore({ path: watchPath, kind: 'video', items: [], extras: html`${vod ? partyLink(watchPath, row.title, vod) : ''}${raw(askAgent({ text: `About the video “${row.title}” on OpenVibe.Video (${ctx.config.video.url}${watchPath}): ` }))}` })}</div></div>` : ''}
+${ready ? html`<div class="ovv-actions-shell"><div class="ovv-actions">${likes ? likeButton(likes, 'upload', row.seq) : ''}${saveForm}${raw(shareButton({ cls: 'ovv-btn', url: `${ctx.config.video.url}${watchPath}`, title: row.title, text: about, image: thumb || '', timeFrom: vod ? '.ovv-player' : null, kind: 'video', id: row.id }))}${clipForm}${watchMore({ path: watchPath, kind: 'video', items: [], extras: html`${vod ? partyLink(watchPath, row.title, vod) : ''}${raw(askAgent({ text: `About the video “${row.title}” on OpenVibe.Video (${ctx.config.video.url}${watchPath}): ` }))}` })}</div></div>` : ''}
 </div>
 </div>
 </div>
@@ -762,6 +778,24 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
             return page(req, res, { title: 'Not started', body: html`<h1>The cut did not start</h1><p>${err.detail}</p><p><a href="${row.watch_id ? `/watch?v=${row.watch_id}` : `/u/${row.id}`}">Back to the video</a></p>` }, err.status);
         }
         return res.redirect(303, `/u/${row.id}#h-cut`);
+    });
+
+    // A viewer's clip of a public upload (M39): signed-in, same-site, inside the page's own gate;
+    // the cut itself is capped, private and credited to the clipper (cut.js viewerClip).
+    r.post('/u/:id/clip', mustSignIn('here'), async (req, res) => {
+        const row = await up.byId(req.params.id);
+        const who = whoOf(req);
+        if (!row || row.state === 'removed' || !await maySeeUpload(req, row)) return notFound(req, res);
+        if (!sameSite(req, res, `/u/${row.id}`)) return undefined;
+        const start = parseClock((req.body || {}).start);
+        const end = parseClock((req.body || {}).end);
+        try {
+            await ctx.videoCuts.request(row, { ...who, username: req.viewer && req.viewer.username }, 'trim', { start, end, viewerClip: true });
+        } catch (err) {
+            if (!(err instanceof UploadError)) throw err;
+            return page(req, res, { title: 'Not started', body: html`<h1>The clip did not start</h1><p>${err.detail}</p><p><a href="${row.watch_id ? `/watch?v=${row.watch_id}` : `/u/${row.id}`}">Back to the video</a></p>` }, err.status);
+        }
+        return res.redirect(303, '/me/videos?clipped=1');
     });
 
     r.post('/u/:id/delete', mustSignIn('here'), async (req, res) => {
