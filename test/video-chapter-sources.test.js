@@ -38,6 +38,7 @@ const vod = {
 (async () => {
     const state = { rundownDown: false, eventsDown: false };
     const vod2 = { ...vod, id: 502, stream_id: 2002, title: 'A stream with only AI moments' };
+    const vod3 = { ...vod, id: 503, stream_id: 2003, title: 'An agent recording with every chapter source' };
     const realFetch = globalThis.fetch;
     const fetchImpl = async (url, opts) => {
         const u = new URL(String(url));
@@ -46,6 +47,16 @@ const vod = {
             if (p === '/api/vods/501') return jsonResponse({ vod, clips: [] });
             if (p === '/api/vods/502') return jsonResponse({ vod: vod2, clips: [] });
             if (p === '/api/vods/502/memories') return jsonResponse({ memories: [{ offset_seconds: 15, description: 'Only AI chapter' }] });
+            if (p === '/api/vods/503') return jsonResponse({ vod: vod3, clips: [] });
+            if (p === '/api/vods/503/memories') return jsonResponse({ memories: [{ offset_seconds: 25, description: 'AI fallback moment' }] });
+            if (p === '/api/vods/503/agent-steps') return jsonResponse({ task: 'Fix checkout', steps: [
+                { offset_seconds: 5, title: 'Agent setup', status: 'started' },
+                { offset_seconds: 45, title: 'A failed test', status: 'failed' },
+                { offset_seconds: 150, title: 'Agent check', status: 'started' },
+            ] });
+            if (p === '/api/rundown/e/2003') return jsonResponse({ episode: { chapters: [{ sec: 70, title: 'Rundown topic: the plan' }] } });
+            if (p === '/api/chat/2003/events') return jsonResponse({ stream_id: 2003, events: [{ id: 9, kind: 'source', from_source: 'camera', to_source: 'screen', timestamp: '2026-10-12T09:32:10Z' }] });
+            if (p === '/api/chat/2003/replay') return jsonResponse({ messages: [] });
             if (p === '/api/rundown/e/2002' || p === '/api/chat/2002/events' || p === '/api/chat/2002/replay') return jsonResponse({ error: 'down' }, 503);
             if (p === '/api/vods/501/memories') return jsonResponse({ memories: [
                 { offset_seconds: 20, description: 'AI opening — heard: "hello"' },
@@ -111,6 +122,36 @@ const vod = {
             const txt = await getVideo('/v/501/download/chapters.txt');
             assert.strictEqual(txt.status, 200);
             assert.ok(txt.text.includes('0:00 Start') && txt.text.includes('1:10 Rundown topic: the plan') && txt.text.includes('2:10 Switched desktop → phone · portrait'));
+        });
+
+        await check('page, chapters.vtt and downloads export the same chapters (including agent steps)', async () => {
+            const r = await getVideo('/v/503');
+            assert.strictEqual(r.status, 200, r.text.slice(0, 300));
+            const pageChapters = [...r.text.matchAll(/data-ovv-chapter="(\d+)"[^>]*title="([^"]*)"/g)].map((m) => ({ offset_seconds: Number(m[1]), description: m[2] }));
+            const expected = [
+                { offset_seconds: 5, description: 'Agent setup' },
+                { offset_seconds: 70, description: 'Rundown topic: the plan' },
+                { offset_seconds: 130, description: 'Camera → screen share' },
+                { offset_seconds: 150, description: 'Agent check' },
+            ];
+            assert.deepStrictEqual(pageChapters, expected, 'the page uses started agent steps (not failed steps or AI moments) merged with Rundown and events');
+
+            const vtt = await getVideo('/v/503/chapters.vtt');
+            assert.strictEqual(vtt.status, 200);
+            const vttChapters = vtt.text.split('\n\n').slice(1).map((b) => {
+                const lines = b.trim().split('\n');
+                const m = /^(\d+):(\d+):(\d+)\.\d+ --> /.exec(lines[0]);
+                return { offset_seconds: Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]), description: lines[1] };
+            });
+            assert.deepStrictEqual(vttChapters, expected, 'chapters.vtt matches the page');
+
+            const json = await getVideo('/v/503/download/chapters.json');
+            assert.strictEqual(json.status, 200);
+            const downloaded = JSON.parse(json.text).chapters.map((c) => ({ offset_seconds: c.start, description: c.title }));
+            assert.deepStrictEqual(downloaded, expected, 'chapters.json download matches the page');
+            const txt = await getVideo('/v/503/download/chapters.txt');
+            assert.strictEqual(txt.status, 200);
+            assert.ok(txt.text.includes('0:05 Agent setup') && txt.text.includes('2:10 Camera → screen share') && txt.text.includes('2:30 Agent check') && !txt.text.includes('AI fallback moment') && !txt.text.includes('A failed test'), 'chapters.txt carries the same agent chapters');
         });
 
         await check('a down Rundown or Chat does not remove the AI chapters', async () => {
