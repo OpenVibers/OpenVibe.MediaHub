@@ -176,17 +176,20 @@ const VERSE = 'Got some ashwagandha. Got me some magnesium. Got me some daba. Go
         await db.query(`INSERT INTO video_upload_ai (upload_id, status, attempts, overview, chapters, segments, highlights, language, updated_at)
                         VALUES ($1, 'done', 1, '', '[]', '[]', $2, 'en', '2026-01-01T00:00:00.000Z')
                         ON CONFLICT (upload_id) DO UPDATE SET status = 'done', highlights = $2, updated_at = EXCLUDED.updated_at`,
-            [kimOther, JSON.stringify([{ start: 2, end: 5, score: 1, excerpt: 'early' }, { start: 4, end: 124, score: 9, excerpt: 'the peak' }])]);
+            [kimOther, JSON.stringify([{ start: 2, end: 5, score: 1, excerpt: 'early' }, { start: 4.8, end: 64.8, score: 9, excerpt: 'the peak' }])]);
         const otherPath = `/watch?v=${await watchOf(kimOther)}`;
         const page = await vreq(t.base, otherPath, { cookie: samCookie });
-        assert.ok(page.text.includes('Clip the best moment · 0:04–1:04'), 'the best-moment form shows the top-scored range clamped to the 60s cap');
-        assert.ok(page.text.includes(`action="/u/${kimOther}/clip"`) && page.text.includes('value="0:04"') && page.text.includes('value="1:04"'), 'the one-tap form posts the clamped range');
+        assert.ok(page.text.includes('Clip the best moment · 0:04–1:04'), 'the label rounds the exact range for reading');
+        assert.ok(page.text.includes(`action="/u/${kimOther}/clip"`) && page.text.includes('value="4.8"') && page.text.includes('value="64.8"'), 'the one-tap form submits the exact seconds, unrounded');
         assert.ok(!(await vreq(t.base, otherPath, { cookie: kimCookie })).text.includes('Clip the best moment'), 'the owner sees no best-moment form (Studio is theirs)');
         assert.ok(!(await vreq(t.base, otherPath)).text.includes('Clip the best moment'), 'a guest sees no best-moment form');
-        const posted = await vreq(t.base, `/u/${kimOther}/clip`, { method: 'POST', cookie: samCookie, form: { start: '0:04', end: '1:04' } });
+        const posted = await vreq(t.base, `/u/${kimOther}/clip`, { method: 'POST', cookie: samCookie, form: { start: '4.8', end: '64.8' } });
         assert.strictEqual(posted.status, 303, posted.text);
         const cut = await db.maybe('SELECT ranges FROM video_cuts WHERE upload_id = $1 ORDER BY created_at DESC LIMIT 1', [kimOther]);
-        assert.deepStrictEqual(typeof cut.ranges === 'string' ? JSON.parse(cut.ranges) : cut.ranges, [[4, 64]], 'the queued clip is exactly the best moment');
+        assert.deepStrictEqual(typeof cut.ranges === 'string' ? JSON.parse(cut.ranges) : cut.ranges, [[4.8, 64.8]], 'the queued clip is exactly the best moment, fractions kept');
+        // Too long for the endpoint (M41 re-check): the best moment over the cap hides the button.
+        await db.query("UPDATE video_upload_ai SET highlights = $2 WHERE upload_id = $1", [kimOther, JSON.stringify([{ start: 10, end: 130, score: 9, excerpt: 'overlong' }])]);
+        assert.ok(!(await vreq(t.base, otherPath, { cookie: samCookie })).text.includes('Clip the best moment'), 'a best moment longer than the cap shows no clip button');
     });
 
     await t.close();

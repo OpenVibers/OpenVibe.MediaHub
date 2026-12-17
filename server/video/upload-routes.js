@@ -553,8 +553,11 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
         const effPublic = ctx.videoCuts && ctx.videoCuts.effectivePublic ? await ctx.videoCuts.effectivePublic(row) : row.visibility === 'public';
         const viewerClip = ready && row.state === 'active' && !row.edited_from && effPublic && !own && ctx.videoCuts && ctx.videoCuts.enabled;
         // Clip the best moment (M41): the top-scored AI highlight as a one-tap clip for the same
-        // signed-in viewer the manual Clip form serves, clamped to the cap and the duration.
+        // signed-in viewer the manual Clip form serves. The label rounds; the submitted seconds are
+        // exact. When the best moment itself is longer than the endpoint accepts there is no button
+        // (never a truncated or substituted pick).
         const fmtSpan = (s) => { const n = Math.max(0, Math.floor(Number(s) || 0)); const h = Math.floor(n / 3600); const m = Math.floor((n % 3600) / 60); return h ? `${h}:${String(m).padStart(2, '0')}:${String(n % 60).padStart(2, '0')}` : `${m}:${String(n % 60).padStart(2, '0')}`; };
+        const exactSec = (v) => String(Math.round(Math.max(0, Number(v) || 0) * 1000) / 1000);
         const bestHighlight = (() => {
             if (!viewerClip || !signedIn(req) || !aiDone || !Array.isArray(ai.highlights) || !row.duration_seconds) return null;
             const dur = Number(row.duration_seconds);
@@ -562,9 +565,9 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
                 .map((h) => ({ start: Math.max(0, Number(h.start)), end: Math.min(dur, Number(h.end)), score: Number(h.score) || 0 }))
                 .filter((h) => Number.isFinite(h.start) && Number.isFinite(h.end) && h.end - h.start >= 3 && h.start < dur)
                 .sort((a, b) => (b.score - a.score) || (a.start - b.start))[0];
-            return top ? { start: top.start, end: Math.min(top.end, top.start + clipCap) } : null;
+            return top && top.end - top.start <= clipCap ? { start: top.start, end: top.end } : null;
         })();
-        const bestClipForm = bestHighlight ? html`<form class="ovv-best-clip" method="post" action="/u/${row.id}/clip"><input type="hidden" name="start" value="${fmtSpan(bestHighlight.start)}"><input type="hidden" name="end" value="${fmtSpan(bestHighlight.end)}"><button class="ovv-btn" type="submit" title="Clip the best moment (${fmtSpan(bestHighlight.start)}–${fmtSpan(bestHighlight.end)}), ${clipCap} seconds at most"><i class="ovg-fill" data-ov-icon="scissors" aria-hidden="true"></i> Clip the best moment · ${fmtSpan(bestHighlight.start)}–${fmtSpan(bestHighlight.end)}</button></form>` : '';
+        const bestClipForm = bestHighlight ? html`<form class="ovv-best-clip" method="post" action="/u/${row.id}/clip"><input type="hidden" name="start" value="${exactSec(bestHighlight.start)}"><input type="hidden" name="end" value="${exactSec(bestHighlight.end)}"><button class="ovv-btn" type="submit" title="Clip the best moment (${fmtSpan(bestHighlight.start)}–${fmtSpan(bestHighlight.end)}), ${clipCap} seconds at most"><i class="ovg-fill" data-ov-icon="scissors" aria-hidden="true"></i> Clip the best moment · ${fmtSpan(bestHighlight.start)}–${fmtSpan(bestHighlight.end)}</button></form>` : '';
         const clipForm = !viewerClip ? '' : signedIn(req)
             ? actionMenu({ icon: 'scissors', label: 'Clip', title: `Make a clip of up to ${clipCap} seconds`, cls: 'ovv-clipper', body: html`<p class="ovv-pop-title">Make a clip</p>
 <form class="ovv-owner-form" method="post" action="/u/${row.id}/clip">
