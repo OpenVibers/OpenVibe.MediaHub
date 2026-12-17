@@ -177,6 +177,24 @@ function createMediaClient({ config, fetchImpl = globalThis.fetch, log = console
         watchResolve: (watchId) => call(`/${encodeURIComponent(String(watchId || ''))}`, { root: watch() }),
         /** A signed URL to read the VOD's file for `ttlS` seconds (private ones too): what OpenVibe.AI reads it through. */
         vodSignedUrl: (vodId, ttlS = 3600) => call(`/${Number(vodId)}/signed-url?ttl=${Number(ttlS)}`, { root: vods() }),
+        /** Resolve an object by legacy ref (legacy:<app>:<kind>:<id>) to its authoritative med_ id (M37). */
+        async objectByRef(ref) {
+            const r = await call(`/${encodeURIComponent(String(ref))}`).catch(() => null);
+            const id = r && r.ok && r.data && typeof r.data.id === 'string' && r.data.id.startsWith('med_') ? r.data.id : null;
+            return { ok: Boolean(id), id };
+        },
+        /** The captions track Media serves for a VOD in one language, as WebVTT text (M37). */
+        async vodCaptionsText(vodId, lang) {
+            const r = await call(`/v/${encodeURIComponent(vodId)}/captions.vtt?lang=${encodeURIComponent(lang)}`, { root: media.url, raw: true, headers: { Accept: 'text/vtt' } }).catch(() => null);
+            if (!r || !r.ok || !r.res) return null;
+            return await r.res.text().catch(() => null);
+        },
+        /** The captions track Media serves for a clip in one language, as WebVTT text (M37). */
+        async clipCaptionsText(clipId, lang) {
+            const r = await call(`/c/${encodeURIComponent(clipId)}/captions.vtt?lang=${encodeURIComponent(lang)}`, { root: media.url, raw: true, headers: { Accept: 'text/vtt' } }).catch(() => null);
+            if (!r || !r.ok || !r.res) return null;
+            return await r.res.text().catch(() => null);
+        },
         vodUpdate: (vodId, patch) => call(`/${Number(vodId)}`, { root: vods(), method: 'PUT', json: patch }),
         vodDelete: (vodId) => call(`/${Number(vodId)}`, { root: vods(), method: 'DELETE' }),
         /** A custom JPEG cover for a VOD, through Media's own thumbnail route (the app credential, owner checked here). */

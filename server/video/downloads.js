@@ -226,6 +226,58 @@ function wholeParts(item) {
     return r.parts.filter((p) => p && /^\d+$/.test(String(p.vod_id)));
 }
 
+/** Parse a served WebVTT track into transcript segments ({ start, end, text }); null on garbage (M37). */
+function parseVtt(text) {
+    if (typeof text !== 'string' || !text.startsWith('WEBVTT')) return null;
+    const segs = [];
+    const at = (h, m, s, ms) => Number(h) * 3600 + Number(m) * 60 + Number(s) + Number(ms) / 1000;
+    for (const block of text.split(/\r?\n\r?\n/)) {
+        const lines = block.split(/\r?\n/).filter((l) => l.trim() !== '');
+        const arrow = lines.findIndex((l) => l.includes('-->'));
+        if (arrow < 0) continue;
+        const m = /(\d+):(\d{2}):(\d{2})\.(\d{3})\s+-->\s+(\d+):(\d{2}):(\d{2})\.(\d{3})/.exec(lines[arrow]);
+        if (!m) continue;
+        const body = lines.slice(arrow + 1).join('\n').replace(/<[^>]+>/g, '').trim();
+        if (!body) continue;
+        segs.push({ start: at(m[1], m[2], m[3], m[4]), end: at(m[5], m[6], m[7], m[8]), text: body });
+    }
+    return segs.length ? segs : null;
+}
+
+/**
+ * Stored NON-source caption languages for an item (M37): resolve its Media object by legacy
+ * ref, read AI's inventory. [{ lang, name }] (name = display name); [] on any failure.
+ */
+async function translationEntriesFor(deps, kind, id) {
+    try {
+        const { media, videoAi } = deps || {};
+        if (!media || !media.objectByRef || !videoAi || !videoAi.objectCaptionLangs) return [];
+        const resolved = await media.objectByRef(`legacy:live:${kind === 'clip' ? 'clip' : 'vod'}:${id}`);
+        if (!resolved || !resolved.ok || !resolved.id) return [];
+        const entries = await videoAi.objectCaptionLangs(resolved.id);
+        const sourceBase = (entries.map((e) => e && e.source_lang).find(Boolean) || '').split('-')[0].toLowerCase();
+        return (entries || [])
+            .filter((e) => e && e.lang && (!sourceBase || e.lang.split('-')[0].toLowerCase() !== sourceBase))
+            .map((e) => {
+                let name = String(e.lang).split('-')[0].toUpperCase();
+                try { name = new Intl.DisplayNames(['en'], { type: 'language' }).of(e.lang); } catch { /* keep the tag */ }
+                return { lang: e.lang, name };
+            });
+    } catch { return []; }
+}
+
+/** The stored translation's segments for an item (M37): Media's served track parsed back. */
+async function translatedSegments(deps, kind, id, lang) {
+    try {
+        const { media } = deps || {};
+        if (!media) return null;
+        const text = kind === 'clip'
+            ? (media.clipCaptionsText ? await media.clipCaptionsText(id, lang) : null)
+            : (media.vodCaptionsText ? await media.vodCaptionsText(id, lang) : null);
+        return text ? parseVtt(text) : null;
+    } catch { return null; }
+}
+
 function downloadMenu({ kind, id, item, has }) {
     const at = `/${kind === 'clip' ? 'c' : 'v'}/${id}/download`;
     const ready = !item.is_recording && (kind === 'vod' || !item.status || item.status === 'ready');
@@ -246,6 +298,11 @@ function downloadMenu({ kind, id, item, has }) {
         { href: `${at}/transcript.srt`, ext: 'srt', purpose: 'for editors' },
         { href: `${at}/transcript.vtt`, ext: 'vtt', purpose: 'for web players' },
         { href: `${at}/transcript.json`, ext: 'json', purpose: 'for programs' }] }));
+    for (const tr of has.translations || []) rows.push(row({ icon: 'cc', label: `Transcript (${tr.name})`, about: `Translated by AI into ${tr.name}`, links: [
+        { href: `${at}/transcript.${tr.lang}.txt`, ext: 'txt', purpose: 'to read' },
+        { href: `${at}/transcript.${tr.lang}.srt`, ext: 'srt', purpose: 'for editors' },
+        { href: `${at}/transcript.${tr.lang}.vtt`, ext: 'vtt', purpose: 'for web players' },
+        { href: `${at}/transcript.${tr.lang}.json`, ext: 'json', purpose: 'for programs' }] }));
     if (has.chat) rows.push(row({ icon: 'chat', label: 'Chat replay', about: `${has.chat} messages`, links: [
         { href: `${at}/chat.txt`, ext: 'txt', purpose: 'to read' },
         { href: `${at}/chat.csv`, ext: 'csv', purpose: 'for spreadsheets' },
@@ -280,7 +337,7 @@ const CLIP_FILES = new Set(['video', 'thumbnail', 'info.json', 'all.zip', 'trans
  * exactly what the page shows.
  */
 function mountDownloads(r, deps) {
-    const { live, chat, ownView, currentItem, asPerson, notFound, base, httpsUrl, fetchImpl, log, storedChapters,
+    const { live, chat, ownView, currentItem, asPerson, notFound, base, httpsUrl, fetchImpl, log, storedChapters, media, videoAi,
         transcriptSegments, chatMessageRows, renderCaptionsVtt, renderChaptersVtt } = deps;
 
     /**
@@ -414,7 +471,8 @@ function mountDownloads(r, deps) {
         return async (req, res) => {
             const id = String(req.params.id || '');
             const file = String(req.params.file || '');
-            if (!live.isId(id) || !allowed.has(file)) return notFound(req, res);
+            const trMatch = /^transcript\.([a-z]{2,3}(?:-[A-Za-z0-9]{2,8})?)\.(txt|srt|vtt|json)$/.exec(file);
+            if (!live.isId(id) || (!allowed.has(file) && !trMatch)) return notFound(req, res);
             const found = await load(req, res, kind, id);
             if (!found) return notFound(req, res);
             const { item, own, priv, source } = found;
@@ -455,6 +513,17 @@ function mountDownloads(r, deps) {
 
             const [what, ext] = file.split('.');
             if (what === 'transcript') {
+                if (trMatch) {
+                    // A stored translation (M37): only a language AI holds for this object, served in
+                    // the existing formats; anything else is a plain 404 — never the source relabelled.
+                    const lang = trMatch[1];
+                    const entries = await translationEntriesFor({ media, videoAi }, kind, id);
+                    if (!entries.some((e) => e.lang === lang)) return missing(res);
+                    const tsegs = await translatedSegments({ media, videoAi }, kind, id, lang);
+                    if (!tsegs || !tsegs.length) return missing(res);
+                    const tbody = trMatch[2] === 'vtt' ? renderCaptionsVtt(tsegs) : transcriptFormats[trMatch[2]](meta, tsegs);
+                    return sendText(res, own, `${name}.transcript.${lang}.${trMatch[2]}`, trMatch[2], tbody);
+                }
                 const segs = transcriptSegments(item);
                 if (!segs.length) return missing(res);
                 const body = ext === 'vtt' ? renderCaptionsVtt(segs) : transcriptFormats[ext](meta, segs);
@@ -488,6 +557,7 @@ function mountDownloads(r, deps) {
 }
 
 module.exports = {
-    mountDownloads, downloadMenu, fileBase, disposition, clockLabel, srtTime, csvCell, zip, crc32, sizeLabel,
+    mountDownloads, downloadMenu, translationEntriesFor, translatedSegments, parseVtt,
+    fileBase, disposition, clockLabel, srtTime, csvCell, zip, crc32, sizeLabel,
     transcriptFormats, chatFormats, chapterFormats, infoJson, CHAPTER_TXT_HELP,
 };

@@ -329,6 +329,44 @@ function unzip(buf) {
         assert.strictEqual(unlZip.headers.get('cache-control'), 'private, no-store', 'the unlisted ZIP is never shared-cached');
     });
 
+    await check('translated transcript downloads: stored language in every format, unstored 404s, menu lists it (M37)', async () => {
+        t.media.objects.set('med_01M37VOD6026OBJECT000001', {
+            id: 'med_01M37VOD6026OBJECT000001', legacy_ref: 'legacy:live:vod:6026',
+            visibility: 'public', lifecycle_status: 'ready', mime_type: 'video/webm', size_bytes: 10,
+            content_hash: 'x', owner_subject: 'user:Maticus', filename: 'vod6026.webm', created_at: '2026-10-26T10:00:00.000Z',
+        });
+        t.media.seedCaptions('v', 6026, 'es', 'WEBVTT\n\n00:00:11.000 --> 00:00:14.500\nQué pasa, chicos\n\n00:00:20.000 --> 00:00:22.000\nDrama de pájaros\n');
+        const realLangs = t.ctx.videoAi && t.ctx.videoAi.objectCaptionLangs;
+        t.ctx.videoAi = t.ctx.videoAi || {};
+        t.ctx.videoAi.objectCaptionLangs = async (objectId) => {
+            assert.strictEqual(objectId, 'med_01M37VOD6026OBJECT000001', 'the probe asks for the resolved object');
+            return [{ lang: 'en', source_lang: 'en' }, { lang: 'es', source_lang: 'en' }];
+        };
+        try {
+            const vtt = await t.get('/v/6026/download/transcript.es.vtt');
+            assert.strictEqual(vtt.status, 200, `the es VTT downloads (${vtt.status})`);
+            assert.ok(vtt.text.includes('Qué pasa, chicos'), 'the VTT carries the translation');
+            assert.ok((vtt.headers.get('content-disposition') || '').includes('transcript.es.vtt'), 'the file is named for its language');
+            const srt = await t.get('/v/6026/download/transcript.es.srt');
+            assert.strictEqual(srt.status, 200);
+            assert.ok(srt.text.includes('1\n00:00:11,000 --> 00:00:14,500\nQué pasa, chicos'), 'SRT carries the translation as numbered cues');
+            const txt = await t.get('/v/6026/download/transcript.es.txt');
+            assert.strictEqual(txt.status, 200);
+            assert.ok(txt.text.includes('Drama de pájaros'), 'TXT carries the translation');
+            assert.strictEqual((await t.get('/v/6026/download/transcript.fr.vtt')).status, 404, 'an unstored language 404s, never the source relabelled');
+            const src = await t.get('/v/6026/download/transcript.vtt');
+            assert.strictEqual(src.status, 200);
+            assert.ok(src.text.includes('What is up'), 'the source download is unchanged');
+            const page = await t.get('/v/6026');
+            assert.strictEqual(page.status, 200);
+            const menu = page.text.slice(page.text.indexOf('<details class="ovv-dl"'), page.text.indexOf('</details>', page.text.indexOf('<details class="ovv-dl"')));
+            assert.ok(menu.includes('href="/v/6026/download/transcript.es.vtt"'), 'the menu lists the Spanish transcript');
+            assert.ok(menu.includes('Transcript (Spanish)'), 'the menu names the language');
+        } finally {
+            if (realLangs) t.ctx.videoAi.objectCaptionLangs = realLangs; else delete t.ctx.videoAi.objectCaptionLangs;
+        }
+    });
+
     await t.close();
     await live.close();
     done();
