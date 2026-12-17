@@ -436,7 +436,7 @@ ${raw(showcase.network({
         const sort = req.query.sort === 'new' ? 'new' : 'top';
         let commentsHtml = '';
         if (commentsAvailable) {
-            const result = await comments.read(row.id, req.viewer && req.viewer.token, { sort, after: req.query.after });
+            const result = await comments.read(row.id, req.viewer && req.viewer.token, { sort, after: req.query.after }, req.ip);
             if (result.status === 200) {
                 const answer = result.body;
                 if (owner || (signedIn(req) && pics.isStaff(req.viewer))) {
@@ -447,7 +447,7 @@ ${raw(showcase.network({
                 }
                 const expandedId = /^\d{1,15}$/.test(String(req.query.replies || '')) ? String(req.query.replies) : null;
                 const belongs = expandedId && answer.comments.some((c) => String(c.id) === expandedId);
-                const more = belongs ? await comments.replies(row.id, req.viewer && req.viewer.token, expandedId) : null;
+                const more = belongs ? await comments.replies(row.id, req.viewer && req.viewer.token, expandedId, req.ip) : null;
                 // The Undo bar a delete left (?deleted=<id>), for a signed-in person; Community refuses anyone but its author.
                 const undoId = signedIn(req) && /^\d{1,15}$/.test(String(req.query.deleted || '')) ? String(req.query.deleted) : null;
                 const undoBar = undoId ? `<form class="ovp-comment-undo" method="post" action="/i/${esc(row.slug)}/comments/restore" role="status"><input type="hidden" name="comment_id" value="${undoId}"><span>Comment deleted.</span><button type="submit" class="ovk-btn">Undo</button><small>You can bring it back for two minutes.</small></form>` : '';
@@ -552,11 +552,11 @@ ${pics.REASONS.map((r) => html`<label class="ovp-radio"><input type="radio" name
         catch (err) { return commentFailure(req, res, row.slug, err.message); }
         const attachments = [];
         for (const file of form.files) {
-            const uploaded = await comments.upload(row.id, req.viewer.token, Buffer.from(await file.arrayBuffer()), file.name, file.type);
+            const uploaded = await comments.upload(row.id, req.viewer.token, Buffer.from(await file.arrayBuffer()), file.name, file.type, req.ip);
             if (uploaded.status !== 201 || !uploaded.body.attachment) return commentFailure(req, res, row.slug, uploaded.body.detail || uploaded.body.error || 'The attachment could not be saved', uploaded.status);
             attachments.push(uploaded.body.attachment);
         }
-        const result = await comments.add(row.id, req.viewer.token, { message: form.message, parent_id: form.parent_id, attachments });
+        const result = await comments.add(row.id, req.viewer.token, { message: form.message, parent_id: form.parent_id, attachments }, req.ip);
         if (result.status !== 201) return commentFailure(req, res, row.slug, result.body.detail || result.body.error || 'The comment could not be saved', result.status);
         return res.redirect(303, `/i/${row.slug}?sort=${req.query.sort === 'new' ? 'new' : 'top'}#comments`);
     });
@@ -570,7 +570,7 @@ ${pics.REASONS.map((r) => html`<label class="ovp-radio"><input type="radio" name
         if (pics.isOwner(row, whoOf(req)) || (signedIn(req) && pics.isStaff(req.viewer))) {
             try { await commentModeration.remove(row, req.viewer.subject, true, id, req.ip); result = { status: 200 }; }
             catch (err) { result = { status: err.status || 503, body: { detail: err.message } }; }
-        } else result = await comments.remove(id, req.viewer.token);
+        } else result = await comments.remove(id, req.viewer.token, req.ip);
         if (result.status !== 200) return commentFailure(req, res, row.slug, result.body.detail || result.body.error || 'The comment could not be removed', result.status);
         // Its author's delete can be undone for two minutes (Community answers how): the page shows them an Undo bar.
         const undoable = result.body && result.body.undo ? `&deleted=${id}` : '';
@@ -584,7 +584,7 @@ ${pics.REASONS.map((r) => html`<label class="ovp-radio"><input type="radio" name
         if (!sameSite(req, res, `/i/${row.slug}`)) return undefined;
         const id = String(req.body.comment_id || '');
         if (!/^\d{1,15}$/.test(id)) return commentFailure(req, res, row.slug, 'Invalid comment');
-        const result = await comments.restore(id, req.viewer.token);
+        const result = await comments.restore(id, req.viewer.token, req.ip);
         if (result.status !== 200) return commentFailure(req, res, row.slug, result.body.detail || result.body.error || 'The comment can no longer be brought back', result.status);
         return res.redirect(303, `/i/${row.slug}#comments`);
     });
