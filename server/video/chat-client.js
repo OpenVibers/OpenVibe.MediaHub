@@ -36,11 +36,11 @@ function createChatClient({ config, fetchImpl = globalThis.fetch, log = console 
         return value;
     }
 
-    /** The chat history for a stream, or null when it cannot be read (never throws). */
-    async function chatReplay(streamId) {
+    /** Any public Chat read for a stream, or null when it cannot be read (never throws). */
+    async function readStream(streamId, leaf) {
         if (!isId(streamId)) return null;
 
-        const url = `${base}/api/chat/${streamId}/replay`;
+        const url = `${base}/api/chat/${streamId}/${leaf}`;
         const cached = hit(url);
         if (cached !== undefined) return cached;
 
@@ -67,7 +67,12 @@ function createChatClient({ config, fetchImpl = globalThis.fetch, log = console 
         }
     }
 
-    return { chatReplay };
+    /** The chat history for a stream, or null when it cannot be read (never throws). */
+    const chatReplay = (streamId) => readStream(streamId, 'replay');
+    /** Broadcast timeline events for a stream (Task AA: device, orientation, source, reconnect), or null. */
+    const streamEvents = (streamId) => readStream(streamId, 'events');
+
+    return { chatReplay, streamEvents };
 }
 
 module.exports = { createChatClient };

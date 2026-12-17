@@ -280,7 +280,8 @@ const CLIP_FILES = new Set(['video', 'thumbnail', 'info.json', 'all.zip', 'trans
  */
 function mountDownloads(r, deps) {
     const { live, chat, ownView, asPerson, notFound, base, httpsUrl, fetchImpl, log,
-        transcriptSegments, moments, chapters, chatMessageRows, renderCaptionsVtt, renderChaptersVtt } = deps;
+        transcriptSegments, moments, chapters, chatMessageRows, renderCaptionsVtt, renderChaptersVtt,
+        mergeChapters, rundownChaptersOf, eventChaptersOf } = deps;
 
     /** The item as the page shows it to this reader (public, or their own private one) → { item, own } or null. */
     async function load(req, res, kind, id) {
@@ -309,11 +310,20 @@ function mountDownloads(r, deps) {
         };
     }
 
-    /** The memories as chapters (as the reader: a private recording's are only Live's answer to its owner). */
+    /** The recording's chapters from the same sources the watch page shows (AI moments, Rundown topics, stream events). */
     async function chapterList(req, res, id, item, own) {
         try {
-            const m = own ? await asPerson(req, res, (token) => live.vodMemoriesAs(token, id)) : await live.vodMemories(id);
-            return chapters(moments(m && m.memories), item.duration_seconds);
+            const [m, rundown, events] = await Promise.all([
+                (own ? asPerson(req, res, (token) => live.vodMemoriesAs(token, id)) : live.vodMemories(id)).catch(() => null),
+                live.isId(item.stream_id) ? live.rundownEpisode(item.stream_id).catch(() => null) : null,
+                chat.streamEvents(item.stream_id).catch(() => null),
+            ]);
+            return mergeChapters({
+                ai: chapters(moments(m && m.memories), item.duration_seconds),
+                rundown: rundownChaptersOf(rundown, item),
+                events: eventChaptersOf(events && events.events, item),
+                durationSeconds: item.duration_seconds,
+            });
         } catch { return []; }
     }
     async function chatRows(item) {

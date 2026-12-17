@@ -251,6 +251,10 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
         vodMemories(id) {
             return getJson(`/api/vods/${id}/memories`);
         },
+        /** A stream's Rundown episode (its chapters come from topic shifts), or null when there is none. */
+        rundownEpisode(streamId) {
+            return isId(streamId) ? getJson(`/api/rundown/e/${streamId}`) : Promise.resolve(null);
+        },
         agentSteps(id) {
             return getJson(`/api/vods/${id}/agent-steps`);
         },

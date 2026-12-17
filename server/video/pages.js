@@ -556,6 +556,120 @@ function chapters(mems, durationSeconds) {
     return out;
 }
 
+/** The short title of a Task AA broadcast event (Chat's GET /api/chat/:streamId/events). */
+const EVENT_DEVICES = { desktop: 'desktop', phone: 'phone', tablet: 'tablet' };
+const EVENT_ORIENTATIONS = { portrait: 'portrait', landscape: 'landscape' };
+const EVENT_SOURCES = { camera: 'Camera', screen: 'screen share', audio: 'Audio', app: 'App' };
+function streamEventTitle(ev) {
+    if (!ev || typeof ev !== 'object') return null;
+    const pick = (map, v) => (typeof v === 'string' && map[v]) || null;
+    if (ev.kind === 'device') {
+        const to = pick(EVENT_DEVICES, ev.device);
+        if (!to) return null;
+        const from = pick(EVENT_DEVICES, ev.from_device);
+        const ori = pick(EVENT_ORIENTATIONS, ev.orientation);
+        return `${from ? `Switched ${from} → ${to}` : `Switched to ${to}`}${ori ? ` · ${ori}` : ''}`;
+    }
+    if (ev.kind === 'orientation') {
+        const ori = pick(EVENT_ORIENTATIONS, ev.orientation);
+        return ori ? `Turned ${ori}` : null;
+    }
+    if (ev.kind === 'source') {
+        const from = pick(EVENT_SOURCES, ev.from_source);
+        const to = pick(EVENT_SOURCES, ev.to_source);
+        return from && to ? `${from} → ${to}` : null;
+    }
+    if (ev.kind === 'reconnect') {
+        const gap = Number(ev.gap_s);
+        return Number.isFinite(gap) && gap > 0 ? `Back after ${Math.round(gap)} s` : null;
+    }
+    return null;
+}
+
+/** A stream-time second as this recording's own time (part 2 of a stream starts later in its stream). */
+function streamToVodSeconds(vod, sec) {
+    const n = Number(sec);
+    if (!Number.isFinite(n)) return null;
+    const off = Number(vod && vod.stream_offset_sec);
+    return Math.round(n - (Number.isFinite(off) && off > 0 ? off : 0));
+}
+
+/** A stream's Rundown chapters (topic changes from the desk) in this recording's time. */
+function rundownChaptersOf(episode, vod) {
+    const ep = episode && episode.episode && typeof episode.episode === 'object' ? episode.episode : episode;
+    const list = ep && Array.isArray(ep.chapters) ? ep.chapters : [];
+    return list.map((c) => {
+        if (!c || typeof c !== 'object') return null;
+        const window = Number(vod && vod.duration_seconds);
+        const offset = streamToVodSeconds(vod, c.sec);
+        const title = String(c.title == null ? '' : c.title).replace(/\s+/g, ' ').trim().slice(0, 120);
+        if (offset == null || offset < 0 || !title) return null;
+        if (Number.isFinite(window) && window > 0 && offset >= window) return null;
+        return { offset_seconds: offset, description: title };
+    }).filter(Boolean);
+}
+
+/** Task AA broadcast timeline events (Chat's /events) as chapter rows in this recording's time. */
+function eventChaptersOf(events, vod) {
+    if (!Array.isArray(events)) return [];
+    const start = utcSeconds(vod && vod.stream_started_at);
+    if (!Number.isFinite(start)) return [];
+    const off = Number(vod && vod.stream_offset_sec);
+    const offsetSec = Number.isFinite(off) && off > 0 ? off : 0;
+    const duration = Number(vod && vod.duration_seconds);
+    const out = [];
+    for (const ev of events) {
+        const title = streamEventTitle(ev);
+        if (!title) continue;
+        const at = utcSeconds(ev.timestamp);
+        if (!Number.isFinite(at)) continue;
+        const offset = Math.round(at - start - offsetSec);
+        if (offset < 0) continue;
+        if (Number.isFinite(duration) && duration > 0 && offset >= duration) continue;
+        out.push({ offset_seconds: offset, description: title });
+    }
+    return out.sort((a, b) => a.offset_seconds - b.offset_seconds);
+}
+
+const CHAPTER_SOURCE_GAP = 10;
+const MAX_MERGED_CHAPTERS = 24;
+/**
+ * Read chapters from the sources the stream already has: AI moments (or agent steps), the Rundown's topic chapters
+ * and Task AA's broadcast events. A moment within ten seconds of a chapter already kept (AI first, then Rundown,
+ * then events) is the same chapter; at most 24 are shown, spread across a long stream. No new chapter engine:
+ * picking boundaries and writing titles stays with the AI desk/chapter engine.
+ */
+function mergeChapters({ ai = [], rundown = [], events = [], durationSeconds = 0 } = {}) {
+    const length = Math.max(0, Number(durationSeconds) || 0);
+    const normalize = (list, priority) => (Array.isArray(list) ? list : []).map((c) => {
+        if (!c || typeof c !== 'object') return null;
+        const offset = Number(c.offset_seconds);
+        const title = String(c.description == null ? '' : c.description).replace(/\s+/g, ' ').trim().slice(0, 120);
+        if (!Number.isFinite(offset) || offset < 0 || !title) return null;
+        if (length > 0 && offset >= length) return null;
+        return { offset_seconds: Math.round(offset), description: title, priority };
+    }).filter(Boolean);
+    const candidates = [...normalize(ai, 0), ...normalize(rundown, 1), ...normalize(events, 2)];
+    const picked = [];
+    for (const c of candidates) {
+        if (picked.some((p) => Math.abs(p.offset_seconds - c.offset_seconds) < CHAPTER_SOURCE_GAP)) continue;
+        picked.push(c);
+    }
+    picked.sort((a, b) => a.offset_seconds - b.offset_seconds || a.priority - b.priority);
+    const capped = picked.length > MAX_MERGED_CHAPTERS
+        ? Array.from({ length: MAX_MERGED_CHAPTERS }, (_, i) => picked[Math.round(i * (picked.length - 1) / (MAX_MERGED_CHAPTERS - 1))])
+        : picked;
+    return capped.map(({ offset_seconds, description }) => ({ offset_seconds, description }));
+}
+
+function chapterSourceNote({ ai = 0, rundown = 0, events = 0 } = {}) {
+    const parts = [];
+    if (ai) parts.push('AI moments');
+    if (rundown) parts.push('Rundown topics');
+    if (events) parts.push('stream events');
+    return parts.length ? `From ${parts.join(', ')}` : '';
+}
+
 /**
  * Live's sound cues (GET /api/vods/:id/sounds, item 151 C15): only bracketed tags like "[laughter]" with finite times
  * are taken, so nothing but a sound's name can reach the captions from there.
@@ -1236,7 +1350,8 @@ ${labelsUi.picker(item, { what: `the ${what}`, id: `labels-${kind}` })}
 
     // ── Downloads: /v/:id/download/:file and /c/:id/download/:file (server/video/downloads.js) ──
     mountDownloads(r, { live, chat, ownView, asPerson, notFound, base, httpsUrl, log, fetchImpl: ctx.fetchImpl || globalThis.fetch,
-        transcriptSegments, moments, chapters, chatMessageRows, renderCaptionsVtt, renderChaptersVtt });
+        transcriptSegments, moments, chapters, chatMessageRows, renderCaptionsVtt, renderChaptersVtt,
+        mergeChapters, rundownChaptersOf, eventChaptersOf });
 
     // ── Playlist page pieces ───────────────────────────────
     // The playlist button says Playlist (12-09: beside the network's Save, two buttons read Save on the watch page).
@@ -1644,19 +1759,28 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         if (!live.isId(id)) return notFoundVtt(req, res);
         const data = await live.vod(id);
         if (!data || !data.vod) return notFoundVtt(req, res);
-        const agent = await settle(live.agentSteps(id));
+        const vod = data.vod;
+        const [agent, m, rundown, ev] = await Promise.all([
+            settle(live.agentSteps(id)),
+            settle(live.vodMemories(id)),
+            vod.stream_id ? settle(live.rundownEpisode(vod.stream_id)) : null,
+            vod.stream_id ? settle(chat.streamEvents(vod.stream_id)) : null,
+        ]);
+        let ai = [];
         if (agent && Array.isArray(agent.steps)) {
-            const list = agent.steps.filter((s) => s.status === 'started' && Number.isFinite(Number(s.offset_seconds)))
+            ai = agent.steps.filter((s) => s.status === 'started' && Number.isFinite(Number(s.offset_seconds)))
                 .map((s) => ({ offset_seconds: Number(s.offset_seconds), description: s.title }));
-            return list.length ? sendVtt(res, renderChaptersVtt(list, data.vod.duration_seconds)) : notFoundVtt(req, res);
+        } else {
+            try { ai = chapters(moments(m && m.memories), vod.duration_seconds); } catch { ai = []; }
         }
-        let mems = [];
-        try {
-            const m = await live.vodMemories(id);
-            mems = chapters(moments(m && m.memories), data.vod.duration_seconds);
-        } catch { mems = []; }
+        const mems = mergeChapters({
+            ai,
+            rundown: rundownChaptersOf(rundown, vod),
+            events: eventChaptersOf(ev && ev.events, vod),
+            durationSeconds: vod.duration_seconds,
+        });
         if (!mems.length) return notFoundVtt(req, res);
-        return sendVtt(res, renderChaptersVtt(mems, data.vod.duration_seconds));
+        return sendVtt(res, renderChaptersVtt(mems, vod.duration_seconds));
     });
 
     /** The recording a numbered address names: public, or the signed-in owner's own view. Null (and 404) when neither. */
@@ -1732,7 +1856,7 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         // Chapters, comments, chat replay, the playlist form and up next do not depend on each other: asked together
         // (one after another, five services' answers in turn, the page's p95 was 581 ms on 2026-10-17).
         const fail = Symbol('failed');
-        const [m, cm, replay, saveForm, up, hist, more, agent, ownerWatched] = await Promise.all([
+        const [m, cm, replay, saveForm, up, hist, more, agent, rundown, events, ownerWatched] = await Promise.all([
             // A private recording's moments are Live's answer to its owner only.
             Promise.resolve().then(() => (ownOnly ? asPerson(req, res, (token) => live.vodMemoriesAs(token, id)) : live.vodMemories(id))).catch(() => fail),
             Promise.resolve().then(() => liveThread(req, res, 'vod', id)).catch(() => fail),
@@ -1744,13 +1868,19 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
             Promise.resolve().then(() => (live.isId(vod.stream_id) ? live.streamHistory(vod.stream_id) : null)).catch(() => fail),
             moreFromChannel(vod.username, vod.display_name, 'vod', id).catch(() => ''),
             Promise.resolve().then(() => (ownOnly ? asPerson(req, res, (token) => live.agentStepsAs(token, id)) : live.agentSteps(id))).catch(() => fail),
+            Promise.resolve().then(() => (live.isId(vod.stream_id) ? live.rundownEpisode(vod.stream_id) : null)).catch(() => fail),
+            Promise.resolve().then(() => chat.streamEvents(vod.stream_id)).catch(() => fail),
             ownerWatchedOf(req, res, 'vod', id, vod),
         ]);
-        let mems = [];
-        try { if (m !== fail) mems = chapters(moments(m && m.memories), vod.duration_seconds); } catch { mems = []; }
+        let aiChapters = [];
+        try { if (m !== fail) aiChapters = chapters(moments(m && m.memories), vod.duration_seconds); } catch { aiChapters = []; }
         const agentSteps = agent !== fail && agent && Array.isArray(agent.steps) ? agent.steps : null;
-        if (agentSteps) mems = agentSteps.filter((s) => s.status === 'started' && Number.isFinite(Number(s.offset_seconds)))
+        if (agentSteps) aiChapters = agentSteps.filter((s) => s.status === 'started' && Number.isFinite(Number(s.offset_seconds)))
             .map((s) => ({ offset_seconds: Number(s.offset_seconds), description: String(s.title || '').slice(0, 120) }));
+        const rundownRows = rundown !== fail ? rundownChaptersOf(rundown, vod) : [];
+        const eventRows = events !== fail ? eventChaptersOf(events && events.events, vod) : [];
+        const mems = mergeChapters({ ai: aiChapters, rundown: rundownRows, events: eventRows, durationSeconds: vod.duration_seconds });
+        const chapterNote = rundownRows.length || eventRows.length ? chapterSourceNote({ ai: aiChapters.length, rundown: rundownRows.length, events: eventRows.length }) : '';
         let threadUrl = null;
         if (cm !== fail) threadUrl = httpsUrl(cm && cm.thread && cm.thread.url);
         const commentsHtml = await liveThreadHtml(req, res, 'vod', id, watchPath, cm === fail ? null : cm);
@@ -1797,7 +1927,8 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         if (channelName) moreItems.push({ href: liveChannel, icon: 'live', label: 'Channel on OpenVibe.Live', hint: 'Live streams and chat' });
         if (threadUrl) moreItems.push({ href: threadUrl, icon: 'chat', label: 'Discuss on OpenVibe.Community' });
         // Chat replay, chapters and the transcript, beside the player.
-        const side = companion({ kind: 'vod', id, watchId: vod.watch_id || null, chat: chatRows, chapters: mems, transcript: segs, long: Number(vod.duration_seconds) >= 3600 });
+        const side = companion({ kind: 'vod', id, watchId: vod.watch_id || null, chat: chatRows, chapters: mems, transcript: segs, long: Number(vod.duration_seconds) >= 3600,
+            ...(chapterNote ? { notes: { chapters: chapterNote } } : {}) });
         const likes = await likesOf(req, 'vod', id);
         return page(req, res, {
             index: !unlisted && !ownOnly && !thin,
@@ -2556,4 +2687,4 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
     return r;
 }
 
-module.exports = { createVideoRoutes, chapters, chapterTitle };
+module.exports = { createVideoRoutes, chapters, chapterTitle, mergeChapters, streamEventTitle, rundownChaptersOf, eventChaptersOf };
