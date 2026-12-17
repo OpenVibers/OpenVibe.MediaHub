@@ -695,6 +695,25 @@ function countOccurrences(haystack, needle) {
         assert.ok(!map.includes('/c/206?t='), 'no moment from a public clip whose source is not public');
     });
 
+    await check('wall-clock and relative ?t= redirect to the numeric offset (M51)', async () => {
+        const wall = await getVideo('/v/101?t=2026-10-12T09%3A30%3A10Z');
+        assert.strictEqual(wall.status, 302, 'an ISO t= redirects instead of rendering');
+        assert.strictEqual(wall.headers.location, '/v/101?t=10', 'to the numeric offset from the stream start');
+        const rel = await getVideo('/v/101?t=-35s');
+        assert.strictEqual(rel.status, 302);
+        assert.strictEqual(rel.headers.location, '/v/101?t=10', '35 seconds before the end of the 45 second recording');
+        const numeric = await getVideo('/v/101?t=10');
+        assert.strictEqual(numeric.status, 200, 'plain seconds are never redirected');
+        const bogus = await getVideo('/v/101?t=banana');
+        assert.strictEqual(bogus.status, 200, 'an unparseable t= is the plain page, not an error');
+        assert.ok(bogus.text.includes('<link rel="canonical" href="https://openvibe.video/v/101">'), 'and keeps the plain canonical');
+        const clipRel = await getVideo('/c/201?t=-5s');
+        assert.strictEqual(clipRel.status, 302);
+        assert.strictEqual(clipRel.headers.location, '/c/201?t=5', 'relative in a clip counts from the clip\'s end');
+        const clipWall = await getVideo('/c/201?t=2026-10-12T09%3A30%3A10Z');
+        assert.strictEqual(clipWall.headers.location, '/c/201?t=5', 'wall-clock in a clip counts from the source stream start plus the clip start');
+    });
+
     await check('a category page lists its recordings from Search, with the thumbnails Live has', async () => {
         const r = await getVideo('/category/gaming');
         assert.strictEqual(r.status, 200);
