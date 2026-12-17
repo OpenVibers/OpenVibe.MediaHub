@@ -785,16 +785,6 @@ function createVideoRoutes(ctx) {
     const notFoundVtt = (_req, res) => res.status(404).set('Content-Type', 'text/plain; charset=utf-8').send('Not found');
     const sendVtt = (res, body, priv = false) => res.set('Content-Type', 'text/vtt; charset=utf-8').set('Cache-Control', priv ? cache.htmlHeaders({ private: true }) : cache.htmlHeaders({ maxAge: 300 })).send(body);
 
-    /** The creator's saved chapters for a recording (M39, as M38), or null when none were saved. */
-    async function storedChaptersOf(vodId) {
-        try {
-            const row = await ctx.s.db.maybe('SELECT chapters FROM video_chapters WHERE vod_id = $1', [Number(vodId)]);
-            if (!row) return null;
-            const rows = typeof row.chapters === 'string' ? JSON.parse(row.chapters) : row.chapters;
-            return Array.isArray(rows) && rows.length ? rows : null;
-        } catch { return null; }
-    }
-
     /** The creator's saved chapters for a recording (M38), or null when they never saved any. */
     async function storedChaptersOf(vodId) {
         try {
@@ -902,12 +892,15 @@ function createVideoRoutes(ctx) {
     const restrictedBytes = (req, ...items) => signedIn(req) || items.some((i) => !i || i.visibility !== 'public');
 
     /** A signed-in person's own view of an item Live hides from everyone else (private), or null. */
-    async function ownView(req, res, kind, id) {
+    async function ownView(req, res, kind, id, opts = {}) {
         if (!signedIn(req)) return null;
         try {
             const data = await asPerson(req, res, (token) => (kind === 'vod' ? live.vodAs(token, id) : live.clipAs(token, id)));
             const item = data && (kind === 'vod' ? data.vod : data.clip);
-            return item && mayManage(req, kind, item) ? data : null;
+            // Chapter paths pass subjectEditor (round 3): the authenticated lookup stays, but the
+            // gate is the immutable subject (chapterEditorOf), not the mutable username match.
+            const allowed = opts.subjectEditor ? chapterEditorOf(req, item) : mayManage(req, kind, item);
+            return item && allowed ? data : null;
         } catch (err) {
             if (err instanceof LiveRefusedError) return null;
             throw err;
@@ -1027,17 +1020,17 @@ ${whole ? html`<input type="hidden" name="recording_time" value="1">` : ''}
 </form>` });
     }
 
-    function ownerPanel(kind, id, item, chaptersText = '', showChapters = false) {
+    function ownerPanel(kind, id, item, chaptersText = '', showChapters = false, fullManage = true) {
         const what = kind === 'vod' ? 'recording' : 'clip';
         const action = `/${kind === 'vod' ? 'v' : 'c'}/${id}`;
-        return html`<details class="ovv-panel ovv-owner" id="manage"><summary><h2 id="h-owner"><i class="ovg-fill" data-ov-icon="pencil" aria-hidden="true"></i> Edit this ${what}</h2><span class="ovv-fine">Title, ${kind === 'vod' ? 'description, ' : ''}who can see it, labels</span></summary>
-<form class="ovv-owner-form" method="post" action="${action}/manage">
+        return html`<details class="ovv-panel ovv-owner" id="manage"><summary><h2 id="h-owner"><i class="ovg-fill" data-ov-icon="pencil" aria-hidden="true"></i> Edit this ${what}</h2><span class="ovv-fine">${fullManage ? `Title, ${kind === 'vod' ? 'description, ' : ''}who can see it, labels` : 'Your chapters'}</span></summary>
+${fullManage ? html`<form class="ovv-owner-form" method="post" action="${action}/manage">
 <label class="ovv-field"><span>Title</span><input name="title" type="text" maxlength="200" value="${item.title || ''}" required></label>
 ${kind === 'vod' ? html`<label class="ovv-field"><span>Description</span><textarea name="description" rows="3" maxlength="2000">${item.description || ''}</textarea></label>` : ''}
 ${visibilityChoices(item.visibility || 'public')}
 ${labelsUi.picker(item, { what: `the ${what}`, id: `labels-${kind}` })}
 <button class="ovv-btn ovv-btn--primary" type="submit">Save changes</button>
-</form>
+</form>` : ''}
 ${kind === 'vod' && showChapters ? html`<form class="ovv-owner-form" method="post" action="/v/${id}/chapters">
 <label class="ovv-field"><span>Chapters</span><textarea name="chapters_text" rows="6" maxlength="20000" placeholder="0:00 First chapter">${chaptersText}</textarea></label>
 <p class="ovv-fine">One chapter per line: the time, then the title (for example <code>12:30 Building the robot</code>). Saving replaces the automatic chapters on the watch page, the seek bar and the downloads. Leave it empty and save to remove yours and go back to automatic.</p>
@@ -1729,7 +1722,7 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
     async function vodForRedirect(req, res, id) {
         if (!live.isId(id)) { notFound(req, res); return null; }
         let data = await live.vod(id);
-        if (!data || !data.vod) data = await ownView(req, res, 'vod', id);
+        if (!data || !data.vod) data = await ownView(req, res, 'vod', id, { subjectEditor: true });
         if (!data || !data.vod) { notFound(req, res); return null; }
         return data;
     }
@@ -1773,7 +1766,7 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         let data = await live.vod(id);
         let ownOnly = false;
         if (!data || !data.vod) {
-            data = await ownView(req, res, 'vod', id);
+            data = await ownView(req, res, 'vod', id, { subjectEditor: true });
             ownOnly = true;
         }
         if (!data || !data.vod) return notFound(req, res);
@@ -1905,7 +1898,7 @@ ${channelRow(vod.username, channelName, vod.follower_count)}
 ${vod.is_recording ? html`<p class="ovv-recording" role="status"><i class="ovg-fill" data-ov-icon="circle" aria-hidden="true"></i> This recording is still in progress. <a href="${liveChannel}">Watch the live channel</a>.</p>` : ''}
 </div>
 </div>
-${manageable || chapterEditor ? ownerPanel('vod', id, vod, ownChaptersText, chapterEditor) : ''}
+${manageable || chapterEditor ? ownerPanel('vod', id, vod, ownChaptersText, chapterEditor, manageable) : ''}
 ${watchAbout({ related: vod.title, facts, description: vod.description || about, ai: vod.ai_overview, chapters: side && mems && mems.length ? [] : mems, path: watchPath, tags: Array.isArray(vod.tags) ? vod.tags : [], from: channelName ? html`<p class="ovv-about-from">Streamed live on <a href="${liveChannel}"><span${markAttr({ username: vod.username })}>${channelName}</span>'s OpenVibe.Live channel</a>${vod.stream_category ? html`, in ${String(vod.stream_category).charAt(0).toUpperCase()}${String(vod.stream_category).slice(1)}` : ''}.</p>` : '' })}
 <section class="ovv-panel ovv-comments">${commentsHtml}</section>
 </div>
@@ -2087,7 +2080,7 @@ ${more || ''}
         const back = `/v/${id}`;
         if (!sameSite(req, res, back)) return undefined;
         let data = await live.vod(id);
-        if (!data || !data.vod) data = await ownView(req, res, 'vod', id);
+        if (!data || !data.vod) data = await ownView(req, res, 'vod', id, { subjectEditor: true });
         if (!data || !data.vod) return notFound(req, res);
         if (!chapterEditorOf(req, data.vod)) {
             return page(req, res, { title: 'Not your recording', body: html`<h1>Not your recording</h1>${notice('Only the recording’s owner (or OpenVibe staff) can edit its chapters.', 'bad')}<p><a class="ovv-btn" href="${back}">Go back</a></p>` }, 403);
