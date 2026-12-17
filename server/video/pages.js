@@ -744,6 +744,22 @@ function createVideoRoutes(ctx) {
     const notFoundVtt = (_req, res) => res.status(404).set('Content-Type', 'text/plain; charset=utf-8').send('Not found');
     const sendVtt = (res, body) => res.set('Content-Type', 'text/vtt; charset=utf-8').set('Cache-Control', cache.htmlHeaders({ maxAge: 300 })).send(body);
 
+    const cleanCaptionLang = (v) => (ctx.videoAi && ctx.videoAi.canonicalTag ? ctx.videoAi.canonicalTag(v) : (/^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$/.test(String(v || '')) ? String(v) : null));
+    const langNameOf = (tag) => { try { return new Intl.DisplayNames(['en'], { type: 'language' }).format(tag); } catch { return String(tag).split('-')[0].toUpperCase(); } };
+
+    /** Stored caption languages for a Media object by legacy ref (M36): resolve the object
+     *  authoritatively, then read AI's track inventory. Any failure = no translations. */
+    async function captionLangsForRef(ref) {
+        try {
+            if (!ctx.media || !ctx.media.objectByRef || !ctx.videoAi || !ctx.videoAi.objectCaptionLangs) return { entries: [], sourceBase: null };
+            const resolved = await ctx.media.objectByRef(ref);
+            if (!resolved || !resolved.ok || !resolved.id) return { entries: [], sourceBase: null };
+            const entries = await ctx.videoAi.objectCaptionLangs(resolved.id);
+            const source = entries.map((e) => e.source_lang).find(Boolean);
+            return { entries: entries || [], sourceBase: source ? String(source).split('-')[0].toLowerCase() : null };
+        } catch { return { entries: [], sourceBase: null }; }
+    }
+
     const signedIn = (req) => Boolean(req.viewer && req.viewer.kind === 'user' && req.viewer.subject);
     const ownerOf = (req) => `user:${req.viewer.subject}`;
     async function likesOf(req, kind, id) {
@@ -1602,6 +1618,29 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         return sendVtt(res, renderCaptionsVtt(withSounds(segs, sounds)));
     });
 
+    r.get('/c/:id/captions.vtt', async (req, res) => {
+        const id = String(req.params.id || '');
+        if (!live.isId(id)) return notFoundVtt(req, res);
+        const data = await live.clip(id);
+        if (!data || !data.clip) return notFoundVtt(req, res);
+        // A translation language proxies Media's stored clip track (M36); the source language
+        // (or no ask) serves Live's clip transcript below. Unknown languages 404 — a track is
+        // never relabelled.
+        const reqLang = cleanCaptionLang(req.query && req.query.lang);
+        if (reqLang) {
+            const { entries, sourceBase } = await captionLangsForRef(`legacy:live:clip:${id}`);
+            const isSource = sourceBase && reqLang.split('-')[0].toLowerCase() === sourceBase;
+            if (!isSource) {
+                if (!entries.some((e) => e.lang === reqLang) || !ctx.media || !ctx.media.clipCaptionsText) return notFoundVtt(req, res);
+                const text = await ctx.media.clipCaptionsText(id, reqLang);
+                return text ? sendVtt(res, text) : notFoundVtt(req, res);
+            }
+        }
+        const segs = transcriptSegments(data.clip);
+        if (!segs.length) return notFoundVtt(req, res);
+        return sendVtt(res, renderCaptionsVtt(segs));
+    });
+
     r.get('/v/:id/chapters.vtt', async (req, res) => {
         const id = String(req.params.id || '');
         if (!live.isId(id)) return notFoundVtt(req, res);
@@ -1883,6 +1922,8 @@ ${more || ''}
         const viewsRefAttr = html` data-ovv-kind="clip" data-ovv-id="${id}"${creatorSubject ? html` data-ovv-subject="${creatorSubject}"` : ''}`;
         const hlsAttr = hlsAttrs(clip);
         const segs = transcriptSegments(clip);
+        const captionLangs = segs.length ? await captionLangsForRef(`legacy:live:clip:${id}`) : { entries: [], sourceBase: null };
+        const translationTracks = captionLangs.entries.filter((e) => !captionLangs.sourceBase || e.lang.split('-')[0].toLowerCase() !== captionLangs.sourceBase);
         const moreItems = [];
         if (clip.source_streamer_username) moreItems.push({ href: `${livePublic}/@${clip.source_streamer_username}`, icon: 'live', label: 'Channel on OpenVibe.Live', hint: 'Live streams and chat' });
         if (threadUrl) moreItems.push({ href: threadUrl, icon: 'chat', label: 'Discuss on OpenVibe.Community' });
@@ -1911,7 +1952,7 @@ ${more || ''}
 <div class="ovv-stage">
 ${savedNotice(req)}${req.query.made === '1' ? notice('Your clip was made. It is credited to you on OpenVibe.Live and here.', 'ok') : ''}${ownOnly ? notice('Private: only you (and OpenVibe staff) can see this clip.', 'info') : ''}
 ${cutting ? html`<div class="ovv-player-wrap ovv-cutting" role="status" data-ovv-reload="8"><p><i class="ovg-fill" data-ov-icon="scissors" aria-hidden="true"></i> This clip is being cut. It plays here in a moment; the page checks again by itself.</p></div>`
-        : html`<div class="ovv-player-wrap"${labelsUi.attrs(labelsUi.inForce(clip), { owner: clip.username, opened: true })}><video class="ovv-player" data-ov-player${miniAttr(clip.title || 'Clip', clip.source_streamer_display_name || clip.display_name || clip.username, watchPath, fileOf(clip))} controls preload="metadata" playsinline${avatarAttr(clip.username, config.networkUrl)}${posterAttr(httpsUrl(clip.thumbnail_url))} src="${fileOf(clip) || ''}" data-ovv-video${viewsRefAttr}${nextAttr}${viewAttr}${hlsAttr}></video></div>`}
+        : html`<div class="ovv-player-wrap"${labelsUi.attrs(labelsUi.inForce(clip), { owner: clip.username, opened: true })}><video class="ovv-player" data-ov-player${miniAttr(clip.title || 'Clip', clip.source_streamer_display_name || clip.display_name || clip.username, watchPath, fileOf(clip))} controls preload="metadata" playsinline${avatarAttr(clip.username, config.networkUrl)}${posterAttr(httpsUrl(clip.thumbnail_url))} src="${fileOf(clip) || ''}" data-ovv-video${viewsRefAttr}${nextAttr}${viewAttr}${hlsAttr}>${segs.length ? html`<track kind="captions" label="Transcript (AI)" src="/c/${id}/captions.vtt" default>` : ''}${raw(translationTracks.map((e) => html`<track kind="captions" srclang="${e.lang}" label="Captions (${langNameOf(e.lang)})" src="/c/${id}/captions.vtt?lang=${encodeURIComponent(e.lang)}">`).join(''))}</video></div>`}
 <div class="ovv-head">
 ${titleLine(aiClip ? 'AI clip' : 'Clip', clip.title || 'Clip')}
 ${labelsUi.chips(labelsUi.inForce(clip))}

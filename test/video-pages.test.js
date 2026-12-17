@@ -65,6 +65,7 @@ function startLive() {
         created_at: '2026-10-26T11:00:00.000Z', view_count: 49,
         playback_url: 'https://openvibe.media/c/201', thumbnail_url: null, visibility: 'public',
         auto_generated: false, username: 'clipper', display_name: 'Clipper',
+        ai_transcript_json: [{ start: 5, end: 7, text: 'Clip words here' }],
         source_streamer_username: 'streamer', source_streamer_display_name: 'Streamer',
         ai_overview: 'A clip overview', comment_count: 2,
     };
@@ -890,6 +891,39 @@ function countOccurrences(haystack, needle) {
         assert.strictEqual(r.status, 200);
         assert.ok(r.text.includes('Be the first to comment'));
         assert.ok(r.text.includes('href="https://openvibe.community/t/vod-102"'));
+    });
+
+    await check('Clip caption tracks: page advertises source + stored languages, ?lang= proxies Media, unknown language 404s (M36)', async () => {
+        t.media.objects.set('med_01M36CLIP201OBJECT0000001', {
+            id: 'med_01M36CLIP201OBJECT0000001', legacy_ref: 'legacy:live:clip:201',
+            visibility: 'public', lifecycle_status: 'ready', mime_type: 'video/webm', size_bytes: 10,
+            content_hash: 'x', owner_subject: 'user:clipper', filename: 'clip201.webm', created_at: '2026-10-12T10:00:00.000Z',
+        });
+        t.media.seedClipCaptions(201, 'es', 'WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nHola a todos\n');
+        const realLangs = t.ctx.videoAi && t.ctx.videoAi.objectCaptionLangs;
+        t.ctx.videoAi = t.ctx.videoAi || {};
+        t.ctx.videoAi.objectCaptionLangs = async (objectId) => {
+            assert.strictEqual(objectId, 'med_01M36CLIP201OBJECT0000001', 'the probe asks for the resolved object');
+            return [{ lang: 'en', source_lang: 'en' }, { lang: 'es', source_lang: 'en' }];
+        };
+        try {
+            const page = await getVideo('/c/201');
+            assert.strictEqual(page.status, 200);
+            assert.ok(page.text.includes('<track kind="captions" label="Transcript (AI)" src="/c/201/captions.vtt" default>'), 'the source track is advertised');
+            assert.ok(page.text.includes('srclang="es"') && page.text.includes('/c/201/captions.vtt?lang=es'), 'the es track is advertised');
+            const es = await getVideo('/c/201/captions.vtt?lang=es');
+            assert.strictEqual(es.status, 200, `the es track proxies (${es.status})`);
+            assert.ok(es.text.includes('Hola a todos'));
+            assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=fr')).status, 404, 'an unstored language 404s, never relabelled');
+            const en = await getVideo('/c/201/captions.vtt?lang=en');
+            assert.strictEqual(en.status, 200);
+            assert.ok(en.text.includes('Clip words here'), 'the source language serves the clip transcript');
+            const plain = await getVideo('/c/201/captions.vtt');
+            assert.strictEqual(plain.status, 200);
+            assert.ok(plain.text.includes('Clip words here'), 'no ask serves the source transcript');
+        } finally {
+            if (realLangs) t.ctx.videoAi.objectCaptionLangs = realLangs; else delete t.ctx.videoAi.objectCaptionLangs;
+        }
     });
 
     await t.close();
