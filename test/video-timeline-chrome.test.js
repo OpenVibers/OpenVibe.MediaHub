@@ -1,0 +1,189 @@
+'use strict';
+/**
+ * The shared timeline bar on the watch player (M24) in real headless Chrome, over a short local video:
+ *   - the bar mounts under the player from the video's own metadata, bound both ways (a scrub on the
+ *     bar seeks the video);
+ *   - hovering while paused paints the 640 px still from the frames template at the resolved frame;
+ *   - hovering while playing paints the sheet tile, and the sheet loads once however often the same
+ *     area is hovered (no request storm).
+ *
+ *   node test/video-timeline-chrome.test.js
+ *   PLAYWRIGHT_PATH=/path/to/playwright CHROME_BIN=/usr/bin/google-chrome node test/video-timeline-chrome.test.js
+ *   OV_TIMELINE_PATH=/path/to/ov-timeline.js node test/video-timeline-chrome.test.js   (before the 4.464.0 pin)
+ *
+ * Skips (exit 0) when Playwright, Chrome or the pinned ov-timeline.js is unavailable.
+ */
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const http = require('node:http');
+const path = require('node:path');
+
+function findPlaywright() {
+    for (const where of [process.env.PLAYWRIGHT_PATH, 'playwright', '/home/workstation/openvibe/work/OpenVibe.Games/node_modules/playwright']) {
+        if (!where) continue;
+        try { return require(where); } catch { /* next */ }
+    }
+    return null;
+}
+const playwright = findPlaywright();
+const chrome = process.env.CHROME_BIN || '/usr/bin/google-chrome';
+const root = path.join(__dirname, '..');
+
+function findTimelineJs() {
+    if (process.env.OV_TIMELINE_PATH && fs.existsSync(process.env.OV_TIMELINE_PATH)) return process.env.OV_TIMELINE_PATH;
+    try {
+        const p = require.resolve('openvibe-shared/ov-timeline.js');
+        if (fs.existsSync(p)) return p;
+    } catch { /* not in the pin yet */ }
+    return null;
+}
+const timelineJs = findTimelineJs();
+if (!playwright || !fs.existsSync(chrome) || !timelineJs) {
+    console.log(`video-timeline-chrome: skipped (${!playwright ? 'no Playwright' : !fs.existsSync(chrome) ? 'no Chrome' : 'no ov-timeline.js in the openvibe-shared pin yet'}; set PLAYWRIGHT_PATH / CHROME_BIN / OV_TIMELINE_PATH)`);
+    process.exit(0);
+}
+
+const fixture = (name) => fs.readFileSync(path.join(root, 'test', 'fixtures', name));
+const page0 = `<!doctype html><meta charset="utf-8"><title>Timeline bar test</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{margin:0;background:#111;color:#eee;font:14px system-ui}.ovv-player-wrap{position:relative;width:720px;background:#000;margin:20px;border-radius:14px}
+.ovv-player-wrap>video{display:block;width:100%}</style>
+<div class="ovv-player-wrap"><video id="main" data-ov-player src="/main.webm" controls preload="metadata" playsinline muted></video><div class="ovv-timelinebar" data-ovv-timeline data-ovv-frames-url="/v1/timelines/med_test"></div></div>
+<script src="/ov-timeline.js"></script>
+<script src="/video-timeline.js"></script>
+<script>
+window.__hoverFrac = (frac, commit) => {
+    const t = document.querySelector('.ovtl-track'); const r = t.getBoundingClientRect();
+    const x = r.left + r.width * frac; const y = r.top + 10;
+    if (commit) t.dispatchEvent(new PointerEvent('pointerdown', { clientX: x, clientY: y, pointerType: 'mouse', buttons: 1, bubbles: true }));
+    t.dispatchEvent(new PointerEvent('pointermove', { clientX: x, clientY: y, pointerType: 'mouse', buttons: commit ? 1 : 0, bubbles: true }));
+    if (commit) t.dispatchEvent(new PointerEvent('pointerup', { clientX: x, clientY: y, pointerType: 'mouse', bubbles: true }));
+};
+window.__thumb = () => {
+    const th = document.querySelector('.ovtl-thumb');
+    return th ? { bg: th.style.backgroundImage, size: th.style.backgroundSize, empty: th.classList.contains('is-empty'), shown: document.querySelector('.ovtl-preview').classList.contains('is-show'), title: document.querySelector('.ovtl-preview-t b').textContent, behind: document.querySelector('.ovtl-behind').textContent, goLiveHidden: document.querySelector('.ovtl-btn.is-golive').style.display === 'none' } : null;
+};
+</script>`;
+
+const framesIx = {
+    frames: {
+        status: 'ready',
+        max_distance_ms: 60000,
+        sheets: [{
+            url: '/frames/s0.webp', from_ms: 0, to_ms: 12000, cols: 12, rows: 1, tile_w: 160, tile_h: 90,
+            tiles: Array.from({ length: 12 }, (_, i) => ({ index: i, at_ms: i * 1000 })),
+        }],
+        recent: [],
+        frame_url_template: '/frames/image?at_ms={at_ms}',
+    },
+};
+const hits = {};
+const server = http.createServer((req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    const p = url.pathname;
+    hits[p] = (hits[p] || 0) + 1;
+    if (p === '/main.webm') {
+        const data = fixture('vod-main.webm');
+        const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
+        if (range) {
+            const start = range[1] ? Number(range[1]) : 0;
+            const end = range[2] ? Math.min(Number(range[2]), data.length - 1) : data.length - 1;
+            res.writeHead(206, { 'content-type': 'video/webm', 'cache-control': 'no-store', 'accept-ranges': 'bytes', 'content-range': `bytes ${start}-${end}/${data.length}`, 'content-length': end - start + 1 });
+            res.end(data.subarray(start, end + 1));
+            return;
+        }
+        res.writeHead(200, { 'content-type': 'video/webm', 'cache-control': 'no-store', 'accept-ranges': 'bytes', 'content-length': data.length });
+        res.end(data);
+        return;
+    }
+    if (p === '/ov-timeline.js' || p === '/video-timeline.js') {
+        res.writeHead(200, { 'content-type': 'application/javascript' });
+        res.end(fs.readFileSync(p === '/ov-timeline.js' ? timelineJs : path.join(root, 'public', 'js', 'video-timeline.js')));
+        return;
+    }
+    if (p === '/v1/timelines/med_test') {
+        res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+        res.end(JSON.stringify(framesIx));
+        return;
+    }
+    if (p.startsWith('/frames/')) {
+        res.writeHead(200, { 'content-type': 'image/svg+xml', 'cache-control': 'no-store' });
+        res.end('<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="90"><rect width="1920" height="90" fill="#345"/></svg>');
+        return;
+    }
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    res.end(page0);
+});
+
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+(async () => {
+    await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
+    const base = `http://127.0.0.1:${server.address().port}/`;
+    const browser = await playwright.chromium.launch({
+        executablePath: chrome,
+        headless: true,
+        args: ['--no-sandbox', '--disable-dev-shm-usage', '--autoplay-policy=no-user-gesture-required'],
+    });
+    try {
+        const page = await browser.newPage({ viewport: { width: 900, height: 620 } });
+        const errors = [];
+        page.on('pageerror', (e) => errors.push(String(e)));
+        await page.goto(base, { waitUntil: 'load' });
+        await page.waitForFunction(() => document.getElementById('main').readyState >= 1, null, { timeout: 12000 });
+        await page.waitForFunction(() => !!document.querySelector('.ovtl-track'), null, { timeout: 12000 });
+        const duration = await page.evaluate(() => document.getElementById('main').duration);
+        assert.ok(Number.isFinite(duration) && duration > 1, `the fixture has a duration (${duration})`);
+        await wait(500); // the frames fetch lands and the timeline updates
+
+        // Paused from the start: the hover paints the 640 px still at a real frame time.
+        await page.evaluate(() => window.__hoverFrac(0.5, false));
+        await wait(400);
+        let t = await page.evaluate(() => window.__thumb());
+        assert.ok(t && t.shown && !t.empty, 'the paused hover shows a frame');
+        const m = /at_ms=(\d+)/.exec(t.bg);
+        assert.ok(m, `the paused still comes from the template (${t.bg})`);
+        assert.ok(Number(m[1]) >= 0 && Number(m[1]) <= duration * 1000, `the still is at a frame inside the video (${m[1]}ms of ${Math.round(duration * 1000)}ms)`);
+        assert.ok(/^\d+:\d{2}$/.test(t.title), `the preview title is elapsed time in vod mode, not a wall clock (${t.title})`);
+        assert.ok(t.goLiveHidden && !/live/i.test(t.behind), `vod mode hides Go live and the Live label (behind="${t.behind}")`);
+        assert.ok(/left$/.test(t.behind), `at the start the bar says how much is left, position 0 included (behind="${t.behind}")`);
+
+        // Playing: the sheet tile paints, and the sheet loads once across repeated hovers.
+        await page.evaluate(() => document.getElementById('main').play());
+        await page.waitForFunction(() => !document.getElementById('main').paused, null, { timeout: 8000 });
+        const sheetBefore = hits['/frames/s0.webp'] || 0;
+        for (const frac of [0.25, 0.3, 0.25]) {
+            await page.evaluate((f) => window.__hoverFrac(f, false), frac);
+            await wait(300);
+        }
+        t = await page.evaluate(() => window.__thumb());
+        assert.ok(t.bg.includes('/frames/s0.webp'), `the playing hover paints the sheet tile (${t.bg})`);
+        assert.ok((hits['/frames/s0.webp'] || 0) <= sheetBefore + 2, `the sheet loads once per area (${sheetBefore} -> ${hits['/frames/s0.webp']})`);
+
+        // A scrub on the bar seeks the video (bindVideo both ways). Down/move/up across frames,
+        // the way a finger produces them (the paint is rAF-throttled).
+        await page.evaluate(() => window.__hoverFrac(0.75, false));
+        await page.evaluate(() => {
+            const t = document.querySelector('.ovtl-track'); const r = t.getBoundingClientRect();
+            const x = r.left + r.width * 0.75;
+            t.dispatchEvent(new PointerEvent('pointerdown', { clientX: x, clientY: r.top + 10, pointerType: 'mouse', buttons: 1, bubbles: true }));
+        });
+        await wait(300);
+        await page.evaluate(() => window.__hoverFrac(0.75, false));
+        await wait(300);
+        await page.evaluate(() => {
+            const t = document.querySelector('.ovtl-track'); const r = t.getBoundingClientRect();
+            const x = r.left + r.width * 0.75;
+            t.dispatchEvent(new PointerEvent('pointerup', { clientX: x, clientY: r.top + 10, pointerType: 'mouse', bubbles: true }));
+        });
+        await wait(600);
+        const ct = await page.evaluate(() => document.getElementById('main').currentTime);
+        assert.ok(Math.abs(ct - duration * 0.75) < 1.2, `the bar scrub seeks the video (${ct.toFixed(2)}s of ${duration.toFixed(2)}s)`);
+
+        assert.deepStrictEqual(errors, [], `no page errors (${errors.join('; ')})`);
+        console.log('video-timeline-chrome: bar mounts, paused still, playing sheet tile once, bar scrub seeks');
+    } finally {
+        await browser.close().catch(() => {});
+        server.close();
+    }
+})().catch((e) => { console.error(e); process.exit(1); });

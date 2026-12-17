@@ -1168,3 +1168,7 @@ html[data-ov-motion=off] .ovv-follow--pop { animation: none; }
 @media (pointer: coarse) {
   #ov-footer a, .ovv-chips a, .ovv-dl-format, .ovv-btn--small, .ovv-search input[type=search], .ovv-channel-name { display: inline-flex; align-items: center; min-height: 44px; }
 }
+
+/* The shared timeline bar under the player (M24): ov-timeline on the wrap's black ground. */
+.ovv-timelinebar { border-radius: inherit; padding: 2px 12px 10px; }
+.ovv-timelinebar .ovtl-trackwrap { padding-top: 40px; }
