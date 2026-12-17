@@ -66,15 +66,19 @@ function createMediaClient({ config, fetchImpl = globalThis.fetch, log = console
 
     /** One JSON call. Never throws for a Media refusal; throws only when Media cannot be reached at all. */
     async function call(path, { method = 'GET', body, json, headers = {}, raw = false, root = null, timeoutMs = null } = {}) {
-        if (!enabled) return { ok: false, status: 503, code: 'media.not_configured', detail: 'OV_OAUTH_CLIENT_SECRET is not set' };
-        let token;
-        try {
-            token = await tokenClient().getToken();
-        } catch {
-            log.warn('[MediaHub] Media service token unavailable');
-            return { ok: false, status: 502, code: 'media.unreachable', detail: 'OpenVibe.Network could not issue a Media token' };
+        if (!enabled && !headers.Authorization) return { ok: false, status: 503, code: 'media.not_configured', detail: 'OV_OAUTH_CLIENT_SECRET is not set' };
+        let token = null;
+        if (!headers.Authorization) {
+            try {
+                token = await tokenClient().getToken();
+            } catch {
+                log.warn('[MediaHub] Media service token unavailable');
+                return { ok: false, status: 502, code: 'media.unreachable', detail: 'OpenVibe.Network could not issue a Media token' };
+            }
         }
-        const h = { Accept: 'application/json', ...headers, Authorization: `Bearer ${token}` };
+        // A caller-supplied Authorization (a viewer's token, M37 fix) rides as-is; the service
+        // token is only the fallback, never an override.
+        const h = { Accept: 'application/json', ...headers, ...(token ? { Authorization: `Bearer ${token}` } : {}) };
         let payload = body;
         if (json !== undefined) { payload = JSON.stringify(json); h['Content-Type'] = 'application/json'; }
         let res;
@@ -177,21 +181,21 @@ function createMediaClient({ config, fetchImpl = globalThis.fetch, log = console
         watchResolve: (watchId) => call(`/${encodeURIComponent(String(watchId || ''))}`, { root: watch() }),
         /** A signed URL to read the VOD's file for `ttlS` seconds (private ones too): what OpenVibe.AI reads it through. */
         vodSignedUrl: (vodId, ttlS = 3600) => call(`/${Number(vodId)}/signed-url?ttl=${Number(ttlS)}`, { root: vods() }),
-        /** Resolve an object by legacy ref (legacy:<app>:<kind>:<id>) to its authoritative med_ id (M37). */
-        async objectByRef(ref) {
-            const r = await call(`/${encodeURIComponent(String(ref))}`).catch(() => null);
-            const id = r && r.ok && r.data && typeof r.data.id === 'string' && r.data.id.startsWith('med_') ? r.data.id : null;
-            return { ok: Boolean(id), id };
-        },
-        /** The captions track Media serves for a VOD in one language, as WebVTT text (M37). */
-        async vodCaptionsText(vodId, lang) {
-            const r = await call(`/v/${encodeURIComponent(vodId)}/captions.vtt?lang=${encodeURIComponent(lang)}`, { root: media.url, raw: true, headers: { Accept: 'text/vtt' } }).catch(() => null);
+        /** The captions track Media serves for a VOD in one language, as WebVTT text (M37).
+         *  With a viewer token it rides as the viewer (Media authorizes the audience itself);
+         *  without, the service read serves public items only. */
+        async vodCaptionsText(vodId, lang, token = null) {
+            const headers = { Accept: 'text/vtt' };
+            if (token) headers.Authorization = `Bearer ${token}`;
+            const r = await call(`/v/${encodeURIComponent(vodId)}/captions.vtt?lang=${encodeURIComponent(lang)}`, { root: media.url, raw: true, headers }).catch(() => null);
             if (!r || !r.ok || !r.res) return null;
             return await r.res.text().catch(() => null);
         },
         /** The captions track Media serves for a clip in one language, as WebVTT text (M37). */
-        async clipCaptionsText(clipId, lang) {
-            const r = await call(`/c/${encodeURIComponent(clipId)}/captions.vtt?lang=${encodeURIComponent(lang)}`, { root: media.url, raw: true, headers: { Accept: 'text/vtt' } }).catch(() => null);
+        async clipCaptionsText(clipId, lang, token = null) {
+            const headers = { Accept: 'text/vtt' };
+            if (token) headers.Authorization = `Bearer ${token}`;
+            const r = await call(`/c/${encodeURIComponent(clipId)}/captions.vtt?lang=${encodeURIComponent(lang)}`, { root: media.url, raw: true, headers }).catch(() => null);
             if (!r || !r.ok || !r.res) return null;
             return await r.res.text().catch(() => null);
         },

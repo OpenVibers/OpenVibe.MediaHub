@@ -98,10 +98,14 @@ async function startMedia({ maxSingle = 256 * 1024 * 1024 } = {}) {
         // ── Stored caption tracks (/v/:id/captions.vtt, /c/:id/captions.vtt?lang=, the M37 upstream) ──
         const capMatch = /^\/(v|c)\/(\d+)\/captions\.vtt$/.exec(path);
         if (capMatch && req.method === 'GET') {
-            const text = captions.get(`${capMatch[1]}${capMatch[2]}|${url.searchParams.get('lang') || ''}`);
-            if (!text) return problem(res, 404, 'media.not_found', 'No captions in that language');
+            const hit = captions.get(`${capMatch[1]}${capMatch[2]}|${url.searchParams.get('lang') || ''}`);
+            if (!hit) return problem(res, 404, 'media.not_found', 'No captions in that language');
+            // Restricted tracks ride only with a viewer token (never the bare service read, never anonymous).
+            const auth = String(req.headers.authorization || '');
+            const isViewer = auth.startsWith('Bearer ') && auth !== `Bearer ${SERVICE_TOKEN}`;
+            if (hit.visibility !== 'public' && !isViewer) return problem(res, 404, 'media.not_found', 'No captions in that language');
             res.writeHead(200, { 'Content-Type': 'text/vtt; charset=utf-8' });
-            return res.end(text);
+            return res.end(hit.text);
         }
         if (!path.startsWith('/api/v2/') && !path.startsWith('/o/') && !path.startsWith('/api/v1/') && !path.startsWith('/v/')) return problem(res, 404, 'route.not_found', 'no such route');
 
@@ -272,6 +276,8 @@ async function startMedia({ maxSingle = 256 * 1024 * 1024 } = {}) {
 
         const obj = objects.get(tail[0]) || [...objects.values()].find((o) => o.legacy_ref === tail[0]) || null;
         if (!obj) return problem(res, 404, 'media.object.not_found', 'No such object in this namespace');
+        // Real tenant boundary (M37 fix): an object seeded with an app_id resolves only in its own tenant.
+        if (obj.app_id && obj.app_id !== rest[0]) return problem(res, 404, 'media.object.not_found', 'No such object in this namespace');
         const sub = tail.slice(1);
 
         // PUT /objects/:id/content
@@ -386,7 +392,7 @@ async function startMedia({ maxSingle = 256 * 1024 * 1024 } = {}) {
         url, objects, sessions, requests, deleted, state, vods, deletedVods, vodState,
         bytesOf: (id) => (objects.get(id) && objects.get(id).bytes) || null,
         objectOf: (id) => objects.get(id) || null,
-        seedCaptions: (kind, id, lang, text) => captions.set(`${kind}${id}|${lang}`, text),
+        seedCaptions: (kind, id, lang, text, visibility = 'public') => captions.set(`${kind}${id}|${lang}`, { text, visibility }),
         setDown: (v) => { state.down = v; },
         setTokenRejects: (v) => { state.tokenRejects = v; },
         downloadCalls: () => state.downloadCalls,

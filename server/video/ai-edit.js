@@ -186,10 +186,12 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
      * probe behind translated transcript downloads. Returns [{ lang, source_lang }]
      * canonicalized; [] on any failure (AI off, unreachable, refused).
      */
-    async function objectCaptionLangs(objectId) {
+    async function objectCaptionLangs(objectId, viewerToken = null) {
         if (!enabled || !objectId) return [];
         try {
-            const token = await tokens.getToken();
+            // As the viewer when one is signed in (AI accepts a person and checks readability as
+            // them, so restricted items probe for their owner/members); the service token otherwise.
+            const token = viewerToken || await tokens.getToken();
             const res = await fetchImpl(`${url}/v1/audio/captions`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', Accept: 'application/json', Authorization: `Bearer ${token}` },

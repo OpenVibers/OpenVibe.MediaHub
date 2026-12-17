@@ -227,6 +227,17 @@ function wholeParts(item) {
 }
 
 /** Parse a served WebVTT track into transcript segments ({ start, end, text }); null on garbage (M37). */
+const VTT_ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
+/** Decode the entities Media escapes cue text with (M37 fix) — after tag stripping, so an escaped
+ *  &lt;tag&gt; survives as text while real VTT tags are gone; exports then escape exactly once. */
+function decodeVttEntities(text) {
+    return String(text).replace(/&(#x[0-9a-fA-F]+|#\d+|amp|lt|gt|quot|apos);/g, (m, e) => {
+        if (VTT_ENTITIES[e]) return VTT_ENTITIES[e];
+        const cp = e.startsWith('#x') ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
+        return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : m;
+    });
+}
+
 function parseVtt(text) {
     if (typeof text !== 'string' || !text.startsWith('WEBVTT')) return null;
     const segs = [];
@@ -237,7 +248,7 @@ function parseVtt(text) {
         if (arrow < 0) continue;
         const m = /(\d+):(\d{2}):(\d{2})\.(\d{3})\s+-->\s+(\d+):(\d{2}):(\d{2})\.(\d{3})/.exec(lines[arrow]);
         if (!m) continue;
-        const body = lines.slice(arrow + 1).join('\n').replace(/<[^>]+>/g, '').trim();
+        const body = decodeVttEntities(lines.slice(arrow + 1).join('\n').replace(/<[^>]+>/g, '')).trim();
         if (!body) continue;
         segs.push({ start: at(m[1], m[2], m[3], m[4]), end: at(m[5], m[6], m[7], m[8]), text: body });
     }
@@ -248,13 +259,16 @@ function parseVtt(text) {
  * Stored NON-source caption languages for an item (M37): resolve its Media object by legacy
  * ref, read AI's inventory. [{ lang, name }] (name = display name); [] on any failure.
  */
-async function translationEntriesFor(deps, kind, id) {
+async function translationEntriesFor(deps, kind, item, token = null) {
     try {
-        const { media, videoAi } = deps || {};
-        if (!media || !media.objectByRef || !videoAi || !videoAi.objectCaptionLangs) return [];
-        const resolved = await media.objectByRef(`legacy:live:${kind === 'clip' ? 'clip' : 'vod'}:${id}`);
-        if (!resolved || !resolved.ok || !resolved.id) return [];
-        const entries = await videoAi.objectCaptionLangs(resolved.id);
+        const { videoAi } = deps || {};
+        if (!videoAi || !videoAi.objectCaptionLangs) return [];
+        // The object id comes from the item payload the caller already authorized (the download
+        // route's public/owner gate, the watch page's own read) — never a cross-tenant lookup:
+        // MediaHub's service credential cannot resolve Live-owned objects in Media's live tenant.
+        const objectId = item && /^med_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(item.object_id || '')) ? String(item.object_id) : null;
+        if (!objectId) return [];
+        const entries = await videoAi.objectCaptionLangs(objectId, token);
         const sourceBase = (entries.map((e) => e && e.source_lang).find(Boolean) || '').split('-')[0].toLowerCase();
         return (entries || [])
             .filter((e) => e && e.lang && (!sourceBase || e.lang.split('-')[0].toLowerCase() !== sourceBase))
@@ -267,13 +281,13 @@ async function translationEntriesFor(deps, kind, id) {
 }
 
 /** The stored translation's segments for an item (M37): Media's served track parsed back. */
-async function translatedSegments(deps, kind, id, lang) {
+async function translatedSegments(deps, kind, id, lang, token = null) {
     try {
         const { media } = deps || {};
         if (!media) return null;
         const text = kind === 'clip'
-            ? (media.clipCaptionsText ? await media.clipCaptionsText(id, lang) : null)
-            : (media.vodCaptionsText ? await media.vodCaptionsText(id, lang) : null);
+            ? (media.clipCaptionsText ? await media.clipCaptionsText(id, lang, token) : null)
+            : (media.vodCaptionsText ? await media.vodCaptionsText(id, lang, token) : null);
         return text ? parseVtt(text) : null;
     } catch { return null; }
 }
@@ -517,9 +531,15 @@ function mountDownloads(r, deps) {
                     // A stored translation (M37): only a language AI holds for this object, served in
                     // the existing formats; anything else is a plain 404 — never the source relabelled.
                     const lang = trMatch[1];
-                    const entries = await translationEntriesFor({ media, videoAi }, kind, id);
+                    // As the viewer when signed in (their token rides to Media/AI, which enforce the
+                    // audience); anonymously the service probe serves public items only.
+                    const asViewer = async (fn) => {
+                        if (!(req.viewer && req.viewer.kind === 'user' && req.viewer.subject)) return fn(null);
+                        try { return await asPerson(req, res, (token) => fn(token)); } catch { return fn(null); }
+                    };
+                    const entries = await asViewer((token) => translationEntriesFor({ media, videoAi }, kind, item, token));
                     if (!entries.some((e) => e.lang === lang)) return missing(res);
-                    const tsegs = await translatedSegments({ media, videoAi }, kind, id, lang);
+                    const tsegs = await asViewer((token) => translatedSegments({ media, videoAi }, kind, id, lang, token));
                     if (!tsegs || !tsegs.length) return missing(res);
                     const tbody = trMatch[2] === 'vtt' ? renderCaptionsVtt(tsegs) : transcriptFormats[trMatch[2]](meta, tsegs);
                     return sendText(res, own, `${name}.transcript.${lang}.${trMatch[2]}`, trMatch[2], tbody);
@@ -557,7 +577,7 @@ function mountDownloads(r, deps) {
 }
 
 module.exports = {
-    mountDownloads, downloadMenu, translationEntriesFor, translatedSegments, parseVtt,
+    mountDownloads, downloadMenu, translationEntriesFor, translatedSegments, parseVtt, decodeVttEntities,
     fileBase, disposition, clockLabel, srtTime, csvCell, zip, crc32, sizeLabel,
     transcriptFormats, chatFormats, chapterFormats, infoJson, CHAPTER_TXT_HELP,
 };
