@@ -1,5 +1,5 @@
 'use strict';
-// The Markdown twins of openvibe.video's public pages (openvibe-shared/agent-layer): the home and the
+// The Markdown twins of openvibe.video's public pages (openvibe-shared/agent-layer): the home, API docs and
 // watch pages of a recording or clip, at /watch?v=<watch id> (and the numbered /v/:id, /c/:id pages it still answers).
 //
 // A twin is the page's own render: the video router answers the request in-process, signed out, so a
@@ -71,7 +71,7 @@ async function renderIn(router, host, p, search = '') {
 function createAgentPages({ router, videoHost }) {
     async function renderPublicPage(path, { query } = {}) {
         const p = String(path || '/').replace(/\/+$/, '') || '/';
-        if (p !== '/' && !TWIN_PATH_RE.test(p)) return null;
+        if (p !== '/' && p !== '/docs' && !TWIN_PATH_RE.test(p)) return null;
         return renderIn(router, videoHost, p, query && query.toString() ? `?${query.toString()}` : '');
     }
 

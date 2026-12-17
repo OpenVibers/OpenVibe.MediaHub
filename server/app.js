@@ -180,24 +180,21 @@ async function createApp(opts = {}) {
     // origin's /release.json, and so does the host's browser watch.
     release.mount(app, { registry: metrics.registry });
 
-    // GET /openapi.json: the public OpenAPI 3.1 document (server/http/openapi.js), one per request host. Mounted
-    // before host routing so openvibe.video and openvibe.pics serve it too.
+    const videoHost = (() => { try { return new URL(config.video.url).hostname; } catch { return null; } })();
+    // Video advertises its own public reads, not the drive API. The drive and Pics keep the
+    // existing OpenAPI endpoint and /api/v1/openapi.json keeps its same-host redirect.
+    require('./video/openapi').mount(app, { videoHost, videoUrl: config.video.url });
     openapi.mount(app, { hosts: [config.baseUrl, config.video.url, config.pics.url] });
 
     // ── Host routing: openvibe.video is OpenVibe.Video, openvibe.pics is OpenVibe.Pics; every other host
     // (openvibe.download) stays the drive. On those hosts the drive's pages, API and legal pages never answer.
-    const videoHost = (() => { try { return new URL(config.video.url).hostname; } catch { return null; } })();
     const picsHost = (() => { try { return new URL(config.pics.url).hostname; } catch { return null; } })();
     const videoRoutes = createVideoRoutes(ctx);
     const picsRoutes = createPicsRoutes(ctx);
     // GET /<key>.txt on the video host: IndexNow's key file, only when a key is configured.
     if (ctx.indexnow.enabled) app.use((req, res, next) => (videoHost && req.hostname === videoHost ? ctx.indexnow.keyFile(req, res, next) : next()));
-    // The agent layer (openvibe-shared/agent-layer) on the video host: /.well-known/agent.json and the Markdown
-    // twins of the public watch pages. Before the video routes, so a twin is the page's own render and never a
-    // route of its own; on the video host only, so the drive never answers with the video's manifest.
-    // A twin request and the manifest only: the layer renders every page as a signed-out visitor, and a watch page
-    // is not one page (the owner's Manage panel, a signed-in person's playlist form). Anything else is the app's
-    // own page, which names its twin in the head and the Link header itself (server/video/layout.js).
+    // On Video only: the agent manifest, Network MCP discovery card, and signed-out Markdown twins. Ordinary
+    // browser pages still render their own session state (the owner panel and signed-in playlist forms).
     if (videoHost) {
         const agentRouter = express.Router();
         require('openvibe-shared/agent-layer').mount(agentRouter, {
@@ -209,7 +206,8 @@ async function createApp(opts = {}) {
             || req.accepts(['html', 'text/markdown']) === 'text/markdown';
         app.use((req, res, next) => {
             if (req.hostname !== videoHost) return next();
-            if (req.path === '/.well-known/agent.json' || wantsTwin(req)) return agentRouter(req, res, next);
+            if (req.path === '/.well-known/agent.json' || req.path === '/.well-known/mcp.json' || req.path === '/.well-known/mcp'
+                || wantsTwin(req)) return agentRouter(req, res, next);
             return next();
         });
     }

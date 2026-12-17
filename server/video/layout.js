@@ -45,7 +45,7 @@ const CAM_KIT_URL = 'https://openvibe.cam/embed/cam-kit.js?v=kl3F2X7Nsbid';
 const TWIN_PATH_RE = /^\/(?:v|c)\/\d+$/;
 function hasTwin(path) {
     const p = String(path || '/').split('?')[0].replace(/\/+$/, '') || '/';
-    return p === '/' || TWIN_PATH_RE.test(p);
+    return p === '/' || p === '/docs' || TWIN_PATH_RE.test(p);
 }
 
 /** o: title, description, body (html), config, path, index, noindex, viewer, private, crumbs [{label, href}], scripts [rel],
