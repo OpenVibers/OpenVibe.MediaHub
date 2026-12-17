@@ -124,7 +124,7 @@ ${render(o.body)}
         },
         // The full footer (the network's sites, its legal links), as every browse page has (owner, 2026-10-27: "where are
         // all those cool SEO links that … interconnect all our platforms"); the quiet line only where someone is mid-task.
-        footer: { service: 'media-hub', variant: /^\/(upload|record)(\/|$)/.test(String(o.path || '')) ? 'compact' : 'full', brandName: SITE_NAME, updates: '/updates' },
+        footer: { service: 'media-hub', variant: /^\/(upload|record)(\/|$)/.test(String(o.path || '')) ? 'compact' : 'full', brandName: SITE_NAME, updates: '/updates', links: [{ heading: 'OpenVibe.Video', items: [{ name: 'Video API docs', url: '/docs' }, { name: 'OpenAPI', url: '/openapi.json' }, { name: 'llms.txt', url: '/llms.txt' }] }] },
         head,
         body,
     });
