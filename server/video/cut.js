@@ -356,15 +356,25 @@ function createCuts({ s, media, uploads, videoAi = null, sharing = null, config,
     }
 
     async function work(cut) {
-        const original = await uploads.byId(cut.upload_id);
+        let original = await uploads.byId(cut.upload_id);
         if (!original || original.state !== 'active' || original.status !== 'ready') return save(cut.id, { status: 'failed', error: 'The original is no longer available.', finished_at: s.iso() });
         // A queued viewer clip re-checks Everyone-access before the privileged read (re-check 11:24);
         // revoked since enqueue cancels the cut before any source bytes are fetched.
         const viewerClipCut = cut.owner !== original.owner;
         if (viewerClipCut && !(await effectivePublic(original))) return save(cut.id, { status: 'failed', error: 'The original is no longer available.', finished_at: s.iso() });
+        /** The source as it is right now (re-check 11:33): re-read right before the privileged read and
+         *  again before finalizing, so a removal, unready flip or audience revocation landing anywhere
+         *  in the render window cancels the cut (and the catch removes the partial copy). */
+        const freshOriginal = async () => {
+            const fresh = await uploads.byId(cut.upload_id);
+            return fresh && fresh.state === 'active' && fresh.status === 'ready' ? fresh : null;
+        };
         let copy = null;
         try {
             await save(cut.id, { status: 'measuring', attempts: cut.attempts + 1, started_at: s.iso(), progress: 0, error: null });
+            const freshRead = await freshOriginal();
+            if (!freshRead || (viewerClipCut && !(await effectivePublic(freshRead)))) throw new UploadError(409, 'cut.revoked', 'The original is no longer available.');
+            original = freshRead;
             const url = await sourceUrl(original);
             const info = await probe(url);
             if (!info || !info.video) throw new UploadError(422, 'cut.no_video', 'There is no picture in this video to cut.');
@@ -390,7 +400,9 @@ function createCuts({ s, media, uploads, videoAi = null, sharing = null, config,
             await s.db.query('UPDATE video_uploads SET edited_from = $2 WHERE id = $1', [copy.id, original.id]);
             await save(cut.id, { result_upload_id: copy.id });
             copy = await render(cut, url, plan.ranges, plan.kept_seconds, info, copy);
-            if (viewerClipCut && !(await effectivePublic(original))) throw new UploadError(409, 'cut.revoked', 'The original is no longer available.');
+            const freshFinal = await freshOriginal();
+            if (!freshFinal || (viewerClipCut && !(await effectivePublic(freshFinal)))) throw new UploadError(409, 'cut.revoked', 'The original is no longer available.');
+            original = freshFinal;
             await uploads.complete(copy);
             if (cut.mode === 'trim' && cut.cover_seconds != null) {
                 // The cover is written after Media's finalize, which makes its own thumbnail: wait for it.

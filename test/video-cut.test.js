@@ -230,6 +230,29 @@ function probe(buf) {
             await dropShare();
         });
 
+        await check('a viewer clip whose source is removed mid-render is cancelled at finalize, partial copy removed (re-check)', async () => {
+            const queued = await t.get(`/u/${A}/clip`, { as: lee, form: { start: '0:00', end: '0:14' }, headers: V });
+            assert.strictEqual(queued.status, 303, queued.text);
+            const liveCopies = () => s.db.value("SELECT count(*) FROM video_uploads WHERE edited_from = $1 AND owner = $2 AND state <> 'removed'", [A, `user:${lee.subject}`]);
+            const copiesBefore = Number(await liveCopies());
+            const sweeping = t.ctx.videoCuts.sweep();
+            let flipped = false;
+            for (let i = 0; i < 200 && !flipped; i++) {
+                const c = await s.db.maybe('SELECT status FROM video_cuts WHERE upload_id = $1 AND owner = $2 ORDER BY created_at DESC LIMIT 1', [A, `user:${lee.subject}`]);
+                if (c && c.status === 'rendering') {
+                    await s.db.exec("UPDATE video_uploads SET state = 'removed' WHERE id = $1", [A]);
+                    flipped = true;
+                }
+                if (!flipped) await new Promise((r) => setTimeout(r, 50));
+            }
+            assert.ok(flipped, 'observed the rendering window to revoke inside it');
+            await sweeping;
+            const cut = await s.db.maybe('SELECT * FROM video_cuts WHERE upload_id = $1 AND owner = $2 ORDER BY created_at DESC LIMIT 1', [A, `user:${lee.subject}`]);
+            assert.deepStrictEqual([cut.status, cut.error], ['failed', 'The original is no longer available.'], 'the finalize re-read cancels a mid-render revocation');
+            assert.strictEqual(Number(await liveCopies()), copiesBefore, 'the partial copy was removed, none left behind');
+            await s.db.exec("UPDATE video_uploads SET state = 'active' WHERE id = $1", [A]);
+        });
+
         await check('no sound, no pauses: the cut fails with a plain reason', async () => {
             await t.get(`/u/${B}/cut`, { as: kim, form: { mode: 'pauses' }, headers: V });
             await t.ctx.videoCuts.sweep();
