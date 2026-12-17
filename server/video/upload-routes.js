@@ -704,10 +704,12 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
         const sourceBase = langBase(x.ai.language || 'en');
         const cacheable = await vttCacheable(req, x.row);
         if (!lang || langBase(lang) === sourceBase) return sendVtt(res, renderCaptionsVtt(x.ai.segments), cacheable);
-        // A GET never spends AI budget synchronously (Review 7): a signed-in may-see ask
-        // ENQUEUES the cold translation (the ai-edit sweep drains it boundedly); until then
-        // this language answers a plain 404. Anonymous reads never enqueue.
-        const segs = ctx.videoAi && ctx.videoAi.translationsFor ? await ctx.videoAi.translationsFor(x.row, x.ai, lang, { mayQueue: signedIn(req) }).catch(() => null) : null;
+        // A GET never spends AI budget synchronously (Reviews 7-8): only an explicit,
+        // OWNER-authorized ask (the upload's owner or staff) ENQUEUES the cold translation —
+        // the ai-edit sweep rechecks authority + revision before spending; until then this
+        // language answers a plain 404. Other signed-in viewers never queue spend.
+        const mayQueue = signedIn(req) && (x.row.owner === ownerOf(req) || isStaff(req));
+        const segs = ctx.videoAi && ctx.videoAi.translationsFor ? await ctx.videoAi.translationsFor(x.row, x.ai, lang, { mayQueue }).catch(() => null) : null;
         return segs && segs.length ? sendVtt(res, renderCaptionsVtt(segs), cacheable) : notFoundVtt(req, res);
     });
     r.get('/u/:id/chapters.vtt', async (req, res) => {

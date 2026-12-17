@@ -177,9 +177,11 @@ const VERSE = 'Got some ashwagandha. Got me some magnesium. Got me some daba. Go
         assert.strictEqual((await vreq(t.base, `/u/${main}/captions.vtt?lang=es`)).status, 404, 'an anonymous cold ask serves nothing');
         assert.strictEqual(translateCalls, 0, 'no translation was queued for an anonymous read');
         assert.ok(!(await db.maybe('SELECT 1 AS x FROM video_upload_captions WHERE upload_id = $1 AND lang = $2', [main, 'es'])), 'no row queued anonymously');
-        // A signed-in viewer ENQUEUES it (Review 7): the GET itself spends nothing and 404s
-        // until the sweep drains; the test completes the pending row by hand.
-        assert.strictEqual((await vreq(t.base, `/u/${main}/captions.vtt?lang=es`, { cookie: samCookie })).status, 404, 'the enqueueing GET serves nothing yet');
+        // A signed-in NON-owner queues nothing (Review 8: queueing is owner-authorized).
+        assert.strictEqual((await vreq(t.base, `/u/${main}/captions.vtt?lang=es`, { cookie: samCookie })).status, 404, 'a non-owner signed-in ask serves nothing');
+        assert.ok(!(await db.maybe('SELECT 1 AS x FROM video_upload_captions WHERE upload_id = $1 AND lang = $2', [main, 'es'])), 'a non-owner queued no spend');
+        // The OWNER's ask ENQUEUES it: the GET itself spends nothing and 404s until drained.
+        assert.strictEqual((await vreq(t.base, `/u/${main}/captions.vtt?lang=es`, { cookie: kimCookie })).status, 404, 'the owner enqueueing GET serves nothing yet');
         assert.strictEqual(translateCalls, 0, 'the GET spent no AI budget synchronously');
         const pending = await db.maybe("SELECT state FROM video_upload_captions WHERE upload_id = $1 AND lang = $2", [main, 'es']);
         assert.strictEqual(pending && pending.state, 'pending', 'a pending translation is queued');

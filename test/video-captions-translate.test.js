@@ -13,6 +13,7 @@ const { createAiEdit } = require('../server/video/ai-edit');
 (async () => {
     const cache = new Map();   // `${id}|${lang}` -> { segments, rev, state }
     const ais = new Map();     // upload id -> ai row (the drain's JOIN stand-in)
+    const uploadStates = new Map();   // upload id -> { status, state, ai } drain-recheck knobs
     const db = {
         maybe: async (sql, [id, lang, rev]) => {
             const h = cache.get(`${id}|${lang}`);
@@ -26,25 +27,27 @@ const { createAiEdit } = require('../server/video/ai-edit');
                 return;
             }
             if (/^UPDATE video_upload_captions/.test(sql)) {
-                const [id, lang, segments] = params;
+                const [id, lang, rev, segments] = params;
                 const cur = cache.get(`${id}|${lang}`);
-                if (cur) cache.set(`${id}|${lang}`, { ...cur, segments, state: 'done' });
+                if (cur && cur.state === 'pending' && cur.rev === rev) cache.set(`${id}|${lang}`, { ...cur, segments, state: 'done' });
                 return;
             }
             if (/^DELETE FROM video_upload_captions/.test(sql)) {
-                const [id, lang] = params;
+                const [id, lang, rev] = params;
                 const cur = cache.get(`${id}|${lang}`);
-                if (cur && cur.state === 'pending') cache.delete(`${id}|${lang}`);
+                if (cur && cur.state === 'pending' && cur.rev === rev) cache.delete(`${id}|${lang}`);
             }
         },
         many: async (sql, params = []) => {
-            if (/FROM video_upload_captions c JOIN/.test(sql)) {
+            if (/JOIN video_upload_ai/.test(sql)) {
                 return [...cache.entries()]
                     .filter(([, v]) => v.state === 'pending')
                     .map(([k, v]) => {
                         const id = k.split('|')[0];
                         const ai = ais.get(id) || { segments: [], language: 'en' };
-                        return { upload_id: id, lang: k.split('|')[1], rev: v.rev, ai_segments: JSON.stringify(ai.segments), language: ai.language };
+                        const up = uploadStates.get(id) || {};
+                        return { upload_id: id, lang: k.split('|')[1], rev: v.rev, ai_segments: JSON.stringify(ai.segments), language: ai.language,
+                            upload_status: up.status || 'ready', upload_state: up.state || 'active', ai_status: up.ai || 'done' };
                     });
             }
             const [id, rev] = params;
@@ -125,6 +128,15 @@ const { createAiEdit } = require('../server/video/ai-edit');
     assert.strictEqual(runCalls.length, 6, 'the revised transcript retranslates in the drain');
     assert.strictEqual((await aiEdit.translationsFor(row, ai2, 'es', { mayQueue: false }))[0].translation, 'ES:line zero, revised');
     assert.ok(runCalls.slice(3).every((c) => c.idempotency_key.includes(`:${aiEdit.transcriptRev(ai2)}:`)), 'the new runs key by the new revision');
+
+    // Drain recheck (Review 8): a removed upload's pending row drops WITHOUT spending.
+    uploadStates.set('vup_1', { state: 'removed' });
+    assert.strictEqual(await aiEdit.translationsFor(row, ai2, 'fr', { mayQueue: true }), null, 'the removed upload still enqueues at read time');
+    const runsBeforeDrop = runCalls.length;
+    assert.strictEqual(await aiEdit.drainTranslations(), 0, 'nothing lands for a removed upload');
+    assert.strictEqual(runCalls.length, runsBeforeDrop, 'no AI spend on the removed upload');
+    assert.strictEqual(cache.has('vup_1|fr'), false, 'the pending row was dropped, revision-conditionally');
+    uploadStates.delete('vup_1');
 
     // Disabled AI (no secret): warm cache still serves; a cold ask queues nothing.
     const off = createAiEdit({ s, media: {}, config: { ...config, oauth: {} }, fetchImpl, log: { warn() {}, log() {} } });

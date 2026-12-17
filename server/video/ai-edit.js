@@ -247,26 +247,31 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
     }
 
     /** Drain up to 2 pending caption translations (bounded AI spend per sweep tick).
-     *  A pending row whose transcript revision moved on (reanalysis) is dropped stale;
-     *  a failed translation stays pending for the next tick. Returns how many landed. */
+     *  Before spending, authority is RECHECKED (Review 8): the upload must still be ready
+     *  and not removed and its AI row still done — a removed upload's queue row is dropped.
+     *  A pending row whose transcript revision moved on (reanalysis) is dropped stale, and
+     *  completion/deletion are conditional on the SAME revision the spend was for.
+     *  A failed translation stays pending for the next tick. Returns how many landed. */
     async function drainTranslations() {
         if (!enabled) return 0;
         let rows = [];
         try {
-            rows = await s.db.many(`SELECT c.upload_id, c.lang, c.rev, a.segments AS ai_segments, a.language
-                FROM video_upload_captions c JOIN video_upload_ai a ON a.upload_id = c.upload_id
+            rows = await s.db.many(`SELECT c.upload_id, c.lang, c.rev, a.segments AS ai_segments, a.language, u.status AS upload_status, u.state AS upload_state, a.status AS ai_status
+                FROM video_upload_captions c
+                JOIN video_upload_ai a ON a.upload_id = c.upload_id
+                JOIN video_uploads u ON u.id = c.upload_id
                 WHERE c.state = 'pending' ORDER BY c.created_at ASC LIMIT 2`) || [];
         } catch { return 0; }
+        const dropPending = (r) => s.db.query("DELETE FROM video_upload_captions WHERE upload_id = $1 AND lang = $2 AND rev = $3 AND state = 'pending'", [r.upload_id, r.lang, r.rev]).catch(() => {});
         let done = 0;
         for (const r of rows) {
+            if (r.upload_state === 'removed' || r.upload_status !== 'ready') { await dropPending(r); continue; }
+            if (r.ai_status !== 'done') continue;
             const ai = { segments: parse(r.ai_segments, []), language: r.language };
-            if (transcriptRev(ai) !== r.rev) {
-                await s.db.query("DELETE FROM video_upload_captions WHERE upload_id = $1 AND lang = $2 AND state = 'pending'", [r.upload_id, r.lang]).catch(() => {});
-                continue;
-            }
+            if (transcriptRev(ai) !== r.rev) { await dropPending(r); continue; }
             const out = await translateChunked(r.upload_id, ai, String(r.lang), r.rev);
             if (!out) continue;
-            await s.db.query("UPDATE video_upload_captions SET segments = $3, state = 'done' WHERE upload_id = $1 AND lang = $2", [r.upload_id, r.lang, JSON.stringify(out)]).catch(() => {});
+            await s.db.query("UPDATE video_upload_captions SET segments = $4, state = 'done' WHERE upload_id = $1 AND lang = $2 AND rev = $3 AND state = 'pending'", [r.upload_id, r.lang, r.rev, JSON.stringify(out)]).catch(() => {});
             done++;
         }
         return done;
