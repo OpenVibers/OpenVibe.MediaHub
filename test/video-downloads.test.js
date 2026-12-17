@@ -74,7 +74,7 @@ function startLive() {
         }
         return json(200, m[1] === 'vods' ? { vod: item, clips: [] } : { clip: item });
     });
-    return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({ url: `http://127.0.0.1:${server.address().port}`, calls, close: () => new Promise((r) => server.close(r)) })));
+    return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({ url: `http://127.0.0.1:${server.address().port}`, vods, calls, close: () => new Promise((r) => server.close(r)) })));
 }
 
 /** Files of a .zip (stored or deflated), checked against their CRC. */
@@ -116,6 +116,7 @@ function unzip(buf) {
     const live = await startLive();
     const t = await boot({ env: { MEDIAHUB_VIDEO_URL: 'https://openvibe.video', MEDIAHUB_LIVE_URL: live.url, MEDIAHUB_LIVE_PUBLIC_URL: 'https://openvibe.live', MEDIAHUB_CHAT_URL: live.url } });
     const maticus = t.network.addUser('Maticus');
+    live.vods[6030].creator_subject_id = maticus.subject;   // as Live's overlay sends it (M38 round 3)
     const sam = t.network.addUser('sam');
     // On the video host (its pages answer only there), signed in with `as`.
     const vget = (path, { as } = {}) => new Promise((resolve, reject) => {
