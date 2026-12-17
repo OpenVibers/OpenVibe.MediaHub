@@ -222,6 +222,7 @@ function normalizeStored(rows, durationSeconds) {
  *  the clip's start opens it at 0; chapters starting inside the window follow. [] when unmappable. */
 function clipChaptersOf(list, clip) {
     if (!Array.isArray(list) || !clip) return [];
+    if (clip.start_time == null || clip.start_time === '') return [];
     const start = Number(clip.start_time);
     const end = Number(clip.end_time);
     const dur = Number(clip.duration_seconds != null ? clip.duration_seconds : clip.duration);
@@ -235,7 +236,9 @@ function clipChaptersOf(list, clip) {
     const out = [];
     if (covering) out.push({ offset_seconds: 0, description: covering.description });
     for (const c of rows) {
-        if (c.offset_seconds > start && c.offset_seconds < stop) out.push({ offset_seconds: Math.round(c.offset_seconds - start), description: c.description });
+        // Fractional offsets stay fractional (M39 fix): rounding collided cues and could reach past
+        // the clip end; the VTT renderer formats milliseconds exactly.
+        if (c.offset_seconds > start && c.offset_seconds < stop) out.push({ offset_seconds: c.offset_seconds - start, description: c.description });
     }
     return out;
 }

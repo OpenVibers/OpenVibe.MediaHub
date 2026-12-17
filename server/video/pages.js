@@ -742,7 +742,7 @@ function createVideoRoutes(ctx) {
         styles: ['kit.css'],
     }, 404);
     const notFoundVtt = (_req, res) => res.status(404).set('Content-Type', 'text/plain; charset=utf-8').send('Not found');
-    const sendVtt = (res, body) => res.set('Content-Type', 'text/vtt; charset=utf-8').set('Cache-Control', cache.htmlHeaders({ maxAge: 300 })).send(body);
+    const sendVtt = (res, body, priv = false) => res.set('Content-Type', 'text/vtt; charset=utf-8').set('Cache-Control', priv ? cache.htmlHeaders({ private: true }) : cache.htmlHeaders({ maxAge: 300 })).send(body);
 
     /** The creator's saved chapters for a recording (M39, as M38), or null when none were saved. */
     async function storedChaptersOf(vodId) {
@@ -1618,7 +1618,8 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         // Same gate as the clip page (M39): public for everyone, a private clip for its verified
         // owner (own view) — the chapters follow the clip's own visibility, never the source's alone.
         let data = await live.clip(id);
-        if (!data || !data.clip) data = await ownView(req, res, 'clip', id);
+        const viaOwn = !data || !data.clip;
+        if (viaOwn) data = await ownView(req, res, 'clip', id);
         if (!data || !data.clip) return notFoundVtt(req, res);
         const clip = data.clip;
         const sourceVod = clip.vod_id && live.isId(String(clip.vod_id))
@@ -1628,7 +1629,8 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         const resolved = await resolveChapters({ id: String(clip.vod_id), vod: sourceVod, live, chat, stored: await storedChaptersOf(clip.vod_id) }).catch(() => null);
         const rows = clipChaptersOf(resolved && resolved.chapters, clip);
         if (!rows.length) return notFoundVtt(req, res);
-        return sendVtt(res, renderChaptersVtt(rows, clip.duration_seconds != null ? clip.duration_seconds : clip.duration));
+        // A track reached through the owner's private view is never shared-cached (M39 fix).
+        return sendVtt(res, renderChaptersVtt(rows, clip.duration_seconds != null ? clip.duration_seconds : clip.duration), viaOwn);
     });
 
     r.get('/v/:id/chapters.vtt', async (req, res) => {

@@ -60,6 +60,14 @@ function startLive() {
         username: 'streamer', display_name: 'Streamer', view_count: 5, is_recording: false,
         ai_overview: '', ai_transcript_json: null,
     };
+    const privateClip = {
+        id: 203, vod_id: 101, title: 'A private clip', start_time: 5, end_time: 15, duration_seconds: 10,
+        created_at: '2026-10-26T11:00:00.000Z', view_count: 0,
+        playback_url: 'https://openvibe.media/c/203', thumbnail_url: null, visibility: 'private',
+        auto_generated: false, username: 'streamer', display_name: 'Streamer',
+        source_streamer_username: 'streamer', source_streamer_display_name: 'Streamer',
+        ai_overview: '', comment_count: 0,
+    };
     const publicClip = {
         id: 201, vod_id: 101, title: 'A clip', start_time: 5, end_time: 15, duration_seconds: 10,
         created_at: '2026-10-26T11:00:00.000Z', view_count: 49,
@@ -227,6 +235,11 @@ function startLive() {
         const clipDetail = /^\/api\/clips\/(\d+)$/.exec(p);
         if (clipDetail) {
             if (clipDetail[1] === '201') return json(200, { clip: publicClip });
+            if (clipDetail[1] === '203') {
+                let who = null;
+                try { who = JSON.parse(Buffer.from(String(req.headers.authorization || '').replace(/^Bearer /, '').split('.')[1] || '', 'base64url').toString('utf8')).username || null; } catch { who = null; }
+                return who === 'streamer' ? json(200, { clip: privateClip }) : json(404, { error: 'not found' });
+            }
             return json(404, { error: 'not found' });
         }
         const comments = /^\/api\/comments\/(vod|clip)\/(\d+)$/.exec(p);
@@ -903,6 +916,15 @@ function countOccurrences(haystack, needle) {
         assert.ok(vtt.text.includes('Intro'), 'the in-window chapter is served');
         assert.ok(!vtt.text.includes('main'), 'the chapter after the clip window is not served');
         assert.strictEqual((await getVideo('/c/999/chapters.vtt')).status, 404, 'an unknown clip 404s');
+        const cacheOf = (r) => (r.headers && (r.headers['cache-control'] || (r.headers.get && r.headers.get('cache-control')))) || '';
+        assert.ok(!/private/.test(cacheOf(vtt)), 'the public clip track keeps the shared cache');
+        // Private clip (M39 fix): a guest finds nothing; the maker reads it with private caching.
+        assert.strictEqual((await getVideo('/c/203/chapters.vtt')).status, 404, 'a guest finds no private clip chapters');
+        const streamer = t.network.addUser('streamer');
+        const own = await request(t.base, '/c/203/chapters.vtt', 'openvibe.video', { headers: { Cookie: t.signIn(streamer) } });
+        assert.strictEqual(own.status, 200, `the maker reads their private clip chapters (${own.status})`);
+        assert.ok(own.text.includes('Intro'), 'private chapters serve to their maker');
+        assert.ok(/private/.test(cacheOf(own)), 'private chapters are never shared-cached');
     });
 
     await t.close();

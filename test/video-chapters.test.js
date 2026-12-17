@@ -36,6 +36,10 @@ assert.deepStrictEqual(
     [{ offset_seconds: 5, description: 'First inside' }],
     'no covering chapter: the first in-window chapter keeps its rebased offset');
 assert.deepStrictEqual(clipChaptersOf([{ offset_seconds: 1, description: 'X' }], { start_time: 'soon', duration_seconds: 10 }), [], 'an unmappable window yields no chapters');
+assert.deepStrictEqual(clipChaptersOf([{ offset_seconds: 10.25, description: 'Frac' }], { start_time: 5.5, end_time: 20, duration_seconds: 15 }),
+    [{ offset_seconds: 4.75, description: 'Frac' }], 'fractional offsets stay fractional (no rounding collisions)');
+assert.deepStrictEqual(clipChaptersOf([{ offset_seconds: 1, description: 'X' }], { duration_seconds: 10 }), [], 'a missing clip start is rejected, not treated as 0');
+assert.deepStrictEqual(clipChaptersOf([{ offset_seconds: 1, description: 'X' }], { start_time: null, duration_seconds: 10 }), [], 'a null clip start is rejected');
 assert.strictEqual(streamEventTitle({ kind: 'device', device: 'phone', from_device: 'desktop', orientation: 'portrait' }), 'Switched desktop → phone · portrait');
 assert.strictEqual(streamEventTitle({ kind: 'device', device: 'tablet' }), 'Switched to tablet');
 assert.strictEqual(streamEventTitle({ kind: 'orientation', orientation: 'landscape' }), 'Turned landscape');
