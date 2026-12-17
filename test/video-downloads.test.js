@@ -46,6 +46,8 @@ function startLive() {
     const clips = {
         505: { id: 505, vod_id: 6026, title: 'Clip from stream', start_time: 871.5, duration_seconds: 30, created_at: '2026-10-26 21:20:31', status: 'ready',
             playback_url: 'https://openvibe.media/c/505', visibility: 'public', username: 'goosely', source_streamer_username: 'Maticus', thumbnail_url: 'https://media.test/t/clip-505.jpg' },
+        506: { id: 506, vod_id: 6026, title: 'An unlisted clip', start_time: 871.5, duration_seconds: 30, created_at: '2026-10-26 21:20:31', status: 'ready',
+            playback_url: 'https://openvibe.media/c/506', visibility: 'unlisted', username: 'goosely', source_streamer_username: 'Maticus', thumbnail_url: 'https://media.test/t/clip-505.jpg' },
     };
     const memories = { 6026: [{ offset_seconds: 30, description: 'Birds at the feeder — heard: "look"' }, { offset_seconds: 900, description: 'A robot drives by' }], 6030: [{ offset_seconds: 5, description: 'Private moment' }] };
     // Chat replay for stream 2795: stream time 709 s + 12 s is 12 s into part 2.
@@ -308,6 +310,23 @@ function unzip(buf) {
         const names = Object.keys(files);
         assert.ok(names.some((n) => n.endsWith('.chapters.vtt')), `the zip carries the clip chapters (${names.join(', ')})`);
         assert.strictEqual((await t.get('/c/999/download/chapters.vtt')).status, 404, 'an unknown clip 404s');
+        // Revoked source access (re-check 10:57): the chapters above warmed every cache while the
+        // source was public; once Live says the source is private, a guest's clip downloads and ZIP
+        // are gone, and the source owner still reads them, private no-store.
+        live.vods[6026].creator_subject_id = maticus.subject;   // as Live's overlay sends it
+        live.vods[6026].visibility = 'private';
+        assert.strictEqual((await t.get('/c/505/download/chapters.txt')).status, 404, 'a guest finds no clip chapters once the source is private');
+        assert.strictEqual((await t.get('/c/505/download/all.zip')).status, 404, 'a guest finds no clip ZIP once the source is private');
+        const srcOwn = await t.get('/c/505/download/chapters.txt', { as: maticus });
+        assert.strictEqual(srcOwn.status, 200, 'the source owner still downloads the clip chapters');
+        assert.strictEqual(srcOwn.headers.get('cache-control'), 'private, no-store', 'source-owner downloads are never shared-cached');
+        live.vods[6026].visibility = 'public';
+        // Unlisted clip (re-check): downloads serve, but never with a shared cache header.
+        const unl = await t.get('/c/506/download/chapters.txt');
+        assert.strictEqual(unl.status, 200, 'an unlisted clip\'s chapters download with the link');
+        assert.strictEqual(unl.headers.get('cache-control'), 'private, no-store', 'unlisted downloads are never shared-cached');
+        const unlZip = await t.get('/c/506/download/all.zip');
+        assert.strictEqual(unlZip.headers.get('cache-control'), 'private, no-store', 'the unlisted ZIP is never shared-cached');
     });
 
     await t.close();
