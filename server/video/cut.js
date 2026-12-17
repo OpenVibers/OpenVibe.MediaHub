@@ -36,6 +36,13 @@ const MODES = Object.freeze({
 const PIECE = 8 * 1024 * 1024;
 const MAX_RANGES = 400;
 const r2 = (n) => Math.round(n * 100) / 100;
+const stamp = (s) => {
+    const n = Math.max(0, Math.floor(Number(s) || 0));
+    const h = Math.floor(n / 3600);
+    const m = Math.floor((n % 3600) / 60);
+    const sec = String(n % 60).padStart(2, '0');
+    return h ? `${h}:${String(m).padStart(2, '0')}:${sec}` : `${m}:${sec}`;
+};
 
 /** ffmpeg's silencedetect lines → [{ start, end }] (a silence still open at the end runs to `duration`). */
 function parseSilence(text, duration) {
@@ -179,7 +186,14 @@ function createCuts({ s, media, uploads, videoAi = null, config, log = console, 
     async function request(row, who, mode, opts = {}) {
         if (!enabled) throw new UploadError(503, 'cut.off', 'The video editor is not available here.');
         if (!MODES[mode]) throw new UploadError(422, 'cut.mode', 'Choose a trim, pauses, tight or highlights.');
-        if (!who || who.requester !== row.owner) throw new UploadError(403, 'cut.not_yours', 'Only the person who uploaded a video can cut it.');
+        const mine = Boolean(who && who.requester && who.requester === row.owner);
+        const viewerClip = Boolean(opts && opts.viewerClip);
+        if (!mine) {
+            // A viewer's clip (M39): a signed-in person clipping a public original by time — the one
+            // non-owner cut. Everything else stays the uploader's, whoever asks.
+            const allowed = viewerClip && mode === 'trim' && Boolean(who && who.requester) && row.visibility === 'public';
+            if (!allowed) throw new UploadError(403, 'cut.not_yours', viewerClip ? 'Only a public video can be clipped by a viewer.' : 'Only the person who uploaded a video can cut it.');
+        }
         if (row.status !== 'ready' || row.state !== 'active') throw new UploadError(409, 'cut.not_ready', 'The video has to be ready (and not hidden) first.');
         if (row.edited_from) throw new UploadError(409, 'cut.is_copy', 'This is already an edited copy: cut the original instead.');
         if (Number(row.duration_seconds) > cfg.maxSourceSeconds) throw new UploadError(413, 'cut.too_long', `The cut takes videos up to ${Math.round(cfg.maxSourceSeconds / 3600)} hours.`);
@@ -206,19 +220,28 @@ function createCuts({ s, media, uploads, videoAi = null, config, log = console, 
                 if (!['private', 'unlisted', 'public'].includes(opts.visibility)) throw new UploadError(422, 'cut.visibility', 'Choose private, unlisted or public.');
                 resultVisibility = opts.visibility;
             }
+            if (viewerClip && !mine) {
+                // The clipper's copy is theirs and private: no cover choice, no publishing someone
+                // else's footage public under their name, credited by the title's moment.
+                if (end - start > cfg.clipMaxSeconds) throw new UploadError(422, 'cut.clip_too_long', `A clip can be at most ${cfg.clipMaxSeconds} seconds.`);
+                cover = null;
+                resultVisibility = 'private';
+                resultTitle = resultTitle || `Clip: ${String(row.title || 'Video').replace(/\s+/g, ' ').trim().slice(0, 88)} at ${stamp(start)}`;
+            }
         } else if (mode === 'highlights') {
             plan = planHighlights(videoAi ? await videoAi.forUpload(row) : null, Number(row.duration_seconds));
             if (!plan) throw new UploadError(409, 'cut.no_highlights', 'The AI edit found no highlights to make a reel from.');
         }
-        const pending = await s.db.value("SELECT count(*) FROM video_cuts WHERE owner = $1 AND status IN ('queued', 'measuring', 'rendering')", [row.owner]);
+        const cutOwner = mine ? row.owner : who.requester;
+        const pending = await s.db.value("SELECT count(*) FROM video_cuts WHERE owner = $1 AND status IN ('queued', 'measuring', 'rendering')", [cutOwner]);
         if (Number(pending) > 0) throw new UploadError(409, 'cut.busy', 'One of your cuts is still being made. Start the next when it is done.');
-        const today = Number(await s.db.value('SELECT count(*) FROM video_cuts WHERE owner = $1 AND created_at >= $2', [row.owner, s.iso().slice(0, 10)]));
+        const today = Number(await s.db.value('SELECT count(*) FROM video_cuts WHERE owner = $1 AND created_at >= $2', [cutOwner, s.iso().slice(0, 10)]));
         if (today >= cfg.perDay) throw new UploadError(429, 'cut.daily_limit', `That is ${cfg.perDay} cuts today. Try again tomorrow.`);
         const id = s.newId('vcut');
         const now = s.iso();
         await s.db.query(`INSERT INTO video_cuts (id, upload_id, owner, mode, ranges, source_seconds, kept_seconds, cover_seconds, result_title, result_visibility, created_at, updated_at)
                           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11)`,
-        [id, row.id, row.owner, mode, plan ? JSON.stringify(plan.ranges) : null, Number(row.duration_seconds) || null, plan ? plan.kept_seconds : null, cover, resultTitle, resultVisibility, now]);
+        [id, row.id, cutOwner, mode, plan ? JSON.stringify(plan.ranges) : null, Number(row.duration_seconds) || null, plan ? plan.kept_seconds : null, cover, resultTitle, resultVisibility, now]);
         kick();
         return await byId(id);
     }
@@ -335,8 +358,14 @@ function createCuts({ s, media, uploads, videoAi = null, config, log = console, 
             }
             await save(cut.id, { status: 'rendering', ranges: plan.ranges, kept_seconds: plan.kept_seconds, removed_count: plan.removed_count, source_seconds: duration });
             const label = MODES[cut.mode].label;
-            copy = await uploads.startRecording({ requester: original.owner, username: original.owner_username }, {
-                title: cut.result_title || `${original.title.slice(0, 100)} (${label})`, description: original.description,
+            // A viewer's clip (M39) is the clipper's upload, without the source's description; an
+            // owner's cut keeps both. The clipper's username rides their latest upload row, if any.
+            const viewerCopy = cut.owner !== original.owner;
+            const copyWho = viewerCopy
+                ? { requester: cut.owner, username: await s.db.value('SELECT owner_username FROM video_uploads WHERE owner = $1 AND owner_username IS NOT NULL ORDER BY created_at DESC LIMIT 1', [cut.owner]) }
+                : { requester: original.owner, username: original.owner_username };
+            copy = await uploads.startRecording(copyWho, {
+                title: cut.result_title || `${original.title.slice(0, 100)} (${label})`, description: viewerCopy ? '' : original.description,
                 visibility: cut.result_visibility || 'private', contentType: 'video/mp4',
             });
             await s.db.query('UPDATE video_uploads SET edited_from = $2 WHERE id = $1', [copy.id, original.id]);
