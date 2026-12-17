@@ -642,6 +642,35 @@ function countOccurrences(haystack, needle) {
         assert.ok(following.text.includes('href="https://openvibe.live/channels">Browse channels</a>'));
     });
 
+    await check('the sitemap carries listed uploads\' chapter moments, and no moment whose audience is not public (M49)', async () => {
+        const kim = t.network.addUser('kim');
+        const sam = t.network.addUser('sam');
+        const make = async (cookie, title) => {
+            const sameSite = { Cookie: cookie, Origin: 'https://openvibe.video', 'Sec-Fetch-Site': 'same-origin' };
+            const start = await request(t.base, '/api/v1/videos', 'openvibe.video', { method: 'POST', body: JSON.stringify({ title, size: 10, content_type: 'video/mp4', name: 'v.mp4', visibility: 'public' }), headers: sameSite });
+            const id = JSON.parse(start.text).upload.id;
+            await request(t.base, `/api/v1/videos/${id}/parts/1`, 'openvibe.video', { method: 'PUT', body: Buffer.alloc(10, 1), headers: { ...sameSite, 'Content-Type': 'application/octet-stream' } });
+            await request(t.base, `/api/v1/videos/${id}/complete`, 'openvibe.video', { method: 'POST', headers: sameSite });
+            return id;
+        };
+        const db = t.ctx.s.db;
+        const pubId = await make(t.signIn(kim), 'Moment stairs');
+        const linkId = await make(t.signIn(sam), 'Moment hills');
+        for (let i = 0; i < 60; i++) { const n = await db.maybe("SELECT count(*)::int AS n FROM video_uploads WHERE status <> 'ready'"); if (!n || !n.n) break; await new Promise((r) => setTimeout(r, 50)); }
+        const aiRow = (id) => db.query(`INSERT INTO video_upload_ai (upload_id, status, attempts, overview, chapters, segments, highlights, language, updated_at) VALUES ($1, 'done', 1, '', $2, '[]', '[]', 'en', '2026-01-01T00:00:00.000Z') ON CONFLICT (upload_id) DO UPDATE SET status = 'done', chapters = $2, updated_at = EXCLUDED.updated_at`, [id, JSON.stringify([{ start: 0, title: 'Opening' }, { start: 30, title: 'The middle' }])]);
+        await aiRow(pubId);
+        await aiRow(linkId);
+        await db.query("DELETE FROM shares WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [linkId]);
+        await t.ctx.sharing.register(`user:${sam.subject}`, 'video', linkId, 'link');
+        const map = (await getVideo('/sitemap.xml')).text.replace(/&amp;/g, '&');
+        const watchOf = async (id) => (await db.maybe('SELECT watch_id FROM video_uploads WHERE id = $1', [id])).watch_id;
+        const pubAt = (await watchOf(pubId)) ? `/watch?v=${await watchOf(pubId)}` : `/u/${pubId}`;
+        const linkAt = (await watchOf(linkId)) ? `/watch?v=${await watchOf(linkId)}` : `/u/${linkId}`;
+        const sep = (at) => (at.includes('?') ? '&' : '?');
+        assert.ok(map.includes(`<loc>https://openvibe.video${pubAt}${sep(pubAt)}t=30</loc>`), 'the public upload\'s chapter moment is in the sitemap');
+        assert.ok(!map.includes(`${linkAt}${sep(linkAt)}t=`), 'a link-audience upload contributes no moments, legacy bit notwithstanding');
+    });
+
     await check('a category page lists its recordings from Search, with the thumbnails Live has', async () => {
         const r = await getVideo('/category/gaming');
         assert.strictEqual(r.status, 200);

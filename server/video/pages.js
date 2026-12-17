@@ -2522,6 +2522,30 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
             ...uploaded.map((x) => ({ loc: `${base}${x.watch_id ? `/watch?v=${x.watch_id}` : `/u/${x.id}`}`, lastmod: day(x.updated_at) })),
             ...[...channels].map(([u, d]) => ({ loc: `${base}/@${u}`, lastmod: d })),
         ].map((u) => (u.lastmod ? u : { ...u, lastmod: undefined }));
+        // Chapter moments of listed uploads (M49): the same addresses their Clip parts and moment pages
+        // carry, so a moment published while the process was down still reaches crawlers through here.
+        // The current effective audience decides per upload (share row over the legacy bit), fail closed.
+        try {
+            const rows = await ctx.s.db.many(`SELECT u.id, u.watch_id, u.visibility, u.updated_at, a.chapters AS chapters_json, s.audience AS share_audience
+                FROM video_uploads u
+                JOIN video_upload_ai a ON a.upload_id = u.id AND a.status = 'done'
+                LEFT JOIN shares s ON s.service = 'mediahub' AND s.kind = 'video' AND s.resource_id = u.id
+                WHERE u.status = 'ready' AND u.state = 'active' AND a.chapters IS NOT NULL
+                ORDER BY u.updated_at DESC LIMIT 500`);
+            for (const row of rows) {
+                const pub = row.share_audience != null ? row.share_audience === 'public' : row.visibility === 'public';
+                if (!pub) continue;
+                let chapters = row.chapters_json;
+                if (typeof chapters === 'string') { try { chapters = JSON.parse(chapters); } catch { continue; } }
+                const at = row.watch_id ? `/watch?v=${row.watch_id}` : `/u/${row.id}`;
+                const cut = at.includes('?') ? '&' : '?';
+                for (const c of (Array.isArray(chapters) ? chapters : []).slice(0, 200)) {
+                    const off = Number(c && (c.offset_seconds != null ? c.offset_seconds : c.start));
+                    if (!Number.isFinite(off) || off < 0) continue;
+                    urls.push({ loc: `${base}${at}${cut}t=${off}`, lastmod: day(row.updated_at) });
+                }
+            }
+        } catch { /* moments are best-effort discovery; the watch pages above stand */ }
         sitemapCache = { at: Date.now(), xml: seo.sitemapXml(urls) };
         return sitemapCache;
     }
