@@ -395,6 +395,25 @@ function unzip(buf) {
         }
     });
 
+    await check('a restricted caption on a public-shaped detail: viewer bytes are private no-store (re-check 10:57)', async () => {
+        // Live's detail for 6026 says public (the shape every earlier check warmed), but the stored
+        // Spanish track is restricted in Media: only a viewer's token reads it, so its bytes must
+        // never carry a shared cache header.
+        t.media.seedCaptions('v', 6026, 'es', 'WEBVTT\n\n00:00:11.000 --> 00:00:14.500\nQué pasa, chicos\n', 'private');
+        const realLangs = t.ctx.videoAi && t.ctx.videoAi.objectCaptionLangs;
+        t.ctx.videoAi = t.ctx.videoAi || {};
+        t.ctx.videoAi.objectCaptionLangs = async () => [{ lang: 'en', source_lang: 'en' }, { lang: 'es', source_lang: 'en' }];
+        try {
+            assert.strictEqual((await t.get('/v/6026/download/transcript.es.vtt')).status, 404, 'anonymous finds no restricted caption');
+            const mine = await t.get('/v/6026/download/transcript.es.vtt', { as: maticus });
+            assert.strictEqual(mine.status, 200, `the viewer downloads the restricted caption (${mine.status})`);
+            assert.ok(mine.text.includes('Qué pasa, chicos'));
+            assert.strictEqual(mine.headers.get('cache-control'), 'private, no-store', 'viewer-authorized caption bytes are never shared-cached, whatever the detail says');
+        } finally {
+            if (realLangs) t.ctx.videoAi.objectCaptionLangs = realLangs; else delete t.ctx.videoAi.objectCaptionLangs;
+        }
+    });
+
     await t.close();
     await live.close();
     done();

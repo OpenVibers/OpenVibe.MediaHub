@@ -542,7 +542,9 @@ function mountDownloads(r, deps) {
                     const tsegs = await asViewer((token) => translatedSegments({ media, videoAi }, kind, id, lang, token));
                     if (!tsegs || !tsegs.length) return missing(res);
                     const tbody = trMatch[2] === 'vtt' ? renderCaptionsVtt(tsegs) : transcriptFormats[trMatch[2]](meta, tsegs);
-                    return sendText(res, own, `${name}.transcript.${lang}.${trMatch[2]}`, trMatch[2], tbody);
+                    // Viewer-authorized bytes (re-check 10:57): a restricted track read with the viewer's
+                    // token goes out private no-store even when Live's detail looks public.
+                    return sendText(res, priv, `${name}.transcript.${lang}.${trMatch[2]}`, trMatch[2], tbody);
                 }
                 const segs = transcriptSegments(item);
                 if (!segs.length) return missing(res);
