@@ -25,6 +25,7 @@ const HOUR = 3_600_000;
     const kim = t.network.addUser('kim');
     const sam = t.network.addUser('sam');
     const ada = t.network.addUser('ada');
+    ada.display_name = 'Ada';
 
     const put = async (as, name, data = bytes(400, name)) => (await upload(t, as, data, { name })).json().file;
     const file = await put(kim, 'holiday.bin');
@@ -104,6 +105,7 @@ const HOUR = 3_600_000;
         const adaPage = await t.get(`/s/${slug}`, { as: ada });
         assert.strictEqual(adaPage.status, 403);
         assert.ok(adaPage.text.includes('not for you'), adaPage.text.slice(0, 300));
+        assert.match(adaPage.text, /signed in as <strong[^>]*>Ada<\/strong>/);
         assert.strictEqual((await t.get(`/s/${slug}/download`, { as: ada })).status, 403);
         assert.ok(!adaPage.text.includes('holiday.bin'), 'not even the name');
         // The owner is named too, when they name themselves.
