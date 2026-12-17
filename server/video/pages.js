@@ -507,6 +507,47 @@ function seg(s) {
 }
 
 /** Live stores ai_transcript_json as a JSON string; the public shape is an array. Take either. */
+/** One chapter line's time: plain seconds, or [h:]mm:ss[.mmm] (M38's editor format). */
+function chapterLineTime(tok) {
+    const t = String(tok || '');
+    if (/^\d+(?:\.\d+)?$/.test(t)) return Number(t);
+    const m = /^(?:(\d+):)?([0-5]?\d):([0-5]\d)(?:\.(\d{1,3}))?$/.exec(t);
+    if (!m) return NaN;
+    return Number(m[1] || 0) * 3600 + Number(m[2]) * 60 + Number(m[3]) + (m[4] ? Number(m[4].padEnd(3, '0')) / 1000 : 0);
+}
+
+/** Parse the chapter editor's lines ("12:30 Building the robot") → { chapters } or { error } (M38). */
+function parseChaptersText(text, durationSeconds) {
+    const length = Math.max(0, Number(durationSeconds) || 0);
+    const out = [];
+    const seen = new Set();
+    for (const rawLine of String(text || '').split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (!line) continue;
+        const gap = line.search(/\s/);
+        const sec = gap > 0 ? chapterLineTime(line.slice(0, gap)) : NaN;
+        const title = gap > 0 ? line.slice(gap + 1).replace(/\s+/g, ' ').trim().slice(0, 120) : '';
+        if (!Number.isFinite(sec) || sec < 0) return { error: `That line does not start with a time: "${line.slice(0, 60)}"` };
+        if (!title) return { error: `That chapter has no title: "${line.slice(0, 60)}"` };
+        const at = Math.round(sec);
+        if (length > 0 && at >= length) return { error: `"${title}" starts after the recording ends.` };
+        if (seen.has(at)) continue;
+        seen.add(at);
+        out.push({ offset_seconds: at, description: title });
+        if (out.length > 100) return { error: 'At most 100 chapters.' };
+    }
+    out.sort((a, b) => a.offset_seconds - b.offset_seconds);
+    return { chapters: out };
+}
+
+/** Seconds as the chapter editor writes them: m:ss, or h:mm:ss past an hour (M38). */
+function fmtChapterTime(sec) {
+    const s = Math.max(0, Math.round(Number(sec) || 0));
+    const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), rest = s % 60;
+    const p = (n) => String(n).padStart(2, '0');
+    return h ? `${h}:${p(m)}:${p(rest)}` : `${m}:${p(rest)}`;
+}
+
 function transcriptSegments(vod) {
     const raw = vod && vod.ai_transcript_json;
     if (Array.isArray(raw)) return raw.map(seg).filter(Boolean);
@@ -756,6 +797,16 @@ function createVideoRoutes(ctx) {
         } catch { return null; }
     }
 
+    /** Verified chapter ownership (M38 review fix): the recording's immutable creator subject id
+     *  (Live's creator_subject_id) against the signed-in subject — never the mutable username, which a
+     *  rename breaks for the true owner and a freed name hands to a stranger. Staff may edit any. */
+    function chapterEditorOf(req, item) {
+        if (!signedIn(req) || !item) return false;
+        if (isStaff(req)) return true;
+        const owner = String(item.creator_subject_id || '');
+        return /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(owner) && owner === String(req.viewer.subject || '');
+    }
+
     const signedIn = (req) => Boolean(req.viewer && req.viewer.kind === 'user' && req.viewer.subject);
     const ownerOf = (req) => `user:${req.viewer.subject}`;
     async function likesOf(req, kind, id) {
@@ -825,35 +876,46 @@ function createVideoRoutes(ctx) {
             signedIn: signedIn(req) && (!answer.viewer || answer.viewer.can_comment !== false), sort: commentSort(req),
             replyId: req.query.reply, expandedId: belongs ? expandedId : null, expandedReplies })));
     }
+
+    /** A signed-in person's own view of an item Live hides from everyone else (private), or null. */
+    async function ownView(req, res, kind, id, opts = {}) {
+        if (!signedIn(req)) return null;
+        try {
+            const data = await asPerson(req, res, (token) => (kind === 'vod' ? live.vodAs(token, id) : live.clipAs(token, id)));
+            const item = data && (kind === 'vod' ? data.vod : data.clip);
+            // Chapter paths pass subjectEditor (round 3): the authenticated lookup stays, but the
+            // gate is the immutable subject (chapterEditorOf), not the mutable username match.
+            const allowed = opts.subjectEditor ? chapterEditorOf(req, item) : mayManage(req, kind, item);
+            return item && allowed ? data : null;
+        } catch (err) {
+            if (err instanceof LiveRefusedError) return null;
+            throw err;
+        }
+    }
     /**
      * One current-access read at serve time (re-check 10:57): as the signed-in viewer when there is one
-     * (Live decides who may see it; never cached), else a fresh public read (no stale-revalidate cache,
-     * so a warmed public answer cannot serve bytes after the item went private). Null = no access, gone,
-     * or Live unreachable: byte routes fail closed, chapter lists on pages simply drop.
+     * (never cached), else a fresh public read — no stale-revalidate cache, so a warmed public answer
+     * cannot serve bytes after the item went private. A private recording additionally passes the
+     * immutable-subject editor gate (a private clip the manage gate); public/unlisted pass as Live
+     * answers. Null = no access, gone, or Live unreachable (byte routes fail closed).
      */
     async function currentItem(req, res, kind, id) {
         try {
             const data = signedIn(req)
                 ? await asPerson(req, res, (token) => (kind === 'vod' ? live.vodAs(token, id) : live.clipAs(token, id)))
                 : await (kind === 'vod' ? live.currentVod(id) : live.currentClip(id));
-            return (data && (kind === 'vod' ? data.vod : data.clip)) || null;
+            const item = data && (kind === 'vod' ? data.vod : data.clip);
+            if (!item) return null;
+            if (item.visibility === 'private') {
+                if (kind === 'vod' && !chapterEditorOf(req, item)) return null;
+                if (kind === 'clip' && !mayManage(req, 'clip', item)) return null;
+            }
+            return item;
         } catch { return null; }
     }
     /** Bytes were authorized per viewer (or the item is not public): never shared-cached. */
     const restrictedBytes = (req, ...items) => signedIn(req) || items.some((i) => !i || i.visibility !== 'public');
 
-    /** A signed-in person's own view of an item Live hides from everyone else (private), or null. */
-    async function ownView(req, res, kind, id) {
-        if (!signedIn(req)) return null;
-        try {
-            const data = await asPerson(req, res, (token) => (kind === 'vod' ? live.vodAs(token, id) : live.clipAs(token, id)));
-            const item = data && (kind === 'vod' ? data.vod : data.clip);
-            return item && mayManage(req, kind, item) ? data : null;
-        } catch (err) {
-            if (err instanceof LiveRefusedError) return null;
-            throw err;
-        }
-    }
     function ownerRefused(req, res, err, back) {
         const refused = err instanceof LiveRefusedError;
         if (!refused && !(err && err.liveUnavailable)) throw err;
@@ -968,17 +1030,22 @@ ${whole ? html`<input type="hidden" name="recording_time" value="1">` : ''}
 </form>` });
     }
 
-    function ownerPanel(kind, id, item) {
+    function ownerPanel(kind, id, item, chaptersText = '', showChapters = false, fullManage = true) {
         const what = kind === 'vod' ? 'recording' : 'clip';
         const action = `/${kind === 'vod' ? 'v' : 'c'}/${id}`;
-        return html`<details class="ovv-panel ovv-owner" id="manage"><summary><h2 id="h-owner"><i class="ovg-fill" data-ov-icon="pencil" aria-hidden="true"></i> Edit this ${what}</h2><span class="ovv-fine">Title, ${kind === 'vod' ? 'description, ' : ''}who can see it, labels</span></summary>
-<form class="ovv-owner-form" method="post" action="${action}/manage">
+        return html`<details class="ovv-panel ovv-owner" id="manage"><summary><h2 id="h-owner"><i class="ovg-fill" data-ov-icon="pencil" aria-hidden="true"></i> Edit this ${what}</h2><span class="ovv-fine">${fullManage ? `Title, ${kind === 'vod' ? 'description, ' : ''}who can see it, labels` : 'Your chapters'}</span></summary>
+${fullManage ? html`<form class="ovv-owner-form" method="post" action="${action}/manage">
 <label class="ovv-field"><span>Title</span><input name="title" type="text" maxlength="200" value="${item.title || ''}" required></label>
 ${kind === 'vod' ? html`<label class="ovv-field"><span>Description</span><textarea name="description" rows="3" maxlength="2000">${item.description || ''}</textarea></label>` : ''}
 ${visibilityChoices(item.visibility || 'public')}
 ${labelsUi.picker(item, { what: `the ${what}`, id: `labels-${kind}` })}
 <button class="ovv-btn ovv-btn--primary" type="submit">Save changes</button>
-</form>
+</form>` : ''}
+${kind === 'vod' && showChapters ? html`<form class="ovv-owner-form" method="post" action="/v/${id}/chapters">
+<label class="ovv-field"><span>Chapters</span><textarea name="chapters_text" rows="6" maxlength="20000" placeholder="0:00 First chapter">${chaptersText}</textarea></label>
+<p class="ovv-fine">One chapter per line: the time, then the title (for example <code>12:30 Building the robot</code>). Saving replaces the automatic chapters on the watch page, the seek bar and the downloads. Leave it empty and save to remove yours and go back to automatic.</p>
+<button class="ovv-btn ovv-btn--primary" type="submit">Save chapters</button>
+</form>` : ''}
 </details>`;
     }
 
@@ -1227,7 +1294,7 @@ ${labelsUi.picker(item, { what: `the ${what}`, id: `labels-${kind}` })}
         titleLine, watchFacts, watchAbout, watchMore, visibilityChoices, visibilityBadge, editButton, partyLink, likeButton, likesOf });
 
     // ── Downloads: /v/:id/download/:file and /c/:id/download/:file (server/video/downloads.js) ──
-    mountDownloads(r, { live, chat, ownView, asPerson, notFound, base, httpsUrl, log, fetchImpl: ctx.fetchImpl || globalThis.fetch,
+    mountDownloads(r, { live, chat, ownView, currentItem, asPerson, notFound, base, httpsUrl, log, storedChapters: storedChaptersOf, fetchImpl: ctx.fetchImpl || globalThis.fetch,
         transcriptSegments, chatMessageRows, renderCaptionsVtt, renderChaptersVtt });
 
     // ── Playlist page pieces ───────────────────────────────
@@ -1656,6 +1723,10 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
     r.get('/v/:id/chapters.vtt', async (req, res) => {
         const id = String(req.params.id || '');
         if (!live.isId(id)) return notFoundVtt(req, res);
+        // One current-access read (re-check 10:57): the same gate as the watch page and downloads —
+        // fresh/as the viewer, subject-verified for a private recording — and automatic chapters are
+        // read with the viewer's credentials, so after Clear the owner gets the automatic list the
+        // page shows, not an empty track. Viewer-authorized bytes are private, no-store.
         const vod = await currentItem(req, res, 'vod', id);
         if (!vod) return notFoundVtt(req, res);
         const viewer = signedIn(req);
@@ -1668,7 +1739,7 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
     async function vodForRedirect(req, res, id) {
         if (!live.isId(id)) { notFound(req, res); return null; }
         let data = await live.vod(id);
-        if (!data || !data.vod) data = await ownView(req, res, 'vod', id);
+        if (!data || !data.vod) data = await ownView(req, res, 'vod', id, { subjectEditor: true });
         if (!data || !data.vod) { notFound(req, res); return null; }
         return data;
     }
@@ -1712,7 +1783,7 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         let data = await live.vod(id);
         let ownOnly = false;
         if (!data || !data.vod) {
-            data = await ownView(req, res, 'vod', id);
+            data = await ownView(req, res, 'vod', id, { subjectEditor: true });
             ownOnly = true;
         }
         if (!data || !data.vod) return notFound(req, res);
@@ -1731,14 +1802,16 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         }
         if (vod && vod.ai_overview) vod.ai_overview = String(vod.ai_overview).trim() || null;
         const manageable = mayManage(req, 'vod', vod);
+        const chapterEditor = chapterEditorOf(req, vod);
         const clips = Array.isArray(data.clips) ? data.clips.filter((c) => c && c.visibility !== 'private') : [];
 
         const segs = transcriptSegments(vod);
         // Chapters, comments, chat replay, the playlist form and up next do not depend on each other: asked together
         // (one after another, five services' answers in turn, the page's p95 was 581 ms on 2026-10-17).
         const fail = Symbol('failed');
-        const chapterAnswer = resolveChapters({ id, vod, live, chat, own: ownOnly, asPerson: ownOnly ? (fn) => asPerson(req, res, fn) : null, stored: await storedChaptersOf(id) })
-            .catch(() => ({ chapters: [], counts: { ai: 0, rundown: 0, events: 0 } }));
+        const storedChapters = await storedChaptersOf(id);
+        const chapterAnswer = resolveChapters({ id, vod, live, chat, own: ownOnly, asPerson: ownOnly ? (fn) => asPerson(req, res, fn) : null, stored: storedChapters })
+            .catch(() => ({ chapters: [], counts: { ai: 0, rundown: 0, events: 0, own: 0 } }));
         const [chapterRes, cm, replay, saveForm, up, hist, more, agent, ownerWatched] = await Promise.all([
             chapterAnswer,
             Promise.resolve().then(() => liveThread(req, res, 'vod', id)).catch(() => fail),
@@ -1756,6 +1829,8 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         const agentSteps = agent !== fail && agent && Array.isArray(agent.steps) ? agent.steps : null;
         const chapterNote = chapterRes.counts.own || chapterRes.counts.rundown || chapterRes.counts.events
             ? chapterSourceNote(chapterRes.counts) : '';
+        const ownChaptersText = (storedChapters && storedChapters.length ? storedChapters : mems)
+            .map((c) => `${fmtChapterTime(c.offset_seconds)} ${c.description}`).join('\n');
         let threadUrl = null;
         if (cm !== fail) threadUrl = httpsUrl(cm && cm.thread && cm.thread.url);
         const commentsHtml = await liveThreadHtml(req, res, 'vod', id, watchPath, cm === fail ? null : cm);
@@ -1826,7 +1901,7 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
             body: html`<div class="ovv-watch ovv-watch--vod">
 <div class="ovv-col ovv-col--main">
 <div class="ovv-stage">
-${savedNotice(req)}${ownOnly ? notice('Private: only you (and OpenVibe staff) can see this recording.', 'info') : ''}
+${savedNotice(req)}${req.query.chapters === 'saved' ? notice('Your chapters are saved.', 'ok') : ''}${req.query.chapters === 'cleared' ? notice('Your chapters were removed; the automatic chapters are back.', 'ok') : ''}${ownOnly ? notice('Private: only you (and OpenVibe staff) can see this recording.', 'info') : ''}
 <div class="ovv-player-wrap"${labelsUi.attrs(labelsUi.inForce(vod), { owner: vod.username, opened: true })}><video class="ovv-player" data-ov-player${miniAttr(vod.title || 'Stream recording', channelName || vod.username, watchPath, fileOf(vod))} controls preload="metadata" playsinline${posterAttr(httpsUrl(vod.thumbnail_url))}${avatarAttr(vod.username, config.networkUrl)}${shapeAttr} src="${fileOf(vod) || ''}" data-ovv-video${viewsRefAttr}${nextAttr}${viewAttr}${hlsAttr}>${segs.length ? html`<track kind="captions" label="Transcript (AI)" src="/v/${id}/captions.vtt" default>` : ''}${mems.length && !ownOnly ? html`<track kind="chapters" src="/v/${id}/chapters.vtt">` : ''}</video>${pipsTag(pips)}${stageTag(vod.stage_tape, config.video.botUrl)}${agentSteps ? html`<div class="ovv-agent-overlay" data-ovv-agent="${JSON.stringify(agentSteps.map((s) => ({ at: Number(s.offset_seconds), title: s.title, status: s.status, tests: s.tests, cost: s.cost_usd })))}"><strong>AI agent</strong><span class="ovv-agent-task">${agent.task || vod.title}</span><span class="ovv-agent-current" aria-live="polite">Waiting for the first step</span><span class="ovv-agent-ticks" aria-label="Step timeline"></span><span class="ovv-agent-meta"></span></div>` : ''}</div>
 <div class="ovv-head">
 ${titleLine('Stream recording', vod.title || 'Stream recording')}
@@ -1840,7 +1915,7 @@ ${channelRow(vod.username, channelName, vod.follower_count)}
 ${vod.is_recording ? html`<p class="ovv-recording" role="status"><i class="ovg-fill" data-ov-icon="circle" aria-hidden="true"></i> This recording is still in progress. <a href="${liveChannel}">Watch the live channel</a>.</p>` : ''}
 </div>
 </div>
-${manageable ? ownerPanel('vod', id, vod) : ''}
+${manageable || chapterEditor ? ownerPanel('vod', id, vod, ownChaptersText, chapterEditor, manageable) : ''}
 ${watchAbout({ related: vod.title, facts, description: vod.description || about, ai: vod.ai_overview, chapters: side && mems && mems.length ? [] : mems, path: watchPath, tags: Array.isArray(vod.tags) ? vod.tags : [], from: channelName ? html`<p class="ovv-about-from">Streamed live on <a href="${liveChannel}"><span${markAttr({ username: vod.username })}>${channelName}</span>'s OpenVibe.Live channel</a>${vod.stream_category ? html`, in ${String(vod.stream_category).charAt(0).toUpperCase()}${String(vod.stream_category).slice(1)}` : ''}.</p>` : '' })}
 <section class="ovv-panel ovv-comments">${commentsHtml}</section>
 </div>
@@ -2013,6 +2088,33 @@ ${more || ''}
         title: 'Not saved', cache: cache.htmlHeaders({ private: true }),
         body: html`<h1>That was not saved</h1>${notice(text, 'bad')}<p><a class="ovv-btn" href="${back}">Go back</a></p>`,
     }, 422);
+
+    // The creator's chapters (M38): lines of "mm:ss Title"; empty clears back to automatic.
+    // The recording's owner (or staff) only, behind the same same-site form checks as Manage.
+    r.post('/v/:id/chapters', mustSignIn('here', 'Sign in to edit chapters.'), async (req, res) => {
+        const id = String(req.params.id || '');
+        if (!live.isId(id)) return notFound(req, res);
+        const back = `/v/${id}`;
+        if (!sameSite(req, res, back)) return undefined;
+        let data = await live.vod(id);
+        if (!data || !data.vod) data = await ownView(req, res, 'vod', id, { subjectEditor: true });
+        if (!data || !data.vod) return notFound(req, res);
+        if (!chapterEditorOf(req, data.vod)) {
+            return page(req, res, { title: 'Not your recording', body: html`<h1>Not your recording</h1>${notice('Only the recording’s owner (or OpenVibe staff) can edit its chapters.', 'bad')}<p><a class="ovv-btn" href="${back}">Go back</a></p>` }, 403);
+        }
+        const text = String((req.body && req.body.chapters_text) || '');
+        if (!text.trim()) {
+            await ctx.s.db.exec('DELETE FROM video_chapters WHERE vod_id = $1', [Number(id)]);
+            return res.redirect(`${back}?chapters=cleared`);
+        }
+        const parsed = parseChaptersText(text, data.vod.duration_seconds);
+        if (parsed.error) {
+            return page(req, res, { title: 'Chapters not saved', body: html`<h1>Those chapters were not saved</h1>${notice(parsed.error, 'bad')}<p><a class="ovv-btn" href="${back}">Go back</a></p>` }, 400);
+        }
+        await ctx.s.db.exec('INSERT INTO video_chapters (vod_id, chapters, updated_by, updated_at) VALUES ($1, $2, $3, $4) ON CONFLICT (vod_id) DO UPDATE SET chapters = EXCLUDED.chapters, updated_by = EXCLUDED.updated_by, updated_at = EXCLUDED.updated_at',
+            [Number(id), JSON.stringify(parsed.chapters), ownerOf(req), ctx.s.iso()]);
+        return res.redirect(`${back}?chapters=saved`);
+    });
 
     r.post('/v/:id/clip', mustSignIn('here', 'Sign in to make a clip.'), async (req, res) => {
         const id = String(req.params.id || '');
@@ -2570,4 +2672,4 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
     return r;
 }
 
-module.exports = { createVideoRoutes, chapters, chapterTitle, mergeChapters, streamEventTitle, rundownChaptersOf, eventChaptersOf, clipChaptersOf, clipWindowOf };
+module.exports = { createVideoRoutes, chapters, chapterTitle, mergeChapters, streamEventTitle, rundownChaptersOf, eventChaptersOf, clipChaptersOf, clipWindowOf, parseChaptersText };

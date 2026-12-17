@@ -176,8 +176,8 @@ function chapterSourceNote({ ai = 0, rundown = 0, events = 0, own = 0 } = {}) {
  * a public recording reads Live signed out. Every source fails soft to [].
  */
 async function resolveChapters({ id, vod, live, chat, own = false, asPerson = null, stored = null }) {
-    // The creator's own chapters (M39, as M38) replace the automatic merge everywhere this resolver
-    // is used; re-normalized defensively.
+    // The creator's own chapters (M38) replace the automatic merge everywhere this resolver
+    // is used (watch page, seek bar, chapters.vtt, downloads); re-normalized defensively.
     const mine = normalizeStored(stored, vod && vod.duration_seconds);
     if (mine) return { chapters: mine, counts: { own: mine.length } };
     const vid = String(id != null ? id : (vod && vod.id));
@@ -207,6 +207,7 @@ async function resolveChapters({ id, vod, live, chat, own = false, asPerson = nu
     return { chapters: merged, counts: { ai: ai.length, rundown: rundownRows.length, events: eventRows.length } };
 }
 
+/** A creator's stored chapters, re-checked ({ offset_seconds, description }[]) or null (M38). */
 function normalizeStored(rows, durationSeconds) {
     if (!Array.isArray(rows)) return null;
     const length = Math.max(0, Number(durationSeconds) || 0);
