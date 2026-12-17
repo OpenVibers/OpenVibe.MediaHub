@@ -37,6 +37,14 @@ function startLive() {
         req.on('end', () => {
             const body = raw ? JSON.parse(raw) : null;
             if (req.method !== 'GET') calls.push({ method: req.method, path: url.pathname, who, body });
+            const mem = /^\/api\/vods\/(\d+)\/memories$/.exec(url.pathname);
+            if (mem) {
+                const item = vods[mem[1]];
+                if (!item) return json(404, { error: 'not found' });
+                const owns = item.creator_subject_id ? (subjectId && subjectId === item.creator_subject_id) : (who && who === item.username);
+                if (item.visibility === 'private' && !owns) return json(404, { error: 'not found' });
+                return json(200, { memories: mem[1] === '103' ? [{ offset_seconds: 5, description: 'Automatic moment' }] : [] });
+            }
             const m = /^\/api\/(vods|clips)\/(\d+)(\/title|\/visibility)?$/.exec(url.pathname);
             if (m) {
                 const store = m[1] === 'vods' ? vods : clips;
@@ -260,6 +268,16 @@ function vreq(base, path, { method = 'GET', cookie, form, same = true } = {}) {
         r = await vreq(t.base, '/v/103/chapters', { method: 'POST', cookie: t.signIn(renamedKim), form: { chapters_text: '0:00 Renamed private' } });
         assert.strictEqual(r.status, 302, 'the renamed owner edits private chapters');
         assert.strictEqual((await vreq(t.base, '/v/103', { cookie: t.signIn(squatter) })).status, 404, 'the username squatter finds no private page');
+
+        // After Clear (re-check 10:57): the standalone track reads automatic chapters AS the renamed
+        // owner — the credentials the watch page uses — never the public read Live refuses.
+        r = await vreq(t.base, '/v/103/chapters', { method: 'POST', cookie: t.signIn(renamedKim), form: { chapters_text: '' } });
+        assert.strictEqual(r.status, 302, 'the renamed owner clears their private chapters');
+        const autoVtt = await vreq(t.base, '/v/103/chapters.vtt', { cookie: t.signIn(renamedKim) });
+        assert.strictEqual(autoVtt.status, 200, 'after Clear the renamed owner reads automatic chapters on the standalone track');
+        assert.ok(autoVtt.text.includes('Automatic moment'), 'automatic chapters arrived with the owner credentials');
+        assert.ok(/private/.test(autoVtt.headers['cache-control'] || ''), 'still never shared-cached');
+        assert.strictEqual((await vreq(t.base, '/v/103/chapters.vtt')).status, 404, 'a guest finds no automatic private track');
 
         r = await vreq(t.base, '/v/101/chapters', { method: 'POST', cookie: kimCookie, form: { chapters_text: '' } });
         assert.strictEqual(r.status, 302);
