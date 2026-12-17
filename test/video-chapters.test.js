@@ -25,7 +25,14 @@ const long = chapterTitle('word '.repeat(40));
 assert.ok(long.length <= 91 && long.endsWith('…'), long);
 
 // Chapter sources beyond AI moments: Rundown topics, Task AA broadcast events, and their merge.
-const { mergeChapters, streamEventTitle, rundownChaptersOf, eventChaptersOf } = require('../server/video/pages');
+const { mergeChapters, streamEventTitle, rundownChaptersOf, eventChaptersOf, parseChaptersText } = require('../server/video/pages');
+// The creator editor's line format (M38): "m:ss Title", plain seconds, and its refusals.
+assert.deepStrictEqual(parseChaptersText('0:00 Cold open\n1:30 The good part\n90 Duplicate second', 300).chapters,
+    [{ offset_seconds: 0, description: 'Cold open' }, { offset_seconds: 90, description: 'The good part' }]);
+assert.ok(parseChaptersText('soon-ish Nope', 300).error, 'a line without a time is refused');
+assert.ok(parseChaptersText('99:99 Nope', 300).error, 'an impossible time is refused');
+assert.ok(parseChaptersText('10:00 Past the end', 300).error, 'a chapter past the end is refused');
+assert.ok(parseChaptersText('0:10', 300).error, 'a chapter without a title is refused');
 assert.strictEqual(streamEventTitle({ kind: 'device', device: 'phone', from_device: 'desktop', orientation: 'portrait' }), 'Switched desktop → phone · portrait');
 assert.strictEqual(streamEventTitle({ kind: 'device', device: 'tablet' }), 'Switched to tablet');
 assert.strictEqual(streamEventTitle({ kind: 'orientation', orientation: 'landscape' }), 'Turned landscape');

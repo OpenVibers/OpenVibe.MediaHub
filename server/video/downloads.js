@@ -280,7 +280,7 @@ const CLIP_FILES = new Set(['video', 'thumbnail', 'info.json', 'all.zip', 'trans
  * exactly what the page shows.
  */
 function mountDownloads(r, deps) {
-    const { live, chat, ownView, asPerson, notFound, base, httpsUrl, fetchImpl, log,
+    const { live, chat, ownView, asPerson, notFound, base, httpsUrl, fetchImpl, log, storedChapters,
         transcriptSegments, chatMessageRows, renderCaptionsVtt, renderChaptersVtt } = deps;
 
     /** The item as the page shows it to this reader (public, or their own private one) → { item, own } or null. */
@@ -313,7 +313,7 @@ function mountDownloads(r, deps) {
     /** The recording's chapters from the same resolver the watch page and chapters.vtt use. */
     async function chapterList(req, res, id, item, own) {
         try {
-            const out = await resolveChapters({ id, vod: item, live, chat, own, asPerson: own ? (fn) => asPerson(req, res, fn) : null });
+            const out = await resolveChapters({ id, vod: item, live, chat, own, asPerson: own ? (fn) => asPerson(req, res, fn) : null, stored: storedChapters ? await storedChapters(id).catch(() => null) : null });
             return out.chapters;
         } catch { return []; }
     }

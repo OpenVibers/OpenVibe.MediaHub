@@ -161,7 +161,8 @@ function mergeChapters({ ai = [], rundown = [], events = [], durationSeconds = 0
     return capped.map(({ offset_seconds, description }) => ({ offset_seconds, description }));
 }
 
-function chapterSourceNote({ ai = 0, rundown = 0, events = 0 } = {}) {
+function chapterSourceNote({ ai = 0, rundown = 0, events = 0, own = 0 } = {}) {
+    if (own) return 'From your chapters';
     const parts = [];
     if (ai) parts.push('AI moments');
     if (rundown) parts.push('Rundown topics');
@@ -174,7 +175,11 @@ function chapterSourceNote({ ai = 0, rundown = 0, events = 0 } = {}) {
  * `own` reads a private recording's AI state as the signed-in owner through `asPerson` (the caller's SSO wrapper);
  * a public recording reads Live signed out. Every source fails soft to [].
  */
-async function resolveChapters({ id, vod, live, chat, own = false, asPerson = null }) {
+async function resolveChapters({ id, vod, live, chat, own = false, asPerson = null, stored = null }) {
+    // The creator's own chapters (M38) replace the automatic merge everywhere this resolver
+    // is used (watch page, seek bar, chapters.vtt, downloads); re-normalized defensively.
+    const mine = normalizeStored(stored, vod && vod.duration_seconds);
+    if (mine) return { chapters: mine, counts: { own: mine.length } };
     const vid = String(id != null ? id : (vod && vod.id));
     const run = (pub, priv) => {
         const call = own && asPerson
@@ -202,7 +207,19 @@ async function resolveChapters({ id, vod, live, chat, own = false, asPerson = nu
     return { chapters: merged, counts: { ai: ai.length, rundown: rundownRows.length, events: eventRows.length } };
 }
 
-module.exports = {
+/** A creator's stored chapters, re-checked ({ offset_seconds, description }[]) or null (M38). */
+function normalizeStored(rows, durationSeconds) {
+    if (!Array.isArray(rows)) return null;
+    const length = Math.max(0, Number(durationSeconds) || 0);
+    const out = rows.map((c) => ({
+        offset_seconds: Math.round(Number(c && c.offset_seconds)),
+        description: String((c && c.description) || '').replace(/\s+/g, ' ').trim().slice(0, 120),
+    })).filter((c) => Number.isFinite(c.offset_seconds) && c.offset_seconds >= 0 && c.description && (length === 0 || c.offset_seconds < length));
+    out.sort((a, b) => a.offset_seconds - b.offset_seconds);
+    return out.length ? out : null;
+}
+
+module.exports = { normalizeStored,
     moments, chapterTitle, chapters, streamEventTitle, rundownChaptersOf, eventChaptersOf,
     mergeChapters, chapterSourceNote, resolveChapters,
 };
