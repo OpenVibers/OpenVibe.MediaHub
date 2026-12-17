@@ -525,7 +525,7 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
         // Done, or asked again for a summary with its first run's captions and chapters kept (ai-edit.js).
         const aiDone = Boolean(ai && (ai.status === 'done' || (Array.isArray(ai.segments) && ai.segments.length)));
         const captionLangs = aiDone && ai.segments.length && ctx.videoAi && ctx.videoAi.captionLangs && ready
-            ? await ctx.videoAi.captionLangs(row.id).catch(() => [])
+            ? await ctx.videoAi.captionLangs(row.id, ai).catch(() => [])
             : [];
         const langLabel = (l) => { try { return new Intl.DisplayNames(['en'], { type: 'language' }).of(l) || l; } catch { return l; } };
         const tracks = aiDone ? html`${ai.segments.length ? html`<track kind="captions" label="Captions (AI)" src="/u/${row.id}/captions.vtt" default>` : ''}${captionLangs.filter((l) => cleanLang(l) && langBase(l) !== langBase(ai.language || 'en')).map((l) => html`<track kind="captions" srclang="${l}" label="Captions (${langLabel(l)})" src="/u/${row.id}/captions.vtt?lang=${encodeURIComponent(l)}">`)}${ai.chapters.length ? html`<track kind="chapters" src="/u/${row.id}/chapters.vtt">` : ''}` : '';
@@ -679,20 +679,37 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
         const ai = await ctx.videoAi.forUpload(row);
         return ai && (ai.status === 'done' || (Array.isArray(ai.segments) && ai.segments.length)) ? { row, ai } : null;
     }
-    const cleanLang = (v) => (/^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$/.test(String(v || '')) ? String(v) : null);
+    // Canonical capped tags via ai-edit (Review 6); the regex is the never-crashes fallback.
+    const cleanLang = (v) => (ctx.videoAi && ctx.videoAi.canonicalLang ? ctx.videoAi.canonicalLang(v) : (/^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$/.test(String(v || '')) ? String(v) : null));
     const langBase = (v) => String(v || '').split('-')[0].toLowerCase();
+    /** Shared-cacheable only for an anonymous read of a currently-public upload (Review 6):
+     *  a signed-in (person-authorized) or restricted read is private, no-store, and the share
+     *  row outranks the legacy column exactly as maySeeUpload reads it. */
+    async function vttCacheable(req, row) {
+        if (signedIn(req) || !row || row.visibility !== 'public') return false;
+        if (ctx.sharing) {
+            const share = await ctx.sharing.shareOf('video', row.id).catch(() => null);
+            if (share && share.audience !== 'public') return false;
+        }
+        return true;
+    }
     r.get('/u/:id/captions.vtt', async (req, res) => {
         const x = await aiOf(req);
         if (!x || !x.ai.segments.length) return notFoundVtt(req, res);
         const lang = cleanLang(req.query && req.query.lang);
         const sourceBase = langBase(x.ai.language || 'en');
-        if (!lang || langBase(lang) === sourceBase) return sendVtt(res, renderCaptionsVtt(x.ai.segments));
-        const segs = ctx.videoAi && ctx.videoAi.translationsFor ? await ctx.videoAi.translationsFor(x.row, x.ai, lang).catch(() => null) : null;
-        return segs && segs.length ? sendVtt(res, renderCaptionsVtt(segs)) : notFoundVtt(req, res);
+        const cacheable = await vttCacheable(req, x.row);
+        if (!lang || langBase(lang) === sourceBase) return sendVtt(res, renderCaptionsVtt(x.ai.segments), cacheable);
+        // Cold translation is queued only by an authorized (signed-in, may-see) ask (Review 6);
+        // an anonymous public read serves the warm cache or a plain 404, never AI spend.
+        const segs = ctx.videoAi && ctx.videoAi.translationsFor ? await ctx.videoAi.translationsFor(x.row, x.ai, lang, { queueCold: signedIn(req) }).catch(() => null) : null;
+        return segs && segs.length ? sendVtt(res, renderCaptionsVtt(segs), cacheable) : notFoundVtt(req, res);
     });
     r.get('/u/:id/chapters.vtt', async (req, res) => {
         const x = await aiOf(req);
-        return x && x.ai.chapters.length ? sendVtt(res, renderChaptersVtt(x.ai.chapters.map((c) => ({ offset_seconds: c.start, description: c.title })), x.row.duration_seconds)) : notFoundVtt(req, res);
+        if (!x) return notFoundVtt(req, res);
+        const cacheable = await vttCacheable(req, x.row);
+        return x.ai.chapters.length ? sendVtt(res, renderChaptersVtt(x.ai.chapters.map((c) => ({ offset_seconds: c.start, description: c.title })), x.row.duration_seconds), cacheable) : notFoundVtt(req, res);
     });
 
     const commentFailure = (req, res, row, err) => page(req, res, { title: 'Comment not sent',

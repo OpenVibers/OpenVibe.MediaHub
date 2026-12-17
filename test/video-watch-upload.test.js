@@ -27,7 +27,7 @@ function vreq(base, path, { method = 'GET', cookie, json, body } = {}) {
             res.on('end', () => {
                 if (res.statusCode === 301 && method === 'GET' && res.headers.location) { vreq(base, res.headers.location, { cookie }).then(resolve, reject); return; }
                 const text = Buffer.concat(chunks).toString('utf8');
-                resolve({ status: res.statusCode, text, json: () => JSON.parse(text) });
+                resolve({ status: res.statusCode, headers: res.headers, text, json: () => JSON.parse(text) });
             });
         });
         req.on('error', reject);
@@ -153,19 +153,36 @@ const VERSE = 'Got some ashwagandha. Got me some magnesium. Got me some daba. Go
 
     // Caption translations (M32): ?lang= translates once through the fake (cached in the real
     // table), the source language serves the original, and the watch page gains the track.
-    t.ctx.videoAi.translationsFor = async (row, ai, lang) => {
+    // The fake honors the Review-6 contract: a cold translation runs only when queueCold.
+    let translateCalls = 0;
+    t.ctx.videoAi.translationsFor = async (row, ai, lang, opts = {}) => {
         const hit = await db.maybe('SELECT segments FROM video_upload_captions WHERE upload_id = $1 AND lang = $2', [row.id, lang]);
         if (hit) return typeof hit.segments === 'string' ? JSON.parse(hit.segments) : hit.segments;
+        if (!opts.queueCold) return null;
+        translateCalls += 1;
         const segs = ai.segments.map((x) => ({ ...x, translation: `ES:${x.text}` }));
         await db.query('INSERT INTO video_upload_captions (upload_id, lang, segments, created_at) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING', [row.id, lang, JSON.stringify(segs), '2026-01-01T00:00:00.000Z']);
         return segs;
     };
     t.ctx.videoAi.captionLangs = async (id) => (await db.many('SELECT lang FROM video_upload_captions WHERE upload_id = $1 ORDER BY lang ASC', [id])).map((r) => r.lang);
 
-    await check('captions in the viewer\'s language: translated once, cached, tracked on the page; private stays gated', async () => {
-        const es = await vreq(t.base, `/u/${main}/captions.vtt?lang=es`);
+    await check('captions in the viewer\'s language (Review 6): anonymous cold asks queue no AI spend, person reads are private no-store, revocation closes the warm cache', async () => {
+        const origShare = await db.maybe("SELECT audience FROM shares WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [main]);
+        await db.query("UPDATE video_uploads SET visibility = 'public' WHERE id = $1", [main]);
+        await db.query("UPDATE shares SET audience = 'public' WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [main]);
+        // Cold + anonymous: nothing serves and the fake is never asked to translate.
+        assert.strictEqual((await vreq(t.base, `/u/${main}/captions.vtt?lang=es`)).status, 404, 'an anonymous cold ask serves nothing');
+        assert.strictEqual(translateCalls, 0, 'no translation was queued for an anonymous read');
+        // A signed-in viewer queues it once; their answer is person-authorized.
+        const es = await vreq(t.base, `/u/${main}/captions.vtt?lang=es`, { cookie: samCookie });
         assert.strictEqual(es.status, 200, `the es captions serve (${es.status})`);
         assert.ok(es.text.includes('ES:Got some ashwagandha'), 'the translated words serve');
+        assert.strictEqual(es.headers['cache-control'], 'private, no-store', 'a person-authorized translation is never shared-cacheable');
+        assert.strictEqual(translateCalls, 1, 'translated once');
+        // Warm + anonymous: serves from cache under the public policy.
+        const warm = await vreq(t.base, `/u/${main}/captions.vtt?lang=es`);
+        assert.strictEqual(warm.status, 200, 'the warm cache serves anonymously');
+        assert.match(warm.headers['cache-control'], /public/, 'an anonymous public read keeps the public policy');
         const en = await vreq(t.base, `/u/${main}/captions.vtt?lang=en`);
         assert.ok(en.text.includes('Got some ashwagandha') && !en.text.includes('ES:'), 'the source language serves the original');
         const page = await vreq(t.base, path, { cookie: kimCookie });
@@ -177,6 +194,16 @@ const VERSE = 'Got some ashwagandha. Got me some magnesium. Got me some daba. Go
         const own = await vreq(t.base, `/u/${kimPrivate}/captions.vtt?lang=es`, { cookie: kimCookie });
         assert.strictEqual(own.status, 200, 'the owner gets the private translation');
         assert.ok(own.text.includes('ES:diary words'));
+        assert.strictEqual(own.headers['cache-control'], 'private, no-store', 'a restricted read is never shared-cacheable');
+        // Revocation: tighten the share and the column; the warm entry must not serve strangers.
+        await db.query("UPDATE video_uploads SET visibility = 'private' WHERE id = $1", [main]);
+        await db.query("UPDATE shares SET audience = 'private' WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [main]);
+        assert.strictEqual((await vreq(t.base, `/u/${main}/captions.vtt?lang=es`)).status, 404, 'after revocation the warm cache does not serve');
+        const ownMain = await vreq(t.base, `/u/${main}/captions.vtt?lang=es`, { cookie: kimCookie });
+        assert.strictEqual(ownMain.status, 200, 'the owner still reads after revocation');
+        assert.strictEqual(ownMain.headers['cache-control'], 'private, no-store');
+        await db.query("UPDATE video_uploads SET visibility = 'unlisted' WHERE id = $1", [main]);
+        if (origShare) await db.query("UPDATE shares SET audience = $2 WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [main, origShare.audience]);
     });
 
     await check('the measurements are asked again: 30 minutes after, then later each time; captions and chapters stay meanwhile', async () => {

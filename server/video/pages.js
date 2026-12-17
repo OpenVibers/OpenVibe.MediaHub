@@ -747,7 +747,11 @@ function createVideoRoutes(ctx) {
         styles: ['kit.css'],
     }, 404);
     const notFoundVtt = (_req, res) => res.status(404).set('Content-Type', 'text/plain; charset=utf-8').send('Not found');
-    const sendVtt = (res, body) => res.set('Content-Type', 'text/vtt; charset=utf-8').set('Cache-Control', cache.htmlHeaders({ maxAge: 300 })).send(body);
+    // Cache policy is the caller's to name (Review 6): only an anonymous read of a currently
+    // public item may be shared-cacheable; every person-authorized or restricted read is
+    // private, no-store, so a later tightening can never ride a warm public entry. Omitted
+    // fails safe to private.
+    const sendVtt = (res, body, cacheable) => res.set('Content-Type', 'text/vtt; charset=utf-8').set('Cache-Control', cacheable ? cache.htmlHeaders({ maxAge: 300 }) : 'private, no-store').send(body);
 
     const signedIn = (req) => Boolean(req.viewer && req.viewer.kind === 'user' && req.viewer.subject);
     const ownerOf = (req) => `user:${req.viewer.subject}`;
@@ -1604,7 +1608,7 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         // What was heard rides along: "[laughter]", "[applause]", "[music]". Live down or an older Live: speech only.
         let sounds = [];
         try { const out = await live.vodSounds(id); sounds = soundCues(out && out.cues); } catch { sounds = []; }
-        return sendVtt(res, renderCaptionsVtt(withSounds(segs, sounds)));
+        return sendVtt(res, renderCaptionsVtt(withSounds(segs, sounds)), true);   // live.vod() is the unauthenticated public read
     });
 
     r.get('/v/:id/chapters.vtt', async (req, res) => {
@@ -1615,7 +1619,7 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         const vod = data.vod;
         const resolved = await resolveChapters({ id, vod, live, chat });
         if (!resolved.chapters.length) return notFoundVtt(req, res);
-        return sendVtt(res, renderChaptersVtt(resolved.chapters, vod.duration_seconds));
+        return sendVtt(res, renderChaptersVtt(resolved.chapters, vod.duration_seconds), true);
     });
 
     /** The recording a numbered address names: public, or the signed-in owner's own view. Null (and 404) when neither. */

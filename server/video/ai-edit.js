@@ -19,6 +19,7 @@
  *   forUpload(row)   the AI row of an upload, parsed (or null)
  */
 const { createServiceTokenClient } = require('openvibe-sdk/auth');
+const { createHash } = require('crypto');
 // AI text is stored as written: describing people is fine (owner, 2026-10-31). The overview is shown, indexed and
 // offered as the description.
 
@@ -67,6 +68,23 @@ function highlightsOf(highlights) {
         .map((h) => ({ start: Math.max(0, Number(h.start)), end: Number(h.end), score: Number(h.score) || 0, excerpt: clean(h.excerpt, 120) }))
         .sort((a, b) => a.start - b.start)
         .slice(0, 10);
+}
+
+/** Canonical, capped language tag (Review 6): Intl's canonical form, shape-checked — junk
+ *  never becomes a cache key, a track label, or AI work. */
+function canonicalLang(v) {
+    const raw = String(v || '').trim();
+    if (!raw || raw.length > 35) return null;
+    try {
+        const [c] = Intl.getCanonicalLocales(raw);
+        return c && /^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/.test(c) ? c : null;
+    } catch { return null; }
+}
+
+/** The transcript revision a translation entry is versioned by: any reanalysis that changes
+ *  words or timings changes it, so stale translations miss and idempotency keys rotate. */
+function transcriptRev(ai) {
+    return createHash('sha256').update(JSON.stringify((ai && ai.segments) || [])).digest('hex').slice(0, 16);
 }
 
 function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = console }) {
@@ -178,12 +196,21 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
      * enabled, refused, or a mismatched reply) — callers answer a plain 404 in that language.
      * The source segments' own language comes from the AI row; the caller has already applied
      * the upload's visibility gate, so no Media object identity is needed.
+     *
+     * Review 6: entries are versioned by transcript revision (a reanalysis changes the hash,
+     * so stale words/timings miss), the language is canonicalized and capped, and a cold
+     * translation is real AI spend — it runs only when the caller passes queueCold (an
+     * authorized, signed-in ask); anonymous public reads serve the warm cache or nothing.
      */
-    async function translationsFor(row, ai, lang) {
+    async function translationsFor(row, ai, lang, opts = {}) {
+        const canon = canonicalLang(lang);
+        if (!canon) return null;
+        const rev = transcriptRev(ai);
         try {
-            const hit = await s.db.maybe('SELECT segments FROM video_upload_captions WHERE upload_id = $1 AND lang = $2', [row.id, lang]);
+            const hit = await s.db.maybe('SELECT segments FROM video_upload_captions WHERE upload_id = $1 AND lang = $2 AND rev = $3', [row.id, canon, rev]);
             if (hit) return parse(hit.segments, []);
         } catch { /* cache read failed; translate below still applies */ }
+        if (!opts.queueCold) return null;
         if (!enabled || !ai || !Array.isArray(ai.segments) || !ai.segments.length) return null;
         const sourceLang = String(ai.language || 'en').split('-')[0] || 'en';
         const segs = ai.segments.filter((x) => x && Number.isFinite(Number(x.start)) && Number.isFinite(Number(x.end)) && Number(x.end) > Number(x.start) && typeof x.text === 'string' && x.text.trim());
@@ -193,8 +220,8 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
             for (let i = 0; i < out.length; i += 120) {
                 const chunk = out.slice(i, i + 120);
                 const r = await run(
-                    { object_id: `video-upload:${row.id}`, lang, source_lang: sourceLang, texts: chunk.map((x) => x.text) },
-                    `media-hub.captions.translate:${row.id}:${lang}:${Math.floor(i / 120)}`,
+                    { object_id: `video-upload:${row.id}`, lang: canon, source_lang: sourceLang, texts: chunk.map((x) => x.text) },
+                    `media-hub.captions.translate:${row.id}:${canon}:${rev}:${Math.floor(i / 120)}`,
                     { service: 'media-hub', type: 'video', id: row.id },
                     'ai.translate',
                 );
@@ -203,29 +230,33 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
                 chunk.forEach((x, j) => { x.translation = String(translations[j]); });
             }
         } catch (e) {
-            log.warn(`[video-ai] captions translate ${row.id}/${lang}: ${e && e.message}`);
+            log.warn(`[video-ai] captions translate ${row.id}/${canon}: ${e && e.message}`);
             return null;
         }
         try {
             await s.db.query(
-                'INSERT INTO video_upload_captions (upload_id, lang, segments, created_at) VALUES ($1, $2, $3, $4) ON CONFLICT (upload_id, lang) DO NOTHING',
-                [row.id, lang, JSON.stringify(out), s.iso()],
+                `INSERT INTO video_upload_captions (upload_id, lang, rev, segments, created_at) VALUES ($1, $2, $3, $4, $5)
+                 ON CONFLICT (upload_id, lang) DO UPDATE SET rev = EXCLUDED.rev, segments = EXCLUDED.segments, created_at = EXCLUDED.created_at`,
+                [row.id, canon, rev, JSON.stringify(out), s.iso()],
             );
         } catch { /* a concurrent ask may have stored it first; the segments still serve */ }
         return out;
     }
 
-    /** Languages with a cached translation for this upload (for the watch page's tracks). */
-    async function captionLangs(uploadId) {
+    /** Languages with a cached translation for this upload at its CURRENT transcript revision
+     *  (for the watch page's tracks): a stale-revision entry is never advertised. */
+    async function captionLangs(uploadId, ai) {
         try {
-            const rows = await s.db.many('SELECT lang FROM video_upload_captions WHERE upload_id = $1 ORDER BY lang ASC', [uploadId]);
+            const rows = ai
+                ? await s.db.many('SELECT lang FROM video_upload_captions WHERE upload_id = $1 AND rev = $2 ORDER BY lang ASC', [uploadId, transcriptRev(ai)])
+                : await s.db.many('SELECT lang FROM video_upload_captions WHERE upload_id = $1 ORDER BY lang ASC', [uploadId]);
             return (rows || []).map((r) => String(r.lang)).filter(Boolean);
         } catch { return []; }
     }
 
     return {
         enabled, sweep,
-        translationsFor, captionLangs,
+        translationsFor, captionLangs, canonicalLang, transcriptRev,
         async forUpload(row) {
             const ai = await s.db.maybe('SELECT * FROM video_upload_ai WHERE upload_id = $1', [row.id]);
             return ai ? { ...ai, overview: ai.overview ? (String(ai.overview).trim() || null) : ai.overview, chapters: parse(ai.chapters, []), segments: parse(ai.segments, []), tags: parse(ai.tags, []), seen: parse(ai.seen, []), highlights: parse(ai.highlights, null) } : null;
