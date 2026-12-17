@@ -23,4 +23,39 @@ assert.deepStrictEqual(chapters([{ offset_seconds: 16, description: ' — heard:
 assert.strictEqual(chapterTitle('A streamer waves.'), 'A streamer waves');
 const long = chapterTitle('word '.repeat(40));
 assert.ok(long.length <= 91 && long.endsWith('…'), long);
+
+// Chapter sources beyond AI moments: Rundown topics, Task AA broadcast events, and their merge.
+const { mergeChapters, streamEventTitle, rundownChaptersOf, eventChaptersOf } = require('../server/video/pages');
+assert.strictEqual(streamEventTitle({ kind: 'device', device: 'phone', from_device: 'desktop', orientation: 'portrait' }), 'Switched desktop → phone · portrait');
+assert.strictEqual(streamEventTitle({ kind: 'device', device: 'tablet' }), 'Switched to tablet');
+assert.strictEqual(streamEventTitle({ kind: 'orientation', orientation: 'landscape' }), 'Turned landscape');
+assert.strictEqual(streamEventTitle({ kind: 'source', from_source: 'camera', to_source: 'screen' }), 'Camera → screen share');
+assert.strictEqual(streamEventTitle({ kind: 'reconnect', gap_s: 25 }), 'Back after 25 s');
+assert.strictEqual(streamEventTitle({ kind: 'other' }), null);
+
+const streamVod = { duration_seconds: 300, stream_started_at: '2026-10-12 09:30:00', stream_offset_sec: 100 };
+assert.deepStrictEqual(rundownChaptersOf({ episode: { chapters: [{ sec: 130, title: 'Topic A' }, { sec: 60, title: 'Before this part' }, { sec: 400, title: 'Past the end' }] } }, streamVod),
+    [{ offset_seconds: 30, description: 'Topic A' }]);
+assert.deepStrictEqual(eventChaptersOf([
+    { kind: 'reconnect', gap_s: 25, timestamp: '2026-10-12T09:32:00Z' },
+    { kind: 'source', from_source: 'camera', to_source: 'screen', timestamp: '2026-10-12T09:33:00Z' },
+    { kind: 'device', device: 'phone', timestamp: '2026-10-12T09:31:50Z' },
+], streamVod), [{ offset_seconds: 10, description: 'Switched to phone' }, { offset_seconds: 20, description: 'Back after 25 s' }, { offset_seconds: 80, description: 'Camera → screen share' }]);
+
+const merged = mergeChapters({
+    ai: [{ offset_seconds: 60, description: 'AI moment' }],
+    rundown: [{ offset_seconds: 120, description: 'Rundown topic' }],
+    events: [{ offset_seconds: 58, description: 'Event near AI' }, { offset_seconds: 200, description: 'Event later' }],
+    durationSeconds: 300,
+});
+assert.deepStrictEqual(merged, [
+    { offset_seconds: 60, description: 'AI moment' },
+    { offset_seconds: 120, description: 'Rundown topic' },
+    { offset_seconds: 200, description: 'Event later' },
+], 'a moment within ten seconds is one chapter, keeping the earlier source (AI, then Rundown, then events)');
+const many = mergeChapters({ events: Array.from({ length: 40 }, (_, i) => ({ offset_seconds: i * 60, description: `Event ${i}` })), durationSeconds: 2400 });
+assert.strictEqual(many.length, 24, 'a long list is spread over at most 24 chapters');
+assert.strictEqual(many[0].offset_seconds, 0);
+assert.strictEqual(many[many.length - 1].offset_seconds, 2340);
+
 console.log('✅ video chapters: at most twelve, evenly spaced, titled by what was seen');

@@ -20,6 +20,7 @@
  */
 const zlib = require('zlib');
 const { html } = require('../render/html');
+const { resolveChapters } = require('./chapters');
 
 const FILE_NAME_MAX = 120;
 const THUMB_MAX_BYTES = 10 * 1024 * 1024;
@@ -280,7 +281,7 @@ const CLIP_FILES = new Set(['video', 'thumbnail', 'info.json', 'all.zip', 'trans
  */
 function mountDownloads(r, deps) {
     const { live, chat, ownView, asPerson, notFound, base, httpsUrl, fetchImpl, log,
-        transcriptSegments, moments, chapters, chatMessageRows, renderCaptionsVtt, renderChaptersVtt } = deps;
+        transcriptSegments, chatMessageRows, renderCaptionsVtt, renderChaptersVtt } = deps;
 
     /** The item as the page shows it to this reader (public, or their own private one) → { item, own } or null. */
     async function load(req, res, kind, id) {
@@ -309,11 +310,11 @@ function mountDownloads(r, deps) {
         };
     }
 
-    /** The memories as chapters (as the reader: a private recording's are only Live's answer to its owner). */
+    /** The recording's chapters from the same resolver the watch page and chapters.vtt use. */
     async function chapterList(req, res, id, item, own) {
         try {
-            const m = own ? await asPerson(req, res, (token) => live.vodMemoriesAs(token, id)) : await live.vodMemories(id);
-            return chapters(moments(m && m.memories), item.duration_seconds);
+            const out = await resolveChapters({ id, vod: item, live, chat, own, asPerson: own ? (fn) => asPerson(req, res, fn) : null });
+            return out.chapters;
         } catch { return []; }
     }
     async function chatRows(item) {

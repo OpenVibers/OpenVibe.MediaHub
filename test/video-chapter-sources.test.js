@@ -1,0 +1,170 @@
+'use strict';
+/**
+ * Chapters on a Live replay's watch page come from every source Live and Chat already have: AI moments
+ * (vod memories), the Rundown's topic chapters, and Task AA's broadcast timeline events. The page lists
+ * them in time order with click-to-seek links, the JSON-LD VideoObject names them as hasPart Clip parts
+ * with startOffset, and chapters.vtt (and the downloads) match. A source that is missing or down is skipped.
+ */
+const assert = require('assert');
+const http = require('http');
+const { boot, check, done } = require('./helpers/boot');
+
+function request(base, path, host) {
+    return new Promise((resolve, reject) => {
+        const u = new URL(base + path);
+        const req = http.request({ hostname: u.hostname, port: u.port, path: u.pathname + u.search, headers: { Host: host } }, (res) => {
+            const chunks = [];
+            res.on('data', (c) => chunks.push(c));
+            res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, text: Buffer.concat(chunks).toString('utf8') }));
+        });
+        req.on('error', reject);
+        req.end();
+    });
+}
+
+function jsonResponse(body, status = 200) {
+    return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+}
+
+const vod = {
+    id: 501, title: 'A stream with every chapter source', description: 'Stream replay', duration_seconds: 300,
+    created_at: '2026-10-12T09:30:00.000Z', thumbnail_url: null, playback_url: 'https://openvibe.media/v/501',
+    file_url: 'https://openvibe.media/v/501', visibility: 'public', username: 'streamer', display_name: 'Streamer',
+    ai_overview: 'An overview', ai_transcript_json: null, stream_category: 'Just Chatting',
+    stream_id: 2001, stream_started_at: '2026-10-12 09:30:00', stream_ended_at: '2026-10-12 09:35:00',
+    view_count: 12, is_recording: false,
+};
+
+(async () => {
+    const state = { rundownDown: false, eventsDown: false };
+    const vod2 = { ...vod, id: 502, stream_id: 2002, title: 'A stream with only AI moments' };
+    const vod3 = { ...vod, id: 503, stream_id: 2003, title: 'An agent recording with every chapter source' };
+    const realFetch = globalThis.fetch;
+    const fetchImpl = async (url, opts) => {
+        const u = new URL(String(url));
+        if (u.hostname === 'live.test' || u.hostname === 'chat.test') {
+            const p = u.pathname;
+            if (p === '/api/vods/501') return jsonResponse({ vod, clips: [] });
+            if (p === '/api/vods/502') return jsonResponse({ vod: vod2, clips: [] });
+            if (p === '/api/vods/502/memories') return jsonResponse({ memories: [{ offset_seconds: 15, description: 'Only AI chapter' }] });
+            if (p === '/api/vods/503') return jsonResponse({ vod: vod3, clips: [] });
+            if (p === '/api/vods/503/memories') return jsonResponse({ memories: [{ offset_seconds: 25, description: 'AI fallback moment' }] });
+            if (p === '/api/vods/503/agent-steps') return jsonResponse({ task: 'Fix checkout', steps: [
+                { offset_seconds: 5, title: 'Agent setup', status: 'started' },
+                { offset_seconds: 45, title: 'A failed test', status: 'failed' },
+                { offset_seconds: 150, title: 'Agent check', status: 'started' },
+            ] });
+            if (p === '/api/rundown/e/2003') return jsonResponse({ episode: { chapters: [{ sec: 70, title: 'Rundown topic: the plan' }] } });
+            if (p === '/api/chat/2003/events') return jsonResponse({ stream_id: 2003, events: [{ id: 9, kind: 'source', from_source: 'camera', to_source: 'screen', timestamp: '2026-10-12T09:32:10Z' }] });
+            if (p === '/api/chat/2003/replay') return jsonResponse({ messages: [] });
+            if (p === '/api/rundown/e/2002' || p === '/api/chat/2002/events' || p === '/api/chat/2002/replay') return jsonResponse({ error: 'down' }, 503);
+            if (p === '/api/vods/501/memories') return jsonResponse({ memories: [
+                { offset_seconds: 20, description: 'AI opening — heard: "hello"' },
+                { offset_seconds: 160, description: 'AI demo' },
+            ] });
+            if (p === '/api/rundown/e/2001') {
+                if (state.rundownDown) return jsonResponse({ error: 'down' }, 503);
+                return jsonResponse({ episode: { stream_id: 2001, chapters: [
+                    { sec: 70, title: 'Rundown topic: the plan' },
+                    { sec: 220, title: 'Rundown topic: the next build' },
+                ] } });
+            }
+            if (p === '/api/chat/2001/events') {
+                if (state.eventsDown) return jsonResponse({ error: 'down' }, 503);
+                return jsonResponse({ stream_id: 2001, events: [
+                    { id: 1, kind: 'device', device: 'phone', from_device: 'desktop', orientation: 'portrait', timestamp: '2026-10-12T09:32:10Z' },
+                    { id: 2, kind: 'source', from_source: 'camera', to_source: 'screen', timestamp: '2026-10-12T09:33:10Z' },
+                    { id: 3, kind: 'reconnect', gap_s: 25, timestamp: '2026-10-12T09:34:00Z' },
+                ] });
+            }
+            if (p === '/api/chat/2001/replay') return jsonResponse({ messages: [] });
+            if (p === '/api/vods' || p === '/api/clips') return jsonResponse({ vods: [], clips: [], total: 0, hasMore: false });
+            return jsonResponse({ error: 'not found' }, 404);
+        }
+        return realFetch(url, opts);
+    };
+    const t = await boot({
+        env: {
+            MEDIAHUB_VIDEO_URL: 'https://openvibe.video', MEDIAHUB_LIVE_URL: 'http://live.test',
+            MEDIAHUB_LIVE_PUBLIC_URL: 'https://openvibe.live', MEDIAHUB_CHAT_URL: 'http://chat.test',
+            MEDIAHUB_SEARCH_URL: 'http://live.test', MEDIAHUB_VIDEO_SEARCH: 'off',
+        },
+        fetchImpl,
+    });
+    const getVideo = (p) => request(t.base, p, 'openvibe.video');
+
+    try {
+        await check('watch page merges AI moments, Rundown topics and stream events into chapters', async () => {
+            const r = await getVideo('/v/501');
+            assert.strictEqual(r.status, 200, r.text.slice(0, 300));
+            for (const title of ['AI opening', 'Rundown topic: the plan', 'Switched desktop → phone · portrait', 'AI demo', 'Camera → screen share', 'Rundown topic: the next build', 'Back after 25 s']) {
+                assert.ok(r.text.includes(title), `chapter: ${title}`);
+            }
+            const rows = [...r.text.matchAll(/data-ovv-chapter="(\d+)"[^>]*title="([^"]*)"/g)].map((m) => [Number(m[1]), m[2]]);
+            assert.deepStrictEqual(rows.map((x) => x[0]), [20, 70, 130, 160, 190, 220, 240], 'chapters are in time order: ' + JSON.stringify(rows));
+            assert.ok(r.text.includes('From AI moments, Rundown topics, stream events'), 'the panel says where the chapters came from');
+            const ldMatch = /<script type="application\/ld\+json">([\s\S]*?)<\/script>/.exec(r.text);
+            assert.ok(ldMatch, 'JSON-LD');
+            const graph = JSON.parse(ldMatch[1])['@graph'] || [JSON.parse(ldMatch[1])];
+            const video = graph.find((x) => x['@type'] === 'VideoObject');
+            assert.ok(video && Array.isArray(video.hasPart), 'VideoObject hasPart chapters');
+            assert.strictEqual(video.hasPart.length, 7);
+            assert.ok(video.hasPart.every((c) => c['@type'] === 'Clip' && Number.isInteger(c.startOffset) && /[?&]t=\d+/.test(c.url)), 'Clip entries with startOffset and a moment URL');
+            assert.strictEqual(video.hasPart.find((c) => c.startOffset === 130).name, 'Switched desktop → phone · portrait');
+        });
+
+        await check('chapters.vtt and downloads carry the same merged chapters', async () => {
+            const vtt = await getVideo('/v/501/chapters.vtt');
+            assert.strictEqual(vtt.status, 200);
+            assert.ok(vtt.text.includes('00:00:20.000 --> 00:01:10.000\nAI opening'));
+            assert.ok(vtt.text.includes('00:02:10.000 --> 00:02:40.000\nSwitched desktop → phone · portrait'));
+            assert.ok(vtt.text.includes('00:03:40.000 --> 00:04:00.000\nRundown topic: the next build'));
+            const txt = await getVideo('/v/501/download/chapters.txt');
+            assert.strictEqual(txt.status, 200);
+            assert.ok(txt.text.includes('0:00 Start') && txt.text.includes('1:10 Rundown topic: the plan') && txt.text.includes('2:10 Switched desktop → phone · portrait'));
+        });
+
+        await check('page, chapters.vtt and downloads export the same chapters (including agent steps)', async () => {
+            const r = await getVideo('/v/503');
+            assert.strictEqual(r.status, 200, r.text.slice(0, 300));
+            const pageChapters = [...r.text.matchAll(/data-ovv-chapter="(\d+)"[^>]*title="([^"]*)"/g)].map((m) => ({ offset_seconds: Number(m[1]), description: m[2] }));
+            const expected = [
+                { offset_seconds: 5, description: 'Agent setup' },
+                { offset_seconds: 70, description: 'Rundown topic: the plan' },
+                { offset_seconds: 130, description: 'Camera → screen share' },
+                { offset_seconds: 150, description: 'Agent check' },
+            ];
+            assert.deepStrictEqual(pageChapters, expected, 'the page uses started agent steps (not failed steps or AI moments) merged with Rundown and events');
+
+            const vtt = await getVideo('/v/503/chapters.vtt');
+            assert.strictEqual(vtt.status, 200);
+            const vttChapters = vtt.text.split('\n\n').slice(1).map((b) => {
+                const lines = b.trim().split('\n');
+                const m = /^(\d+):(\d+):(\d+)\.\d+ --> /.exec(lines[0]);
+                return { offset_seconds: Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]), description: lines[1] };
+            });
+            assert.deepStrictEqual(vttChapters, expected, 'chapters.vtt matches the page');
+
+            const json = await getVideo('/v/503/download/chapters.json');
+            assert.strictEqual(json.status, 200);
+            const downloaded = JSON.parse(json.text).chapters.map((c) => ({ offset_seconds: c.start, description: c.title }));
+            assert.deepStrictEqual(downloaded, expected, 'chapters.json download matches the page');
+            const txt = await getVideo('/v/503/download/chapters.txt');
+            assert.strictEqual(txt.status, 200);
+            assert.ok(txt.text.includes('0:05 Agent setup') && txt.text.includes('2:10 Camera → screen share') && txt.text.includes('2:30 Agent check') && !txt.text.includes('AI fallback moment') && !txt.text.includes('A failed test'), 'chapters.txt carries the same agent chapters');
+        });
+
+        await check('a down Rundown or Chat does not remove the AI chapters', async () => {
+            const r = await getVideo('/v/502');
+            assert.strictEqual(r.status, 200);
+            assert.ok(r.text.includes('Only AI chapter'));
+            assert.ok(!r.text.includes('Rundown topic') && !r.text.includes('Switched desktop'));
+            const vtt = await getVideo('/v/502/chapters.vtt');
+            assert.strictEqual(vtt.status, 200);
+            assert.ok(vtt.text.includes('Only AI chapter'));
+        });
+    } finally {
+        await t.close();
+        done();
+    }
+})();
