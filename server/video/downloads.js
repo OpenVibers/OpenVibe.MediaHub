@@ -20,7 +20,7 @@
  */
 const zlib = require('zlib');
 const { html } = require('../render/html');
-const { resolveChapters, clipChaptersOf } = require('./chapters');
+const { resolveChapters, clipChaptersOf, clipWindowOf } = require('./chapters');
 
 const FILE_NAME_MAX = 120;
 const THUMB_MAX_BYTES = 10 * 1024 * 1024;
@@ -293,11 +293,25 @@ function mountDownloads(r, deps) {
         const item = await currentItem(req, res, kind, id);
         if (!item) return null;
         const own = Boolean(req.viewer && req.viewer.kind === 'user' && req.viewer.subject);
-        // Cache policy follows current visibility too (re-check 11:24): an unlisted item's files and
-        // ZIP are never shared-cached, whoever holds the link.
-        const priv = own || item.visibility !== 'public';
-        return { item, own, priv };
+        // A clip's downloads follow its source recording's current access too (re-check 10:57): the
+        // source is re-read now, as the viewer when signed in; when it is gone or no longer readable
+        // by this viewer, nothing of the clip downloads or zips either.
+        let source = null;
+        if (kind === 'clip' && item.vod_id && live.isId(String(item.vod_id))) {
+            source = await currentItem(req, res, 'vod', String(item.vod_id));
+            if (!source) return null;
+        }
+        // Cache: viewer-authorized reads and anything non-public (clip or source) are private no-store.
+        const priv = own || item.visibility !== 'public' || Boolean(source && source.visibility !== 'public');
+        return { item, own, priv, source };
     }
+
+    /** A clip's one playback-window length (re-check 10:57), so download VTT cues end where chapter
+     *  selection stopped; other items keep their duration. */
+    const clipLengthOf = (item) => {
+        const win = clipWindowOf(item);
+        return win ? win.stop - win.start : (Number(item.duration_seconds != null ? item.duration_seconds : item.duration) || 0);
+    };
 
     function metaOf(kind, id, item) {
         const seconds = Number(item.duration_seconds) || 0;
@@ -315,12 +329,13 @@ function mountDownloads(r, deps) {
     }
 
     /** The recording's chapters from the same resolver the watch page and chapters.vtt use. */
-    async function chapterList(req, res, id, item, own, kind) {
+    async function chapterList(req, res, id, item, own, kind, source = null) {
         try {
             const stored = storedChapters ? await storedChapters(kind === 'clip' ? item.vod_id : id).catch(() => null) : null;
             if (kind === 'clip') {
-                // A clip's chapters are its source recording's, inside the clip's window (M40).
-                const sourceVod = item.vod_id ? await live.vod(String(item.vod_id)).then((s) => (s && s.vod) || null).catch(() => null) : null;
+                // A clip's chapters are its source recording's, inside the clip's window (M40), read
+                // under the source access load() just checked at serve time — never the cached read.
+                const sourceVod = source;
                 if (!sourceVod) return [];
                 const out = await resolveChapters({ id: String(item.vod_id), vod: sourceVod, live, chat, own, asPerson: own ? (fn) => asPerson(req, res, fn) : null, stored });
                 return clipChaptersOf(out.chapters, item);
@@ -362,7 +377,7 @@ function mountDownloads(r, deps) {
     }
 
     /** Every text file of the item: [{ name, data }] (what "Everything" zips). */
-    async function textFiles(req, res, kind, id, item, own, meta, base_) {
+    async function textFiles(req, res, kind, id, item, own, meta, base_, source = null) {
         const files = [];
         const segs = transcriptSegments(item);
         if (segs.length) {
@@ -372,7 +387,7 @@ function mountDownloads(r, deps) {
                 { name: `${base_}.transcript.json`, data: transcriptFormats.json(meta, segs) });
         }
         if (kind === 'vod') {
-            const [rows, chs] = await Promise.all([chatRows(item), chapterList(req, res, id, item, own, kind)]);
+            const [rows, chs] = await Promise.all([chatRows(item), chapterList(req, res, id, item, own, kind, source)]);
             if (rows.length) {
                 files.push({ name: `${base_}.chat.txt`, data: chatFormats.txt(meta, rows) },
                     { name: `${base_}.chat.csv`, data: chatFormats.csv(meta, rows) },
@@ -384,10 +399,10 @@ function mountDownloads(r, deps) {
                     { name: `${base_}.chapters.json`, data: chapterFormats.json(meta, chs) });
             }
         } else {
-            const chs = await chapterList(req, res, id, item, own, kind);
+            const chs = await chapterList(req, res, id, item, own, kind, source);
             if (chs.length) {
                 files.push({ name: `${base_}.chapters.txt`, data: chapterFormats.txt(meta, chs) },
-                    { name: `${base_}.chapters.vtt`, data: renderChaptersVtt(chs, item.duration_seconds != null ? item.duration_seconds : item.duration) },
+                    { name: `${base_}.chapters.vtt`, data: renderChaptersVtt(chs, clipLengthOf(item)) },
                     { name: `${base_}.chapters.json`, data: chapterFormats.json(meta, chs) });
             }
         }
@@ -402,7 +417,7 @@ function mountDownloads(r, deps) {
             if (!live.isId(id) || !allowed.has(file)) return notFound(req, res);
             const found = await load(req, res, kind, id);
             if (!found) return notFound(req, res);
-            const { item, own, priv } = found;
+            const { item, own, priv, source } = found;
             const meta = metaOf(kind, id, item);
             const name = fileBase(item, kind);
 
@@ -451,12 +466,12 @@ function mountDownloads(r, deps) {
                 return sendText(res, priv, `${name}.chat.${ext}`, ext, chatFormats[ext](meta, rows));
             }
             if (what === 'chapters') {
-                const chs = await chapterList(req, res, id, item, own, kind);
+                const chs = await chapterList(req, res, id, item, own, kind, source);
                 if (!chs.length) return missing(res);
-                const body = ext === 'vtt' ? renderChaptersVtt(chs, item.duration_seconds != null ? item.duration_seconds : item.duration) : chapterFormats[ext](meta, chs);
+                const body = ext === 'vtt' ? renderChaptersVtt(chs, clipLengthOf(item)) : chapterFormats[ext](meta, chs);
                 return sendText(res, priv, `${name}.chapters.${ext}`, ext, body);
             }
-            const texts = await textFiles(req, res, kind, id, item, own, meta, name);
+            const texts = await textFiles(req, res, kind, id, item, own, meta, name, source);
             const listing = Object.fromEntries(texts.map((f) => [f.name.slice(name.length + 1), f.name]));
             const info = infoJson(meta, item, kind, { video: `${meta.url}/download/video`, ...listing });
             if (file === 'info.json') return sendText(res, priv, `${name}.info.json`, 'json', info);
