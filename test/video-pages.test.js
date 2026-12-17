@@ -60,6 +60,7 @@ function startLive() {
         username: 'streamer', display_name: 'Streamer', view_count: 5, is_recording: false,
         ai_overview: '', ai_transcript_json: null,
     };
+    // object_id arrives via Live #1482's authorized detail projection.
     const publicClip = { object_id: 'med_01M36C11P201ABJECT00000001',
         id: 201, vod_id: 101, title: 'A clip', start_time: 5, end_time: 15, duration_seconds: 10,
         created_at: '2026-10-26T11:00:00.000Z', view_count: 49,
