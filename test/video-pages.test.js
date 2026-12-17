@@ -204,6 +204,7 @@ function startLive() {
         const memories = /^\/api\/vods\/(\d+)\/memories$/.exec(p);
         if (memories) {
             if (memories[1] === '103') return json(404, { error: 'not found' });
+            if (memories[1] === '102') return json(200, { memories: [{ offset_seconds: 10, description: 'Intro & setup' }] });
             if (memories[1] === '101') {
                 if (state.vod101Private) {
                     let who = null;
@@ -640,6 +641,14 @@ function countOccurrences(haystack, needle) {
         const following = await getVideo('/?feed=following');
         assert.ok(following.text.includes('No videos from the channels you follow yet.'));
         assert.ok(following.text.includes('href="https://openvibe.live/channels">Browse channels</a>'));
+    });
+
+    await check('the sitemap carries fresh recordings\' and clips\' chapter moments, none from unlisted or private items (M50)', async () => {
+        const map = (await getVideo('/sitemap.xml')).text.replace(/&amp;/g, '&');
+        assert.ok(map.includes('<loc>https://openvibe.video/v/101?t=10</loc>'), 'the public recording\'s chapter moment is in the sitemap');
+        assert.ok(map.includes('<loc>https://openvibe.video/c/201?t=5</loc>'), 'the public clip\'s rebased moment is in the sitemap');
+        assert.ok(!map.includes('/v/102?t='), 'no moment from the unlisted recording, chapters or not');
+        assert.ok(!map.includes('/c/203?t='), 'no moment from the private clip');
     });
 
     await check('a category page lists its recordings from Search, with the thumbnails Live has', async () => {

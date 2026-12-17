@@ -258,7 +258,27 @@ function clipChaptersOf(list, clip) {
     return out;
 }
 
+/**
+ * A clip's chapter moments, resolved fresh (M50): the clip and its source must both be listed-public
+ * right now (fail closed), then the shared resolver's rows rebased into the clip window — the same
+ * rows its watch page lists. Used where only an id is at hand (the sitemap; the sweep's own copy
+ * lands with its branch). Returns [] on any doubt.
+ */
+async function clipMomentRows(live, clipId) {
+    try {
+        const clipData = await live.currentClip(clipId);
+        const clip = clipData && clipData.clip;
+        const vodId = clip && Number(clip.vod_id);
+        if (!clip || clip.visibility !== 'public' || clip.auto_generated || !Number.isSafeInteger(vodId) || vodId <= 0) return [];
+        const sourceData = await live.currentVod(vodId);
+        const sourceVod = sourceData && sourceData.vod;
+        if (!sourceVod || sourceVod.visibility !== 'public') return [];
+        const resolved = await resolveChapters({ id: String(vodId), vod: sourceVod, live, chat: { streamEvents: async () => [] }, own: false, asPerson: null, stored: null }).catch(() => null);
+        return clipChaptersOf(resolved && resolved.chapters, clip);
+    } catch { return []; }
+}
+
 module.exports = {
     moments, chapterTitle, chapters, streamEventTitle, rundownChaptersOf, eventChaptersOf,
-    mergeChapters, chapterSourceNote, resolveChapters, normalizeStored, clipChaptersOf, clipWindowOf,
+    mergeChapters, chapterSourceNote, resolveChapters, normalizeStored, clipChaptersOf, clipWindowOf, clipMomentRows,
 };
