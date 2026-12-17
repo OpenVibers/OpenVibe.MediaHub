@@ -25,7 +25,7 @@ const long = chapterTitle('word '.repeat(40));
 assert.ok(long.length <= 91 && long.endsWith('…'), long);
 
 // Chapter sources beyond AI moments: Rundown topics, Task AA broadcast events, and their merge.
-const { mergeChapters, streamEventTitle, rundownChaptersOf, eventChaptersOf, clipChaptersOf, clipWindowOf } = require('../server/video/pages');
+const { mergeChapters, streamEventTitle, rundownChaptersOf, eventChaptersOf, clipChaptersOf, clipWindowOf, parseChaptersText } = require('../server/video/pages');
 // A clip's chapters are its source recording's list inside the clip's window, rebased (M39).
 assert.deepStrictEqual(
     clipChaptersOf([{ offset_seconds: 0, description: 'Open' }, { offset_seconds: 10, description: 'Inside' }, { offset_seconds: 30, description: 'After' }], { start_time: 5, end_time: 15, duration_seconds: 10 }),
@@ -48,6 +48,13 @@ assert.deepStrictEqual(clipWindowOf({ start_time: 5, duration_seconds: 10 }), { 
 assert.strictEqual(clipWindowOf({ start_time: 5 }), null, 'neither end_time nor duration: unmappable');
 assert.deepStrictEqual(clipChaptersOf([{ offset_seconds: 14, description: 'Edge' }, { offset_seconds: 40, description: 'Past' }], { start_time: 5, end_time: 115, duration_seconds: 10 }),
     [{ offset_seconds: 9, description: 'Edge' }], 'selection stops at the duration bound, not the far end_time');
+// The creator editor's line format (M38): "m:ss Title", plain seconds, and its refusals.
+assert.deepStrictEqual(parseChaptersText('0:00 Cold open\n1:30 The good part\n90 Duplicate second', 300).chapters,
+    [{ offset_seconds: 0, description: 'Cold open' }, { offset_seconds: 90, description: 'The good part' }]);
+assert.ok(parseChaptersText('soon-ish Nope', 300).error, 'a line without a time is refused');
+assert.ok(parseChaptersText('99:99 Nope', 300).error, 'an impossible time is refused');
+assert.ok(parseChaptersText('10:00 Past the end', 300).error, 'a chapter past the end is refused');
+assert.ok(parseChaptersText('0:10', 300).error, 'a chapter without a title is refused');
 assert.strictEqual(streamEventTitle({ kind: 'device', device: 'phone', from_device: 'desktop', orientation: 'portrait' }), 'Switched desktop → phone · portrait');
 assert.strictEqual(streamEventTitle({ kind: 'device', device: 'tablet' }), 'Switched to tablet');
 assert.strictEqual(streamEventTitle({ kind: 'orientation', orientation: 'landscape' }), 'Turned landscape');

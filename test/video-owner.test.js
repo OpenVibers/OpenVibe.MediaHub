@@ -191,6 +191,37 @@ function vreq(base, path, { method = 'GET', cookie, form, same = true } = {}) {
         assert.ok(!live.clips[201], 'deleted on Live');
     });
 
+    await check('creator chapters: the owner saves, chapters.vtt serves them, clearing restores automatic (M38)', async () => {
+        // No automatic chapters in this world (no memories stub): the track 404s until kim saves his.
+        assert.strictEqual((await vreq(t.base, '/v/101/chapters.vtt')).status, 404, 'no chapters before the owner saves any');
+        const mine = await vreq(t.base, '/v/101', { cookie: kimCookie });
+        assert.ok(mine.text.includes('action="/v/101/chapters"') && mine.text.includes('name="chapters_text"'), 'the owner panel carries the chapter editor; panel=' + mine.text.slice(mine.text.indexOf('Edit this recording'), mine.text.indexOf('Edit this recording') + 900));
+        const strangerPage = await vreq(t.base, '/v/101', { cookie: samCookie });
+        assert.ok(!strangerPage.text.includes('name="chapters_text"'), 'a stranger sees no editor');
+
+        let r = await vreq(t.base, '/v/101/chapters', { method: 'POST', cookie: kimCookie, form: { chapters_text: '0:00 Cold open\n0:20 The good part' } });
+        assert.strictEqual(r.status, 302, `the owner saves (${r.status})`);
+        assert.ok(String(r.headers.location || '').includes('chapters=saved'));
+        const vtt = await vreq(t.base, '/v/101/chapters.vtt');
+        assert.strictEqual(vtt.status, 200);
+        assert.ok(vtt.text.includes('Cold open') && vtt.text.includes('The good part'), 'chapters.vtt serves the saved chapters');
+        const page = await vreq(t.base, '/v/101', { cookie: kimCookie });
+        assert.ok(page.text.includes('0:20 The good part'), 'the editor is prefilled with the saved chapters');
+
+        r = await vreq(t.base, '/v/101/chapters', { method: 'POST', cookie: samCookie, form: { chapters_text: '0:00 Forged' } });
+        assert.strictEqual(r.status, 403, 'a stranger may not edit chapters');
+        r = await vreq(t.base, '/v/101/chapters', { method: 'POST', cookie: kimCookie, form: { chapters_text: 'soon-ish Nope' } });
+        assert.strictEqual(r.status, 400, 'a malformed line is refused');
+        const still = await vreq(t.base, '/v/101/chapters.vtt');
+        assert.ok(still.text.includes('Cold open') && !still.text.includes('Forged'), 'refused saves stored nothing');
+
+        r = await vreq(t.base, '/v/101/chapters', { method: 'POST', cookie: kimCookie, form: { chapters_text: '' } });
+        assert.strictEqual(r.status, 302);
+        assert.ok(String(r.headers.location || '').includes('chapters=cleared'));
+        assert.strictEqual((await vreq(t.base, '/v/101/chapters.vtt')).status, 404, 'clearing returns to the automatic chapters (none here)');
+    });
+
+
     await check('a recording deleted from Video is gone from its channel page', async () => {
         await vreq(t.base, '/@kim');   // warm the list cache
         const r = await vreq(t.base, '/v/101/delete', { method: 'POST', cookie: kimCookie, form: { confirm: '1' } });
