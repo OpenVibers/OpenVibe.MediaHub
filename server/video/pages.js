@@ -62,7 +62,7 @@ const { createVideoApiRoutes } = require('./api');
 const { createUploadApi, mountUploadPages } = require('./upload-routes');
 const { ACCESS_COOKIE, REFRESH_COOKIE } = require('../auth/sso');
 const { mountDownloads, downloadMenu } = require('./downloads');
-const { actionMenu, deleteAction, menuLinks, companion, whatItIs, shareButton, lengthWords, dayLabel, streamDate } = require('./watch-ui');
+const { actionMenu, deleteAction, menuLinks, companion, momentAt, momentStrip, whatItIs, shareButton, lengthWords, dayLabel, streamDate } = require('./watch-ui');
 const { moments, chapters, chapterTitle, resolveChapters, chapterSourceNote, mergeChapters, streamEventTitle, rundownChaptersOf, eventChaptersOf, clipChaptersOf, clipWindowOf } = require('./chapters');
 const { renderThread } = require('openvibe-shared/thread');
 // The composer under videos and pictures is the flat skin (Shared 4.364.0; the owner, 12-05: "I do like this style and
@@ -1880,14 +1880,18 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         const side = companion({ kind: 'vod', id, watchId: vod.watch_id || null, chat: chatRows, chapters: mems, transcript: segs, long: Number(vod.duration_seconds) >= 3600,
             ...(chapterNote ? { notes: { chapters: chapterNote } } : {}) });
         const likes = await likesOf(req, 'vod', id);
+        // A chapter moment (M45): ?t= on a chapter makes this page the moment's own (title, description,
+        // canonical, strip), exactly where the VideoObject and its Clip parts are emitted.
+        const moment = !(ownOnly || vod.is_recording) ? momentAt(mems, req.query.t, segs) : null;
+        const pageTitle = watchTitle(vod.title || 'Stream recording', vod.username, vod.created_at);
         return page(req, res, {
             index: !unlisted && !ownOnly && !thin,
             noindex: unlisted || ownOnly || thin,
             ...(ownOnly ? { cache: cache.htmlHeaders({ private: true }) } : {}),
-            title: watchTitle(vod.title || 'Stream recording', vod.username, vod.created_at),
+            title: moment ? `${moment.title} — ${pageTitle}` : pageTitle,
             styles: ['kit.css', 'thread.css', 'thread-inline.css'],
-            description: about,
-            canonical: `${base}${watchPath}`,
+            description: moment ? (moment.excerpt ? `${moment.title}: ${moment.excerpt}` : moment.title) : about,
+            canonical: moment ? `${base}${watchPath}${watchPath.includes('?') ? '&' : '?'}t=${moment.start}` : `${base}${watchPath}`,
             ...(ownOnly || vod.is_recording ? {} : {
                 jsonLd: videoLd({ base, path: watchPath, item: vod, title: vod.title || 'Stream recording', description: about, chapterList: mems }),
                 image: httpsUrl(vod.thumbnail_url) || undefined, ogType: 'video.other',
@@ -1905,6 +1909,7 @@ ${savedNotice(req)}${req.query.chapters === 'saved' ? notice('Your chapters are 
 <div class="ovv-player-wrap"${labelsUi.attrs(labelsUi.inForce(vod), { owner: vod.username, opened: true })}><video class="ovv-player" data-ov-player${miniAttr(vod.title || 'Stream recording', channelName || vod.username, watchPath, fileOf(vod))} controls preload="metadata" playsinline${posterAttr(httpsUrl(vod.thumbnail_url))}${avatarAttr(vod.username, config.networkUrl)}${shapeAttr} src="${fileOf(vod) || ''}" data-ovv-video${viewsRefAttr}${nextAttr}${viewAttr}${hlsAttr}>${segs.length ? html`<track kind="captions" label="Transcript (AI)" src="/v/${id}/captions.vtt" default>` : ''}${mems.length && !ownOnly ? html`<track kind="chapters" src="/v/${id}/chapters.vtt">` : ''}</video>${pipsTag(pips)}${stageTag(vod.stage_tape, config.video.botUrl)}${agentSteps ? html`<div class="ovv-agent-overlay" data-ovv-agent="${JSON.stringify(agentSteps.map((s) => ({ at: Number(s.offset_seconds), title: s.title, status: s.status, tests: s.tests, cost: s.cost_usd })))}"><strong>AI agent</strong><span class="ovv-agent-task">${agent.task || vod.title}</span><span class="ovv-agent-current" aria-live="polite">Waiting for the first step</span><span class="ovv-agent-ticks" aria-label="Step timeline"></span><span class="ovv-agent-meta"></span></div>` : ''}</div>
 <div class="ovv-head">
 ${titleLine('Stream recording', vod.title || 'Stream recording')}
+${momentStrip(moment)}
 ${labelsUi.chips(labelsUi.inForce(vod))}
 ${partNav}
 ${manageable ? ownerBar('vod', id, vod, !owns(req, 'vod', vod)) : ''}
@@ -2023,15 +2028,16 @@ ${more || ''}
         const clipChapters = clipChaptersOf(clipChapterRows, clip);
         const side = companion({ kind: 'clip', id, watchId: clip.watch_id || null, chat: null, chapters: clipChapters, transcript: segs, long: false });
         const likes = await likesOf(req, 'clip', id);
+        const moment = !(ownOnly || aiClip) ? momentAt(clipChapters, req.query.t, segs) : null;
 
         return page(req, res, {
             index: !unlisted && !ownOnly && !aiClip,
             noindex: unlisted || ownOnly || aiClip,
             ...(ownOnly ? { cache: cache.htmlHeaders({ private: true }) } : {}),
-            title: watchTitle(clip.title || 'Clip', clip.source_streamer_username, clip.created_at),
+            title: moment ? `${moment.title} — ${watchTitle(clip.title || 'Clip', clip.source_streamer_username, clip.created_at)}` : watchTitle(clip.title || 'Clip', clip.source_streamer_username, clip.created_at),
             styles: ['kit.css', 'thread.css', 'thread-inline.css'],
-            description: clip.ai_overview || factualDescription('clip', clip),
-            canonical: `${base}${watchPath}`,
+            description: moment ? (moment.excerpt ? `${moment.title}: ${moment.excerpt}` : moment.title) : (clip.ai_overview || factualDescription('clip', clip)),
+            canonical: moment ? `${base}${watchPath}${watchPath.includes('?') ? '&' : '?'}t=${moment.start}` : `${base}${watchPath}`,
             ...(ownOnly || aiClip ? {} : {
                 jsonLd: videoLd({ base, path: watchPath, item: clip, title: clip.title || 'Clip', description: clip.ai_overview || factualDescription('clip', clip) || attribution, partOf: sourceVod && sourceVod !== 'down' && sourceVod.watch_id ? `/watch?v=${sourceVod.watch_id}` : (clip.vod_id ? `/v/${clip.vod_id}` : null) }),
                 image: httpsUrl(clip.thumbnail_url) || undefined, ogType: 'video.other',
@@ -2048,6 +2054,7 @@ ${cutting ? html`<div class="ovv-player-wrap ovv-cutting" role="status" data-ovv
         : html`<div class="ovv-player-wrap"${labelsUi.attrs(labelsUi.inForce(clip), { owner: clip.username, opened: true })}><video class="ovv-player" data-ov-player${miniAttr(clip.title || 'Clip', clip.source_streamer_display_name || clip.display_name || clip.username, watchPath, fileOf(clip))} controls preload="metadata" playsinline${avatarAttr(clip.username, config.networkUrl)}${posterAttr(httpsUrl(clip.thumbnail_url))} src="${fileOf(clip) || ''}" data-ovv-video${viewsRefAttr}${nextAttr}${viewAttr}${hlsAttr}>${clipChapters.length && !ownOnly ? html`<track kind="chapters" src="/c/${id}/chapters.vtt">` : ''}</video></div>`}
 <div class="ovv-head">
 ${titleLine(aiClip ? 'AI clip' : 'Clip', clip.title || 'Clip')}
+${momentStrip(moment)}
 ${labelsUi.chips(labelsUi.inForce(clip))}
 ${manageable ? ownerBar('clip', id, clip, !owns(req, 'clip', clip)) : ''}
 <div class="ovv-head-row">

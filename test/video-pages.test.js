@@ -485,6 +485,18 @@ function countOccurrences(haystack, needle) {
         assert.strictEqual(q.get('title'), 'A public recording');
     });
 
+    await check('a chapter moment is its own page (M45): title, description, canonical, strip', async () => {
+        const r = await getVideo('/v/101?t=10');
+        assert.strictEqual(r.status, 200);
+        assert.match(r.text, /<title>Intro &amp; setup — A public recording \(@streamer, Oct 12, 2026\)/, 'the moment titles the page');
+        assert.ok(r.text.includes('<link rel="canonical" href="https://openvibe.video/v/101?t=10">'), 'the canonical is the moment address its Clip part already carried');
+        assert.ok(r.text.includes('<meta name="description" content="Intro &amp; setup"'), 'the description is the moment (the stub transcript has no lines inside this chapter)');
+        assert.ok(r.text.includes('class="ovv-moment"') && r.text.includes('Intro &amp; setup') && r.text.includes('0:10–0:30'), 'the strip names the chapter and its range');
+        const plain = await getVideo('/v/101?t=11');
+        assert.ok(!plain.text.includes('class="ovv-moment"'), 'a t= between chapters is just the video page');
+        assert.ok(plain.text.includes('<link rel="canonical" href="https://openvibe.video/v/101">'), 'and keeps the video canonical');
+    });
+
     await check('an agent recording replays its steps and takes chapters from started steps', async () => {
         const page = await getVideo('/v/104');
         assert.strictEqual(page.status, 200);

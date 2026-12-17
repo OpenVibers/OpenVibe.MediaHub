@@ -206,4 +206,31 @@ ${t.body}
 </section>`;
 }
 
-module.exports = { clockOf, lengthWords, dayLabel, streamDate, whatItIs, shareButton, actionMenu, deleteAction, menuLinks, cornerMenu, downloadsFor, companion };
+/**
+ * The chapter a watch page's `?t=` lands on, as a moment page's identity (M45, plan-media-brain §2.8): the
+ * companion's chapter links (and the VideoObject's Clip parts) carry the chapter's exact offset, so only an
+ * exact match counts. `end` is the next chapter's start (null for the last); `excerpt` is what was said
+ * inside the chapter, from the transcript lines the page already has.
+ */
+function momentAt(chapters, t, lines) {
+    const at = Number(t);
+    if (!Array.isArray(chapters) || !Number.isFinite(at)) return null;
+    const i = chapters.findIndex((m) => m && Number(m.offset_seconds) === at);
+    if (i < 0) return null;
+    const next = i + 1 < chapters.length ? Number(chapters[i + 1].offset_seconds) : null;
+    const end = next != null && Number.isFinite(next) ? next : null;
+    const excerpt = (Array.isArray(lines) ? lines : [])
+        .filter((l) => l && Number(l.start) >= at && (end == null || Number(l.start) < end))
+        .slice(0, 3).map((l) => String(l.text || '')).join(' ')
+        .replace(/\s+/g, ' ').trim().slice(0, 200);
+    return { title: String(chapters[i].description || `Chapter ${i + 1}`), start: at, end, excerpt };
+}
+
+/** The moment strip under a watch page's title: the chapter, its range, and what was said in it. */
+function momentStrip(m) {
+    if (!m) return '';
+    const range = m.end != null ? `${clockOf(m.start)}–${clockOf(m.end)}` : clockOf(m.start);
+    return html`<p class="ovv-moment"><span class="ovv-moment-title">${m.title}</span> <span class="ovv-moment-at">${range}</span>${m.excerpt ? html` <span class="ovv-moment-excerpt">“${m.excerpt}”</span>` : ''}</p>`;
+}
+
+module.exports = { clockOf, lengthWords, dayLabel, streamDate, whatItIs, shareButton, actionMenu, deleteAction, menuLinks, cornerMenu, downloadsFor, companion, momentAt, momentStrip };

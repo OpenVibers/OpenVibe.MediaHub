@@ -170,6 +170,25 @@ const VERSE = 'Got some ashwagandha. Got me some magnesium. Got me some daba. Go
         assert.strictEqual(await requeueSummaries(t.ctx.s), 0, 'sixteen attempts in all');
     });
 
+    await check('a chapter moment is its own page (M45): excerpt and canonical; an unlisted upload stays the video page', async () => {
+        await db.query(`INSERT INTO video_upload_ai (upload_id, status, attempts, overview, chapters, segments, highlights, language, updated_at) VALUES ($1, 'done', 1, $2, $3, $4, '[]', 'en', $5)
+                        ON CONFLICT (upload_id) DO UPDATE SET status = 'done', attempts = 1, overview = $2, chapters = $3, segments = $4, updated_at = $5`,
+        [kimOther, FACTS, JSON.stringify([{ start: 0, title: 'Stairs intro' }, { start: 30, title: 'The descent' }]),
+            JSON.stringify([{ start: 0, end: 10, text: 'Cats on stairs.' }, { start: 30, end: 40, text: 'Down they go.' }]), '2026-01-01T00:00:00.000Z']);
+        const otherPath = `/watch?v=${await watchOf(kimOther)}`;
+        const at = await vreq(t.base, `${otherPath}&t=30`);
+        assert.strictEqual(at.status, 200);
+        assert.ok(at.text.includes('<title>The descent — Cat on the stairs'), 'the moment titles the page');
+        const canon = (at.text.match(/<link rel="canonical" href="([^"]+)">/) || [])[1] || '';
+        assert.ok(canon.replace(/&amp;/g, '&').endsWith(`${otherPath}&t=30`), `the canonical is the moment address (${canon})`);
+        assert.ok(at.text.includes('content="The descent: Down they go."'), 'the description is the moment and its words');
+        assert.ok(at.text.includes('class="ovv-moment"') && at.text.includes('Down they go.'), 'the strip quotes the chapter');
+        const between = await vreq(t.base, `${otherPath}&t=31`);
+        assert.ok(!between.text.includes('class="ovv-moment"'), 'between chapters: the plain video page');
+        const unlisted = await vreq(t.base, `${path}&t=30`, { cookie: samCookie });
+        assert.ok(!unlisted.text.includes('class="ovv-moment"'), 'an unlisted upload gets no moment page');
+    });
+
     await t.close();
     await live.close();
     done();

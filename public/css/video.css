@@ -450,6 +450,8 @@ a.ovv-channel-name:hover { text-decoration: underline; }
 .ovv-line .ovv-time { padding-top: 2px; }
 .ovv-line:hover .ovv-time, .ovv-line:focus-visible .ovv-time { text-decoration: underline; }
 .ovv-line[hidden] { display: none; }
+.ovv-moment { margin: 6px 0 0; color: var(--ovv-dim, #8fa3bf); font-size: .92rem; line-height: 1.5; }
+.ovv-moment-title { font-weight: 700; color: var(--text-primary, #e6edf7); }
 .ovv-line.is-current { background: color-mix(in srgb, var(--ovv-accent) 13%, transparent); }
 .ovv-chat-row.is-current { background: none; }
 
