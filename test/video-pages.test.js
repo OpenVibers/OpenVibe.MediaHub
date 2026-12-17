@@ -60,7 +60,7 @@ function startLive() {
         username: 'streamer', display_name: 'Streamer', view_count: 5, is_recording: false,
         ai_overview: '', ai_transcript_json: null,
     };
-    const publicClip = {
+    const publicClip = { object_id: 'med_01M36C11P201ABJECT00000001',
         id: 201, vod_id: 101, title: 'A clip', start_time: 5, end_time: 15, duration_seconds: 10,
         created_at: '2026-10-26T11:00:00.000Z', view_count: 49,
         playback_url: 'https://openvibe.media/c/201', thumbnail_url: null, visibility: 'public',
@@ -894,8 +894,8 @@ function countOccurrences(haystack, needle) {
     });
 
     await check('Clip caption tracks: page advertises source + stored languages, ?lang= proxies Media, unknown language 404s (M36)', async () => {
-        t.media.objects.set('med_01M36CLIP201OBJECT0000001', {
-            id: 'med_01M36CLIP201OBJECT0000001', legacy_ref: 'legacy:live:clip:201',
+        t.media.objects.set('med_01M36C11P201ABJECT00000001', {
+            id: 'med_01M36C11P201ABJECT00000001', legacy_ref: 'legacy:live:clip:201',
             visibility: 'public', lifecycle_status: 'ready', mime_type: 'video/webm', size_bytes: 10,
             content_hash: 'x', owner_subject: 'user:clipper', filename: 'clip201.webm', created_at: '2026-10-12T10:00:00.000Z',
         });
@@ -903,7 +903,7 @@ function countOccurrences(haystack, needle) {
         const realLangs = t.ctx.videoAi && t.ctx.videoAi.objectCaptionLangs;
         t.ctx.videoAi = t.ctx.videoAi || {};
         t.ctx.videoAi.objectCaptionLangs = async (objectId) => {
-            assert.strictEqual(objectId, 'med_01M36CLIP201OBJECT0000001', 'the probe asks for the resolved object');
+            assert.strictEqual(objectId, 'med_01M36C11P201ABJECT00000001', 'the probe asks for the resolved object');
             return [{ lang: 'en', source_lang: 'en' }, { lang: 'es', source_lang: 'en' }];
         };
         try {
