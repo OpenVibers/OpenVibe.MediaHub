@@ -20,7 +20,7 @@
  */
 const zlib = require('zlib');
 const { html } = require('../render/html');
-const { resolveChapters } = require('./chapters');
+const { resolveChapters, clipChaptersOf } = require('./chapters');
 
 const FILE_NAME_MAX = 120;
 const THUMB_MAX_BYTES = 10 * 1024 * 1024;
@@ -273,7 +273,7 @@ const TYPES = {
 const VOD_FILES = new Set(['video', 'thumbnail', 'info.json', 'all.zip',
     'transcript.txt', 'transcript.srt', 'transcript.vtt', 'transcript.json', 'chat.txt', 'chat.csv', 'chat.json',
     'chapters.txt', 'chapters.vtt', 'chapters.json']);
-const CLIP_FILES = new Set(['video', 'thumbnail', 'info.json', 'all.zip', 'transcript.txt', 'transcript.srt', 'transcript.vtt', 'transcript.json']);
+const CLIP_FILES = new Set(['video', 'thumbnail', 'info.json', 'all.zip', 'transcript.txt', 'transcript.srt', 'transcript.vtt', 'transcript.json', 'chapters.txt', 'chapters.vtt', 'chapters.json']);
 
 /**
  * Mount /v/:id/download/:file and /c/:id/download/:file. `deps` are the watch pages' own readers, so a file holds
@@ -315,9 +315,17 @@ function mountDownloads(r, deps) {
     }
 
     /** The recording's chapters from the same resolver the watch page and chapters.vtt use. */
-    async function chapterList(req, res, id, item, own) {
+    async function chapterList(req, res, id, item, own, kind) {
         try {
-            const out = await resolveChapters({ id, vod: item, live, chat, own, asPerson: own ? (fn) => asPerson(req, res, fn) : null, stored: storedChapters ? await storedChapters(id).catch(() => null) : null });
+            const stored = storedChapters ? await storedChapters(kind === 'clip' ? item.vod_id : id).catch(() => null) : null;
+            if (kind === 'clip') {
+                // A clip's chapters are its source recording's, inside the clip's window (M40).
+                const sourceVod = item.vod_id ? await live.vod(String(item.vod_id)).then((s) => (s && s.vod) || null).catch(() => null) : null;
+                if (!sourceVod) return [];
+                const out = await resolveChapters({ id: String(item.vod_id), vod: sourceVod, live, chat, own, asPerson: own ? (fn) => asPerson(req, res, fn) : null, stored });
+                return clipChaptersOf(out.chapters, item);
+            }
+            const out = await resolveChapters({ id, vod: item, live, chat, own, asPerson: own ? (fn) => asPerson(req, res, fn) : null, stored });
             return out.chapters;
         } catch { return []; }
     }
@@ -364,7 +372,7 @@ function mountDownloads(r, deps) {
                 { name: `${base_}.transcript.json`, data: transcriptFormats.json(meta, segs) });
         }
         if (kind === 'vod') {
-            const [rows, chs] = await Promise.all([chatRows(item), chapterList(req, res, id, item, own)]);
+            const [rows, chs] = await Promise.all([chatRows(item), chapterList(req, res, id, item, own, kind)]);
             if (rows.length) {
                 files.push({ name: `${base_}.chat.txt`, data: chatFormats.txt(meta, rows) },
                     { name: `${base_}.chat.csv`, data: chatFormats.csv(meta, rows) },
@@ -373,6 +381,13 @@ function mountDownloads(r, deps) {
             if (chs.length) {
                 files.push({ name: `${base_}.chapters.txt`, data: chapterFormats.txt(meta, chs) },
                     { name: `${base_}.chapters.vtt`, data: renderChaptersVtt(chs, item.duration_seconds) },
+                    { name: `${base_}.chapters.json`, data: chapterFormats.json(meta, chs) });
+            }
+        } else {
+            const chs = await chapterList(req, res, id, item, own, kind);
+            if (chs.length) {
+                files.push({ name: `${base_}.chapters.txt`, data: chapterFormats.txt(meta, chs) },
+                    { name: `${base_}.chapters.vtt`, data: renderChaptersVtt(chs, item.duration_seconds != null ? item.duration_seconds : item.duration) },
                     { name: `${base_}.chapters.json`, data: chapterFormats.json(meta, chs) });
             }
         }
@@ -436,9 +451,9 @@ function mountDownloads(r, deps) {
                 return sendText(res, priv, `${name}.chat.${ext}`, ext, chatFormats[ext](meta, rows));
             }
             if (what === 'chapters') {
-                const chs = await chapterList(req, res, id, item, own);
+                const chs = await chapterList(req, res, id, item, own, kind);
                 if (!chs.length) return missing(res);
-                const body = ext === 'vtt' ? renderChaptersVtt(chs, item.duration_seconds) : chapterFormats[ext](meta, chs);
+                const body = ext === 'vtt' ? renderChaptersVtt(chs, item.duration_seconds != null ? item.duration_seconds : item.duration) : chapterFormats[ext](meta, chs);
                 return sendText(res, priv, `${name}.chapters.${ext}`, ext, body);
             }
             const texts = await textFiles(req, res, kind, id, item, own, meta, name);
