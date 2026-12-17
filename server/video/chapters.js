@@ -161,7 +161,8 @@ function mergeChapters({ ai = [], rundown = [], events = [], durationSeconds = 0
     return capped.map(({ offset_seconds, description }) => ({ offset_seconds, description }));
 }
 
-function chapterSourceNote({ ai = 0, rundown = 0, events = 0 } = {}) {
+function chapterSourceNote({ ai = 0, rundown = 0, events = 0, own = 0 } = {}) {
+    if (own) return 'From your chapters';
     const parts = [];
     if (ai) parts.push('AI moments');
     if (rundown) parts.push('Rundown topics');
@@ -174,7 +175,11 @@ function chapterSourceNote({ ai = 0, rundown = 0, events = 0 } = {}) {
  * `own` reads a private recording's AI state as the signed-in owner through `asPerson` (the caller's SSO wrapper);
  * a public recording reads Live signed out. Every source fails soft to [].
  */
-async function resolveChapters({ id, vod, live, chat, own = false, asPerson = null }) {
+async function resolveChapters({ id, vod, live, chat, own = false, asPerson = null, stored = null }) {
+    // The creator's own chapters (M39, as M38) replace the automatic merge everywhere this resolver
+    // is used; re-normalized defensively.
+    const mine = normalizeStored(stored, vod && vod.duration_seconds);
+    if (mine) return { chapters: mine, counts: { own: mine.length } };
     const vid = String(id != null ? id : (vod && vod.id));
     const run = (pub, priv) => {
         const call = own && asPerson
@@ -202,7 +207,57 @@ async function resolveChapters({ id, vod, live, chat, own = false, asPerson = nu
     return { chapters: merged, counts: { ai: ai.length, rundown: rundownRows.length, events: eventRows.length } };
 }
 
+function normalizeStored(rows, durationSeconds) {
+    if (!Array.isArray(rows)) return null;
+    const length = Math.max(0, Number(durationSeconds) || 0);
+    const out = rows.map((c) => ({
+        offset_seconds: Math.round(Number(c && c.offset_seconds)),
+        description: String((c && c.description) || '').replace(/\s+/g, ' ').trim().slice(0, 120),
+    })).filter((c) => Number.isFinite(c.offset_seconds) && c.offset_seconds >= 0 && c.description && (length === 0 || c.offset_seconds < length));
+    out.sort((a, b) => a.offset_seconds - b.offset_seconds);
+    return out.length ? out : null;
+}
+
+/** The one playback window of a clip (re-check 10:57): [start, stop) in the source recording's time.
+ *  end_time and the duration are both candidates and the earlier stop wins when they disagree, so chapter
+ *  selection and the VTT renderer bound cues by the same window (the last cue keeps a positive length
+ *  inside the clip even when duration is missing or fields disagree). Null when unmappable. */
+function clipWindowOf(clip) {
+    if (!clip || clip.start_time == null || clip.start_time === '') return null;
+    const start = Number(clip.start_time);
+    if (!Number.isFinite(start) || start < 0) return null;
+    const stops = [];
+    const end = Number(clip.end_time);
+    if (Number.isFinite(end) && end > start) stops.push(end);
+    const dur = Number(clip.duration_seconds != null ? clip.duration_seconds : clip.duration);
+    if (Number.isFinite(dur) && dur > 0) stops.push(start + dur);
+    if (!stops.length) return null;
+    const stop = Math.min(...stops);
+    return stop > start ? { start, stop } : null;
+}
+
+/** A recording's chapters inside one clip's window, rebased to clip time (M39): the chapter covering
+ *  the clip's start opens it at 0; chapters starting inside the window follow. [] when unmappable. */
+function clipChaptersOf(list, clip) {
+    if (!Array.isArray(list) || !clip) return [];
+    const win = clipWindowOf(clip);
+    if (!win) return [];
+    const { start, stop } = win;
+    const rows = list.map((c) => ({ offset_seconds: Number(c && c.offset_seconds), description: String((c && c.description) || '') }))
+        .filter((c) => Number.isFinite(c.offset_seconds) && c.description)
+        .sort((a, b) => a.offset_seconds - b.offset_seconds);
+    const covering = [...rows].reverse().find((c) => c.offset_seconds <= start);
+    const out = [];
+    if (covering) out.push({ offset_seconds: 0, description: covering.description });
+    for (const c of rows) {
+        // Fractional offsets stay fractional (M39 fix): rounding collided cues and could reach past
+        // the clip end; the VTT renderer formats milliseconds exactly.
+        if (c.offset_seconds > start && c.offset_seconds < stop) out.push({ offset_seconds: c.offset_seconds - start, description: c.description });
+    }
+    return out;
+}
+
 module.exports = {
     moments, chapterTitle, chapters, streamEventTitle, rundownChaptersOf, eventChaptersOf,
-    mergeChapters, chapterSourceNote, resolveChapters,
+    mergeChapters, chapterSourceNote, resolveChapters, normalizeStored, clipChaptersOf, clipWindowOf,
 };
