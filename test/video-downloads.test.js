@@ -42,6 +42,8 @@ function startLive() {
             stream_started_at: '2026-10-26 20:53:39', stream_ended_at: '2026-10-26 21:37:29', stream_offset_sec: 709, part: 2,
             playback_url: 'https://openvibe.media/v/6026', file_url: 'https://openvibe.media/v/6026', thumbnail_url: 'https://media.test/t/vod-6026.jpg',
             visibility: 'public', username: 'Maticus', display_name: 'Maticus', ai_transcript_json: transcript, stream_category: 'outdoors' },
+        6031: { id: 6031, title: 'Linked only', duration_seconds: 60, created_at: '2026-10-25 10:00:00', visibility: 'unlisted', username: 'Maticus', display_name: 'Maticus',
+            playback_url: 'https://openvibe.media/v/6031', ai_transcript_json: JSON.stringify([{ start: 1, end: 2, text: 'linked secret' }]) },
         6030: { id: 6030, object_id: 'med_01M37V0D6030ABJECT00000003', title: 'Kept to myself', duration_seconds: 60, created_at: '2026-10-25 10:00:00', visibility: 'private', username: 'Maticus', display_name: 'Maticus',
             playback_url: 'https://openvibe.media/v/6030', ai_transcript_json: JSON.stringify([{ start: 1, end: 2, text: 'secret' }]) },
     };
@@ -286,6 +288,19 @@ function unzip(buf) {
         assert.ok(rname && rfiles[rname].toString().includes('Private moment'), 'the renamed owner\'s ZIP carries the private chapters');
         const squatter = t.network.addUser('Maticus');
         assert.strictEqual((await t.get('/v/6030/download/chapters.txt', { as: squatter })).status, 404, 'the username squatter finds no private download');
+    });
+
+    await check('an unlisted recording: files and ZIP download with the link, never shared-cached (re-check)', async () => {
+        const txt = await t.get('/v/6031/download/transcript.txt');
+        assert.strictEqual(txt.status, 200, `an unlisted transcript downloads (${txt.status})`);
+        assert.ok(txt.text.includes('linked secret'));
+        assert.strictEqual(txt.headers.get('cache-control'), 'private, no-store', 'unlisted files are never shared-cached');
+        const info = await t.get('/v/6031/download/info.json');
+        assert.strictEqual(info.status, 200);
+        assert.strictEqual(info.headers.get('cache-control'), 'private, no-store', 'unlisted details are never shared-cached');
+        const zip = await t.get('/v/6031/download/all.zip');
+        assert.strictEqual(zip.status, 200);
+        assert.strictEqual(zip.headers.get('cache-control'), 'private, no-store', 'the unlisted ZIP is never shared-cached');
     });
 
     await check('an unknown file or id is a 404', async () => {
