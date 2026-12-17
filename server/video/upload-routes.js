@@ -560,6 +560,7 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
         const exactSec = (v) => String(Math.round(Math.max(0, Number(v) || 0) * 1000) / 1000);
         const bestHighlight = (() => {
             if (!viewerClip || !signedIn(req) || !aiDone || !Array.isArray(ai.highlights) || !row.duration_seconds) return null;
+            if (ctx.videoCuts.sourceEligible && !ctx.videoCuts.sourceEligible(row)) return null;
             const dur = Number(row.duration_seconds);
             const top = ai.highlights
                 .map((h) => ({ start: Math.max(0, Number(h.start)), end: Math.min(dur, Number(h.end)), score: Number(h.score) || 0 }))

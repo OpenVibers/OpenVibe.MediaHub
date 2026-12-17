@@ -190,6 +190,15 @@ const VERSE = 'Got some ashwagandha. Got me some magnesium. Got me some daba. Go
         // Too long for the endpoint (M41 re-check): the best moment over the cap hides the button.
         await db.query("UPDATE video_upload_ai SET highlights = $2 WHERE upload_id = $1", [kimOther, JSON.stringify([{ start: 10, end: 130, score: 9, excerpt: 'overlong' }])]);
         assert.ok(!(await vreq(t.base, otherPath, { cookie: samCookie })).text.includes('Clip the best moment'), 'a best moment longer than the cap shows no clip button');
+        // Oversized source (re-check): a short highlight still hides the button, by the same check the POST
+        // enforces (413 cut.too_long) — never a button that can only fail.
+        assert.strictEqual(t.ctx.videoCuts.sourceEligible({ duration_seconds: 300 }), true, 'a short source is eligible');
+        await db.query("UPDATE video_upload_ai SET highlights = $2 WHERE upload_id = $1", [kimOther, JSON.stringify([{ start: 4.8, end: 64.8, score: 9, excerpt: 'the peak' }])]);
+        await db.query('UPDATE video_uploads SET duration_seconds = 20000 WHERE id = $1', [kimOther]);
+        assert.strictEqual(t.ctx.videoCuts.sourceEligible({ duration_seconds: 20000 }), false, 'an oversized source is not');
+        assert.ok(!(await vreq(t.base, otherPath, { cookie: samCookie })).text.includes('Clip the best moment'), 'a short highlight on an oversized source shows no clip button');
+        await db.query('UPDATE video_uploads SET duration_seconds = 300 WHERE id = $1', [kimOther]);
+        assert.ok((await vreq(t.base, otherPath, { cookie: samCookie })).text.includes('Clip the best moment'), 'back inside the limit, the button returns');
     });
 
     await t.close();
