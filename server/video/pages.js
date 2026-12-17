@@ -805,6 +805,16 @@ function createVideoRoutes(ctx) {
         } catch { return null; }
     }
 
+    /** Verified chapter ownership (M38 review fix): the recording's immutable creator subject id
+     *  (Live's creator_subject_id) against the signed-in subject — never the mutable username, which a
+     *  rename breaks for the true owner and a freed name hands to a stranger. Staff may edit any. */
+    function chapterEditorOf(req, item) {
+        if (!signedIn(req) || !item) return false;
+        if (isStaff(req)) return true;
+        const owner = String(item.creator_subject_id || '');
+        return /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(owner) && owner === String(req.viewer.subject || '');
+    }
+
     const signedIn = (req) => Boolean(req.viewer && req.viewer.kind === 'user' && req.viewer.subject);
     const ownerOf = (req) => `user:${req.viewer.subject}`;
     async function likesOf(req, kind, id) {
@@ -1017,7 +1027,7 @@ ${whole ? html`<input type="hidden" name="recording_time" value="1">` : ''}
 </form>` });
     }
 
-    function ownerPanel(kind, id, item, chaptersText = '') {
+    function ownerPanel(kind, id, item, chaptersText = '', showChapters = false) {
         const what = kind === 'vod' ? 'recording' : 'clip';
         const action = `/${kind === 'vod' ? 'v' : 'c'}/${id}`;
         return html`<details class="ovv-panel ovv-owner" id="manage"><summary><h2 id="h-owner"><i class="ovg-fill" data-ov-icon="pencil" aria-hidden="true"></i> Edit this ${what}</h2><span class="ovv-fine">Title, ${kind === 'vod' ? 'description, ' : ''}who can see it, labels</span></summary>
@@ -1028,7 +1038,7 @@ ${visibilityChoices(item.visibility || 'public')}
 ${labelsUi.picker(item, { what: `the ${what}`, id: `labels-${kind}` })}
 <button class="ovv-btn ovv-btn--primary" type="submit">Save changes</button>
 </form>
-${kind === 'vod' ? html`<form class="ovv-owner-form" method="post" action="/v/${id}/chapters">
+${kind === 'vod' && showChapters ? html`<form class="ovv-owner-form" method="post" action="/v/${id}/chapters">
 <label class="ovv-field"><span>Chapters</span><textarea name="chapters_text" rows="6" maxlength="20000" placeholder="0:00 First chapter">${chaptersText}</textarea></label>
 <p class="ovv-fine">One chapter per line: the time, then the title (for example <code>12:30 Building the robot</code>). Saving replaces the automatic chapters on the watch page, the seek bar and the downloads. Leave it empty and save to remove yours and go back to automatic.</p>
 <button class="ovv-btn ovv-btn--primary" type="submit">Save chapters</button>
@@ -1782,6 +1792,7 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         }
         if (vod && vod.ai_overview) vod.ai_overview = String(vod.ai_overview).trim() || null;
         const manageable = mayManage(req, 'vod', vod);
+        const chapterEditor = chapterEditorOf(req, vod);
         const clips = Array.isArray(data.clips) ? data.clips.filter((c) => c && c.visibility !== 'private') : [];
 
         const segs = transcriptSegments(vod);
@@ -1894,7 +1905,7 @@ ${channelRow(vod.username, channelName, vod.follower_count)}
 ${vod.is_recording ? html`<p class="ovv-recording" role="status"><i class="ovg-fill" data-ov-icon="circle" aria-hidden="true"></i> This recording is still in progress. <a href="${liveChannel}">Watch the live channel</a>.</p>` : ''}
 </div>
 </div>
-${manageable ? ownerPanel('vod', id, vod, ownChaptersText) : ''}
+${manageable ? ownerPanel('vod', id, vod, ownChaptersText, chapterEditor) : ''}
 ${watchAbout({ related: vod.title, facts, description: vod.description || about, ai: vod.ai_overview, chapters: side && mems && mems.length ? [] : mems, path: watchPath, tags: Array.isArray(vod.tags) ? vod.tags : [], from: channelName ? html`<p class="ovv-about-from">Streamed live on <a href="${liveChannel}"><span${markAttr({ username: vod.username })}>${channelName}</span>'s OpenVibe.Live channel</a>${vod.stream_category ? html`, in ${String(vod.stream_category).charAt(0).toUpperCase()}${String(vod.stream_category).slice(1)}` : ''}.</p>` : '' })}
 <section class="ovv-panel ovv-comments">${commentsHtml}</section>
 </div>
@@ -2078,7 +2089,7 @@ ${more || ''}
         let data = await live.vod(id);
         if (!data || !data.vod) data = await ownView(req, res, 'vod', id);
         if (!data || !data.vod) return notFound(req, res);
-        if (!mayManage(req, 'vod', data.vod)) {
+        if (!chapterEditorOf(req, data.vod)) {
             return page(req, res, { title: 'Not your recording', body: html`<h1>Not your recording</h1>${notice('Only the recording’s owner (or OpenVibe staff) can edit its chapters.', 'bad')}<p><a class="ovv-btn" href="${back}">Go back</a></p>` }, 403);
         }
         const text = String((req.body && req.body.chapters_text) || '');

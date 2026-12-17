@@ -81,6 +81,7 @@ function vreq(base, path, { method = 'GET', cookie, form, same = true } = {}) {
     const kim = t.network.addUser('kim');
     const sam = t.network.addUser('sam');
     const kimCookie = t.signIn(kim);
+    live.vods[101].creator_subject_id = kim.subject;   // as Live's withUserFields overlay sends it (M38)
     const samCookie = t.signIn(sam);
 
     await check('only the channel sees the Manage panel', async () => {
@@ -195,7 +196,7 @@ function vreq(base, path, { method = 'GET', cookie, form, same = true } = {}) {
         // No automatic chapters in this world (no memories stub): the track 404s until kim saves his.
         assert.strictEqual((await vreq(t.base, '/v/101/chapters.vtt')).status, 404, 'no chapters before the owner saves any');
         const mine = await vreq(t.base, '/v/101', { cookie: kimCookie });
-        assert.ok(mine.text.includes('action="/v/101/chapters"') && mine.text.includes('name="chapters_text"'), 'the owner panel carries the chapter editor; panel=' + mine.text.slice(mine.text.indexOf('Edit this recording'), mine.text.indexOf('Edit this recording') + 900));
+        assert.ok(mine.text.includes('action="/v/101/chapters"') && mine.text.includes('name="chapters_text"'), 'the owner panel carries the chapter editor');
         const strangerPage = await vreq(t.base, '/v/101', { cookie: samCookie });
         assert.ok(!strangerPage.text.includes('name="chapters_text"'), 'a stranger sees no editor');
 
@@ -214,6 +215,19 @@ function vreq(base, path, { method = 'GET', cookie, form, same = true } = {}) {
         assert.strictEqual(r.status, 400, 'a malformed line is refused');
         const still = await vreq(t.base, '/v/101/chapters.vtt');
         assert.ok(still.text.includes('Cold open') && !still.text.includes('Forged'), 'refused saves stored nothing');
+
+        // Renamed owner: same subject, new username — a username match would refuse her.
+        const renamedKim = { ...kim, username: 'kim2' };
+        r = await vreq(t.base, '/v/101/chapters', { method: 'POST', cookie: t.signIn(renamedKim), form: { chapters_text: '0:00 Renamed save' } });
+        assert.strictEqual(r.status, 302, `the renamed owner (same subject) still saves (${r.status})`);
+        // Squatter: holds the freed username but is a different subject — a username match would have allowed him.
+        const squatter = t.network.addUser('kim');
+        r = await vreq(t.base, '/v/101/chapters', { method: 'POST', cookie: t.signIn(squatter), form: { chapters_text: '0:00 Squatted' } });
+        assert.strictEqual(r.status, 403, 'a username squatter (different subject) may not edit chapters');
+        const squatterPage = await vreq(t.base, '/v/101', { cookie: t.signIn(squatter) });
+        assert.ok(!squatterPage.text.includes('name="chapters_text"'), 'the squatter sees no chapter editor');
+        const renamedVtt = await vreq(t.base, '/v/101/chapters.vtt');
+        assert.ok(renamedVtt.text.includes('Renamed save') && !renamedVtt.text.includes('Squatted'), "only the verified owner's save landed");
 
         r = await vreq(t.base, '/v/101/chapters', { method: 'POST', cookie: kimCookie, form: { chapters_text: '' } });
         assert.strictEqual(r.status, 302);
