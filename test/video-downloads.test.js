@@ -37,7 +37,8 @@ globalThis.fetch = async (url, opts) => {
 function startLive() {
     const transcript = JSON.stringify([{ start: 11, end: 14.5, text: 'What is up, "guys"' }, { start: 20, end: 22, text: 'Bird drama' }]);
     const vods = {
-        6026: { id: 6026, object_id: 'med_01M37V0D6026ABJECT00000001', stream_id: 2795,   // object_id as Live's M41 detail projection sends it title: 'BIRD DRAMA (Part 2)', duration_seconds: 1921, file_size: 570688809, created_at: '2026-10-26 21:05:28',
+        // object_id here is Live's M41 detail projection output (real shape); absence degrades fail-soft.
+        6026: { id: 6026, object_id: 'med_01M37V0D6026ABJECT00000001', stream_id: 2795, title: 'BIRD DRAMA (Part 2)', duration_seconds: 1921, file_size: 570688809, created_at: '2026-10-26 21:05:28',
             stream_started_at: '2026-10-26 20:53:39', stream_ended_at: '2026-10-26 21:37:29', stream_offset_sec: 709, part: 2,
             playback_url: 'https://openvibe.media/v/6026', file_url: 'https://openvibe.media/v/6026', thumbnail_url: 'https://media.test/t/vod-6026.jpg',
             visibility: 'public', username: 'Maticus', display_name: 'Maticus', ai_transcript_json: transcript, stream_category: 'outdoors' },
