@@ -45,6 +45,7 @@
         let serverRanges = null;
         let serverGaps = null;
         let serverMarkers = null;
+        let serverBroadcast = null;
 
         // The reconnecting chip over the last frame (M27): shown while the playhead sits in a
         // snapshot gap, naming the reason and the wait left in it. Created once per player.
@@ -82,6 +83,7 @@
             liveEdge: durationMs,
             windowEnd: durationMs,
             ...(serverGaps && serverGaps.length ? { gaps: serverGaps } : {}),
+            ...(serverBroadcast ? { broadcast: serverBroadcast } : {}),
             markers: serverMarkers || [],
             ...(chapterList.length ? { chapters: chapterList } : {}),
             ...(framesCache ? { frames: framesCache } : {}),
@@ -91,10 +93,15 @@
             const durationMs = Number.isFinite(video.duration) && video.duration > 0 ? video.duration * 1000 : 0;
             if (!durationMs) return;
             if (!tl) {
+                // M29: resume is keyed to the broadcast (the timeline's object id, from its URL), not
+                // the part — except a shared ?t= link, which always wins over the remembered place.
+                const hasT = /[?&]t=/.test(location.search);
+                const bcMatch = /\/timelines\/([^/?#]+)/.exec(framesUrl || '');
                 tl = window.OpenVibeTimeline.create(barEl, {
                     mode: 'vod',
+                    ...(bcMatch ? { broadcastId: decodeURIComponent(bcMatch[1]) } : {}),
                     timeline: timelineObj(durationMs),
-                    position: (video.currentTime || 0) * 1000,
+                    ...(hasT ? { position: (video.currentTime || 0) * 1000 } : {}),
                     shareUrl: (atMs) => {
                         const u = new URL(location.href);
                         u.searchParams.set('t', String(Math.round(atMs / 1000)));
@@ -108,6 +115,9 @@
                     },
                 });
                 tl.bindVideo(video, { startMs: 0 });
+                if (!hasT && tl.position() > (video.currentTime || 0) * 1000 + 1000 && tl.position() < durationMs - 2000) {
+                    try { video.currentTime = tl.position() / 1000; } catch { /* metadata still settling */ }
+                }
                 video.addEventListener('timeupdate', () => {
                     if (video.playbackRate !== 1 && video.duration && video.currentTime >= video.duration - 0.5) video.playbackRate = 1;
                     if (currentGap) paintOverlay();
@@ -139,6 +149,7 @@
                             .filter((m) => m && Number.isFinite(+m.at_ms))
                             .map((m) => ({ at_ms: +m.at_ms, ...(m.kind ? { kind: String(m.kind) } : {}), ...(m.label || m.title ? { label: String(m.label || m.title) } : {}), ...(m.id ? { id: String(m.id) } : {}) }));
                     }
+                    if (body.broadcast && typeof body.broadcast === 'object') serverBroadcast = body.broadcast;
                     if (frames) framesCache = absolutize(frames, framesUrl);
                     ensureTl();
                     if (retryPending && framesCache && framesCache.status === 'pending') {
