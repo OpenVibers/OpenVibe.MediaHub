@@ -1499,7 +1499,7 @@ ${labelsUi.picker(item, { what: `the ${what}`, id: `labels-${kind}` })}
                 ...(listed.length ? [seo.jsonLd.itemList('Latest stream recordings on OpenVibe.Video', listed, { url: `${base}/` })] : []),
             ],
             body: html`<div class="ovv-app-home">
-<header class="ovv-app-head"><h1>${signedIn(req) ? 'Your video feed' : 'Videos from OpenVibe'}</h1>${signedIn(req) ? '' : html`<a class="ovv-feed-signin" href="/auth/login?next=%2F">Sign in</a>`}</header>
+<header class="ovv-app-head"><h1>${signedIn(req) ? 'Your video feed' : 'Watch OpenVibe recordings, catch up on streams, or upload a video to share.'}</h1>${signedIn(req) ? '' : html`<a class="ovv-feed-signin" href="/auth/login?next=%2F">Sign in</a>`}</header>
 <nav class="ovv-feed-chips" aria-label="Video feed">
 ${[['all', 'All'], ['streams', 'Streams'], ['clips', 'Clips'], ['uploads', 'Uploads'], ['following', 'Following']].map(([key, label]) => html`<a href="${key === 'all' ? '/' : `/?feed=${key}`}"${feedKind === key ? html` aria-current="page"` : ''}>${label}</a>`)}
 </nav>

@@ -181,11 +181,18 @@ async function createApp(opts = {}) {
     release.mount(app, { registry: metrics.registry });
 
     const videoHost = (() => { try { return new URL(config.video.url).hostname; } catch { return null; } })();
+    const driveHost = (() => { try { return new URL(config.baseUrl).hostname; } catch { return null; } })();
     // Video advertises its own public reads, not the drive API. The drive and Pics keep the
     // existing OpenAPI endpoint and /api/v1/openapi.json keeps its same-host redirect.
     require('./video/openapi').mount(app, { videoHost, videoUrl: config.video.url });
     openapi.mount(app, { hosts: [config.baseUrl, config.video.url, config.pics.url] });
 
+    // The MediaHub drive host also syndicates the newest public videos: /feed.xml and /feed.atom answer on
+    // every host (UI note #2402), not only on openvibe.video.
+    app.use((req, res, next) => {
+        if (req.method === 'GET' && (req.path === '/feed.xml' || req.path === '/feed.atom') && req.hostname === driveHost) return videoRoutes(req, res, next);
+        next();
+    });
     // ── Host routing: openvibe.video is OpenVibe.Video, openvibe.pics is OpenVibe.Pics; every other host
     // (openvibe.download) stays the drive. On those hosts the drive's pages, API and legal pages never answer.
     const picsHost = (() => { try { return new URL(config.pics.url).hostname; } catch { return null; } })();

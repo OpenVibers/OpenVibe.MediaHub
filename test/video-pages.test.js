@@ -761,7 +761,15 @@ function countOccurrences(haystack, needle) {
                 assert.ok(page.text.includes('<link rel="alternate" type="application/atom+xml" title="OpenVibe.Video: newest videos (Atom)" href="/feed.atom">'), `${p}: Atom head link`);
             }
             const llms = (await getVideo('/llms.txt')).text;
-            assert.ok(llms.includes('- [Feeds](https://openvibe.video/feed.xml): RSS and Atom (https://openvibe.video/feed.atom) for the newest public videos'), llms);
+            assert.ok(llms.includes('- [Feeds](https://openvibe.video/feed.xml): RSS and Atom (https://openvibe.video/feed.atom) for the newest public videos'), llms);            const driveRss = await request(t.base, '/feed.xml', 'openvibe.download');
+            assert.strictEqual(driveRss.status, 200, driveRss.text);
+            assert.match(driveRss.headers['content-type'], /^application\/rss\+xml/);
+            const picsFeed = await request(t.base, '/feed.xml', 'openvibe.pics');
+            assert.strictEqual(picsFeed.status, 404, 'Pics has no video feed');
+            const driveHome = await t.get('/');
+            assert.ok(driveHome.text.includes('<link rel="alternate" type="application/rss+xml" title="OpenVibe.MediaHub: newest videos (RSS)" href="/feed.xml">'), 'MediaHub home names the RSS feed');
+            assert.ok(driveHome.text.includes('<link rel="alternate" type="application/atom+xml" title="OpenVibe.MediaHub: newest videos (Atom)" href="/feed.atom">'), 'MediaHub home names the Atom feed');
+
         } finally { feedExtra = false; }
     });
 
