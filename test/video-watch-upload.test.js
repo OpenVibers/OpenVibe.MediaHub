@@ -151,6 +151,34 @@ const VERSE = 'Got some ashwagandha. Got me some magnesium. Got me some daba. Go
         assert.strictEqual((await form(samCookie, { channel: 'not a name' })).status, 400);
     });
 
+    // Caption translations (M32): ?lang= translates once through the fake (cached in the real
+    // table), the source language serves the original, and the watch page gains the track.
+    t.ctx.videoAi.translationsFor = async (row, ai, lang) => {
+        const hit = await db.maybe('SELECT segments FROM video_upload_captions WHERE upload_id = $1 AND lang = $2', [row.id, lang]);
+        if (hit) return typeof hit.segments === 'string' ? JSON.parse(hit.segments) : hit.segments;
+        const segs = ai.segments.map((x) => ({ ...x, translation: `ES:${x.text}` }));
+        await db.query('INSERT INTO video_upload_captions (upload_id, lang, segments, created_at) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING', [row.id, lang, JSON.stringify(segs), '2026-01-01T00:00:00.000Z']);
+        return segs;
+    };
+    t.ctx.videoAi.captionLangs = async (id) => (await db.many('SELECT lang FROM video_upload_captions WHERE upload_id = $1 ORDER BY lang ASC', [id])).map((r) => r.lang);
+
+    await check('captions in the viewer\'s language: translated once, cached, tracked on the page; private stays gated', async () => {
+        const es = await vreq(t.base, `/u/${main}/captions.vtt?lang=es`);
+        assert.strictEqual(es.status, 200, `the es captions serve (${es.status})`);
+        assert.ok(es.text.includes('ES:Got some ashwagandha'), 'the translated words serve');
+        const en = await vreq(t.base, `/u/${main}/captions.vtt?lang=en`);
+        assert.ok(en.text.includes('Got some ashwagandha') && !en.text.includes('ES:'), 'the source language serves the original');
+        const page = await vreq(t.base, path, { cookie: kimCookie });
+        assert.ok(page.text.includes('<track kind="captions" label="Captions (AI)"'), 'the source track stays, default');
+        assert.ok(page.text.includes(`srclang="es"`) && page.text.includes(`/u/${main}/captions.vtt?lang=es`), 'the es track joins the page');
+        await db.query(`INSERT INTO video_upload_ai (upload_id, status, attempts, overview, chapters, segments, highlights, language, updated_at) VALUES ($1, 'done', 1, '', '[]', $2, '[]', 'en', '2026-01-01T00:00:00.000Z') ON CONFLICT (upload_id) DO NOTHING`,
+            [kimPrivate, JSON.stringify([{ start: 0, end: 5, text: 'diary words' }])]);
+        assert.strictEqual((await vreq(t.base, `/u/${kimPrivate}/captions.vtt?lang=es`)).status, 404, 'a stranger gets no private translation');
+        const own = await vreq(t.base, `/u/${kimPrivate}/captions.vtt?lang=es`, { cookie: kimCookie });
+        assert.strictEqual(own.status, 200, 'the owner gets the private translation');
+        assert.ok(own.text.includes('ES:diary words'));
+    });
+
     await check('the measurements are asked again: 30 minutes after, then later each time; captions and chapters stay meanwhile', async () => {
         const { requeueSummaries } = require('../server/video/ai-edit');
         const at = (ms) => new Date(Date.now() - ms).toISOString();

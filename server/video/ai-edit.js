@@ -77,12 +77,12 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
         audience: 'openvibe.ai', fetch: fetchImpl,
     }) : null;
 
-    async function run(input, idempotencyKey, target) {
+    async function run(input, idempotencyKey, target, workflow = 'media.analyze') {
         const token = await tokens.getToken();
         const res = await fetchImpl(`${url}/api/v1/runs?wait=60000`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', Accept: 'application/json', Authorization: `Bearer ${token}` },
-            body: JSON.stringify({ workflow: 'media.analyze', input, target, idempotency_key: idempotencyKey }),
+            body: JSON.stringify({ workflow, input, target, idempotency_key: idempotencyKey }),
             signal: AbortSignal.timeout(75_000),
         });
         const body = await res.json().catch(() => null);
@@ -171,8 +171,61 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
         } finally { sweeping = false; }
     }
 
+    /**
+     * Caption translations for one upload (M32): the cached per-language segments, translating
+     * through OpenVibe.AI's ai.translate workflow on first ask (chunked at the workflow's 120
+     * texts per call) and caching the result here. Returns null when AI cannot translate (not
+     * enabled, refused, or a mismatched reply) — callers answer a plain 404 in that language.
+     * The source segments' own language comes from the AI row; the caller has already applied
+     * the upload's visibility gate, so no Media object identity is needed.
+     */
+    async function translationsFor(row, ai, lang) {
+        try {
+            const hit = await s.db.maybe('SELECT segments FROM video_upload_captions WHERE upload_id = $1 AND lang = $2', [row.id, lang]);
+            if (hit) return parse(hit.segments, []);
+        } catch { /* cache read failed; translate below still applies */ }
+        if (!enabled || !ai || !Array.isArray(ai.segments) || !ai.segments.length) return null;
+        const sourceLang = String(ai.language || 'en').split('-')[0] || 'en';
+        const segs = ai.segments.filter((x) => x && Number.isFinite(Number(x.start)) && Number.isFinite(Number(x.end)) && Number(x.end) > Number(x.start) && typeof x.text === 'string' && x.text.trim());
+        if (!segs.length) return null;
+        const out = segs.map((x) => ({ start: Number(x.start), end: Number(x.end), text: x.text }));
+        try {
+            for (let i = 0; i < out.length; i += 120) {
+                const chunk = out.slice(i, i + 120);
+                const r = await run(
+                    { object_id: `video-upload:${row.id}`, lang, source_lang: sourceLang, texts: chunk.map((x) => x.text) },
+                    `media-hub.captions.translate:${row.id}:${lang}:${Math.floor(i / 120)}`,
+                    { service: 'media-hub', type: 'video', id: row.id },
+                    'ai.translate',
+                );
+                const translations = r && r.output && r.output.translations;
+                if (!Array.isArray(translations) || translations.length !== chunk.length) return null;
+                chunk.forEach((x, j) => { x.translation = String(translations[j]); });
+            }
+        } catch (e) {
+            log.warn(`[video-ai] captions translate ${row.id}/${lang}: ${e && e.message}`);
+            return null;
+        }
+        try {
+            await s.db.query(
+                'INSERT INTO video_upload_captions (upload_id, lang, segments, created_at) VALUES ($1, $2, $3, $4) ON CONFLICT (upload_id, lang) DO NOTHING',
+                [row.id, lang, JSON.stringify(out), s.iso()],
+            );
+        } catch { /* a concurrent ask may have stored it first; the segments still serve */ }
+        return out;
+    }
+
+    /** Languages with a cached translation for this upload (for the watch page's tracks). */
+    async function captionLangs(uploadId) {
+        try {
+            const rows = await s.db.many('SELECT lang FROM video_upload_captions WHERE upload_id = $1 ORDER BY lang ASC', [uploadId]);
+            return (rows || []).map((r) => String(r.lang)).filter(Boolean);
+        } catch { return []; }
+    }
+
     return {
         enabled, sweep,
+        translationsFor, captionLangs,
         async forUpload(row) {
             const ai = await s.db.maybe('SELECT * FROM video_upload_ai WHERE upload_id = $1', [row.id]);
             return ai ? { ...ai, overview: ai.overview ? (String(ai.overview).trim() || null) : ai.overview, chapters: parse(ai.chapters, []), segments: parse(ai.segments, []), tags: parse(ai.tags, []), seen: parse(ai.seen, []), highlights: parse(ai.highlights, null) } : null;
