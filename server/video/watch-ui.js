@@ -170,10 +170,15 @@ function downloadsFor(kind, id, what) {
  * Chat replay, chapters and transcript in one panel. `chat` = { rows, leftOut } (rows: { offset, name, text }) or
  * null; `chapters` = [{ offset_seconds, description }]; `transcript` = [{ start, text }] (an `end` too, where the
  * caller has one; else a line ends where the next begins); `long` = the video is an hour or longer. Null when there
- * is none of the three. `lineClip` = { action, cap } (a public upload a signed-in viewer may clip): each line no
- * longer than the cap gets a one-tap clip form posting its exact range there (M44); the last line, having no end
- * here, gets none.
+ * is none of the three. `lineClip` = { action, cap, duration } (a public upload a signed-in viewer may clip): a
+ * line inside the same limits the clip endpoint enforces (at least a second, at most the cap, ending inside the
+ * video) gets a one-tap clip form posting its exact range there (M44) — at most LINE_CLIP_MAX of them, so a
+ * 5,000-line transcript does not add 5,000 tab stops; the clip panel above covers the rest. A line whose end is
+ * not known ends where the next line begins; the last such line gets none.
  */
+
+/** The most per-line clip forms one transcript gets (M44, re-check). */
+const LINE_CLIP_MAX = 200;
 function companion({ kind, id, watchId = null, chat, chapters, transcript, long, downloads = true, notes = {}, lineClip = null }) {
     // A chapter is a moment on the item's watch page: /watch?v=<watch id>&t=<seconds>, or the numbered page until it has
     // an id (which redirects). The downloads below stay the numeric routes the files are served on.
@@ -195,6 +200,7 @@ function companion({ kind, id, watchId = null, chat, chapters, transcript, long,
         });
     }
     if (transcript && transcript.length) {
+        let clips = 0;
         tabs.push({
             key: 'transcript', tab: 'Transcript', title: 'Transcript', count: transcript.length,
             note: notes.transcript || 'Written by AI from the audio — it can be wrong',
@@ -202,7 +208,13 @@ function companion({ kind, id, watchId = null, chat, chapters, transcript, long,
             body: html`<div class="ovv-tp-body ovv-transcript-body" data-ovv-transcript>${transcript.map((s, i) => {
                 const line = html`<button type="button" class="ovv-line" data-ovv-at="${Math.floor(s.start)}" data-ovv-seek="${s.start}" title="Play from here"><span class="ovv-time">${clockOf(s.start, long)}</span><span>${s.text}</span></button>`;
                 const end = s.end != null ? Number(s.end) : i + 1 < transcript.length ? Number(transcript[i + 1].start) : null;
-                if (!lineClip || end == null || !(end > s.start) || end - s.start > lineClip.cap) return line;
+                // The endpoint's own limits (cut.js trim): a real range of at least a second, no more than the
+                // viewer's cap, ending inside the video — plus the LINE_CLIP_MAX bound above.
+                const fits = lineClip && end != null && Number.isFinite(end) && Number.isFinite(Number(s.start)) && Number(s.start) >= 0
+                    && end > s.start && end - s.start >= 1 && end - s.start <= lineClip.cap
+                    && (lineClip.duration == null || end <= lineClip.duration + 0.05);
+                if (!fits || clips >= LINE_CLIP_MAX) return line;
+                clips += 1;
                 const form = html`<form class="ovv-line-clip" method="post" action="${lineClip.action}"><input type="hidden" name="start" value="${secsOf(s.start)}"><input type="hidden" name="end" value="${secsOf(end)}"><button type="submit" class="ovv-mini-btn" title="Clip this line" aria-label="Clip this line"><i class="ovg-fill" data-ov-icon="scissors" aria-hidden="true"></i></button></form>`;
                 return html`<div class="ovv-line-row">${line}${form}</div>`;
             })}<p class="ovv-tp-empty" hidden data-ovv-search-empty>No line has that.</p></div>`,

@@ -202,21 +202,23 @@ const VERSE = 'Got some ashwagandha. Got me some magnesium. Got me some daba. Go
     });
 
     await check('a transcript line can be clipped in one tap (M44)', async () => {
-        // kimOther gets AI lines of its own: two short, one far over the clip cap, one last (no end here).
+        // kimOther gets AI lines of its own: a fractional cue before a gap, a short one, one far over the clip
+        // cap, and a last cue whose known end still counts.
         await db.query("UPDATE video_uploads SET duration_seconds = 300 WHERE id = $1", [kimOther]);
         await db.query(`INSERT INTO video_upload_ai (upload_id, status, attempts, overview, chapters, segments, highlights, language, updated_at) VALUES ($1, 'done', 1, $2, '[]', $3, '[]', 'en', $4)
                         ON CONFLICT (upload_id) DO UPDATE SET status = 'done', attempts = 1, overview = $2, chapters = '[]', segments = $3, updated_at = $4`,
         [kimOther, FACTS, JSON.stringify([
-            { start: 0, end: 5, text: 'Hello stairs world.' },
-            { start: 5, end: 9, text: 'The cat descends.' },
-            { start: 9, end: 200, text: 'One very long sentence that keeps going and going and going.' },
+            { start: 0, end: 4.8, text: 'Hello stairs world.' },
+            { start: 20, end: 24, text: 'The cat descends.' },
+            { start: 24, end: 200, text: 'One very long sentence that keeps going and going and going.' },
             { start: 200, end: 205, text: 'The final line here.' },
         ]), '2026-01-01T00:00:00.000Z']);
         const otherPath = `/watch?v=${await watchOf(kimOther)}`;
         const asViewer = await vreq(t.base, otherPath, { cookie: samCookie });
         assert.strictEqual(asViewer.status, 200);
-        const forms = [...asViewer.text.matchAll(/<form class="ovv-line-clip" method="post" action="\/u\/([0-9A-Za-z_]+)\/clip"><input type="hidden" name="start" value="([\d.]+)"><input type="hidden" name="end" value="([\d.]+)">/g)];
-        assert.deepStrictEqual(forms.map((m) => [m[2], m[3]]), [['0', '5'], ['5', '9']], 'each short line posts its exact range; the over-cap and last lines get none');
+        const lineForms = (text) => [...text.matchAll(/<form class="ovv-line-clip" method="post" action="\/u\/([0-9A-Za-z_]+)\/clip"><input type="hidden" name="start" value="([\d.]+)"><input type="hidden" name="end" value="([\d.]+)">/g)];
+        const forms = lineForms(asViewer.text);
+        assert.deepStrictEqual(forms.map((m) => [m[2], m[3]]), [['0', '4.8'], ['20', '24'], ['200', '205']], 'a fractional cue before a gap keeps its own end (not the next line start), the last cue keeps its known end, and the over-cap line gets none');
         assert.ok(forms.every((m) => m[1] === kimOther), 'every line form posts to this upload');
         // Posting the first line's range makes the viewer's clip, through the same endpoint as the panel.
         const made = await new Promise((resolve, reject) => {
@@ -235,6 +237,12 @@ const VERSE = 'Got some ashwagandha. Got me some magnesium. Got me some daba. Go
         assert.ok(!asGuest.text.includes('ovv-line-clip'), 'no line clip for a guest');
         const asOwner = await vreq(t.base, `/u/${kimOther}`, { cookie: kimCookie });
         assert.ok(!asOwner.text.includes('ovv-line-clip'), 'no line clip for the owner');
+        // The controls are bounded: a 300-line transcript adds at most 200 of them, not 300 tab stops.
+        await db.query("UPDATE video_uploads SET duration_seconds = 900 WHERE id = $1", [kimOther]);
+        const many = Array.from({ length: 300 }, (_, i) => ({ start: i * 2, end: i * 2 + 1.5, text: `Line ${i} here.` }));
+        await db.query('UPDATE video_upload_ai SET segments = $2 WHERE upload_id = $1', [kimOther, JSON.stringify(many)]);
+        const long = await vreq(t.base, otherPath, { cookie: samCookie });
+        assert.strictEqual(lineForms(long.text).length, 200, 'the per-line clip controls stop at 200');
     });
 
     await t.close();

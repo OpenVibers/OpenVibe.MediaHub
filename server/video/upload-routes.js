@@ -61,17 +61,28 @@ function transcriptLines(segments) {
         const text = String((g && g.text) || '').replace(/\s+/g, ' ').trim();
         if (!text) continue;
         const start = Math.max(0, Number(g.start) || 0);
-        const end = Number(g.end) > start ? Number(g.end) : start;
+        // A known end rides along on the line (M44): without it a cue spoken 0-5s before a gap to 20s would
+        // clip as 0-20s. Split lines get their proportional end too; no known end, no end carried.
+        const knownEnd = Number(g.end) > start ? Number(g.end) : null;
+        const end = knownEnd != null ? knownEnd : start;
         const parts = text.match(/[^.!?]+[.!?]+["')\]]*\s*|[^.!?]+$/g) || [text];
-        if (parts.length < 2 || end - start < 8) { out.push({ start, text }); continue; }
+        if (parts.length < 2 || end - start < 8) { out.push(knownEnd != null ? { start, text, end } : { start, text }); continue; }
         let at = 0, buf = '', from = 0;
         for (const part of parts) {
             if (!buf) from = at;
             buf = buf ? `${buf} ${part.trim()}` : part.trim();
             at += part.length;
-            if (buf.length >= 44) { out.push({ start: start + (end - start) * (from / text.length), text: buf }); buf = ''; }
+            if (buf.length >= 44) {
+                const lineStart = start + (end - start) * (from / text.length);
+                const lineEnd = Math.max(lineStart, start + (end - start) * (at / text.length));
+                out.push(knownEnd != null ? { start: lineStart, text: buf, end: lineEnd } : { start: lineStart, text: buf });
+                buf = '';
+            }
         }
-        if (buf) out.push({ start: start + (end - start) * (from / text.length), text: buf });
+        if (buf) {
+            const lineStart = start + (end - start) * (from / text.length);
+            out.push(knownEnd != null ? { start: lineStart, text: buf, end } : { start: lineStart, text: buf });
+        }
     }
     return out.slice(0, 5000);
 }
@@ -608,7 +619,7 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
         const lines = aiDone ? transcriptLines(ai.segments) : [];
         const side = ready ? companion({ kind: 'upload', id: row.id, watchId: row.watch_id || null, chat: null, chapters: chapterList.length > 1 ? chapterList : [],
             transcript: lines, long: Number(row.duration_seconds) >= 3600, downloads: false,
-            lineClip: viewerClip && signedIn(req) ? { action: `/u/${row.id}/clip`, cap: clipCap } : null,
+            lineClip: viewerClip && signedIn(req) ? { action: `/u/${row.id}/clip`, cap: clipCap, duration: Number(row.duration_seconds) || null } : null,
             notes: { chapters: 'Made by AI from the video', transcript: 'Written by AI from the audio — it can be wrong' } }) : null;
         const channelRows = ready && channel ? await up.channel(channel, 49).catch(() => []) : [];
         const channelCount = channelRows.length + (channelRows.some((x) => x.id === row.id) || !listed ? 0 : 1);
