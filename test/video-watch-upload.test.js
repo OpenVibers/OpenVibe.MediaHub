@@ -243,6 +243,14 @@ const VERSE = 'Got some ashwagandha. Got me some magnesium. Got me some daba. Go
         await db.query('UPDATE video_upload_ai SET segments = $2 WHERE upload_id = $1', [kimOther, JSON.stringify(many)]);
         const long = await vreq(t.base, otherPath, { cookie: samCookie });
         assert.strictEqual(lineForms(long.text).length, 200, 'the per-line clip controls stop at 200');
+        // Oversized source (re-check): even a valid short cue gets no button — the POST would refuse the
+        // source with 413, by the same shared check (sourceEligible in cut.js).
+        assert.strictEqual(t.ctx.videoCuts.sourceEligible({ duration_seconds: 20000 }), false, 'an oversized source is not eligible');
+        await db.query('UPDATE video_uploads SET duration_seconds = 20000 WHERE id = $1', [kimOther]);
+        const over = await vreq(t.base, otherPath, { cookie: samCookie });
+        assert.ok(!over.text.includes('ovv-line-clip'), 'no line clip controls on an oversized source');
+        await db.query('UPDATE video_uploads SET duration_seconds = 900 WHERE id = $1', [kimOther]);
+        assert.ok((await vreq(t.base, otherPath, { cookie: samCookie })).text.includes('ovv-line-clip'), 'back inside the limit, the controls return');
     });
 
     await t.close();
