@@ -11,7 +11,7 @@ const assert = require('assert');
 const http = require('http');
 const { boot, check, done } = require('./helpers/boot');
 
-function vreq(base, path, { method = 'GET', cookie, json, body } = {}) {
+function vreq(base, path, { method = 'GET', cookie, json, body, form } = {}) {
     return new Promise((resolve, reject) => {
         const u = new URL(base + path);
         const h = { Host: 'openvibe.video' };
@@ -19,7 +19,8 @@ function vreq(base, path, { method = 'GET', cookie, json, body } = {}) {
         if (method !== 'GET') h['sec-fetch-site'] = 'same-origin';
         let data;
         if (json) { data = Buffer.from(JSON.stringify(json)); h['content-type'] = 'application/json'; }
-        if (body) { data = body; h['content-type'] = 'application/octet-stream'; }
+        else if (form) { data = Buffer.from(new URLSearchParams(form).toString()); h['content-type'] = 'application/x-www-form-urlencoded'; }
+        else if (body) { data = body; h['content-type'] = 'application/octet-stream'; }
         if (data) h['content-length'] = data.length;
         const req = http.request({ hostname: u.hostname, port: u.port, path: u.pathname + u.search, method, headers: h }, (res) => {
             const chunks = [];
@@ -168,6 +169,24 @@ const VERSE = 'Got some ashwagandha. Got me some magnesium. Got me some daba. Go
         assert.strictEqual(await requeueSummaries(t.ctx.s), 1, 'twelve is no longer the end');
         await db.query("UPDATE video_upload_ai SET status = 'done', attempts = 16, updated_at = $1 WHERE upload_id = $2", [at(3 * 86400e3), main]);
         assert.strictEqual(await requeueSummaries(t.ctx.s), 0, 'sixteen attempts in all');
+    });
+
+    await check('clip the best moment (M41): the top-scored highlight as a one-tap clip for a signed-in viewer', async () => {
+        await db.query('UPDATE video_uploads SET duration_seconds = 300 WHERE id = $1', [kimOther]);
+        await db.query(`INSERT INTO video_upload_ai (upload_id, status, attempts, overview, chapters, segments, highlights, language, updated_at)
+                        VALUES ($1, 'done', 1, '', '[]', '[]', $2, 'en', '2026-01-01T00:00:00.000Z')
+                        ON CONFLICT (upload_id) DO UPDATE SET status = 'done', highlights = $2, updated_at = EXCLUDED.updated_at`,
+            [kimOther, JSON.stringify([{ start: 2, end: 5, score: 1, excerpt: 'early' }, { start: 4, end: 124, score: 9, excerpt: 'the peak' }])]);
+        const otherPath = `/watch?v=${await watchOf(kimOther)}`;
+        const page = await vreq(t.base, otherPath, { cookie: samCookie });
+        assert.ok(page.text.includes('Clip the best moment · 0:04–1:04'), 'the best-moment form shows the top-scored range clamped to the 60s cap');
+        assert.ok(page.text.includes(`action="/u/${kimOther}/clip"`) && page.text.includes('value="0:04"') && page.text.includes('value="1:04"'), 'the one-tap form posts the clamped range');
+        assert.ok(!(await vreq(t.base, otherPath, { cookie: kimCookie })).text.includes('Clip the best moment'), 'the owner sees no best-moment form (Studio is theirs)');
+        assert.ok(!(await vreq(t.base, otherPath)).text.includes('Clip the best moment'), 'a guest sees no best-moment form');
+        const posted = await vreq(t.base, `/u/${kimOther}/clip`, { method: 'POST', cookie: samCookie, form: { start: '0:04', end: '1:04' } });
+        assert.strictEqual(posted.status, 303, posted.text);
+        const cut = await db.maybe('SELECT ranges FROM video_cuts WHERE upload_id = $1 ORDER BY created_at DESC LIMIT 1', [kimOther]);
+        assert.deepStrictEqual(typeof cut.ranges === 'string' ? JSON.parse(cut.ranges) : cut.ranges, [[4, 64]], 'the queued clip is exactly the best moment');
     });
 
     await t.close();
