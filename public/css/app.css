@@ -118,3 +118,6 @@ button.sc-btn.sc-primary { border: 0; }
 .dl-share-btn { padding: 6px 12px; border-radius: 999px; border: 1px solid var(--border, rgba(255, 255, 255, .14)); color: var(--text-primary, #e8ecf3); font-weight: 600; font-size: 12.5px; }
 /* Design rule 201 (the owner, 11-14): a page starts within 12 px of the bar, 8 px on a phone. */
 @media (max-width: 640px) { .page { padding-top: 8px; } }
+
+/* Task 109 (12-16): bare video element gets a visible keyboard focus ring (#1232). */
+video:focus-visible { outline: 2px solid var(--ovv-accent, var(--accent, #2dd4bf)); outline-offset: -2px; }
