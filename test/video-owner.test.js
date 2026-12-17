@@ -9,6 +9,10 @@ const assert = require('assert');
 const http = require('http');
 const { boot, check, done } = require('./helpers/boot');
 
+const subjectOf = (auth) => {
+    const tok = String(auth || '').split(' ')[1] || '';
+    try { return JSON.parse(Buffer.from(tok.split('.')[1] || '', 'base64url').toString('utf8')).subject_id || null; } catch { return null; }
+};
 const usernameOf = (auth) => {
     const tok = String(auth || '').replace(/^Bearer /, '');
     try { return JSON.parse(Buffer.from(tok.split('.')[1], 'base64url').toString('utf8')).username || null; } catch { return null; }
@@ -26,6 +30,7 @@ function startLive() {
     const server = http.createServer((req, res) => {
         const url = new URL(req.url, 'http://127.0.0.1');
         const who = usernameOf(req.headers.authorization);
+        const subjectId = subjectOf(req.headers.authorization);
         const json = (status, body) => { const t = JSON.stringify(body); res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(t); };
         let raw = '';
         req.on('data', (c) => { raw += c; });
@@ -37,7 +42,8 @@ function startLive() {
                 const store = m[1] === 'vods' ? vods : clips;
                 const item = store[m[2]];
                 if (!item) return json(404, { error: 'not found' });
-                const owns = who && who === item.username;
+                // Live keys ownership on the immutable account (subject), not the mutable username.
+                const owns = item.creator_subject_id ? (subjectId && subjectId === item.creator_subject_id) : (who && who === item.username);
                 if (req.method === 'GET') {
                     if (item.visibility === 'private' && !owns) return json(404, { error: 'not found' });
                     return json(200, m[1] === 'vods' ? { vod: item, clips: [] } : { clip: item });
@@ -241,6 +247,19 @@ function vreq(base, path, { method = 'GET', cookie, form, same = true } = {}) {
         assert.ok(privVtt.text.includes('Hidden gem'));
         assert.strictEqual((await vreq(t.base, '/v/103/chapters.vtt')).status, 404, 'anonymous finds no private chapters.vtt');
         assert.strictEqual((await vreq(t.base, '/v/103/chapters.vtt', { cookie: samCookie })).status, 404, 'a stranger finds no private chapters.vtt');
+
+        // Renamed owner on the PRIVATE recording (round 3): subject-verified page + chapters-only
+        // panel (Manage controls stay behind their gate), private no-store track, squatter shut out.
+        const renamedPriv = await vreq(t.base, '/v/103', { cookie: t.signIn(renamedKim) });
+        assert.strictEqual(renamedPriv.status, 200, `the renamed owner sees their private recording (${renamedPriv.status})`);
+        assert.ok(renamedPriv.text.includes('name="chapters_text"'), 'the renamed owner sees the chapter editor on the private page');
+        assert.ok(!renamedPriv.text.includes('action="/v/103/manage"'), 'unrelated Manage controls stay behind their existing gate');
+        const renamedPrivVtt = await vreq(t.base, '/v/103/chapters.vtt', { cookie: t.signIn(renamedKim) });
+        assert.strictEqual(renamedPrivVtt.status, 200, 'the renamed owner reads the private chapters.vtt');
+        assert.ok(/private/.test(renamedPrivVtt.headers['cache-control'] || ''), 'the private track is never shared-cached');
+        r = await vreq(t.base, '/v/103/chapters', { method: 'POST', cookie: t.signIn(renamedKim), form: { chapters_text: '0:00 Renamed private' } });
+        assert.strictEqual(r.status, 302, 'the renamed owner edits private chapters');
+        assert.strictEqual((await vreq(t.base, '/v/103', { cookie: t.signIn(squatter) })).status, 404, 'the username squatter finds no private page');
 
         r = await vreq(t.base, '/v/101/chapters', { method: 'POST', cookie: kimCookie, form: { chapters_text: '' } });
         assert.strictEqual(r.status, 302);
