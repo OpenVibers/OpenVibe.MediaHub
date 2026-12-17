@@ -424,7 +424,11 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
         if (own || who.staff) return true;
         if (row.state !== 'active' || row.status !== 'ready') return false;
         if (ctx.sharing) {
-            const share = await ctx.sharing.shareOf('video', row.id).catch(() => null);
+            const share = await ctx.sharing.shareOf('video', row.id).catch(() => undefined);
+            // A failed lookup is not "no share row" (re-check): it must not fall back to the legacy bit,
+            // or a legacy-public upload whose current share is restricted serves its page while sharing
+            // is down. Fail closed here — owners and staff already returned above — so the page 404s.
+            if (share === undefined) return false;
             if (share) return await ctx.sharing.canView(req.viewer, 'video', row.id).catch(() => false);
         }
         return up.canSee(row, who);

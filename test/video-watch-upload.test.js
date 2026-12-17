@@ -243,6 +243,16 @@ const VERSE = 'Got some ashwagandha. Got me some magnesium. Got me some daba. Go
         assert.ok(anyLd(upgraded.text).some((x) => x['@type'] === 'VideoObject'), 'a public audience overrules a stale private bit');
         await dropShare();
         await db.query("UPDATE video_uploads SET visibility = 'public' WHERE id = $1", [kimOther]);
+        // A failed share lookup fails closed (re-check): a legacy-public upload does not serve its page
+        // to a stranger while sharing is down; the owner still sees their own.
+        const realShareOf = t.ctx.sharing.shareOf;
+        t.ctx.sharing.shareOf = async () => { throw new Error('sharing down'); };
+        try {
+            assert.strictEqual((await vreq(t.base, otherPath)).status, 404, 'an anonymous GET 404s while the share lookup fails');
+            assert.strictEqual((await vreq(t.base, otherPath, { cookie: kimCookie })).status, 200, 'the owner still sees their own page');
+        } finally {
+            t.ctx.sharing.shareOf = realShareOf;
+        }
     });
 
     await t.close();
