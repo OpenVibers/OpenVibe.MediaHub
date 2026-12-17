@@ -355,9 +355,10 @@ function mountDownloads(r, deps) {
     function sendText(res, own, file, ext, body) {
         res.set({
             'Content-Type': TYPES[ext], 'Content-Disposition': disposition(file), 'X-Robots-Tag': 'noindex',
-            // Public downloads revalidate on every serve (re-check): max-age=0, no stale window, so a
-            // shared cache can never keep serving chapters or a ZIP after the item goes private.
-            'Cache-Control': own ? 'private, no-store' : 'public, max-age=0, stale-while-revalidate=0', 'X-Content-Type-Options': 'nosniff',
+            // Public downloads are no-cache (re-check): a cache may store them but must revalidate before
+            // every use, so a disconnected cache errors instead of serving chapters or a ZIP stale after
+            // the item goes private. (max-age=0 alone still let such a cache serve the stale copy.)
+            'Cache-Control': own ? 'private, no-store' : 'public, no-cache', 'X-Content-Type-Options': 'nosniff',
         });
         return res.send(body);
     }
@@ -451,9 +452,9 @@ function mountDownloads(r, deps) {
             if (file === 'thumbnail') {
                 const t = await thumbnail(item);
                 if (!t) return missing(res);
-                // Same revocation-safe policy as the text downloads: a public thumbnail must revalidate on
-                // every serve, or a shared cache keeps it fresh for an hour after the item goes private.
-                res.set({ 'Content-Type': t.type, 'Content-Disposition': disposition(`${name}.${t.ext}`), 'X-Robots-Tag': 'noindex', 'Cache-Control': priv ? 'private, no-store' : 'public, max-age=0, stale-while-revalidate=0' });
+                // Same revocation-safe policy as the text downloads (no-cache): a public thumbnail must
+                // revalidate before every use, or a shared cache keeps serving it after the item goes private.
+                res.set({ 'Content-Type': t.type, 'Content-Disposition': disposition(`${name}.${t.ext}`), 'X-Robots-Tag': 'noindex', 'Cache-Control': priv ? 'private, no-store' : 'public, no-cache' });
                 return res.send(t.body);
             }
 

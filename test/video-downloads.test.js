@@ -319,23 +319,23 @@ function unzip(buf) {
         const txt = await t.get('/c/505/download/chapters.txt');
         assert.strictEqual(txt.status, 200);
         assert.ok(txt.text.includes('A robot drives by'), 'TXT carries the rebased chapters');
-        assert.ok(/max-age=0/.test(txt.headers.get('cache-control') || '') && !/max-age=300/.test(txt.headers.get('cache-control') || ''), 'public chapter downloads revalidate on every serve, never shared-served stale after revocation');
+        assert.strictEqual(txt.headers.get('cache-control'), 'public, no-cache', 'public chapter downloads are no-cache: a disconnected cache can never serve them stale after revocation');
         const z = await t.get('/c/505/download/all.zip');
-        assert.ok(/max-age=0/.test(z.headers.get('cache-control') || ''), 'the public ZIP revalidates on every serve too');
+        assert.strictEqual(z.headers.get('cache-control'), 'public, no-cache', 'the public ZIP is no-cache too');
         assert.strictEqual(z.status, 200);
         const files = unzip(z.buffer);
         const names = Object.keys(files);
         assert.ok(names.some((n) => n.endsWith('.chapters.vtt')), `the zip carries the clip chapters (${names.join(', ')})`);
         const pic = await t.get('/c/505/download/thumbnail');
         assert.strictEqual(pic.status, 200, 'the public clip thumbnail downloads');
-        assert.ok(/max-age=0/.test(pic.headers.get('cache-control') || '') && !/max-age=3600/.test(pic.headers.get('cache-control') || ''), 'the public thumbnail revalidates on every serve, never shared-served stale after revocation');
+        assert.strictEqual(pic.headers.get('cache-control'), 'public, no-cache', 'the public thumbnail is no-cache, never shared-served stale after revocation');
         const etag = pic.headers.get('etag');
         if (etag) {
-            // A conditional request is answered by origin under the same policy (with max-age=0 a shared
+            // A conditional request is answered by origin under the same policy (no-cache means a shared
             // cache must revalidate before it may serve anything, so a fresh copy cannot outlive revocation).
             const cond = await t.get('/c/505/download/thumbnail', { headers: { 'if-none-match': etag } });
             assert.ok(cond.status === 200 || cond.status === 304, 'origin answers the conditional thumbnail request');
-            assert.ok(/max-age=0/.test(cond.headers.get('cache-control') || ''), 'and under the same revalidate-on-serve policy');
+            assert.strictEqual(cond.headers.get('cache-control'), 'public, no-cache', 'and under the same no-cache policy');
         }
         assert.strictEqual((await t.get('/c/999/download/chapters.vtt')).status, 404, 'an unknown clip 404s');
         // Revoked source access (re-check 10:57): the chapters above warmed every cache while the
