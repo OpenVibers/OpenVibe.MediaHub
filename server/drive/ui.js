@@ -150,7 +150,7 @@ ${thumb(row, { big: true })}
 <span class="dr-meta"><span>${rules.formatBytes(row.size)}</span><span>${when(row.created_at)}</span><span class="dr-where">${row.source_label}</span></span></span></a>
 <a class="dr-btn is-quiet" href="${row.source_url}">Open in ${row.source_label.replace('OpenVibe.', '')}</a></li>`;
     }
-    return html`<li class="dr-file" data-name="${String(row.name).toLowerCase()}" data-time="${row.created_at || ''}" data-size="${Number(row.size) || 0}" data-kind="${kindOf(row)}">
+    return html`<li class="dr-file" data-name="${String(row.name).toLowerCase()}" data-time="${row.created_at || ''}" data-size="${Number(row.size) || 0}" data-kind="${kindOf(row)}"${row.object_id ? html` data-ov-view="media:object:${row.object_id}"` : ''}>
 <a class="dr-file-open" href="/files/${row.id}">${thumb(row, { big: true })}
 <span class="dr-file-text"><span class="dr-name">${row.name}</span>
 <span class="dr-meta"><span>${rules.formatBytes(row.size)}</span><span>${when(row.created_at)}</span>${where ? html`<span class="dr-where">${icon('folder')}${where}</span>` : ''}</span></span></a>

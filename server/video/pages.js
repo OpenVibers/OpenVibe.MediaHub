@@ -912,7 +912,7 @@ function createVideoRoutes(ctx) {
             : html`<span class="ovv-ownerbar-who"><i class="ovg-fill" data-ov-icon="user" aria-hidden="true"></i> Your ${what}</span>`;
         return html`<div class="ovv-ownerbar${staff ? ' is-staff' : ''}" role="group" aria-label="${staff ? `Staff tools on this ${what}` : `Your ${what}`}">${who}${visibilityBadge(item.visibility)}<span class="ovv-ownerbar-tools">${editButton(what)}${deleteAction({ action: `/${kind === 'vod' ? 'v' : 'c'}/${id}`, what })}</span></div>`;
     };
-    const watchFacts = (views, date, duration, visibility, watched = null) => {
+    const watchFacts = (views, date, duration, visibility, watched = null, real = null) => {
         const count = Math.max(0, Number(views) || 0);
         const watchedCount = watched == null ? null : Math.max(0, Number(watched) || 0);
         const stamp = date instanceof Date ? date.getTime() : Date.parse(String(date || ''));
@@ -922,7 +922,7 @@ function createVideoRoutes(ctx) {
         const age = days == null ? '' : days === 0 ? 'today' : days < 7 ? `${days} ${days === 1 ? 'day' : 'days'} ago` : days < 35 ? `${weeks} ${weeks === 1 ? 'week' : 'weeks'} ago` : days < 365 ? `${months} ${months === 1 ? 'month' : 'months'} ago` : dayLabel(date);
         const seconds = Math.max(0, Math.floor(Number(duration) || 0));
         const length = seconds ? seconds < 60 ? `${seconds} s` : seconds < 3600 ? `${Math.round(seconds / 60)} min` : `${Math.floor(seconds / 3600)} h ${Math.round((seconds % 3600) / 60)} min` : '';
-        return html`<span>${count.toLocaleString('en-US')} ${count === 1 ? 'view' : 'views'}</span>${watchedCount != null ? html`<span>· ${watchedCount.toLocaleString('en-US')} watched</span>` : ''}${age ? html`<span>· ${age}</span>` : ''}${visibilityBadge(visibility)}${length ? html`<span>· ${length}</span>` : ''}`;
+        return html`<span${real ? html` data-ov-view-count data-ov-views="${count}" data-ov-views-real='${JSON.stringify(real)}'` : ''}>${count.toLocaleString('en-US')} ${count === 1 ? 'view' : 'views'}</span>${watchedCount != null ? html`<span>· ${watchedCount.toLocaleString('en-US')} watched</span>` : ''}${age ? html`<span>· ${age}</span>` : ''}${visibilityBadge(visibility)}${length ? html`<span>· ${length}</span>` : ''}`;
     };
     // The public count under the player: Media's public views (Live's read carries counts from Media when it has
     // them), with Live's old view_count only as the fallback. The owner's own "N watched" asks Media real=1 with the
@@ -931,6 +931,11 @@ function createVideoRoutes(ctx) {
         ? Number(item.counts.views) : (item && item.view_count));
     const ownerWatchedOf = (req, res, kind, id, item) => (signedIn(req) && req.viewer && sameName(req.viewer.username, item && item.username))
         ? asPerson(req, res, (token) => ctx.media.viewerRealCounts(kind, id, token)).then((real) => (real && real.watched != null ? real.watched : null)).catch(() => null)
+        : Promise.resolve(null);
+    // The owner's full real numbers (12-17, M12), for the views sheet on their own count: same gate as
+    // ownerWatchedOf (signed in, and the viewer is the item's creator) — anyone else's page never asks.
+    const ownerRealOf = (req, res, kind, id, item) => (signedIn(req) && req.viewer && sameName(req.viewer.username, item && item.username))
+        ? asPerson(req, res, (token) => ctx.media.viewerRealCounts(kind, id, token)).catch(() => null)
         : Promise.resolve(null);
     // 12-12 (plan 10r c): under the about block, the video's relatives on the other OpenVibe sites (Shared ov-related.js,
     // loaded by the navbar from 4.419.0; an empty place before that, which takes no room). Its words: the title and tags.
@@ -1716,7 +1721,7 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         // Chapters, comments, chat replay, the playlist form and up next do not depend on each other: asked together
         // (one after another, five services' answers in turn, the page's p95 was 581 ms on 2026-10-17).
         const fail = Symbol('failed');
-        const [m, cm, replay, saveForm, up, hist, more, agent, ownerWatched] = await Promise.all([
+        const [m, cm, replay, saveForm, up, hist, more, agent, ownerReal] = await Promise.all([
             // A private recording's moments are Live's answer to its owner only.
             Promise.resolve().then(() => (ownOnly ? asPerson(req, res, (token) => live.vodMemoriesAs(token, id)) : live.vodMemories(id))).catch(() => fail),
             Promise.resolve().then(() => liveThread(req, res, 'vod', id)).catch(() => fail),
@@ -1728,7 +1733,7 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
             Promise.resolve().then(() => (live.isId(vod.stream_id) ? live.streamHistory(vod.stream_id) : null)).catch(() => fail),
             moreFromChannel(vod.username, vod.display_name, 'vod', id).catch(() => ''),
             Promise.resolve().then(() => (ownOnly ? asPerson(req, res, (token) => live.agentStepsAs(token, id)) : live.agentSteps(id))).catch(() => fail),
-            ownerWatchedOf(req, res, 'vod', id, vod),
+            ownerRealOf(req, res, 'vod', id, vod),
         ]);
         let mems = [];
         try { if (m !== fail) mems = chapters(moments(m && m.memories), vod.duration_seconds); } catch { mems = []; }
@@ -1747,7 +1752,7 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         const unlisted = vod.visibility === 'unlisted';
         const channelName = vod.display_name || vod.username || null;
         const liveChannel = `${livePublic}/@${vod.username}`;
-        const facts = watchFacts(publicViewsOf(vod), streamDate(vod.stream_started_at) || vod.created_at, vod.duration_seconds, vod.visibility, ownerWatched);
+        const facts = watchFacts(publicViewsOf(vod), streamDate(vod.stream_started_at) || vod.created_at, vod.duration_seconds, vod.visibility, ownerReal && ownerReal.watched != null ? ownerReal.watched : null, ownerReal);
 
         const nextAttr = up.nextUrl ? html` data-ovv-next="${up.nextUrl}"` : '';
         const viewAttr = html` data-ovv-view="${livePublic}/api/views/vod/${id}"`;
@@ -1866,13 +1871,13 @@ ${more || ''}
         const sourceAnswer = clip.vod_id && live.isId(String(clip.vod_id))
             ? live.vod(String(clip.vod_id)).then((s) => (s && s.vod) || null).catch(() => 'down')
             : Promise.resolve('none');
-        const [cm, saveForm, up, sourceVod, more, ownerWatched] = await Promise.all([
+        const [cm, saveForm, up, sourceVod, more, ownerReal] = await Promise.all([
             Promise.resolve().then(() => liveThread(req, res, 'clip', id)).catch(() => null),
             playlistForm(req, 'clip', id),
             upNext(req, 'clip', id),
             sourceAnswer,
             moreFromChannel(clip.username, clip.display_name, 'clip', id).catch(() => ''),
-            ownerWatchedOf(req, res, 'clip', id, clip),
+            ownerRealOf(req, res, 'clip', id, clip),
         ]);
         let threadUrl = null;
         try { threadUrl = httpsUrl(cm && cm.thread && cm.thread.url); } catch { threadUrl = null; }
@@ -1901,7 +1906,7 @@ ${more || ''}
                 : !sourceVod
                     ? html`<p class="ovv-source"><i class="ovg-fill" data-ov-icon="film" aria-hidden="true"></i> Cut from a stream recording that is not public any more.</p>`
                     : html`<p class="ovv-source">Cut from <a href="${fullRecording}">${sourceTitle || 'the recording it came from'}</a>${clipAt ? html` at ${clipAt}` : ''}${sourceWho ? html` · <span${markAttr({ username: clip.source_streamer_username })}>${sourceWho}</span>'s stream` : ''}</p>`;
-        const facts = watchFacts(publicViewsOf(clip), clip.created_at, clip.duration_seconds != null ? clip.duration_seconds : clip.duration, clip.visibility, ownerWatched);
+        const facts = watchFacts(publicViewsOf(clip), clip.created_at, clip.duration_seconds != null ? clip.duration_seconds : clip.duration, clip.visibility, ownerReal && ownerReal.watched != null ? ownerReal.watched : null, ownerReal);
 
         const nextAttr = up.nextUrl ? html` data-ovv-next="${up.nextUrl}"` : '';
         const viewAttr = html` data-ovv-view="${livePublic}/api/views/clip/${id}"`;

@@ -77,6 +77,7 @@ const KIND = { jpg: 'JPEG', png: 'PNG', gif: 'GIF', webp: 'WebP', avif: 'AVIF' }
 function createPicsRoutes(ctx) {
     const { config, s, media, log } = ctx;
     const pics = ctx.pics;
+    const mediaViews = ctx.mediaViews || null;
     const comments = createCommentsClient({ fetchImpl: ctx.fetchImpl || globalThis.fetch });
     const commentModeration = createServiceCommentsClient({ config, fetchImpl: ctx.fetchImpl || globalThis.fetch,
         refOf: (row) => ({ service: 'pics', type: 'picture', id: String(row.id) }) });
@@ -290,6 +291,8 @@ ${signedIn(req) ? html`<label>Who can open what you upload now <select name="aud
     ];
     r.get('/', async (req, res) => {
         const discovery = await gallery.browse(s, req.query);
+        // Media's numbers on the cards (12-17, M12): the public count where Media answers, the viewer's own real side on their cards.
+        if (mediaViews) await mediaViews.decorate(discovery.rows, signedIn(req) ? req.viewer.subject : null);
         const mine = signedIn(req) ? (await store.imagesOf(s, whoOf(req).requester, { limit: 12 })).rows : [];
         const canUpload = signedIn(req) || cfg.anonymous;
         const pictureDefault = signedIn(req) ? await sharing.defaultAudience(whoOf(req).requester, 'picture') : 'link';
@@ -317,7 +320,7 @@ ${signedIn(req) ? html`<label>Who can open what you upload now <select name="aud
             styles: ['kit.css', 'showcase.css'],
             scripts: ['js/pics.js', 'js/pics-gallery.js'],
             // pics.js's duplicate check hashes with window.OVUpload: Shared's file, served from /shared/, not the site's.
-            sharedScripts: ['ov-upload.js'],
+            sharedScripts: ['ov-upload.js', 'ov-views.js'],
             body: html`${raw(showcase.hero({
                 title: 'Share pictures.', accent: 'Discover something new.',
                 lede: 'Drop a picture, get a link to share or embed anywhere: on a forum, in a chat, on your site. Browse what people chose to publish, or keep yours unlisted. Location and camera details are removed from every file.',
@@ -460,18 +463,21 @@ ${raw(showcase.network({
         // ?like=<slug> after an upload: a near-duplicate of one of the person's own pictures (VIS-6). Only a slug of theirs is linked.
         const likeRow = owner && /^[A-Za-z0-9]{4,16}$/.test(String(req.query.like || '')) ? await store.imageBySlug(s, String(req.query.like)) : null;
         const likeSlug = likeRow && likeRow.id !== row.id && likeRow.owner === row.owner ? likeRow.slug : null;
+        // Media's numbers (12-17, M12): the public count replaces the local one where Media answers it, and
+        // the owner's own page carries the real side for the count sheet (pics.js turns it into the sheet).
+        if (mediaViews) await mediaViews.decorate([row], signedIn(req) ? req.viewer.subject : null);
         return page(req, res, {
             title, noindex: !gallery.isPublic(row), index: gallery.isPublic(row),
             jsonLd: gallery.isPublic(row) ? { '@context': 'https://schema.org', '@type': 'ImageObject', name: title, contentUrl: L.direct, url: L.page, caption: row.description || title, author: { '@type': 'Person', name: row.author_name || 'OpenVibe member' } } : undefined,
             description: row.description || `${title}: a picture on ${SITE_NAME}.`,
             image: hidden ? undefined : L.direct, ogType: 'article',
-            scripts: ['js/pics.js', 'js/pics-gallery.js', 'js/comments.js'], styles: ['kit.css', 'thread.css', 'thread-inline.css'], sharedScripts: ['kit-web.js', 'ov-thread.js'],
+            scripts: ['js/pics.js', 'js/pics-gallery.js', 'js/comments.js'], styles: ['kit.css', 'thread.css', 'thread-inline.css'], sharedScripts: ['kit-web.js', 'ov-thread.js', 'ov-views.js'],
             localStyles: [...(owner ? ['css/labels.css'] : [])],
             private: deleteKey ? true : undefined,
             body: html`${message ? notice(message, tone) : ''}${fresh || req.query.new ? notice('Uploaded. Copy a link below to share it.', 'ok') : ''}${owner && req.query.turned ? notice('Turned a quarter. Every size of the picture follows.', 'ok') : ''}${owner && req.query.again ? notice('You had already uploaded this picture: here it is. Nothing was stored twice.', 'info') : ''}${owner && req.query.new && likeSlug ? notice(html`It looks like a picture you uploaded before: <a href="/i/${likeSlug}">that one</a>. If you meant to keep only one, delete the other.`, 'info') : ''}
 ${deleteKey ? html`<div class="notice warn" role="status"><b>Keep this delete link.</b> It is the only way to delete this picture, and it is shown only now:<br><code class="ovp-key">${base}/i/${row.slug}/delete?key=${deleteKey}</code></div>` : ''}
 ${hidden ? notice(row.state === 'hidden' ? 'This picture is hidden while staff look at reports about it. Only you and staff can see it.' : 'This picture was taken down.', 'warn') : ''}
-<article class="ovp-picture">
+<article class="ovp-picture"${row.object_id ? html` data-ov-view="media:object:${row.object_id}"` : ''}${mediaViews && mediaViews.ownerSubjectOf(row) ? html` data-ov-view-creator="${mediaViews.ownerSubjectOf(row)}"` : ''}>
 <h1 class="ovp-title">${title}</h1>
 ${labelsUi.chips(labelsUi.inForce(row))}
 <figure class="ovp-figure"${labelsUi.attrs(labelsUi.inForce(row), { owner: row.owner, opened: true })}><a href="/i/${row.slug}.${row.ext}"><img src="/i/${row.slug}.${row.ext}" alt="${pics.altOf(row)}" width="${row.width}" height="${row.height}" decoding="async"></a></figure>
@@ -479,9 +485,10 @@ ${labelsUi.chips(labelsUi.inForce(row))}
 ${await (async () => {
     const pub = gallery.isPublic(row);
     const n = pub ? await gallery.counts(s, row.id) : null;
+    const shownViews = row.views != null ? row.views : (n && n.views);
     const who = row.author_name || 'OpenVibe member';
     const share = raw(shareButton({ url: L.page, title, text: row.description || `${title}: a picture on ${SITE_NAME}.`, image: L.direct, kind: 'picture', id: row.id }));
-    return html`<div class="ovp-pic-bar">${pub ? html`<div class="ovp-pic-who"><span class="ovp-pic-av" aria-hidden="true">${who.trim().charAt(0).toUpperCase() || 'O'}</span><span class="ovp-pic-who-txt"><b>${who}</b><small>${n.views} ${n.views === 1 ? 'view' : 'views'}</small></span></div>` : ''}
+    return html`<div class="ovp-pic-bar">${pub ? html`<div class="ovp-pic-who"><span class="ovp-pic-av" aria-hidden="true">${who.trim().charAt(0).toUpperCase() || 'O'}</span><span class="ovp-pic-who-txt"><b>${who}</b><small${row.views_real ? html` data-ov-view-count data-ov-views="${shownViews}" data-ov-views-real='${JSON.stringify(row.views_real)}'` : ''}>${shownViews} ${shownViews === 1 ? 'view' : 'views'}</small></span></div>` : ''}
 <div class="ovp-pic-acts">${pub ? html`<button type="button" class="ovk-btn ovk-btn--quiet ovp-like" data-like="${row.slug}" aria-pressed="false">${glyph('heart', 18)}<span data-like-word>Like</span><span class="ovp-like-n" data-like-count>${n.likes}</span></button>` : ''}${share}</div></div>
 ${pub ? html`<p class="ovp-pic-status" role="status" data-like-status></p>` : ''}
 ${!hidden ? html`<nav class="ovp-pic-make" aria-label="Make something with this picture"><a class="ovk-btn ovk-btn--quiet" href="https://openvibe.studio/image-tools?picture=${row.slug}">${glyph('spark', 17)}<span>Edit with AI</span></a><a class="ovk-btn ovk-btn--quiet" href="https://openvibe.meme/make?picture=${row.slug}">${glyph('laugh', 17)}<span>Make a meme</span></a><a class="ovk-btn ovk-btn--quiet" href="https://openvibe.cam/">${glyph('camera', 17)}<span>Take a photo</span></a></nav>` : ''}`;

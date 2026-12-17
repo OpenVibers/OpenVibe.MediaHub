@@ -81,7 +81,7 @@ function driveScene() {
 }
 
 function createPageRoutes(ctx) {
-    const { config, s, drive, uploads, media, syncKeys, drops, sharing } = ctx;
+    const { config, s, drive, uploads, media, syncKeys, drops, sharing, mediaViews } = ctx;
     const r = asyncRouter();
     // The pages' forms are web forms (no JavaScript): urlencoded text, and one multipart file upload whose body the
     // upload route reads itself. The JSON parser is deliberately absent here.
@@ -368,7 +368,7 @@ ${folder ? html`<input type="hidden" name="folder" value="${folder.id}">` : ''}
             title: q ? `Search: ${q} · Your files` : folder ? `${folder.name} · Your files` : 'Your files',
             // The one page script: the chunked, resumable upload (many files, dropped anywhere, a tray), the view and
             // sort it remembers, the instant filter. Every form here works without it.
-            sharedScripts: ['ov-transfer.js'], scripts: ['js/upload.js'],
+            sharedScripts: ['ov-transfer.js', 'ov-views.js'], scripts: ['js/upload.js'],
             css: ['css/drive.css'],
             body: html`<div class="dr" data-drive data-place="${title}">
 <aside class="dr-side" aria-label="Your drive">
@@ -428,7 +428,7 @@ ${showShares ? html`<section class="dr-sec" id="shared" aria-labelledby="h-share
         const labels = folderLabels(allFolders);
         return page(req, res, {
             title: 'Bin · Your files',
-            sharedScripts: ['ov-transfer.js'], scripts: ['js/upload.js'],
+            sharedScripts: ['ov-transfer.js', 'ov-views.js'], scripts: ['js/upload.js'],
             css: ['css/drive.css'],
             body: html`<div class="dr" data-drive data-place="Bin">
 <aside class="dr-side" aria-label="Your drive">
@@ -490,12 +490,14 @@ ${files.length ? html`<ul class="dr-files" data-items>${files.map((row) => ui.fi
         const radioTrack = /^audio\/(mpeg|mp4|ogg|webm|wav|flac)$/.test(row.content_type)
             ? await s.db.maybe('SELECT id FROM mh_radio_tracks WHERE file_id = $1 AND revoked_at IS NULL', [row.id]) : null;
         const choices = [...labels.entries()].sort((a, b) => a[1].localeCompare(b[1], 'en', { numeric: true, sensitivity: 'base' }));
+        // Media's numbers (12-17, M12): this page is the owner's, so their real side rides along for the sheet.
+        if (mediaViews) await mediaViews.decorate([row], mediaViews.ownerSubjectOf(row));
         return page(req, res, {
             title: row.name,
             styles: ['kit.css'],
-            sharedScripts: ['ov-transfer.js'], scripts: font ? ['js/upload.js', 'js/font-specimen.js'] : ['js/upload.js'],
+            sharedScripts: ['ov-transfer.js', 'ov-views.js'], scripts: font ? ['js/upload.js', 'js/font-specimen.js'] : ['js/upload.js'],
             css: ['css/drive.css'],
-            body: html`<div class="fv" data-drive>
+            body: html`<div class="fv" data-drive${row.object_id ? html` data-ov-view="media:object:${row.object_id}"` : ''}${mediaViews && mediaViews.ownerSubjectOf(row) ? html` data-ov-view-creator="${mediaViews.ownerSubjectOf(row)}"` : ''}>
 ${pathBar(path, row.name)}
 <div class="fv-grid">
 <figure class="fv-stage${pic ? ' is-pic' : ''}${font ? ' is-font' : ''}" data-kind="${kind}">${pic
@@ -505,7 +507,7 @@ ${pathBar(path, row.name)}
                     : html`<span class="fv-tile">${ui.icon(ui.KINDS[kind].icon)}${ext ? html`<b>${ext.slice(0, 6)}</b>` : ''}</span>`}</figure>
 <div class="fv-side">
 <h1 class="fv-name">${row.name}</h1>
-<p class="fv-sub"><span class="fv-kind" data-kind="${kind}">${ui.icon(ui.KINDS[kind].icon)}${ui.kindWord(row)}</span><span>${fileSize(row)}</span><span>Added ${ui.when(row.created_at)}</span></p>
+<p class="fv-sub"><span class="fv-kind" data-kind="${kind}">${ui.icon(ui.KINDS[kind].icon)}${ui.kindWord(row)}</span><span>${fileSize(row)}</span><span>Added ${ui.when(row.created_at)}</span>${row.views != null ? html`<span${row.views_real ? html` data-ov-view-count data-ov-views="${row.views}" data-ov-views-real='${JSON.stringify(row.views_real)}'` : ''}>${row.views} ${row.views === 1 ? 'view' : 'views'}</span>` : ''}</p>
 <div class="fv-actions"><a class="dr-btn is-primary" href="/files/${row.id}/download">${ui.icon('download')}Download</a>${raw(shareButton({ url: `${config.baseUrl}/files/${row.id}`, title: row.name, text: `${row.name} — a file on ${SITE_NAME}.`, image: pic ? `${config.baseUrl}/files/${row.id}/preview?w=640` : '', cls: 'dr-btn', kind: 'download', id: row.id }))}${raw(askAgent({ text: `About my file “${row.name}” (${ui.kindWord(row)}, ${fileSize(row)}): ` }))}</div>
 ${/^audio\/(mpeg|mp4|ogg|webm|wav|flac)$/.test(row.content_type) ? html`<section class="fv-card"><h2>OpenVibe Radio</h2>${radioTrack
     ? html`<p>This music is published for listening parties.</p><a class="dr-btn" href="/radio/tracks/${radioTrack.id}">Open in Radio</a>`
