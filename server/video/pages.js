@@ -68,6 +68,7 @@ const { renderThread } = require('openvibe-shared/thread');
 // theme of these comment section here under videos"): a tinted well without a border, kept apart from the forum's classic.
 const skinFlat = (html) => `<div data-ovc-skin="flat">${html}</div>`;
 const { multipart: commentMultipart, readCommentForm } = require('../comments/form');
+const { PUBLIC_READS } = require('./openapi');
 
 const PUBLIC_DIR = path.join(__dirname, '..', '..', 'public');
 const HOME_LIMIT = 10;
@@ -1602,6 +1603,20 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         });
     });
 
+    // The docs list is generated from Video's own OpenAPI read-only operation table.
+    r.get('/docs', (req, res) => {
+        return page(req, res, {
+            index: true,
+            title: 'OpenVibe.Video API documentation',
+            description: 'Find watchable videos and a person’s public playlists, without signing in.',
+            body: html`<h1>Public Video API</h1>
+<p>Find videos anyone with the link can watch, discover recent videos, and view public playlists. These reads do not require sign-in.</p>
+<p><a href="/openapi.json">OpenAPI 3.1 description (JSON)</a></p>
+<ul>${Object.entries(PUBLIC_READS).map(([route, read]) => html`<li><code>GET ${route}</code><br>${read.summary}. ${read.description}</li>`)}</ul>
+<p>Use the returned watch-page link to open a video. This API does not edit videos or playlists and does not return private videos.</p>`,
+        });
+    });
+
     // ── What shipped: the shared update log, as on every OpenVibe site (MediaHub's log: Video and Download ship together) ──
     r.get('/updates', (req, res) => page(req, res, {
         index: true,
@@ -2484,6 +2499,8 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
             ],
             // llmstxt.org's "## Optional": what an agent may skip when it needs a shorter context.
             optional: [
+                { title: 'Public Video API documentation', url: `${base}/docs`, note: 'signed-out reads for watchable videos and public playlists' },
+                { title: 'OpenAPI 3.1', url: `${base}/openapi.json`, note: 'machine-readable description of those same public reads' },
                 { title: 'Sitemap', url: `${base}/sitemap.xml`, note: 'the watch pages Video is the canonical home of' },
                 { title: 'Feeds', url: `${base}/feed.xml`, note: `RSS and Atom (${base}/feed.atom) for the newest public videos` },
                 { title: 'Full text for language models', url: `${base}/llms-full.txt` },

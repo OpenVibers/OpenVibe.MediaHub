@@ -180,13 +180,14 @@ async function createApp(opts = {}) {
     // origin's /release.json, and so does the host's browser watch.
     release.mount(app, { registry: metrics.registry });
 
-    // GET /openapi.json: the public OpenAPI 3.1 document (server/http/openapi.js), one per request host. Mounted
-    // before host routing so openvibe.video and openvibe.pics serve it too.
+    const videoHost = (() => { try { return new URL(config.video.url).hostname; } catch { return null; } })();
+    // Video advertises its own public reads, not the drive API. The drive and Pics keep the
+    // existing OpenAPI endpoint and /api/v1/openapi.json keeps its same-host redirect.
+    require('./video/openapi').mount(app, { videoHost, videoUrl: config.video.url });
     openapi.mount(app, { hosts: [config.baseUrl, config.video.url, config.pics.url] });
 
     // ── Host routing: openvibe.video is OpenVibe.Video, openvibe.pics is OpenVibe.Pics; every other host
     // (openvibe.download) stays the drive. On those hosts the drive's pages, API and legal pages never answer.
-    const videoHost = (() => { try { return new URL(config.video.url).hostname; } catch { return null; } })();
     const picsHost = (() => { try { return new URL(config.pics.url).hostname; } catch { return null; } })();
     const videoRoutes = createVideoRoutes(ctx);
     const picsRoutes = createPicsRoutes(ctx);
