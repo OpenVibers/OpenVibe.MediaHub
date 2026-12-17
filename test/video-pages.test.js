@@ -60,6 +60,14 @@ function startLive() {
         username: 'streamer', display_name: 'Streamer', view_count: 5, is_recording: false,
         ai_overview: '', ai_transcript_json: null,
     };
+    const privateClip = {
+        id: 203, vod_id: 101, title: 'A private clip', start_time: 5, end_time: 15, duration_seconds: 10,
+        created_at: '2026-10-26T11:00:00.000Z', view_count: 0,
+        playback_url: 'https://openvibe.media/c/203', thumbnail_url: null, visibility: 'private',
+        auto_generated: false, username: 'streamer', display_name: 'Streamer',
+        source_streamer_username: 'streamer', source_streamer_display_name: 'Streamer',
+        ai_overview: '', comment_count: 0,
+    };
     const publicClip = {
         id: 201, vod_id: 101, title: 'A clip', start_time: 5, end_time: 15, duration_seconds: 10,
         created_at: '2026-10-26T11:00:00.000Z', view_count: 49,
@@ -68,6 +76,8 @@ function startLive() {
         source_streamer_username: 'streamer', source_streamer_display_name: 'Streamer',
         ai_overview: 'A clip overview', comment_count: 2,
     };
+    const windowClip = { ...publicClip, id: 204, title: 'A clip with no duration', duration_seconds: undefined };
+    const disagreeClip = { ...publicClip, id: 205, title: 'A clip whose fields disagree', end_time: 999, duration_seconds: 10 };
     const vodListItem = {
         id: 101, title: 'A public recording', description: 'A public stream', duration_seconds: 45,
         created_at: '2026-10-12T10:00:00.000Z', thumbnail_url: 'https://openvibe.media/t/101.jpg',
@@ -194,7 +204,14 @@ function startLive() {
         const memories = /^\/api\/vods\/(\d+)\/memories$/.exec(p);
         if (memories) {
             if (memories[1] === '103') return json(404, { error: 'not found' });
-            if (memories[1] === '101') return json(200, { memories: [{ offset_seconds: 10, description: 'Intro & setup' }, { offset_seconds: 30, description: 'The <main> part' }] });
+            if (memories[1] === '101') {
+                if (state.vod101Private) {
+                    let who = null;
+                    try { who = JSON.parse(Buffer.from(String(req.headers.authorization || '').split(' ')[1].split('.')[1] || '', 'base64url').toString('utf8')).username || null; } catch { who = null; }
+                    if (who !== 'streamer') return json(404, { error: 'not found' });
+                }
+                return json(200, { memories: [{ offset_seconds: 10, description: 'Intro & setup' }, { offset_seconds: 30, description: 'The <main> part' }] });
+            }
             return json(200, { memories: [] });
         }
         const agentSteps = /^\/api\/vods\/(\d+)\/agent-steps$/.exec(p);
@@ -215,7 +232,14 @@ function startLive() {
         const vodDetail = /^\/api\/vods\/(\d+)$/.exec(p);
         if (vodDetail) {
             if (vodDetail[1] === '103') return json(404, { error: 'not found' });
-            if (vodDetail[1] === '101') return json(200, { vod: publicVod, clips: [clipListItem] });
+            if (vodDetail[1] === '101') {
+                if (state.vod101Private) {
+                    let who = null;
+                    try { who = JSON.parse(Buffer.from(String(req.headers.authorization || '').split(' ')[1].split('.')[1] || '', 'base64url').toString('utf8')).username || null; } catch { who = null; }
+                    if (who !== 'streamer') return json(404, { error: 'not found' });
+                }
+                return json(200, { vod: publicVod, clips: [clipListItem] });
+            }
             if (vodDetail[1] === '102') return json(200, { vod: unlistedVod, clips: [] });
             if (vodDetail[1] === '104') return json(200, { vod: secondVod, clips: [] });
             if (vodDetail[1] === '106') return json(200, { vod: thinVod, clips: [] });
@@ -227,6 +251,13 @@ function startLive() {
         const clipDetail = /^\/api\/clips\/(\d+)$/.exec(p);
         if (clipDetail) {
             if (clipDetail[1] === '201') return json(200, { clip: publicClip });
+            if (clipDetail[1] === '204') return json(200, { clip: windowClip });
+            if (clipDetail[1] === '205') return json(200, { clip: disagreeClip });
+            if (clipDetail[1] === '203') {
+                let who = null;
+                try { who = JSON.parse(Buffer.from(String(req.headers.authorization || '').replace(/^Bearer /, '').split('.')[1] || '', 'base64url').toString('utf8')).username || null; } catch { who = null; }
+                return who === 'streamer' ? json(200, { clip: privateClip }) : json(404, { error: 'not found' });
+            }
             return json(404, { error: 'not found' });
         }
         const comments = /^\/api\/comments\/(vod|clip)\/(\d+)$/.exec(p);
@@ -259,6 +290,7 @@ function startLive() {
         server.listen(0, '127.0.0.1', () => resolve({
             url: `http://127.0.0.1:${server.address().port}`,
             setDown: (v) => { state.down = v; },
+            setVod101Private: (v) => { state.vod101Private = v; },
             setChatDown: (v) => { state.chatDown = v; },
             commentPosts: state.commentPosts,
             close: () => new Promise((r) => server.close(r)),
@@ -890,6 +922,50 @@ function countOccurrences(haystack, needle) {
         assert.strictEqual(r.status, 200);
         assert.ok(r.text.includes('Be the first to comment'));
         assert.ok(r.text.includes('href="https://openvibe.community/t/vod-102"'));
+    });
+
+    await check('Clip chapters: source recording chapters rebased into the clip window (M39)', async () => {
+        const page = await getVideo('/c/201');
+        assert.strictEqual(page.status, 200);
+        assert.ok(page.text.includes('<track kind="chapters" src="/c/201/chapters.vtt">'), 'the clip player carries the chapters track');
+        assert.ok(page.text.includes('Intro'), 'the companion panel lists the in-window chapter');
+        const vtt = await getVideo('/c/201/chapters.vtt');
+        assert.strictEqual(vtt.status, 200, `the clip chapters serve (${vtt.status})`);
+        assert.ok(vtt.text.includes('00:00:05.000'), 'the 10 s chapter lands at 5 s into the clip (start 5 s)');
+        assert.ok(vtt.text.includes('Intro'), 'the in-window chapter is served');
+        assert.ok(!vtt.text.includes('main'), 'the chapter after the clip window is not served');
+        assert.strictEqual((await getVideo('/c/999/chapters.vtt')).status, 404, 'an unknown clip 404s');
+        const cacheOf = (r) => (r.headers && (r.headers['cache-control'] || (r.headers.get && r.headers.get('cache-control')))) || '';
+        assert.ok(/max-age=0/.test(cacheOf(vtt)) && /stale-while-revalidate=0/.test(cacheOf(vtt)) && !/max-age=300/.test(cacheOf(vtt)), 'the public clip track revalidates on every serve, never shared-served stale after revocation');
+        // Private clip (M39 fix): a guest finds nothing; the maker reads it with private caching.
+        assert.strictEqual((await getVideo('/c/203/chapters.vtt')).status, 404, 'a guest finds no private clip chapters');
+        const streamer = t.network.addUser('streamer');
+        const own = await request(t.base, '/c/203/chapters.vtt', 'openvibe.video', { headers: { Cookie: t.signIn(streamer) } });
+        assert.strictEqual(own.status, 200, `the maker reads their private clip chapters (${own.status})`);
+        assert.ok(own.text.includes('Intro'), 'private chapters serve to their maker');
+        assert.ok(/private/.test(cacheOf(own)), 'private chapters are never shared-cached');
+        // Warmed public -> private source (re-check 10:57): the cache holds the public source from the
+        // reads above; once Live says private, guests get no track and the page carries no chapters,
+        // while the source owner still reads it, private no-store.
+        live.setVod101Private(true);
+        assert.strictEqual((await getVideo('/c/201/chapters.vtt')).status, 404, 'a newly private source yields no clip chapters to a guest');
+        const pageAfter = await getVideo('/c/201');
+        assert.ok(!pageAfter.text.includes('<track kind="chapters"'), 'the clip page drops the chapters track once the source is private');
+        const ownerAfter = await request(t.base, '/c/201/chapters.vtt', 'openvibe.video', { headers: { Cookie: t.signIn(streamer) } });
+        assert.strictEqual(ownerAfter.status, 200, 'the source owner still reads the chapters');
+        assert.ok(/private/.test(cacheOf(ownerAfter)), 'owner-authorized chapters are private, no-store');
+        assert.ok(ownerAfter.text.includes('Intro'), 'the owner\'s automatic chapters arrive with their credentials on the track');
+        const ownerPageAfter = await request(t.base, '/c/201', 'openvibe.video', { headers: { Cookie: t.signIn(streamer) } });
+        assert.ok(ownerPageAfter.text.includes('<track kind="chapters"') && ownerPageAfter.text.includes('Intro'), 'the owner\'s page carries the same automatic chapters');
+        live.setVod101Private(false);
+        // One playback window: duration missing / disagreeing fields still bound the last cue.
+        const noDur = await getVideo('/c/204/chapters.vtt');
+        assert.strictEqual(noDur.status, 200, 'a clip with end_time but no duration serves chapters');
+        assert.ok(noDur.text.includes('00:00:05.000 --> 00:00:10.000'), 'the last cue runs to the window end with positive length');
+        const disagree = await getVideo('/c/205/chapters.vtt');
+        assert.strictEqual(disagree.status, 200, 'a clip whose fields disagree serves chapters');
+        assert.ok(!disagree.text.includes('main'), 'chapters past the duration bound are excluded');
+        assert.ok(disagree.text.includes('00:00:05.000 --> 00:00:10.000'), 'the last cue stops at the duration bound, not the far end_time');
     });
 
     await t.close();
