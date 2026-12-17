@@ -63,7 +63,7 @@ const { createUploadApi, mountUploadPages } = require('./upload-routes');
 const { ACCESS_COOKIE, REFRESH_COOKIE } = require('../auth/sso');
 const { mountDownloads, downloadMenu } = require('./downloads');
 const { actionMenu, deleteAction, menuLinks, companion, whatItIs, shareButton, lengthWords, dayLabel, streamDate } = require('./watch-ui');
-const { moments, chapters, chapterTitle, resolveChapters, chapterSourceNote, mergeChapters, streamEventTitle, rundownChaptersOf, eventChaptersOf, clipChaptersOf } = require('./chapters');
+const { moments, chapters, chapterTitle, resolveChapters, chapterSourceNote, mergeChapters, streamEventTitle, rundownChaptersOf, eventChaptersOf, clipChaptersOf, clipWindowOf } = require('./chapters');
 const { renderThread } = require('openvibe-shared/thread');
 // The composer under videos and pictures is the flat skin (Shared 4.364.0; the owner, 12-05: "I do like this style and
 // theme of these comment section here under videos"): a tinted well without a border, kept apart from the forum's classic.
@@ -823,6 +823,23 @@ function createVideoRoutes(ctx) {
             signedIn: signedIn(req) && (!answer.viewer || answer.viewer.can_comment !== false), sort: commentSort(req),
             replyId: req.query.reply, expandedId: belongs ? expandedId : null, expandedReplies })));
     }
+    /**
+     * One current-access read at serve time (re-check 10:57): as the signed-in viewer when there is one
+     * (Live decides who may see it; never cached), else a fresh public read (no stale-revalidate cache,
+     * so a warmed public answer cannot serve bytes after the item went private). Null = no access, gone,
+     * or Live unreachable: byte routes fail closed, chapter lists on pages simply drop.
+     */
+    async function currentItem(req, res, kind, id) {
+        try {
+            const data = signedIn(req)
+                ? await asPerson(req, res, (token) => (kind === 'vod' ? live.vodAs(token, id) : live.clipAs(token, id)))
+                : await (kind === 'vod' ? live.currentVod(id) : live.currentClip(id));
+            return (data && (kind === 'vod' ? data.vod : data.clip)) || null;
+        } catch { return null; }
+    }
+    /** Bytes were authorized per viewer (or the item is not public): never shared-cached. */
+    const restrictedBytes = (req, ...items) => signedIn(req) || items.some((i) => !i || i.visibility !== 'public');
+
     /** A signed-in person's own view of an item Live hides from everyone else (private), or null. */
     async function ownView(req, res, kind, id) {
         if (!signedIn(req)) return null;
@@ -1615,33 +1632,31 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
     r.get('/c/:id/chapters.vtt', async (req, res) => {
         const id = String(req.params.id || '');
         if (!live.isId(id)) return notFoundVtt(req, res);
-        // Same gate as the clip page (M39): public for everyone, a private clip for its verified
-        // owner (own view) — the chapters follow the clip's own visibility, never the source's alone.
-        let data = await live.clip(id);
-        const viaOwn = !data || !data.clip;
-        if (viaOwn) data = await ownView(req, res, 'clip', id);
-        if (!data || !data.clip) return notFoundVtt(req, res);
-        const clip = data.clip;
-        const sourceVod = clip.vod_id && live.isId(String(clip.vod_id))
-            ? await live.vod(String(clip.vod_id)).then((s) => (s && s.vod) || null).catch(() => null)
-            : null;
+        // Current access for BOTH objects at serve time (re-check 10:57): the clip and its source
+        // recording are re-read now (as the viewer when signed in, fresh when not), never from the
+        // stale-revalidate cache — a source that just went private yields no track, however warm
+        // the cache was while it was public.
+        const clip = await currentItem(req, res, 'clip', id);
+        if (!clip || !clip.vod_id || !live.isId(String(clip.vod_id))) return notFoundVtt(req, res);
+        const sourceVod = await currentItem(req, res, 'vod', String(clip.vod_id));
         if (!sourceVod) return notFoundVtt(req, res);
         const resolved = await resolveChapters({ id: String(clip.vod_id), vod: sourceVod, live, chat, stored: await storedChaptersOf(clip.vod_id) }).catch(() => null);
         const rows = clipChaptersOf(resolved && resolved.chapters, clip);
         if (!rows.length) return notFoundVtt(req, res);
-        // A track reached through the owner's private view is never shared-cached (M39 fix).
-        return sendVtt(res, renderChaptersVtt(rows, clip.duration_seconds != null ? clip.duration_seconds : clip.duration), viaOwn);
+        // One playback window bounds selection and rendering alike; viewer-authorized bytes are
+        // private, no-store.
+        const win = clipWindowOf(clip);
+        return sendVtt(res, renderChaptersVtt(rows, win ? win.stop - win.start : 0), restrictedBytes(req, clip, sourceVod));
     });
 
     r.get('/v/:id/chapters.vtt', async (req, res) => {
         const id = String(req.params.id || '');
         if (!live.isId(id)) return notFoundVtt(req, res);
-        const data = await live.vod(id);
-        if (!data || !data.vod) return notFoundVtt(req, res);
-        const vod = data.vod;
+        const vod = await currentItem(req, res, 'vod', id);
+        if (!vod) return notFoundVtt(req, res);
         const resolved = await resolveChapters({ id, vod, live, chat, stored: await storedChaptersOf(id) });
         if (!resolved.chapters.length) return notFoundVtt(req, res);
-        return sendVtt(res, renderChaptersVtt(resolved.chapters, vod.duration_seconds));
+        return sendVtt(res, renderChaptersVtt(resolved.chapters, vod.duration_seconds), restrictedBytes(req, vod));
     });
 
     /** The recording a numbered address names: public, or the signed-in owner's own view. Null (and 404) when neither. */
@@ -1918,9 +1933,13 @@ ${more || ''}
         if (clip.source_streamer_username) moreItems.push({ href: `${livePublic}/@${clip.source_streamer_username}`, icon: 'live', label: 'Channel on OpenVibe.Live', hint: 'Live streams and chat' });
         if (threadUrl) moreItems.push({ href: threadUrl, icon: 'chat', label: 'Discuss on OpenVibe.Community' });
         // A clip's transcript, when it has one, beside the player as on a recording.
-        const clipChapterRows = sourceVod && sourceVod !== 'down' && clip.vod_id
-            ? await resolveChapters({ id: String(clip.vod_id), vod: sourceVod, live, chat, stored: await storedChaptersOf(clip.vod_id) }).then((r) => r.chapters).catch(() => [])
-            : [];
+        // Chapters on the page follow current source access too (re-check 10:57): a fresh/as-viewer
+        // read decides; when it fails the page simply carries no chapters (fail-soft, as when Live is down).
+        let clipChapterRows = [];
+        if (clip.vod_id && live.isId(String(clip.vod_id))) {
+            const currentSource = await currentItem(req, res, 'vod', String(clip.vod_id));
+            if (currentSource) clipChapterRows = await resolveChapters({ id: String(clip.vod_id), vod: currentSource, live, chat, stored: await storedChaptersOf(clip.vod_id) }).then((r) => r.chapters).catch(() => []);
+        }
         const clipChapters = clipChaptersOf(clipChapterRows, clip);
         const side = companion({ kind: 'clip', id, watchId: clip.watch_id || null, chat: null, chapters: clipChapters, transcript: segs, long: false });
         const likes = await likesOf(req, 'clip', id);
@@ -2546,4 +2565,4 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
     return r;
 }
 
-module.exports = { createVideoRoutes, chapters, chapterTitle, mergeChapters, streamEventTitle, rundownChaptersOf, eventChaptersOf, clipChaptersOf };
+module.exports = { createVideoRoutes, chapters, chapterTitle, mergeChapters, streamEventTitle, rundownChaptersOf, eventChaptersOf, clipChaptersOf, clipWindowOf };

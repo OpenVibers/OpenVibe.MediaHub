@@ -25,7 +25,7 @@ const long = chapterTitle('word '.repeat(40));
 assert.ok(long.length <= 91 && long.endsWith('…'), long);
 
 // Chapter sources beyond AI moments: Rundown topics, Task AA broadcast events, and their merge.
-const { mergeChapters, streamEventTitle, rundownChaptersOf, eventChaptersOf, clipChaptersOf } = require('../server/video/pages');
+const { mergeChapters, streamEventTitle, rundownChaptersOf, eventChaptersOf, clipChaptersOf, clipWindowOf } = require('../server/video/pages');
 // A clip's chapters are its source recording's list inside the clip's window, rebased (M39).
 assert.deepStrictEqual(
     clipChaptersOf([{ offset_seconds: 0, description: 'Open' }, { offset_seconds: 10, description: 'Inside' }, { offset_seconds: 30, description: 'After' }], { start_time: 5, end_time: 15, duration_seconds: 10 }),
@@ -40,6 +40,14 @@ assert.deepStrictEqual(clipChaptersOf([{ offset_seconds: 10.25, description: 'Fr
     [{ offset_seconds: 4.75, description: 'Frac' }], 'fractional offsets stay fractional (no rounding collisions)');
 assert.deepStrictEqual(clipChaptersOf([{ offset_seconds: 1, description: 'X' }], { duration_seconds: 10 }), [], 'a missing clip start is rejected, not treated as 0');
 assert.deepStrictEqual(clipChaptersOf([{ offset_seconds: 1, description: 'X' }], { start_time: null, duration_seconds: 10 }), [], 'a null clip start is rejected');
+// One playback window (re-check 10:57): end_time and duration both bound the clip; the earlier stop
+// wins when they disagree, so selection and VTT rendering agree and the last cue stays inside.
+assert.deepStrictEqual(clipWindowOf({ start_time: 5, end_time: 115, duration_seconds: 10 }), { start: 5, stop: 15 }, 'disagreeing fields: the earlier stop wins');
+assert.deepStrictEqual(clipWindowOf({ start_time: 5, end_time: 15 }), { start: 5, stop: 15 }, 'duration missing: end_time bounds the window');
+assert.deepStrictEqual(clipWindowOf({ start_time: 5, duration_seconds: 10 }), { start: 5, stop: 15 }, 'end_time missing: duration bounds the window');
+assert.strictEqual(clipWindowOf({ start_time: 5 }), null, 'neither end_time nor duration: unmappable');
+assert.deepStrictEqual(clipChaptersOf([{ offset_seconds: 14, description: 'Edge' }, { offset_seconds: 40, description: 'Past' }], { start_time: 5, end_time: 115, duration_seconds: 10 }),
+    [{ offset_seconds: 9, description: 'Edge' }], 'selection stops at the duration bound, not the far end_time');
 assert.strictEqual(streamEventTitle({ kind: 'device', device: 'phone', from_device: 'desktop', orientation: 'portrait' }), 'Switched desktop → phone · portrait');
 assert.strictEqual(streamEventTitle({ kind: 'device', device: 'tablet' }), 'Switched to tablet');
 assert.strictEqual(streamEventTitle({ kind: 'orientation', orientation: 'landscape' }), 'Turned landscape');
