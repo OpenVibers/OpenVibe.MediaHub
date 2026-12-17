@@ -616,7 +616,9 @@ ${aiSummary && aiSummary !== row.description ? html`<form class="ovv-owner-ai" m
 ${studio ? html`<p class="ovv-owner-studio">${studio}</p>` : ''}
 ${cutsOn ? cutPanel(row, cuts, cutBusy, reel) : ''}
 </details>` : '';
-        const moment = listed ? momentAt(chapterList, req.query.t, lines) : null;
+        // Listed AND currently Everyone-accessible (re-check): effPublic fails closed on a lookup error,
+        // so a legacy-public upload under a restricted share gets no moment page either.
+        const moment = listed && effPublic ? momentAt(chapterList, req.query.t, lines) : null;
         return page(req, res, {
             index: listed, noindex: !listed,
             ...(listed ? {} : { cache: cache.htmlHeaders({ private: true }) }),

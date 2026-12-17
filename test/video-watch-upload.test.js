@@ -185,6 +185,16 @@ const VERSE = 'Got some ashwagandha. Got me some magnesium. Got me some daba. Go
         assert.ok(at.text.includes('class="ovv-moment"') && at.text.includes('Down they go.'), 'the strip quotes the chapter');
         const between = await vreq(t.base, `${otherPath}&t=31`);
         assert.ok(!between.text.includes('class="ovv-moment"'), 'between chapters: the plain video page');
+        const blank = await vreq(t.base, `${otherPath}&t=`);
+        assert.ok(!blank.text.includes('class="ovv-moment"'), 'a blank t= is not chapter zero (re-check)');
+        const zero = await vreq(t.base, `${otherPath}&t=0`);
+        assert.ok(zero.text.includes('class="ovv-moment"'), 'an explicit t=0 is chapter zero');
+        // Legacy-public but currently link-only: the share row decides, fail closed — no moment (re-check).
+        await db.query("DELETE FROM shares WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [kimOther]);
+        await t.ctx.sharing.register(`user:${kim.subject}`, 'video', kimOther, 'link');
+        const restricted = await vreq(t.base, `${otherPath}&t=30`);
+        assert.ok(!restricted.text.includes('class="ovv-moment"'), 'a link audience gets no moment page despite the legacy public bit');
+        await db.query("DELETE FROM shares WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [kimOther]);
         const unlisted = await vreq(t.base, `${path}&t=30`, { cookie: samCookie });
         assert.ok(!unlisted.text.includes('class="ovv-moment"'), 'an unlisted upload gets no moment page');
     });

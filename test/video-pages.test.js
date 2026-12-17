@@ -124,7 +124,7 @@ function startLive() {
     // Live's answer since T4 step 5: playback_url is the playlist, file_url the file.
     const hlsFirstVod = { ...secondVod, id: 105, title: 'Playlist first', playback_url: 'https://openvibe.media/o/med_105/master.m3u8',
         hls_url: 'https://openvibe.media/o/med_105/master.m3u8', file_url: 'https://openvibe.media/v/105' };
-    const state = { down: false, chatDown: false, commentPosts: [] };
+    const state = { down: false, chatDown: false, commentPosts: [], vod101Visibility: null };
     const server = http.createServer((req, res) => {
         const url = new URL(req.url, 'http://x');
         const json = (status, body) => {
@@ -238,7 +238,7 @@ function startLive() {
                     try { who = JSON.parse(Buffer.from(String(req.headers.authorization || '').split(' ')[1].split('.')[1] || '', 'base64url').toString('utf8')).username || null; } catch { who = null; }
                     if (who !== 'streamer') return json(404, { error: 'not found' });
                 }
-                return json(200, { vod: publicVod, clips: [clipListItem] });
+                return json(200, { vod: state.vod101Visibility ? { ...publicVod, visibility: state.vod101Visibility } : publicVod, clips: [clipListItem] });
             }
             if (vodDetail[1] === '102') return json(200, { vod: unlistedVod, clips: [] });
             if (vodDetail[1] === '104') return json(200, { vod: secondVod, clips: [] });
@@ -291,6 +291,7 @@ function startLive() {
             url: `http://127.0.0.1:${server.address().port}`,
             setDown: (v) => { state.down = v; },
             setVod101Private: (v) => { state.vod101Private = v; },
+            setVod101Visibility: (v) => { state.vod101Visibility = v; },
             setChatDown: (v) => { state.chatDown = v; },
             commentPosts: state.commentPosts,
             close: () => new Promise((r) => server.close(r)),
@@ -495,6 +496,18 @@ function countOccurrences(haystack, needle) {
         const plain = await getVideo('/v/101?t=11');
         assert.ok(!plain.text.includes('class="ovv-moment"'), 'a t= between chapters is just the video page');
         assert.ok(plain.text.includes('<link rel="canonical" href="https://openvibe.video/v/101">'), 'and keeps the video canonical');
+        // Eligibility (re-check): unlisted means no moment page even though the chapters exist.
+        live.setVod101Visibility('unlisted');
+        const unlistedText = (await getVideo('/v/101?t=10')).text;
+        live.setVod101Visibility(null);
+        assert.ok(!unlistedText.includes('class="ovv-moment"'), 'an unlisted recording gets no moment page, chapters or not');
+        // A clip moment rides its borrowed source only while that source is currently public.
+        const clipMoment = await getVideo('/c/201?t=5');
+        assert.ok(clipMoment.text.includes('class="ovv-moment"'), 'a clip moment renders over a currently-public source');
+        live.setVod101Visibility('unlisted');
+        const clipRestrictedText = (await getVideo('/c/201?t=5')).text;
+        live.setVod101Visibility(null);
+        assert.ok(!clipRestrictedText.includes('class="ovv-moment"'), 'no clip moment from a borrowed source that is no longer public');
     });
 
     await check('an agent recording replays its steps and takes chapters from started steps', async () => {

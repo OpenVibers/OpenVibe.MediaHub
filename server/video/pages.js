@@ -1882,7 +1882,15 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         const likes = await likesOf(req, 'vod', id);
         // A chapter moment (M45): ?t= on a chapter makes this page the moment's own (title, description,
         // canonical, strip), exactly where the VideoObject and its Clip parts are emitted.
-        const moment = !(ownOnly || vod.is_recording) ? momentAt(mems, req.query.t, segs) : null;
+        // Only a listed, currently-public recording has moment pages (re-check): the same conditions that
+        // index the page, plus the fresh read's own visibility. Fail closed: anything else is the plain page.
+        let moment = !unlisted && !ownOnly && !thin && !vod.is_recording && vod.visibility === 'public' ? momentAt(mems, req.query.t, segs) : null;
+        if (moment) {
+            // The page's own read above is the cached public one: only a fresh read's public verdict
+            // makes this a moment page right now (fail closed on any doubt).
+            const fresh = await currentItem(req, res, 'vod', id).catch(() => null);
+            if (!fresh || fresh.visibility !== 'public') moment = null;
+        }
         const pageTitle = watchTitle(vod.title || 'Stream recording', vod.username, vod.created_at);
         return page(req, res, {
             index: !unlisted && !ownOnly && !thin,
@@ -2021,14 +2029,22 @@ ${more || ''}
         // Chapters on the page follow current source access too (re-check 10:57): a fresh/as-viewer
         // read decides; when it fails the page simply carries no chapters (fail-soft, as when Live is down).
         let clipChapterRows = [];
+        let chapterSourcePublic = !clip.vod_id;
         if (clip.vod_id && live.isId(String(clip.vod_id))) {
             const currentSource = await currentItem(req, res, 'vod', String(clip.vod_id));
+            chapterSourcePublic = Boolean(currentSource && currentSource.visibility === 'public');
             if (currentSource) clipChapterRows = await resolveChapters({ id: String(clip.vod_id), vod: currentSource, live, chat, own: signedIn(req), asPerson: signedIn(req) ? (fn) => asPerson(req, res, fn) : null, stored: await storedChaptersOf(clip.vod_id) }).then((r) => r.chapters).catch(() => []);
         }
         const clipChapters = clipChaptersOf(clipChapterRows, clip);
         const side = companion({ kind: 'clip', id, watchId: clip.watch_id || null, chat: null, chapters: clipChapters, transcript: segs, long: false });
         const likes = await likesOf(req, 'clip', id);
-        const moment = !(ownOnly || aiClip) ? momentAt(clipChapters, req.query.t, segs) : null;
+        // Listed and currently public, clip and borrowed source alike (re-check): chapters borrowed from
+        // a source that is no longer public speak for no moment, however the viewer may see the clip.
+        let moment = !unlisted && !ownOnly && !aiClip && clip.visibility === 'public' && chapterSourcePublic ? momentAt(clipChapters, req.query.t, segs) : null;
+        if (moment) {
+            const fresh = await currentItem(req, res, 'clip', id).catch(() => null);
+            if (!fresh || fresh.visibility !== 'public') moment = null;
+        }
 
         return page(req, res, {
             index: !unlisted && !ownOnly && !aiClip,

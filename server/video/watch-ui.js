@@ -213,6 +213,7 @@ ${t.body}
  * inside the chapter, from the transcript lines the page already has.
  */
 function momentAt(chapters, t, lines) {
+    if (t == null || String(t).trim() === '') return null;   // a blank t= is no moment, not chapter zero (re-check)
     const at = Number(t);
     if (!Array.isArray(chapters) || !Number.isFinite(at)) return null;
     const i = chapters.findIndex((m) => m && Number(m.offset_seconds) === at);
