@@ -280,19 +280,20 @@ const CLIP_FILES = new Set(['video', 'thumbnail', 'info.json', 'all.zip', 'trans
  * exactly what the page shows.
  */
 function mountDownloads(r, deps) {
-    const { live, chat, ownView, asPerson, notFound, base, httpsUrl, fetchImpl, log, storedChapters,
+    const { live, chat, ownView, currentItem, asPerson, notFound, base, httpsUrl, fetchImpl, log, storedChapters,
         transcriptSegments, chatMessageRows, renderCaptionsVtt, renderChaptersVtt } = deps;
 
-    /** The item as the page shows it to this reader (public, or their own private one) → { item, own } or null. */
+    /**
+     * The item under current access at serve time (re-check 10:57) → { item, own } or null: one fresh
+     * (or as-viewer) read, never the cached-visibility fallback — the renamed private owner resolves by
+     * subject, a stranger by Live's 404. `own` marks viewer-authorized reads: their bytes (files and the
+     * ZIP alike) go out private, no-store, and chapters are read as the viewer.
+     */
     async function load(req, res, kind, id) {
-        let data = kind === 'vod' ? await live.vod(id) : await live.clip(id);
-        let own = false;
-        if (!data || !(kind === 'vod' ? data.vod : data.clip)) {
-            data = await ownView(req, res, kind, id);
-            own = true;
-        }
-        const item = data && (kind === 'vod' ? data.vod : data.clip);
-        return item ? { item, own } : null;
+        const item = await currentItem(req, res, kind, id);
+        if (!item) return null;
+        const own = Boolean(req.viewer && req.viewer.kind === 'user' && req.viewer.subject);
+        return { item, own };
     }
 
     function metaOf(kind, id, item) {

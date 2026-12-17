@@ -17,6 +17,10 @@ const zlib = require('zlib');
 const { boot, check, done } = require('./helpers/boot');
 const dl = require('../server/video/downloads');
 
+const subjectOf = (auth) => {
+    const tok = String(auth || '').split(' ')[1] || '';
+    try { return JSON.parse(Buffer.from(tok.split('.')[1] || '', 'base64url').toString('utf8')).subject_id || null; } catch { return null; }
+};
 const usernameOf = (auth) => {
     const tok = String(auth || '').replace(/^Bearer /, '');
     try { return JSON.parse(Buffer.from(tok.split('.')[1], 'base64url').toString('utf8')).username || null; } catch { return null; }
@@ -56,6 +60,7 @@ function startLive() {
     const server = http.createServer((req, res) => {
         const url = new URL(req.url, 'http://127.0.0.1');
         const who = usernameOf(req.headers.authorization);
+        const subjectId = subjectOf(req.headers.authorization);
         calls.push({ path: url.pathname + url.search, who });
         const json = (status, body) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)); };
         let m = /^\/api\/chat\/(\d+)\/replay$/.exec(url.pathname);
@@ -66,7 +71,8 @@ function startLive() {
         m = /^\/api\/(vods|clips)\/(\d+)(\/memories|\/download-url)?$/.exec(url.pathname);
         if (!m) return json(404, { error: 'not found' });
         const item = (m[1] === 'vods' ? vods : clips)[m[2]];
-        if (!item || (item.visibility === 'private' && who !== item.username)) return json(404, { error: 'not found' });
+        const owns = item && (item.creator_subject_id ? (subjectId && subjectId === item.creator_subject_id) : (who && who === item.username));
+        if (!item || (item.visibility === 'private' && !owns)) return json(404, { error: 'not found' });
         if (m[3] === '/memories') return json(200, { memories: memories[m[2]] || [] });
         if (m[3] === '/download-url') {
             const signed = item.visibility === 'private' ? 'exp=1&sig=s&' : '';
@@ -261,6 +267,21 @@ function unzip(buf) {
         assert.ok(/^https:\/\/openvibe\.media\/v\/6030\?exp=1&sig=s&download=1/.test(v.headers.get('location')), v.headers.get('location'));
         const page = await t.get('/v/6030', { as: maticus });
         assert.ok(page.text.includes('Private moment'), 'the owner\'s page shows its chapters too');
+        // Renamed owner (re-check 10:57): same subject, new username — private downloads and the ZIP
+        // follow the subject gate, not the cached username read; a squatter on the freed name gets 404.
+        const renamed = { ...maticus, username: 'Maticus2' };
+        const rchs = await t.get('/v/6030/download/chapters.txt', { as: renamed });
+        assert.strictEqual(rchs.status, 200, 'the renamed owner downloads private chapters');
+        assert.strictEqual(rchs.headers.get('cache-control'), 'private, no-store', 'renamed-owner chapters are never shared-cached');
+        assert.ok(rchs.text.includes('Private moment'), 'renamed-owner chapters carry the private moments, read as the owner');
+        const rzip = await t.get('/v/6030/download/all.zip', { as: renamed });
+        assert.strictEqual(rzip.status, 200, 'the renamed owner downloads the ZIP');
+        assert.strictEqual(rzip.headers.get('cache-control'), 'private, no-store', 'the renamed owner\'s ZIP is never shared-cached');
+        const rfiles = unzip(rzip.buffer);
+        const rname = Object.keys(rfiles).find((k) => k.endsWith('.chapters.txt'));
+        assert.ok(rname && rfiles[rname].toString().includes('Private moment'), 'the renamed owner\'s ZIP carries the private chapters');
+        const squatter = t.network.addUser('Maticus');
+        assert.strictEqual((await t.get('/v/6030/download/chapters.txt', { as: squatter })).status, 404, 'the username squatter finds no private download');
     });
 
     await check('an unknown file or id is a 404', async () => {

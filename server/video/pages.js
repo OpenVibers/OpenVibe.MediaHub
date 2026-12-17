@@ -874,22 +874,6 @@ function createVideoRoutes(ctx) {
             signedIn: signedIn(req) && (!answer.viewer || answer.viewer.can_comment !== false), sort: commentSort(req),
             replyId: req.query.reply, expandedId: belongs ? expandedId : null, expandedReplies })));
     }
-    /**
-     * One current-access read at serve time (re-check 10:57): as the signed-in viewer when there is one
-     * (Live decides who may see it; never cached), else a fresh public read (no stale-revalidate cache,
-     * so a warmed public answer cannot serve bytes after the item went private). Null = no access, gone,
-     * or Live unreachable: byte routes fail closed, chapter lists on pages simply drop.
-     */
-    async function currentItem(req, res, kind, id) {
-        try {
-            const data = signedIn(req)
-                ? await asPerson(req, res, (token) => (kind === 'vod' ? live.vodAs(token, id) : live.clipAs(token, id)))
-                : await (kind === 'vod' ? live.currentVod(id) : live.currentClip(id));
-            return (data && (kind === 'vod' ? data.vod : data.clip)) || null;
-        } catch { return null; }
-    }
-    /** Bytes were authorized per viewer (or the item is not public): never shared-cached. */
-    const restrictedBytes = (req, ...items) => signedIn(req) || items.some((i) => !i || i.visibility !== 'public');
 
     /** A signed-in person's own view of an item Live hides from everyone else (private), or null. */
     async function ownView(req, res, kind, id, opts = {}) {
@@ -906,6 +890,30 @@ function createVideoRoutes(ctx) {
             throw err;
         }
     }
+    /**
+     * One current-access read at serve time (re-check 10:57): as the signed-in viewer when there is one
+     * (never cached), else a fresh public read — no stale-revalidate cache, so a warmed public answer
+     * cannot serve bytes after the item went private. A private recording additionally passes the
+     * immutable-subject editor gate (a private clip the manage gate); public/unlisted pass as Live
+     * answers. Null = no access, gone, or Live unreachable (byte routes fail closed).
+     */
+    async function currentItem(req, res, kind, id) {
+        try {
+            const data = signedIn(req)
+                ? await asPerson(req, res, (token) => (kind === 'vod' ? live.vodAs(token, id) : live.clipAs(token, id)))
+                : await (kind === 'vod' ? live.currentVod(id) : live.currentClip(id));
+            const item = data && (kind === 'vod' ? data.vod : data.clip);
+            if (!item) return null;
+            if (item.visibility === 'private') {
+                if (kind === 'vod' && !chapterEditorOf(req, item)) return null;
+                if (kind === 'clip' && !mayManage(req, 'clip', item)) return null;
+            }
+            return item;
+        } catch { return null; }
+    }
+    /** Bytes were authorized per viewer (or the item is not public): never shared-cached. */
+    const restrictedBytes = (req, ...items) => signedIn(req) || items.some((i) => !i || i.visibility !== 'public');
+
     function ownerRefused(req, res, err, back) {
         const refused = err instanceof LiveRefusedError;
         if (!refused && !(err && err.liveUnavailable)) throw err;
@@ -1284,7 +1292,7 @@ ${kind === 'vod' && showChapters ? html`<form class="ovv-owner-form" method="pos
         titleLine, watchFacts, watchAbout, watchMore, visibilityChoices, visibilityBadge, editButton, partyLink, likeButton, likesOf });
 
     // ── Downloads: /v/:id/download/:file and /c/:id/download/:file (server/video/downloads.js) ──
-    mountDownloads(r, { live, chat, ownView, asPerson, notFound, base, httpsUrl, log, storedChapters: storedChaptersOf, fetchImpl: ctx.fetchImpl || globalThis.fetch,
+    mountDownloads(r, { live, chat, ownView, currentItem, asPerson, notFound, base, httpsUrl, log, storedChapters: storedChaptersOf, fetchImpl: ctx.fetchImpl || globalThis.fetch,
         transcriptSegments, chatMessageRows, renderCaptionsVtt, renderChaptersVtt });
 
     // ── Playlist page pieces ───────────────────────────────
@@ -1711,9 +1719,14 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
     r.get('/v/:id/chapters.vtt', async (req, res) => {
         const id = String(req.params.id || '');
         if (!live.isId(id)) return notFoundVtt(req, res);
+        // One current-access read (re-check 10:57): the same gate as the watch page and downloads —
+        // fresh/as the viewer, subject-verified for a private recording — and automatic chapters are
+        // read with the viewer's credentials, so after Clear the owner gets the automatic list the
+        // page shows, not an empty track. Viewer-authorized bytes are private, no-store.
         const vod = await currentItem(req, res, 'vod', id);
         if (!vod) return notFoundVtt(req, res);
-        const resolved = await resolveChapters({ id, vod, live, chat, stored: await storedChaptersOf(id) });
+        const viewer = signedIn(req);
+        const resolved = await resolveChapters({ id, vod, live, chat, own: viewer, asPerson: viewer ? (fn) => asPerson(req, res, fn) : null, stored: await storedChaptersOf(id) });
         if (!resolved.chapters.length) return notFoundVtt(req, res);
         return sendVtt(res, renderChaptersVtt(resolved.chapters, vod.duration_seconds), restrictedBytes(req, vod));
     });
