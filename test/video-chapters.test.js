@@ -25,7 +25,17 @@ const long = chapterTitle('word '.repeat(40));
 assert.ok(long.length <= 91 && long.endsWith('…'), long);
 
 // Chapter sources beyond AI moments: Rundown topics, Task AA broadcast events, and their merge.
-const { mergeChapters, streamEventTitle, rundownChaptersOf, eventChaptersOf } = require('../server/video/pages');
+const { mergeChapters, streamEventTitle, rundownChaptersOf, eventChaptersOf, clipChaptersOf } = require('../server/video/pages');
+// A clip's chapters are its source recording's list inside the clip's window, rebased (M39).
+assert.deepStrictEqual(
+    clipChaptersOf([{ offset_seconds: 0, description: 'Open' }, { offset_seconds: 10, description: 'Inside' }, { offset_seconds: 30, description: 'After' }], { start_time: 5, end_time: 15, duration_seconds: 10 }),
+    [{ offset_seconds: 0, description: 'Open' }, { offset_seconds: 5, description: 'Inside' }],
+    'the covering chapter opens the clip at 0; later in-window chapters rebase');
+assert.deepStrictEqual(
+    clipChaptersOf([{ offset_seconds: 10, description: 'First inside' }], { start_time: 5, end_time: 15, duration_seconds: 10 }),
+    [{ offset_seconds: 5, description: 'First inside' }],
+    'no covering chapter: the first in-window chapter keeps its rebased offset');
+assert.deepStrictEqual(clipChaptersOf([{ offset_seconds: 1, description: 'X' }], { start_time: 'soon', duration_seconds: 10 }), [], 'an unmappable window yields no chapters');
 assert.strictEqual(streamEventTitle({ kind: 'device', device: 'phone', from_device: 'desktop', orientation: 'portrait' }), 'Switched desktop → phone · portrait');
 assert.strictEqual(streamEventTitle({ kind: 'device', device: 'tablet' }), 'Switched to tablet');
 assert.strictEqual(streamEventTitle({ kind: 'orientation', orientation: 'landscape' }), 'Turned landscape');

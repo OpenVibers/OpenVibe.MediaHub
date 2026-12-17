@@ -63,7 +63,7 @@ const { createUploadApi, mountUploadPages } = require('./upload-routes');
 const { ACCESS_COOKIE, REFRESH_COOKIE } = require('../auth/sso');
 const { mountDownloads, downloadMenu } = require('./downloads');
 const { actionMenu, deleteAction, menuLinks, companion, whatItIs, shareButton, lengthWords, dayLabel, streamDate } = require('./watch-ui');
-const { moments, chapters, chapterTitle, resolveChapters, chapterSourceNote, mergeChapters, streamEventTitle, rundownChaptersOf, eventChaptersOf } = require('./chapters');
+const { moments, chapters, chapterTitle, resolveChapters, chapterSourceNote, mergeChapters, streamEventTitle, rundownChaptersOf, eventChaptersOf, clipChaptersOf } = require('./chapters');
 const { renderThread } = require('openvibe-shared/thread');
 // The composer under videos and pictures is the flat skin (Shared 4.364.0; the owner, 12-05: "I do like this style and
 // theme of these comment section here under videos"): a tinted well without a border, kept apart from the forum's classic.
@@ -743,6 +743,16 @@ function createVideoRoutes(ctx) {
     }, 404);
     const notFoundVtt = (_req, res) => res.status(404).set('Content-Type', 'text/plain; charset=utf-8').send('Not found');
     const sendVtt = (res, body) => res.set('Content-Type', 'text/vtt; charset=utf-8').set('Cache-Control', cache.htmlHeaders({ maxAge: 300 })).send(body);
+
+    /** The creator's saved chapters for a recording (M39, as M38), or null when none were saved. */
+    async function storedChaptersOf(vodId) {
+        try {
+            const row = await ctx.s.db.maybe('SELECT chapters FROM video_chapters WHERE vod_id = $1', [Number(vodId)]);
+            if (!row) return null;
+            const rows = typeof row.chapters === 'string' ? JSON.parse(row.chapters) : row.chapters;
+            return Array.isArray(rows) && rows.length ? rows : null;
+        } catch { return null; }
+    }
 
     const signedIn = (req) => Boolean(req.viewer && req.viewer.kind === 'user' && req.viewer.subject);
     const ownerOf = (req) => `user:${req.viewer.subject}`;
@@ -1602,13 +1612,32 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         return sendVtt(res, renderCaptionsVtt(withSounds(segs, sounds)));
     });
 
+    r.get('/c/:id/chapters.vtt', async (req, res) => {
+        const id = String(req.params.id || '');
+        if (!live.isId(id)) return notFoundVtt(req, res);
+        // Same gate as the clip page (M39): public for everyone, a private clip for its verified
+        // owner (own view) — the chapters follow the clip's own visibility, never the source's alone.
+        let data = await live.clip(id);
+        if (!data || !data.clip) data = await ownView(req, res, 'clip', id);
+        if (!data || !data.clip) return notFoundVtt(req, res);
+        const clip = data.clip;
+        const sourceVod = clip.vod_id && live.isId(String(clip.vod_id))
+            ? await live.vod(String(clip.vod_id)).then((s) => (s && s.vod) || null).catch(() => null)
+            : null;
+        if (!sourceVod) return notFoundVtt(req, res);
+        const resolved = await resolveChapters({ id: String(clip.vod_id), vod: sourceVod, live, chat, stored: await storedChaptersOf(clip.vod_id) }).catch(() => null);
+        const rows = clipChaptersOf(resolved && resolved.chapters, clip);
+        if (!rows.length) return notFoundVtt(req, res);
+        return sendVtt(res, renderChaptersVtt(rows, clip.duration_seconds != null ? clip.duration_seconds : clip.duration));
+    });
+
     r.get('/v/:id/chapters.vtt', async (req, res) => {
         const id = String(req.params.id || '');
         if (!live.isId(id)) return notFoundVtt(req, res);
         const data = await live.vod(id);
         if (!data || !data.vod) return notFoundVtt(req, res);
         const vod = data.vod;
-        const resolved = await resolveChapters({ id, vod, live, chat });
+        const resolved = await resolveChapters({ id, vod, live, chat, stored: await storedChaptersOf(id) });
         if (!resolved.chapters.length) return notFoundVtt(req, res);
         return sendVtt(res, renderChaptersVtt(resolved.chapters, vod.duration_seconds));
     });
@@ -1686,7 +1715,7 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         // Chapters, comments, chat replay, the playlist form and up next do not depend on each other: asked together
         // (one after another, five services' answers in turn, the page's p95 was 581 ms on 2026-10-17).
         const fail = Symbol('failed');
-        const chapterAnswer = resolveChapters({ id, vod, live, chat, own: ownOnly, asPerson: ownOnly ? (fn) => asPerson(req, res, fn) : null })
+        const chapterAnswer = resolveChapters({ id, vod, live, chat, own: ownOnly, asPerson: ownOnly ? (fn) => asPerson(req, res, fn) : null, stored: await storedChaptersOf(id) })
             .catch(() => ({ chapters: [], counts: { ai: 0, rundown: 0, events: 0 } }));
         const [chapterRes, cm, replay, saveForm, up, hist, more, agent, ownerWatched] = await Promise.all([
             chapterAnswer,
@@ -1703,7 +1732,7 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         ]);
         const mems = chapterRes.chapters || [];
         const agentSteps = agent !== fail && agent && Array.isArray(agent.steps) ? agent.steps : null;
-        const chapterNote = chapterRes.counts.rundown || chapterRes.counts.events
+        const chapterNote = chapterRes.counts.own || chapterRes.counts.rundown || chapterRes.counts.events
             ? chapterSourceNote(chapterRes.counts) : '';
         let threadUrl = null;
         if (cm !== fail) threadUrl = httpsUrl(cm && cm.thread && cm.thread.url);
@@ -1887,7 +1916,11 @@ ${more || ''}
         if (clip.source_streamer_username) moreItems.push({ href: `${livePublic}/@${clip.source_streamer_username}`, icon: 'live', label: 'Channel on OpenVibe.Live', hint: 'Live streams and chat' });
         if (threadUrl) moreItems.push({ href: threadUrl, icon: 'chat', label: 'Discuss on OpenVibe.Community' });
         // A clip's transcript, when it has one, beside the player as on a recording.
-        const side = companion({ kind: 'clip', id, watchId: clip.watch_id || null, chat: null, chapters: [], transcript: segs, long: false });
+        const clipChapterRows = sourceVod && sourceVod !== 'down' && clip.vod_id
+            ? await resolveChapters({ id: String(clip.vod_id), vod: sourceVod, live, chat, stored: await storedChaptersOf(clip.vod_id) }).then((r) => r.chapters).catch(() => [])
+            : [];
+        const clipChapters = clipChaptersOf(clipChapterRows, clip);
+        const side = companion({ kind: 'clip', id, watchId: clip.watch_id || null, chat: null, chapters: clipChapters, transcript: segs, long: false });
         const likes = await likesOf(req, 'clip', id);
 
         return page(req, res, {
@@ -1911,7 +1944,7 @@ ${more || ''}
 <div class="ovv-stage">
 ${savedNotice(req)}${req.query.made === '1' ? notice('Your clip was made. It is credited to you on OpenVibe.Live and here.', 'ok') : ''}${ownOnly ? notice('Private: only you (and OpenVibe staff) can see this clip.', 'info') : ''}
 ${cutting ? html`<div class="ovv-player-wrap ovv-cutting" role="status" data-ovv-reload="8"><p><i class="ovg-fill" data-ov-icon="scissors" aria-hidden="true"></i> This clip is being cut. It plays here in a moment; the page checks again by itself.</p></div>`
-        : html`<div class="ovv-player-wrap"${labelsUi.attrs(labelsUi.inForce(clip), { owner: clip.username, opened: true })}><video class="ovv-player" data-ov-player${miniAttr(clip.title || 'Clip', clip.source_streamer_display_name || clip.display_name || clip.username, watchPath, fileOf(clip))} controls preload="metadata" playsinline${avatarAttr(clip.username, config.networkUrl)}${posterAttr(httpsUrl(clip.thumbnail_url))} src="${fileOf(clip) || ''}" data-ovv-video${viewsRefAttr}${nextAttr}${viewAttr}${hlsAttr}></video></div>`}
+        : html`<div class="ovv-player-wrap"${labelsUi.attrs(labelsUi.inForce(clip), { owner: clip.username, opened: true })}><video class="ovv-player" data-ov-player${miniAttr(clip.title || 'Clip', clip.source_streamer_display_name || clip.display_name || clip.username, watchPath, fileOf(clip))} controls preload="metadata" playsinline${avatarAttr(clip.username, config.networkUrl)}${posterAttr(httpsUrl(clip.thumbnail_url))} src="${fileOf(clip) || ''}" data-ovv-video${viewsRefAttr}${nextAttr}${viewAttr}${hlsAttr}>${clipChapters.length && !ownOnly ? html`<track kind="chapters" src="/c/${id}/chapters.vtt">` : ''}</video></div>`}
 <div class="ovv-head">
 ${titleLine(aiClip ? 'AI clip' : 'Clip', clip.title || 'Clip')}
 ${labelsUi.chips(labelsUi.inForce(clip))}
@@ -2511,4 +2544,4 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
     return r;
 }
 
-module.exports = { createVideoRoutes, chapters, chapterTitle, mergeChapters, streamEventTitle, rundownChaptersOf, eventChaptersOf };
+module.exports = { createVideoRoutes, chapters, chapterTitle, mergeChapters, streamEventTitle, rundownChaptersOf, eventChaptersOf, clipChaptersOf };

@@ -892,6 +892,19 @@ function countOccurrences(haystack, needle) {
         assert.ok(r.text.includes('href="https://openvibe.community/t/vod-102"'));
     });
 
+    await check('Clip chapters: source recording chapters rebased into the clip window (M39)', async () => {
+        const page = await getVideo('/c/201');
+        assert.strictEqual(page.status, 200);
+        assert.ok(page.text.includes('<track kind="chapters" src="/c/201/chapters.vtt">'), 'the clip player carries the chapters track');
+        assert.ok(page.text.includes('Intro'), 'the companion panel lists the in-window chapter');
+        const vtt = await getVideo('/c/201/chapters.vtt');
+        assert.strictEqual(vtt.status, 200, `the clip chapters serve (${vtt.status})`);
+        assert.ok(vtt.text.includes('00:00:05.000'), 'the 10 s chapter lands at 5 s into the clip (start 5 s)');
+        assert.ok(vtt.text.includes('Intro'), 'the in-window chapter is served');
+        assert.ok(!vtt.text.includes('main'), 'the chapter after the clip window is not served');
+        assert.strictEqual((await getVideo('/c/999/chapters.vtt')).status, 404, 'an unknown clip 404s');
+    });
+
     await t.close();
     await live.close();
     done();
