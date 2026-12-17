@@ -12,7 +12,8 @@ const { createCommentsClient } = require('../server/pics/comments-client');
     const token = 'person-token';
     const picture = 'pic_01JAB2C3D4E5F6G7H8J9K0MNP6';
     const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
-    const fetchImpl = async (url, init = {}) => {
+    const seen = [];
+    const fetchImpl = async (url, init = {}) => { seen.push({ url: String(url), init });
         const headers = new Headers(init.headers);
         calls.push({ url: String(url), method: init.method || 'GET', headers, body: init.body });
         if (String(url).endsWith('/threads/resolve')) return json({ thread: { id: 'cth_1234567890123456789012' } });
@@ -59,5 +60,7 @@ const { createCommentsClient } = require('../server/pics/comments-client');
     const no = await refused.add(picture, token, { message: 'hi' });
     assert.equal(no.status, 403);
     assert.equal(no.body.detail, 'Thread is locked');
+    // D19 review: the person's token never rides a redirect, as the hand-written client enforced.
+    assert.ok(seen.length && seen.every((s) => s.init.redirect === 'error'), 'every Community call refuses redirects');
     process.stdout.write('Pics comments client read, reply, and upload pass\n');
 })().catch((err) => { process.stderr.write(`${err.stack}\n`); process.exitCode = 1; });

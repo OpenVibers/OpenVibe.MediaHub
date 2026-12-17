@@ -16,8 +16,14 @@ const ADDRESS_RE = /^[0-9A-Fa-f:.]{2,45}$/;   // only an address goes in X-Forwa
 
 function createCommentsClient({ fetchImpl = globalThis.fetch } = {}) {
     // One SDK client per call: the token differs per person (or is absent, signed out).
+    // The person's own token rides these calls: a redirect must never carry it (or the answer) to
+    // another origin, as the hand-written client enforced with redirect:'error' (D19 review).
+    const noRedirect = (url, init) => fetchImpl(url, { ...init, redirect: 'error' });
     const apiFor = (token) => createCommunityClient(createClient({
-        baseUrls: { community: ORIGIN }, autoDiscover: false, retries: 0, fetch: fetchImpl,
+        baseUrls: { community: ORIGIN }, autoDiscover: false, retries: 0, fetch: noRedirect,
+        // Uploads had 120 s by hand; the SDK's 10 s default would cut them. Reads keep their own
+        // 5 s AbortSignal below, so the long deadline only ever binds an upload.
+        timeoutMs: 120000,
         getToken: async () => token || null,
     }));
     const opts = (ip, timeoutMs = 5000) => {

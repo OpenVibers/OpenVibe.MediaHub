@@ -14,7 +14,8 @@ const { createCommentsClient, CommentError } = require('../server/video/comments
     const subject = 'usr_01JAB2C3D4E5F6G7H8J9K0MNPQ';
     const ref = { service: 'media-hub', type: 'video', id, label: row.title };
     const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
-    const fetchImpl = async (url, init = {}) => {
+    const seen = [];
+    const fetchImpl = async (url, init = {}) => { seen.push({ url: String(url), init });
         const u = String(url);
         const headers = new Headers(init.headers);
         calls.push({ url: u, method: init.method || 'GET', headers, body: init.body });
@@ -54,5 +55,7 @@ const { createCommentsClient, CommentError } = require('../server/video/comments
     const down = createCommentsClient({ config: { networkInternalUrl: 'http://network', oauth: { clientId: 'media-hub', clientSecret: 'test' } },
         fetchImpl: async () => { throw new Error('ECONNREFUSED'); } });
     await assert.rejects(() => down.read(row, {}), (e) => e instanceof CommentError && e.status === 503 && e.message === 'Comments are unavailable right now');
+    // D19 review: the service token never rides a redirect, as the hand-written client enforced.
+    assert.ok(seen.length && seen.every((s) => s.init.redirect === 'error'), 'every Community call refuses redirects');
     console.log('Video Community proxy read, upload, post and scoped removal pass');
 })().catch((err) => { console.error(err); process.exitCode = 1; });

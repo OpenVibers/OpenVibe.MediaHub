@@ -27,7 +27,11 @@ function createCommentsClient({ config, fetchImpl = globalThis.fetch, refOf = (r
             tokens = createServiceTokenClient({ tokenUrl: `${config.networkInternalUrl}/oauth/token`, clientId: config.oauth.clientId,
                 clientSecret: config.oauth.clientSecret, audience: 'openvibe.community', fetch: fetchImpl });
             api = createCommunityClient(createClient({
-                baseUrls: { community: origin }, autoDiscover: false, retries: 0, fetch: fetchImpl,
+                baseUrls: { community: origin }, autoDiscover: false, retries: 0,
+                // As the hand-written client: never follow a redirect with the service token, and
+                // uploads keep their 120 s (the SDK's 10 s default would cut them; reads keep the
+                // per-call 5 s signal in opts()).
+                fetch: (url, init) => fetchImpl(url, { ...init, redirect: 'error' }), timeoutMs: 120000,
                 getToken: (ctx) => tokens.getToken(ctx),
                 invalidateToken: (ctx) => { try { tokens.invalidate(ctx); } catch { /* */ } },
             }));
