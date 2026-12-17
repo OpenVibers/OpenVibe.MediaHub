@@ -33,6 +33,7 @@ function startLive() {
         thumbnail_url: null, excerpt: 'A clip overview', ai: false,
         channel: { username: 'clipper', display_name: 'Clipper', avatar_url: null, profile_color: null },
     };
+    // object_id arrives via Live #1482's authorized detail projection.
     const publicVod = { object_id: 'med_01M35V0D101ABJECT000000001',
         id: 101, title: 'A public recording', description: 'A public stream', duration_seconds: 45,
         created_at: '2026-10-12T10:00:00.000Z', thumbnail_url: 'https://openvibe.media/t/101.jpg',
