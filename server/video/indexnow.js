@@ -5,13 +5,15 @@
  * Live publishes the recordings and clips, and nothing tells this service when one becomes public, so a sweep reads
  * Live's public feed (the newest recordings and clips, signed out) every few minutes. The first read only remembers
  * what is already there; each later read pings the pages it has not seen before: the watch page, its channel page and
- * the sitemap, in one batch. A restart remembers afresh, so a page published while the process was down reaches the
+ * the sitemap, in one batch. A new clip also announces each chapter moment rebased into its window (M48: the
+ * Clip-part addresses its VideoObject carries), best-effort per item like a recording's own moments. A restart remembers afresh, so a page published while the process was down reaches the
  * engines through the sitemap instead of a ping. A sweep that cannot read both feeds pings nothing and remembers
  * nothing, so a Live outage never primes the memory with half a feed.
  *
  * Off without a key (INDEXNOW_KEY): start() does nothing and sweep() reads nothing.
  */
 const { USERNAME_RE } = require('./live-client');
+const { clipChaptersOf } = require('./chapters');
 
 function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs = 10 * 60_000, limit = 50, maxRemembered = 5000 }) {
     const base = config.video.url.replace(/\/$/, '');
@@ -43,6 +45,14 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
                 if (!primed) continue;
                 fresh++;
                 urls.push(`${base}${path}`);
+                if (it.kind === 'clip' && it.vod_id && live.vodMemories) {
+                    try {
+                        const mem = await live.vodMemories(it.vod_id);
+                        for (const row of clipChaptersOf(mem && mem.memories, it).slice(0, 200)) {
+                            urls.push(`${base}${path}${path.includes('?') ? '&' : '?'}t=${row.offset_seconds}`);
+                        }
+                    } catch { /* moments are best-effort; the watch page announcement above stands */ }
+                }
                 const u = it.channel && it.channel.username;
                 if (u && USERNAME_RE.test(u)) urls.push(`${base}/@${u}`);
             }

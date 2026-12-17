@@ -75,6 +75,27 @@ function request(base, path, host) {
         assert.deepStrictEqual(indexnow.pinged, []);
     });
 
+    await check('a new clip also announces its rebased chapter moments; a memories failure still announces the page (M48)', async () => {
+        const feeds = { vods: [], clips: [item('clip', 201, 'clipper')] };
+        const live = fakeLive(feeds);
+        live.vodMemories = async (id) => {
+            if (Number(id) === 101) return { memories: [{ offset_seconds: 0, description: 'Cold open' }, { offset_seconds: 10, description: 'Intro setup' }, { offset_seconds: 30, description: 'Later' }] };
+            throw new Error('memories down');
+        };
+        const indexnow = fakeIndexNow();
+        const v = createVideoIndexNow({ config, live, indexnow, log: quiet });
+        assert.deepStrictEqual(await v.sweep(), { pinged: 0 }, 'priming announces nothing, moments included');
+        feeds.clips.unshift(
+            { kind: 'clip', id: 203, vod_id: 999, start_time: 5, end_time: 15, duration_seconds: 10, channel: { username: 'clipper' } },
+            { kind: 'clip', id: 202, vod_id: 101, start_time: 5, end_time: 15, duration_seconds: 10, channel: { username: 'clipper' } });
+        assert.deepStrictEqual(await v.sweep(), { pinged: 2 });
+        assert.deepStrictEqual(indexnow.pinged, [
+            'https://openvibe.video/c/203', 'https://openvibe.video/@clipper',
+            'https://openvibe.video/c/202', 'https://openvibe.video/c/202?t=0', 'https://openvibe.video/c/202?t=5', 'https://openvibe.video/@clipper',
+            'https://openvibe.video/sitemap.xml',
+        ], 'moments rebase beside their watch page (covering chapter at 0, in-window at 5, later excluded); a failed memories read loses only the moments');
+    });
+
     await check('without a key nothing is read and nothing starts', async () => {
         const live = fakeLive({ vods: [], clips: [] });
         const v = createVideoIndexNow({ config, live, indexnow: fakeIndexNow(false), log: quiet });
