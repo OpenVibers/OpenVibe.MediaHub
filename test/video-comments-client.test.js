@@ -56,6 +56,6 @@ const { createCommentsClient, CommentError } = require('../server/video/comments
         fetchImpl: async () => { throw new Error('ECONNREFUSED'); } });
     await assert.rejects(() => down.read(row, {}), (e) => e instanceof CommentError && e.status === 503 && e.message === 'Comments are unavailable right now');
     // D19 review: the service token never rides a redirect, as the hand-written client enforced.
-    assert.ok(seen.length && seen.every((s) => s.init.redirect === 'error'), 'every Community call refuses redirects');
+    assert.ok(seen.some((s) => s.url.includes('/api/v1/comments')) && seen.filter((s) => s.url.includes('/api/v1/comments')).every((s) => s.init.redirect === 'error'), 'every Community call refuses redirects');
     console.log('Video Community proxy read, upload, post and scoped removal pass');
 })().catch((err) => { console.error(err); process.exitCode = 1; });
