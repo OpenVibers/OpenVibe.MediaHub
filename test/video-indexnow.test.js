@@ -75,25 +75,45 @@ function request(base, path, host) {
         assert.deepStrictEqual(indexnow.pinged, []);
     });
 
-    await check('a new clip also announces its rebased chapter moments; a memories failure still announces the page (M48)', async () => {
-        const feeds = { vods: [], clips: [item('clip', 201, 'clipper')] };
+    await check('a new clip also announces its rebased chapter moments from fresh details; revocation stops them (M48)', async () => {
+        // Live's real clip feed shape: no vod_id, no window bounds — details must be resolved fresh.
+        const feeds = { vods: [], clips: [{ kind: 'clip', id: 201, watch_id: 'w201', title: 'clip 201', channel: { username: 'clipper' } }] };
         const live = fakeLive(feeds);
+        const clipDetails = {
+            202: { id: 202, vod_id: 101, start_time: 5, end_time: 15, duration_seconds: 10, visibility: 'public' },
+            203: { id: 203, vod_id: 999, start_time: 5, end_time: 15, duration_seconds: 10, visibility: 'public' },
+            204: { id: 204, vod_id: 101, start_time: 5, end_time: 15, duration_seconds: 10, visibility: 'public' },
+        };
+        const vodDetails = { 101: { id: 101, duration_seconds: 45, visibility: 'public' } };
+        live.currentClip = async (id) => ({ clip: clipDetails[Number(id)] || null });
+        live.currentVod = async (id) => ({ vod: vodDetails[Number(id)] || null });
         live.vodMemories = async (id) => {
             if (Number(id) === 101) return { memories: [{ offset_seconds: 0, description: 'Cold open' }, { offset_seconds: 10, description: 'Intro setup' }, { offset_seconds: 30, description: 'Later' }] };
             throw new Error('memories down');
         };
+        live.agentSteps = async () => null;
+        live.isId = (x) => /^\d+$/.test(String(x || ''));
         const indexnow = fakeIndexNow();
         const v = createVideoIndexNow({ config, live, indexnow, log: quiet });
         assert.deepStrictEqual(await v.sweep(), { pinged: 0 }, 'priming announces nothing, moments included');
         feeds.clips.unshift(
-            { kind: 'clip', id: 203, vod_id: 999, start_time: 5, end_time: 15, duration_seconds: 10, channel: { username: 'clipper' } },
-            { kind: 'clip', id: 202, vod_id: 101, start_time: 5, end_time: 15, duration_seconds: 10, channel: { username: 'clipper' } });
+            { kind: 'clip', id: 203, watch_id: 'w203', title: 'clip 203', channel: { username: 'clipper' } },
+            { kind: 'clip', id: 202, watch_id: 'w202', title: 'clip 202', channel: { username: 'clipper' } });
         assert.deepStrictEqual(await v.sweep(), { pinged: 2 });
         assert.deepStrictEqual(indexnow.pinged, [
-            'https://openvibe.video/c/203', 'https://openvibe.video/@clipper',
-            'https://openvibe.video/c/202', 'https://openvibe.video/c/202?t=0', 'https://openvibe.video/c/202?t=5', 'https://openvibe.video/@clipper',
+            'https://openvibe.video/watch?v=w203', 'https://openvibe.video/@clipper',
+            'https://openvibe.video/watch?v=w202', 'https://openvibe.video/watch?v=w202&t=0', 'https://openvibe.video/watch?v=w202&t=5', 'https://openvibe.video/@clipper',
             'https://openvibe.video/sitemap.xml',
-        ], 'moments rebase beside their watch page (covering chapter at 0, in-window at 5, later excluded); a failed memories read loses only the moments');
+        ], 'moments resolve from fresh details and rebase beside their watch page (covering chapter at 0, in-window at 5, later excluded); a missing source loses only the moments');
+        // Warmed-cache revocation: the source was public for the reads above; once Live says private, a
+        // fresh clip from it announces no moments, however warm the earlier reads were.
+        indexnow.pinged.length = 0;
+        vodDetails[101].visibility = 'private';
+        feeds.clips.unshift({ kind: 'clip', id: 204, watch_id: 'w204', title: 'clip 204', channel: { username: 'clipper' } });
+        assert.deepStrictEqual(await v.sweep(), { pinged: 1 });
+        assert.deepStrictEqual(indexnow.pinged, [
+            'https://openvibe.video/watch?v=w204', 'https://openvibe.video/@clipper', 'https://openvibe.video/sitemap.xml',
+        ], 'no moments from a source that is no longer public');
     });
 
     await check('without a key nothing is read and nothing starts', async () => {
