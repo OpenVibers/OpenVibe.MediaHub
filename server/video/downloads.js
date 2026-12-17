@@ -451,7 +451,9 @@ function mountDownloads(r, deps) {
             if (file === 'thumbnail') {
                 const t = await thumbnail(item);
                 if (!t) return missing(res);
-                res.set({ 'Content-Type': t.type, 'Content-Disposition': disposition(`${name}.${t.ext}`), 'X-Robots-Tag': 'noindex', 'Cache-Control': priv ? 'private, no-store' : 'public, max-age=3600' });
+                // Same revocation-safe policy as the text downloads: a public thumbnail must revalidate on
+                // every serve, or a shared cache keeps it fresh for an hour after the item goes private.
+                res.set({ 'Content-Type': t.type, 'Content-Disposition': disposition(`${name}.${t.ext}`), 'X-Robots-Tag': 'noindex', 'Cache-Control': priv ? 'private, no-store' : 'public, max-age=0, stale-while-revalidate=0' });
                 return res.send(t.body);
             }
 

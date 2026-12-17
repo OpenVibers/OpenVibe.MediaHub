@@ -326,6 +326,17 @@ function unzip(buf) {
         const files = unzip(z.buffer);
         const names = Object.keys(files);
         assert.ok(names.some((n) => n.endsWith('.chapters.vtt')), `the zip carries the clip chapters (${names.join(', ')})`);
+        const pic = await t.get('/c/505/download/thumbnail');
+        assert.strictEqual(pic.status, 200, 'the public clip thumbnail downloads');
+        assert.ok(/max-age=0/.test(pic.headers.get('cache-control') || '') && !/max-age=3600/.test(pic.headers.get('cache-control') || ''), 'the public thumbnail revalidates on every serve, never shared-served stale after revocation');
+        const etag = pic.headers.get('etag');
+        if (etag) {
+            // A conditional request is answered by origin under the same policy (with max-age=0 a shared
+            // cache must revalidate before it may serve anything, so a fresh copy cannot outlive revocation).
+            const cond = await t.get('/c/505/download/thumbnail', { headers: { 'if-none-match': etag } });
+            assert.ok(cond.status === 200 || cond.status === 304, 'origin answers the conditional thumbnail request');
+            assert.ok(/max-age=0/.test(cond.headers.get('cache-control') || ''), 'and under the same revalidate-on-serve policy');
+        }
         assert.strictEqual((await t.get('/c/999/download/chapters.vtt')).status, 404, 'an unknown clip 404s');
         // Revoked source access (re-check 10:57): the chapters above warmed every cache while the
         // source was public; once Live says the source is private, a guest's clip downloads and ZIP
@@ -337,6 +348,10 @@ function unzip(buf) {
         const srcOwn = await t.get('/c/505/download/chapters.txt', { as: maticus });
         assert.strictEqual(srcOwn.status, 200, 'the source owner still downloads the clip chapters');
         assert.strictEqual(srcOwn.headers.get('cache-control'), 'private, no-store', 'source-owner downloads are never shared-cached');
+        assert.strictEqual((await t.get('/c/505/download/thumbnail')).status, 404, 'a guest finds no clip thumbnail once the source is private');
+        const picOwn = await t.get('/c/505/download/thumbnail', { as: maticus });
+        assert.strictEqual(picOwn.status, 200, 'the source owner still downloads the clip thumbnail');
+        assert.strictEqual(picOwn.headers.get('cache-control'), 'private, no-store', 'source-owner thumbnails are never shared-cached');
         live.vods[6026].visibility = 'public';
         // Unlisted clip (re-check): downloads serve, but never with a shared cache header.
         const unl = await t.get('/c/506/download/chapters.txt');
