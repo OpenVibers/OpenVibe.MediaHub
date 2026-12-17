@@ -48,7 +48,7 @@ const page0 = `<!doctype html><meta charset="utf-8"><title>Timeline bar test</ti
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>body{margin:0;background:#111;color:#eee;font:14px system-ui}.ovv-player-wrap{position:relative;width:720px;background:#000;margin:20px;border-radius:14px}
 .ovv-player-wrap>video{display:block;width:100%}</style>
-<div class="ovv-player-wrap"><video id="main" data-ov-player src="/main.webm" controls preload="metadata" playsinline muted></video><div class="ovv-timelinebar" data-ovv-timeline data-ovv-frames-url="/v1/timelines/med_test"></div></div>
+<div class="ovv-player-wrap"><video id="main" data-ov-player src="/main.webm" controls preload="metadata" playsinline muted></video><div class="ovv-timelinebar" data-ovv-timeline data-ovv-frames-url="/v1/timelines/med_test" data-ovv-chapters='[{"at_ms":1000,"title":"Opening"},{"at_ms":4500,"title":"Late chapter"}]'></div></div>
 <script src="/ov-timeline.js"></script>
 <script src="/video-timeline.js"></script>
 <script>
@@ -66,6 +66,11 @@ window.__thumb = () => {
 </script>`;
 
 const framesIx = {
+    // D17 snapshot fields (M27): watchable ranges split by a restart gap, the gap with its reason,
+    // and the restart marker at the gap's end.
+    ranges: [{ from_ms: 0, to_ms: 2000 }, { from_ms: 3000, to_ms: 6000 }],
+    gaps: [{ from_ms: 2000, to_ms: 3000, reason: 'restart' }],
+    markers: [{ id: 'restart_e1', at_ms: 3000, kind: 'restart' }],
     frames: {
         status: 'ready',
         max_distance_ms: 60000,
@@ -135,6 +140,24 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
         const duration = await page.evaluate(() => document.getElementById('main').duration);
         assert.ok(Number.isFinite(duration) && duration > 1, `the fixture has a duration (${duration})`);
         await wait(500); // the frames fetch lands and the timeline updates
+
+        // M27: snapshot markers and the page's chapters draw on the bar; the playhead in the gap
+        // raises the reconnecting chip over the frame.
+        const m27 = await page.evaluate(() => ({
+            ticks: [...document.querySelectorAll('.ovtl-marker')].map((d) => d.dataset.kind || ''),
+            overlayHidden: (document.querySelector('.ovv-reconnecting') || {}).hidden !== false,
+        }));
+        assert.ok(m27.ticks.includes('restart') && m27.ticks.filter((k) => k === 'chapter').length === 2, `restart + chapter ticks drawn (${m27.ticks.join(',')})`);
+        if (duration >= 3.5) {
+            await page.evaluate(() => { const v = document.getElementById('main'); v.currentTime = 2.5; v.dispatchEvent(new Event('timeupdate')); });
+            await wait(400);
+            const ov = await page.evaluate(() => { const o = document.querySelector('.ovv-reconnecting'); return o ? { hidden: o.hidden, text: o.textContent } : null; });
+            assert.ok(ov && !ov.hidden && ov.text.includes('Reconnecting') && ov.text.includes('Stream restarted'), `the reconnecting chip names the gap (${JSON.stringify(ov)})`);
+            await page.evaluate(() => { const v = document.getElementById('main'); v.currentTime = 1; v.dispatchEvent(new Event('timeupdate')); });
+            await wait(300);
+            const ov2 = await page.evaluate(() => (document.querySelector('.ovv-reconnecting') || {}).hidden !== false);
+            assert.ok(ov2, 'leaving the gap hides the chip');
+        }
 
         // Paused from the start: the hover paints the 640 px still at a real frame time.
         await page.evaluate(() => window.__hoverFrac(0.5, false));
