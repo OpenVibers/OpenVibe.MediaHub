@@ -290,6 +290,26 @@ function unzip(buf) {
         assert.strictEqual((await t.get('/v/99999/download/info.json')).status, 404);
     });
 
+    await check('a clip: chapter downloads rebased from its source recording, in the menu and the zip (M40)', async () => {
+        const page = await t.get('/c/505');
+        assert.strictEqual(page.status, 200);
+        const menu = page.text.slice(page.text.indexOf('<details class="ovv-dl"'), page.text.indexOf('</details>', page.text.indexOf('<details class="ovv-dl"')));
+        assert.ok(menu.includes('href="/c/505/download/chapters.vtt"'), 'the clip menu lists chapter downloads');
+        const vtt = await t.get('/c/505/download/chapters.vtt');
+        assert.strictEqual(vtt.status, 200, `the clip chapters.vtt downloads (${vtt.status})`);
+        assert.ok(vtt.text.includes('Birds at the feeder'), 'the covering chapter opens the clip downloads');
+        assert.ok(vtt.text.includes('00:00:28.500') && vtt.text.includes('robot drives by'), 'the in-window chapter rebases fractionally to 28.5 s (900 - 871.5)');
+        const txt = await t.get('/c/505/download/chapters.txt');
+        assert.strictEqual(txt.status, 200);
+        assert.ok(txt.text.includes('A robot drives by'), 'TXT carries the rebased chapters');
+        const z = await t.get('/c/505/download/all.zip');
+        assert.strictEqual(z.status, 200);
+        const files = unzip(z.buffer);
+        const names = Object.keys(files);
+        assert.ok(names.some((n) => n.endsWith('.chapters.vtt')), `the zip carries the clip chapters (${names.join(', ')})`);
+        assert.strictEqual((await t.get('/c/999/download/chapters.vtt')).status, 404, 'an unknown clip 404s');
+    });
+
     await t.close();
     await live.close();
     done();
