@@ -929,6 +929,8 @@ function countOccurrences(haystack, needle) {
         assert.strictEqual(page.status, 200);
         assert.ok(page.text.includes('<track kind="chapters" src="/c/201/chapters.vtt">'), 'the clip player carries the chapters track');
         assert.ok(page.text.includes('Intro'), 'the companion panel lists the in-window chapter');
+        const clipLd = graphOf(page.text).find((x) => x['@type'] === 'VideoObject');
+        assert.ok(clipLd && Array.isArray(clipLd.hasPart) && clipLd.hasPart.length === 1 && clipLd.hasPart[0]['@type'] === 'Clip' && clipLd.hasPart[0].startOffset === 5 && clipLd.hasPart[0].url === 'https://openvibe.video/c/201?t=5', 'the clip VideoObject carries its rebased chapter as a Clip part at the moment address (M47)');
         const vtt = await getVideo('/c/201/chapters.vtt');
         assert.strictEqual(vtt.status, 200, `the clip chapters serve (${vtt.status})`);
         assert.ok(vtt.text.includes('00:00:05.000'), 'the 10 s chapter lands at 5 s into the clip (start 5 s)');
@@ -951,6 +953,8 @@ function countOccurrences(haystack, needle) {
         assert.strictEqual((await getVideo('/c/201/chapters.vtt')).status, 404, 'a newly private source yields no clip chapters to a guest');
         const pageAfter = await getVideo('/c/201');
         assert.ok(!pageAfter.text.includes('<track kind="chapters"'), 'the clip page drops the chapters track once the source is private');
+        const ldAfter = graphOf(pageAfter.text).find((x) => x['@type'] === 'VideoObject');
+        assert.ok(!ldAfter || !ldAfter.hasPart || !ldAfter.hasPart.length, 'no Clip parts once the borrowed source is private (M47)');
         const ownerAfter = await request(t.base, '/c/201/chapters.vtt', 'openvibe.video', { headers: { Cookie: t.signIn(streamer) } });
         assert.strictEqual(ownerAfter.status, 200, 'the source owner still reads the chapters');
         assert.ok(/private/.test(cacheOf(ownerAfter)), 'owner-authorized chapters are private, no-store');

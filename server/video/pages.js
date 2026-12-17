@@ -2016,8 +2016,10 @@ ${more || ''}
         // Chapters on the page follow current source access too (re-check 10:57): a fresh/as-viewer
         // read decides; when it fails the page simply carries no chapters (fail-soft, as when Live is down).
         let clipChapterRows = [];
+        let chapterSourcePublic = !clip.vod_id;
         if (clip.vod_id && live.isId(String(clip.vod_id))) {
             const currentSource = await currentItem(req, res, 'vod', String(clip.vod_id));
+            chapterSourcePublic = Boolean(currentSource && currentSource.visibility === 'public');
             if (currentSource) clipChapterRows = await resolveChapters({ id: String(clip.vod_id), vod: currentSource, live, chat, own: signedIn(req), asPerson: signedIn(req) ? (fn) => asPerson(req, res, fn) : null, stored: await storedChaptersOf(clip.vod_id) }).then((r) => r.chapters).catch(() => []);
         }
         const clipChapters = clipChaptersOf(clipChapterRows, clip);
@@ -2033,7 +2035,9 @@ ${more || ''}
             description: clip.ai_overview || factualDescription('clip', clip),
             canonical: `${base}${watchPath}`,
             ...(ownOnly || aiClip ? {} : {
-                jsonLd: videoLd({ base, path: watchPath, item: clip, title: clip.title || 'Clip', description: clip.ai_overview || factualDescription('clip', clip) || attribution, partOf: sourceVod && sourceVod !== 'down' && sourceVod.watch_id ? `/watch?v=${sourceVod.watch_id}` : (clip.vod_id ? `/v/${clip.vod_id}` : null) }),
+                // The clip's chapters ride its VideoObject as Clip parts (M47), rebased like the page's
+                // own list — only while the borrowed source is itself currently public (fresh verdict above).
+                jsonLd: videoLd({ base, path: watchPath, item: clip, title: clip.title || 'Clip', description: clip.ai_overview || factualDescription('clip', clip) || attribution, chapterList: !unlisted && clip.visibility === 'public' && chapterSourcePublic ? clipChapters : [], partOf: sourceVod && sourceVod !== 'down' && sourceVod.watch_id ? `/watch?v=${sourceVod.watch_id}` : (clip.vod_id ? `/v/${clip.vod_id}` : null) }),
                 image: httpsUrl(clip.thumbnail_url) || undefined, ogType: 'video.other',
             }),
             sharedScripts: ['ov-views.js', 'ov-thread.js'],
