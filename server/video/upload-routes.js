@@ -550,7 +550,8 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
         // A viewer's clip of a public upload (M39): the owner keeps Studio; anyone signed in may cut
         // up to the clip cap from a public original, credited to them as a private copy of their own.
         const clipCap = (ctx.config.videoCuts && ctx.config.videoCuts.clipMaxSeconds) || 60;
-        const viewerClip = ready && row.state === 'active' && !row.edited_from && row.visibility === 'public' && !own && ctx.videoCuts && ctx.videoCuts.enabled;
+        const effPublic = ctx.videoCuts && ctx.videoCuts.effectivePublic ? await ctx.videoCuts.effectivePublic(row) : row.visibility === 'public';
+        const viewerClip = ready && row.state === 'active' && !row.edited_from && effPublic && !own && ctx.videoCuts && ctx.videoCuts.enabled;
         const clipForm = !viewerClip ? '' : signedIn(req)
             ? actionMenu({ icon: 'scissors', label: 'Clip', title: `Make a clip of up to ${clipCap} seconds`, cls: 'ovv-clipper', body: html`<p class="ovv-pop-title">Make a clip</p>
 <form class="ovv-owner-form" method="post" action="/u/${row.id}/clip">

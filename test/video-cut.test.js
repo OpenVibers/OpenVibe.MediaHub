@@ -207,6 +207,29 @@ function probe(buf) {
             await s.db.exec("UPDATE video_uploads SET visibility = 'public' WHERE id = $1", [A]);
         });
 
+        await check('effective audience gates the form, enqueue and the worker read; revocation cancels a queued clip (re-check)', async () => {
+            const dropShare = () => s.db.exec("DELETE FROM shares WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [A]);
+            // The legacy bit still says public, but the effective audience is link-only: no form, no enqueue.
+            await t.ctx.sharing.register(owner, 'video', A, 'link');
+            const linked = await t.get(`/u/${A}`, { as: lee, headers: V });
+            assert.ok(!linked.text.includes(`action="/u/${A}/clip"`), 'no clip form when Everyone-access is not effective, whatever the legacy bit says');
+            const refused = await t.get(`/u/${A}/clip`, { as: lee, form: { start: '0:00', end: '0:05' }, headers: V });
+            assert.strictEqual(refused.status, 403, `enqueue refused (${refused.status})`);
+            assert.ok(refused.text.includes('public video can be clipped'), 'the refusal names the effective-audience rule');
+            await dropShare();
+            // Queue a real viewer clip, then revoke Everyone-access before the worker runs: the cut
+            // is cancelled before the privileged read and no copy is left behind.
+            const copiesBefore = Number(await s.db.value('SELECT count(*) FROM video_uploads WHERE edited_from = $1 AND owner = $2', [A, `user:${lee.subject}`]));
+            const queued = await t.get(`/u/${A}/clip`, { as: lee, form: { start: '0:01', end: '0:05' }, headers: V });
+            assert.strictEqual(queued.status, 303, queued.text);
+            await t.ctx.sharing.register(owner, 'video', A, 'private');
+            await t.ctx.videoCuts.sweep();
+            const cut = await s.db.maybe('SELECT * FROM video_cuts WHERE upload_id = $1 AND owner = $2 ORDER BY created_at DESC LIMIT 1', [A, `user:${lee.subject}`]);
+            assert.deepStrictEqual([cut.status, cut.error], ['failed', 'The original is no longer available.'], 'revocation before the read cancels the queued clip');
+            assert.strictEqual(Number(await s.db.value('SELECT count(*) FROM video_uploads WHERE edited_from = $1 AND owner = $2', [A, `user:${lee.subject}`])), copiesBefore, 'no copy left behind');
+            await dropShare();
+        });
+
         await check('no sound, no pauses: the cut fails with a plain reason', async () => {
             await t.get(`/u/${B}/cut`, { as: kim, form: { mode: 'pauses' }, headers: V });
             await t.ctx.videoCuts.sweep();

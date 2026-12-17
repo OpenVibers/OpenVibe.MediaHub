@@ -130,7 +130,7 @@ function filterGraph(ranges, { audio = true } = {}) {
     return parts.join(';\n');
 }
 
-function createCuts({ s, media, uploads, videoAi = null, config, log = console, spawnImpl = spawn }) {
+function createCuts({ s, media, uploads, videoAi = null, sharing = null, config, log = console, spawnImpl = spawn }) {
     const cfg = config.videoCuts;
     const enabled = Boolean(cfg && cfg.enabled);
     const mediaBase = String((config.media && config.media.url) || '').replace(/\/+$/, '');
@@ -140,6 +140,21 @@ function createCuts({ s, media, uploads, videoAi = null, config, log = console, 
         await s.db.query(`UPDATE video_cuts SET ${cols.map((c, i) => `${c} = $${i + 3}`).join(', ')}, updated_at = $2 WHERE id = $1`,
             [id, s.iso(), ...cols.map((c) => (c === 'ranges' && patch[c] != null ? JSON.stringify(patch[c]) : patch[c]))]);
     };
+
+    /**
+     * Everyone-access for an upload at this moment (re-check 11:24): the sharing row decides when
+     * there is one (its audience is the effective grant), else the legacy visibility bit a row
+     * written before sharing carries. Fails closed: any doubt is not public.
+     */
+    async function effectivePublic(row) {
+        if (!row) return false;
+        if (sharing) {
+            const share = await sharing.shareOf('video', row.id).catch(() => undefined);
+            if (share !== undefined) return share ? share.audience === 'public' : row.visibility === 'public';
+            return false;
+        }
+        return row.visibility === 'public';
+    }
 
     /** ffmpeg (or ffprobe) under nice, its stdout handed to `onStdout` when given; → { code, stderr }. */
     function run(bin, args, { onStdout = null, onStderr = null, timeoutMs = cfg.timeoutMs } = {}) {
@@ -191,7 +206,7 @@ function createCuts({ s, media, uploads, videoAi = null, config, log = console, 
         if (!mine) {
             // A viewer's clip (M39): a signed-in person clipping a public original by time — the one
             // non-owner cut. Everything else stays the uploader's, whoever asks.
-            const allowed = viewerClip && mode === 'trim' && Boolean(who && who.requester) && row.visibility === 'public';
+            const allowed = viewerClip && mode === 'trim' && Boolean(who && who.requester) && await effectivePublic(row);
             if (!allowed) throw new UploadError(403, 'cut.not_yours', viewerClip ? 'Only a public video can be clipped by a viewer.' : 'Only the person who uploaded a video can cut it.');
         }
         if (row.status !== 'ready' || row.state !== 'active') throw new UploadError(409, 'cut.not_ready', 'The video has to be ready (and not hidden) first.');
@@ -343,6 +358,10 @@ function createCuts({ s, media, uploads, videoAi = null, config, log = console, 
     async function work(cut) {
         const original = await uploads.byId(cut.upload_id);
         if (!original || original.state !== 'active' || original.status !== 'ready') return save(cut.id, { status: 'failed', error: 'The original is no longer available.', finished_at: s.iso() });
+        // A queued viewer clip re-checks Everyone-access before the privileged read (re-check 11:24);
+        // revoked since enqueue cancels the cut before any source bytes are fetched.
+        const viewerClipCut = cut.owner !== original.owner;
+        if (viewerClipCut && !(await effectivePublic(original))) return save(cut.id, { status: 'failed', error: 'The original is no longer available.', finished_at: s.iso() });
         let copy = null;
         try {
             await save(cut.id, { status: 'measuring', attempts: cut.attempts + 1, started_at: s.iso(), progress: 0, error: null });
@@ -371,6 +390,7 @@ function createCuts({ s, media, uploads, videoAi = null, config, log = console, 
             await s.db.query('UPDATE video_uploads SET edited_from = $2 WHERE id = $1', [copy.id, original.id]);
             await save(cut.id, { result_upload_id: copy.id });
             copy = await render(cut, url, plan.ranges, plan.kept_seconds, info, copy);
+            if (viewerClipCut && !(await effectivePublic(original))) throw new UploadError(409, 'cut.revoked', 'The original is no longer available.');
             await uploads.complete(copy);
             if (cut.mode === 'trim' && cut.cover_seconds != null) {
                 // The cover is written after Media's finalize, which makes its own thumbnail: wait for it.
@@ -421,7 +441,7 @@ function createCuts({ s, media, uploads, videoAi = null, config, log = console, 
     }
 
     return {
-        enabled, MODES, request, sweep, recover, kick, byId,
+        enabled, MODES, request, sweep, recover, kick, byId, effectivePublic,
         forUpload: async (row) => (await s.db.many('SELECT c.*, r.watch_id AS result_watch_id FROM video_cuts c LEFT JOIN video_uploads r ON r.id = c.result_upload_id WHERE c.upload_id = $1 ORDER BY c.created_at DESC LIMIT 10', [row.id]))
             .map((c) => ({ ...c, ranges: typeof c.ranges === 'string' ? JSON.parse(c.ranges) : c.ranges })),
         highlightsPlan: async (row) => planHighlights(videoAi ? await videoAi.forUpload(row) : null, Number(row.duration_seconds)),
