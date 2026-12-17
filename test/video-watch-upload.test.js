@@ -210,7 +210,10 @@ const VERSE = 'Got some ashwagandha. Got me some magnesium. Got me some daba. Go
     });
 
     await check('upload VideoObject structured data (M43): listed uploads only, chapters as parts', async () => {
-        await db.query('UPDATE video_uploads SET duration_seconds = 300 WHERE id = $1', [kimOther]);
+        // kimOther state isolated to this check (rebase on #698): whatever earlier checks left behind
+        // (visibility, a share row, duration) is reset here, and restored at the end.
+        await db.query("UPDATE video_uploads SET visibility = 'public', duration_seconds = 300 WHERE id = $1", [kimOther]);
+        await db.query("DELETE FROM shares WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [kimOther]);
         await db.query(`INSERT INTO video_upload_ai (upload_id, status, attempts, overview, chapters, segments, highlights, language, updated_at)
                         VALUES ($1, 'done', 1, '', $2, '[]', '[]', 'en', '2026-01-01T00:00:00.000Z')
                         ON CONFLICT (upload_id) DO UPDATE SET status = 'done', chapters = $2, updated_at = EXCLUDED.updated_at`,
