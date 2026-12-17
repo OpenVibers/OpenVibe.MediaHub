@@ -526,7 +526,11 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
         const aiDone = Boolean(ai && (ai.status === 'done' || (Array.isArray(ai.segments) && ai.segments.length)));
         const tracks = aiDone ? html`${ai.segments.length ? html`<track kind="captions" label="Captions (AI)" src="/u/${row.id}/captions.vtt" default>` : ''}${ai.chapters.length ? html`<track kind="chapters" src="/u/${row.id}/chapters.vtt">` : ''}` : '';
         if (ready && !own) await up.view(row);
-        const listed = ready && row.state === 'active' && row.visibility === 'public';
+        // Listed = ready and effectively Everyone-accessible right now (re-check): the sharing row
+        // decides when there is one (fail-closed in the helper), else the legacy bit. This one
+        // decision drives indexing, the page cache and the VideoObject structured data alike.
+        const effPublic = ctx.videoCuts && ctx.videoCuts.effectivePublic ? await ctx.videoCuts.effectivePublic(row) : row.visibility === 'public';
+        const listed = ready && row.state === 'active' && effPublic;
         const channel = row.owner_username;
         // What this video is (the market outcomes): an upload, the day it was uploaded, how long it is, how many people
         // watched it. The channel is in the byline under the title.
@@ -550,7 +554,6 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
         // A viewer's clip of a public upload (M39): the owner keeps Studio; anyone signed in may cut
         // up to the clip cap from a public original, credited to them as a private copy of their own.
         const clipCap = (ctx.config.videoCuts && ctx.config.videoCuts.clipMaxSeconds) || 60;
-        const effPublic = ctx.videoCuts && ctx.videoCuts.effectivePublic ? await ctx.videoCuts.effectivePublic(row) : row.visibility === 'public';
         const viewerClip = ready && row.state === 'active' && !row.edited_from && effPublic && !own && ctx.videoCuts && ctx.videoCuts.enabled;
         // Clip the best moment (M41): the top-scored AI highlight as a one-tap clip for the same
         // signed-in viewer the manual Clip form serves. The label rounds; the submitted seconds are

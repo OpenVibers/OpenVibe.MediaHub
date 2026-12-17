@@ -36,7 +36,7 @@ function vreq(base, path, { method = 'GET', cookie, json, body, form } = {}) {
             res.on('end', () => {
                 if (res.statusCode === 301 && method === 'GET' && res.headers.location) { vreq(base, res.headers.location, { cookie }).then(resolve, reject); return; }
                 const text = Buffer.concat(chunks).toString('utf8');
-                resolve({ status: res.statusCode, text, json: () => JSON.parse(text) });
+                resolve({ status: res.statusCode, headers: res.headers, text, json: () => JSON.parse(text) });
             });
         });
         req.on('error', reject);
@@ -226,6 +226,23 @@ const VERSE = 'Got some ashwagandha. Got me some magnesium. Got me some daba. Go
             const page = await vreq(t.base, path, cookie ? { cookie } : {});
             assert.ok(!anyLd(page.text).some((x) => x['@type'] === 'VideoObject'), `no VideoObject on a ${what} upload`);
         }
+        // Current audience overrules the legacy bit both ways (re-check): link audience unlists a
+        // legacy-public upload (no VideoObject, noindex, never shared-cached); a public share row
+        // lists one whose legacy bit went stale-private.
+        const dropShare = () => db.query("DELETE FROM shares WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [kimOther]);
+        await dropShare();   // an earlier check left a public audience here; start from the legacy bit
+        await t.ctx.sharing.register(`user:${kim.subject}`, 'video', kimOther, 'link');
+        const downgraded = await vreq(t.base, otherPath);
+        assert.ok(!anyLd(downgraded.text).some((x) => x['@type'] === 'VideoObject'), 'link audience: no VideoObject despite the legacy public bit');
+        assert.ok(downgraded.text.includes('<meta name="robots" content="noindex">'), 'link audience: the page is no longer indexed');
+        assert.strictEqual(downgraded.headers['cache-control'], 'private, no-store', 'link audience: the page is never shared-cached');
+        await dropShare();
+        await db.query("UPDATE video_uploads SET visibility = 'private' WHERE id = $1", [kimOther]);
+        await t.ctx.sharing.register(`user:${kim.subject}`, 'video', kimOther, 'public');
+        const upgraded = await vreq(t.base, otherPath);
+        assert.ok(anyLd(upgraded.text).some((x) => x['@type'] === 'VideoObject'), 'a public audience overrules a stale private bit');
+        await dropShare();
+        await db.query("UPDATE video_uploads SET visibility = 'public' WHERE id = $1", [kimOther]);
     });
 
     await t.close();
