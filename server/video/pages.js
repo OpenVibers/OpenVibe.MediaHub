@@ -2523,37 +2523,40 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
             ...[...channels].map(([u, d]) => ({ loc: `${base}/@${u}`, lastmod: d })),
         ].map((u) => (u.lastmod ? u : { ...u, lastmod: undefined }));
         // Chapter moments of the newest recordings and clips (M50): fresh reads decide (listed-public
-        // right now, not thin), with the shared resolver rows the pages show. Bounded per build; the
-        // sweep announces the rest at publish time. Best-effort: the watch pages above stand regardless.
+        // right now, not thin), with the shared resolver rows the pages show. The cold build must not
+        // wait on up to 200 sequential lookups (re-check): enrichment runs at bounded concurrency under
+        // a small explicit deadline — whatever is not reached this build is announced by the sweep at
+        // publish time instead. Best-effort: the watch pages above stand regardless.
         try {
-            let resolvedVods = 0;
-            for (const it of vods) {
-                if (resolvedVods >= 100) break;
-                const id = Number(it && it.id);
-                if (!Number.isSafeInteger(id) || id <= 0) continue;
-                resolvedVods++;
-                const data = await live.currentVod(id).catch(() => null);
-                const vod = data && data.vod;
-                if (!vod || vod.visibility !== 'public' || vod.is_recording || thinRecording(vod, transcriptSegments(vod).length)) continue;
-                const resolved = await resolveChapters({ id: String(id), vod, live, chat, own: false, asPerson: null, stored: null }).catch(() => null);
-                const at = vod.watch_id ? `/watch?v=${vod.watch_id}` : `/v/${id}`;
-                const cut = at.includes('?') ? '&' : '?';
-                for (const row of ((resolved && resolved.chapters) || []).slice(0, 200)) {
-                    urls.push({ loc: `${base}${at}${cut}t=${row.offset_seconds}`, lastmod: day(vod.updated_at || vod.created_at) });
+            const jobs = [];
+            for (const it of vods.slice(0, 100)) { const id = Number(it && it.id); if (Number.isSafeInteger(id) && id > 0) jobs.push({ kind: 'vod', id, it }); }
+            for (const it of clips.slice(0, 100)) { const id = Number(it && it.id); if (Number.isSafeInteger(id) && id > 0) jobs.push({ kind: 'clip', id, it }); }
+            const momentRows = async (job) => {
+                if (job.kind === 'vod') {
+                    const data = await live.currentVod(job.id).catch(() => null);
+                    const vod = data && data.vod;
+                    if (!vod || vod.visibility !== 'public' || vod.is_recording || thinRecording(vod, transcriptSegments(vod).length)) return [];
+                    const resolved = await resolveChapters({ id: String(job.id), vod, live, chat, own: false, asPerson: null, stored: null }).catch(() => null);
+                    const at = vod.watch_id ? `/watch?v=${vod.watch_id}` : `/v/${job.id}`;
+                    const cut = at.includes('?') ? '&' : '?';
+                    return ((resolved && resolved.chapters) || []).slice(0, 200).map((row) => ({ loc: `${base}${at}${cut}t=${row.offset_seconds}`, lastmod: day(vod.updated_at || vod.created_at) }));
                 }
-            }
-            let resolvedClips = 0;
-            for (const it of clips) {
-                if (resolvedClips >= 100) break;
-                const id = Number(it && it.id);
-                if (!Number.isSafeInteger(id) || id <= 0) continue;
-                resolvedClips++;
-                const rows = await clipMomentRows(live, id);
-                if (!rows.length) continue;
-                const at = it.watch_id ? `/watch?v=${it.watch_id}` : `/c/${id}`;
+                const rows = await clipMomentRows(live, job.id);
+                const at = job.it.watch_id ? `/watch?v=${job.it.watch_id}` : `/c/${job.id}`;
                 const cut = at.includes('?') ? '&' : '?';
-                for (const row of rows.slice(0, 200)) urls.push({ loc: `${base}${at}${cut}t=${row.offset_seconds}`, lastmod: day(it.updated_at || it.created_at) });
-            }
+                return rows.slice(0, 200).map((row) => ({ loc: `${base}${at}${cut}t=${row.offset_seconds}`, lastmod: day(job.it.updated_at || job.it.created_at) }));
+            };
+            const deadline = Date.now() + 1500;
+            const found = new Array(jobs.length);
+            let next = 0;
+            await Promise.all(Array.from({ length: Math.min(8, jobs.length) }, async () => {
+                while (next < jobs.length) {
+                    const i = next++;
+                    if (Date.now() > deadline) return;
+                    found[i] = await momentRows(jobs[i]).catch(() => []);
+                }
+            }));
+            for (const rows of found) if (rows) urls.push(...rows);
         } catch { /* moments are best-effort discovery; the watch pages above stand */ }
         sitemapCache = { at: Date.now(), xml: seo.sitemapXml(urls) };
         return sitemapCache;

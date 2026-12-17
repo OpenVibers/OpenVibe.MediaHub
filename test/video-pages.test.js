@@ -125,7 +125,7 @@ function startLive() {
     const hlsFirstVod = { ...secondVod, id: 105, title: 'Playlist first', playback_url: 'https://openvibe.media/o/med_105/master.m3u8',
         hls_url: 'https://openvibe.media/o/med_105/master.m3u8', file_url: 'https://openvibe.media/v/105' };
     const state = { down: false, chatDown: false, commentPosts: [] };
-    const server = http.createServer((req, res) => {
+    const server = http.createServer(async (req, res) => {
         const url = new URL(req.url, 'http://x');
         const json = (status, body) => {
             const text = JSON.stringify(body);
@@ -135,6 +135,7 @@ function startLive() {
         if (state.down) return json(503, { error: 'Live is down' });
 
         const p = url.pathname;
+        if (state.detailSlowMs && /^\/api\/(vods|clips)\/\d+/.test(p)) await new Promise((r) => setTimeout(r, state.detailSlowMs));
         // Who is live (Live's /api/streams): one stream to show, one marked adult (left out), one with a foreign thumbnail.
         if (p === '/api/streams') {
             return json(200, { streams: [
@@ -174,7 +175,7 @@ function startLive() {
                 if (type === 'clips') return json(200, { items: [{ ...clipFeedItem, views: 250 }], next: null });
             }
             if (type === 'vods') return json(200, { items: [vodFeedItem, { ...vodFeedItem, key: 'vod:109', id: 109, title: 'A two-second blip', duration_seconds: 2 }, { ...vodFeedItem, key: 'vod:110', id: 110, title: "Streamer's Channel", duration_seconds: 10, excerpt: null }], next: null });
-            if (type === 'clips') return json(200, { items: [clipFeedItem], next: null });
+            if (type === 'clips') return json(200, { items: state.withRevokedClip ? [clipFeedItem, { ...clipFeedItem, key: 'clip:206', id: 206, title: 'A clip from an unlisted recording' }] : [clipFeedItem], next: null });
             return json(200, { items: [], next: null });
         }
         if (p === '/api/vods') {
@@ -252,6 +253,7 @@ function startLive() {
         const clipDetail = /^\/api\/clips\/(\d+)$/.exec(p);
         if (clipDetail) {
             if (clipDetail[1] === '201') return json(200, { clip: publicClip });
+            if (clipDetail[1] === '206') return json(200, { clip: { ...publicClip, id: 206, vod_id: 102, title: 'A clip from an unlisted recording' } });
             if (clipDetail[1] === '204') return json(200, { clip: windowClip });
             if (clipDetail[1] === '205') return json(200, { clip: disagreeClip });
             if (clipDetail[1] === '203') {
@@ -292,6 +294,8 @@ function startLive() {
             url: `http://127.0.0.1:${server.address().port}`,
             setDown: (v) => { state.down = v; },
             setVod101Private: (v) => { state.vod101Private = v; },
+            setDetailSlowMs: (v) => { state.detailSlowMs = v; },
+            setWithRevokedClip: (v) => { state.withRevokedClip = v; },
             setChatDown: (v) => { state.chatDown = v; },
             commentPosts: state.commentPosts,
             close: () => new Promise((r) => server.close(r)),
@@ -644,11 +648,25 @@ function countOccurrences(haystack, needle) {
     });
 
     await check('the sitemap carries fresh recordings\' and clips\' chapter moments, none from unlisted or private items (M50)', async () => {
-        const map = (await getVideo('/sitemap.xml')).text.replace(/&amp;/g, '&');
+        // Cold-build budget (re-check): with every Live detail call slow, the first build must stay
+        // within its deadline instead of serialising up to 200 lookups.
+        live.setDetailSlowMs(400);
+        live.setWithRevokedClip(true);
+        let map;
+        let elapsed;
+        try {
+            const t0 = Date.now();
+            map = (await getVideo('/sitemap.xml')).text.replace(/&amp;/g, '&');
+            elapsed = Date.now() - t0;
+        } finally {
+            live.setDetailSlowMs(0);
+        }
+        assert.ok(elapsed < 3500, `the cold sitemap stayed within its enrichment budget (${elapsed}ms)`);
         assert.ok(map.includes('<loc>https://openvibe.video/v/101?t=10</loc>'), 'the public recording\'s chapter moment is in the sitemap');
         assert.ok(map.includes('<loc>https://openvibe.video/c/201?t=5</loc>'), 'the public clip\'s rebased moment is in the sitemap');
         assert.ok(!map.includes('/v/102?t='), 'no moment from the unlisted recording, chapters or not');
         assert.ok(!map.includes('/c/203?t='), 'no moment from the private clip');
+        assert.ok(!map.includes('/c/206?t='), 'no moment from a public clip whose source is not public');
     });
 
     await check('a category page lists its recordings from Search, with the thumbnails Live has', async () => {
