@@ -293,7 +293,10 @@ function mountDownloads(r, deps) {
         const item = await currentItem(req, res, kind, id);
         if (!item) return null;
         const own = Boolean(req.viewer && req.viewer.kind === 'user' && req.viewer.subject);
-        return { item, own };
+        // Cache policy follows current visibility too (re-check 11:24): an unlisted item's files and
+        // ZIP are never shared-cached, whoever holds the link.
+        const priv = own || item.visibility !== 'public';
+        return { item, own, priv };
     }
 
     function metaOf(kind, id, item) {
@@ -384,7 +387,7 @@ function mountDownloads(r, deps) {
             if (!live.isId(id) || !allowed.has(file)) return notFound(req, res);
             const found = await load(req, res, kind, id);
             if (!found) return notFound(req, res);
-            const { item, own } = found;
+            const { item, own, priv } = found;
             const meta = metaOf(kind, id, item);
             const name = fileBase(item, kind);
 
@@ -416,7 +419,7 @@ function mountDownloads(r, deps) {
             if (file === 'thumbnail') {
                 const t = await thumbnail(item);
                 if (!t) return missing(res);
-                res.set({ 'Content-Type': t.type, 'Content-Disposition': disposition(`${name}.${t.ext}`), 'X-Robots-Tag': 'noindex', 'Cache-Control': own ? 'private, no-store' : 'public, max-age=3600' });
+                res.set({ 'Content-Type': t.type, 'Content-Disposition': disposition(`${name}.${t.ext}`), 'X-Robots-Tag': 'noindex', 'Cache-Control': priv ? 'private, no-store' : 'public, max-age=3600' });
                 return res.send(t.body);
             }
 
@@ -425,28 +428,28 @@ function mountDownloads(r, deps) {
                 const segs = transcriptSegments(item);
                 if (!segs.length) return missing(res);
                 const body = ext === 'vtt' ? renderCaptionsVtt(segs) : transcriptFormats[ext](meta, segs);
-                return sendText(res, own, `${name}.transcript.${ext}`, ext, body);
+                return sendText(res, priv, `${name}.transcript.${ext}`, ext, body);
             }
             if (what === 'chat') {
                 const rows = await chatRows(item);
                 if (!rows.length) return missing(res);
-                return sendText(res, own, `${name}.chat.${ext}`, ext, chatFormats[ext](meta, rows));
+                return sendText(res, priv, `${name}.chat.${ext}`, ext, chatFormats[ext](meta, rows));
             }
             if (what === 'chapters') {
                 const chs = await chapterList(req, res, id, item, own);
                 if (!chs.length) return missing(res);
                 const body = ext === 'vtt' ? renderChaptersVtt(chs, item.duration_seconds) : chapterFormats[ext](meta, chs);
-                return sendText(res, own, `${name}.chapters.${ext}`, ext, body);
+                return sendText(res, priv, `${name}.chapters.${ext}`, ext, body);
             }
             const texts = await textFiles(req, res, kind, id, item, own, meta, name);
             const listing = Object.fromEntries(texts.map((f) => [f.name.slice(name.length + 1), f.name]));
             const info = infoJson(meta, item, kind, { video: `${meta.url}/download/video`, ...listing });
-            if (file === 'info.json') return sendText(res, own, `${name}.info.json`, 'json', info);
+            if (file === 'info.json') return sendText(res, priv, `${name}.info.json`, 'json', info);
             // all.zip: a folder named after the item, every text file, the details and the cover picture.
             const t = await thumbnail(item);
             const inZip = [{ name: `${name}/${name}.info.json`, data: info }, ...texts.map((f) => ({ name: `${name}/${f.name}`, data: f.data }))];
             if (t) inZip.push({ name: `${name}/${name}.${t.ext}`, data: t.body });
-            return sendText(res, own, `${name}.zip`, 'zip', zip(inZip));
+            return sendText(res, priv, `${name}.zip`, 'zip', zip(inZip));
         };
     }
 
