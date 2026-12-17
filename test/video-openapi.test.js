@@ -115,7 +115,7 @@ function conforms(spec, schema, value) {
             const manifest = r.json();
             assert.equal(manifest.docs, site + '/docs');
             assert.equal(manifest.openapi, site + '/openapi.json');
-            assert.notEqual(manifest.mcp?.url, site + '/mcp');
+            assert.equal(manifest.mcp, undefined, 'Video has no local MCP server');
             const doc = await read(new URL(manifest.docs).pathname);
             assert.equal(doc.status, 200);
             assert.match(doc.headers['content-type'], /^text\/html\b/);
@@ -133,6 +133,29 @@ function conforms(spec, schema, value) {
             const llms = await read('/llms.txt');
             assert.equal(llms.status, 200);
             assert.ok(llms.text.includes(`${site}/docs.md`) && llms.text.includes(`${site}/openapi.json`), llms.text);
+        });
+
+        await check('both advertised Video MCP discovery aliases point to the Network server only', async () => {
+            for (const path of ['/.well-known/mcp.json', '/.well-known/mcp']) {
+                const r = await read(path);
+                assert.equal(r.status, 200);
+                assert.match(r.headers['content-type'], /^application\/json\b/);
+                const card = r.json();
+                assert.equal(card.site, 'openvibe.video');
+                assert.equal(card.agentCard, site + '/.well-known/agent.json');
+                assert.deepEqual(card.servers.map(({ url, transport }) => [url, transport]), [
+                    ['https://openvibe.services/mcp', 'streamable-http'],
+                ]);
+                for (const host of ['openvibe.download', 'openvibe.pics']) {
+                    const other = await read(path, { host });
+                    assert.ok(!other.text.includes(site + '/.well-known/agent.json'), `${host} does not get the Video MCP card`);
+                }
+            }
+            const head = await read('/.well-known/mcp.json', { method: 'HEAD' });
+            assert.equal(head.status, 200);
+            assert.equal(head.text, '');
+            assert.equal((await read('/.well-known/mcp.json/extra')).status, 404);
+            assert.equal((await read('/mcp')).status, 404);
         });
 
         await check('existing Download and Pics OpenAPI documents are unchanged and not Video docs', async () => {
