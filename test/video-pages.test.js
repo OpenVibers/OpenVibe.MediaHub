@@ -204,7 +204,14 @@ function startLive() {
         const memories = /^\/api\/vods\/(\d+)\/memories$/.exec(p);
         if (memories) {
             if (memories[1] === '103') return json(404, { error: 'not found' });
-            if (memories[1] === '101') return json(200, { memories: [{ offset_seconds: 10, description: 'Intro & setup' }, { offset_seconds: 30, description: 'The <main> part' }] });
+            if (memories[1] === '101') {
+                if (state.vod101Private) {
+                    let who = null;
+                    try { who = JSON.parse(Buffer.from(String(req.headers.authorization || '').split(' ')[1].split('.')[1] || '', 'base64url').toString('utf8')).username || null; } catch { who = null; }
+                    if (who !== 'streamer') return json(404, { error: 'not found' });
+                }
+                return json(200, { memories: [{ offset_seconds: 10, description: 'Intro & setup' }, { offset_seconds: 30, description: 'The <main> part' }] });
+            }
             return json(200, { memories: [] });
         }
         const agentSteps = /^\/api\/vods\/(\d+)\/agent-steps$/.exec(p);
@@ -929,7 +936,7 @@ function countOccurrences(haystack, needle) {
         assert.ok(!vtt.text.includes('main'), 'the chapter after the clip window is not served');
         assert.strictEqual((await getVideo('/c/999/chapters.vtt')).status, 404, 'an unknown clip 404s');
         const cacheOf = (r) => (r.headers && (r.headers['cache-control'] || (r.headers.get && r.headers.get('cache-control')))) || '';
-        assert.ok(!/private/.test(cacheOf(vtt)), 'the public clip track keeps the shared cache');
+        assert.ok(/max-age=0/.test(cacheOf(vtt)) && /stale-while-revalidate=0/.test(cacheOf(vtt)) && !/max-age=300/.test(cacheOf(vtt)), 'the public clip track revalidates on every serve, never shared-served stale after revocation');
         // Private clip (M39 fix): a guest finds nothing; the maker reads it with private caching.
         assert.strictEqual((await getVideo('/c/203/chapters.vtt')).status, 404, 'a guest finds no private clip chapters');
         const streamer = t.network.addUser('streamer');
@@ -947,6 +954,9 @@ function countOccurrences(haystack, needle) {
         const ownerAfter = await request(t.base, '/c/201/chapters.vtt', 'openvibe.video', { headers: { Cookie: t.signIn(streamer) } });
         assert.strictEqual(ownerAfter.status, 200, 'the source owner still reads the chapters');
         assert.ok(/private/.test(cacheOf(ownerAfter)), 'owner-authorized chapters are private, no-store');
+        assert.ok(ownerAfter.text.includes('Intro'), 'the owner\'s automatic chapters arrive with their credentials on the track');
+        const ownerPageAfter = await request(t.base, '/c/201', 'openvibe.video', { headers: { Cookie: t.signIn(streamer) } });
+        assert.ok(ownerPageAfter.text.includes('<track kind="chapters"') && ownerPageAfter.text.includes('Intro'), 'the owner\'s page carries the same automatic chapters');
         live.setVod101Private(false);
         // One playback window: duration missing / disagreeing fields still bound the last cue.
         const noDur = await getVideo('/c/204/chapters.vtt');

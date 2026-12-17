@@ -742,7 +742,9 @@ function createVideoRoutes(ctx) {
         styles: ['kit.css'],
     }, 404);
     const notFoundVtt = (_req, res) => res.status(404).set('Content-Type', 'text/plain; charset=utf-8').send('Not found');
-    const sendVtt = (res, body, priv = false) => res.set('Content-Type', 'text/vtt; charset=utf-8').set('Cache-Control', priv ? cache.htmlHeaders({ private: true }) : cache.htmlHeaders({ maxAge: 300 })).send(body);
+    // Public tracks revalidate on every serve (re-check 11:24): max-age=0 with no stale window, so a
+    // shared cache can never keep serving a track after its item went private. Restricted is no-store.
+    const sendVtt = (res, body, priv = false) => res.set('Content-Type', 'text/vtt; charset=utf-8').set('Cache-Control', priv ? cache.htmlHeaders({ private: true }) : cache.htmlHeaders({ maxAge: 0, swr: 0 })).send(body);
 
     /** The creator's saved chapters for a recording (M39, as M38), or null when none were saved. */
     async function storedChaptersOf(vodId) {
@@ -1640,7 +1642,9 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         if (!clip || !clip.vod_id || !live.isId(String(clip.vod_id))) return notFoundVtt(req, res);
         const sourceVod = await currentItem(req, res, 'vod', String(clip.vod_id));
         if (!sourceVod) return notFoundVtt(req, res);
-        const resolved = await resolveChapters({ id: String(clip.vod_id), vod: sourceVod, live, chat, stored: await storedChaptersOf(clip.vod_id) }).catch(() => null);
+        // The same authorized context the access check used (re-check 11:24): a private source's
+        // automatic chapters are read as the viewer, exactly as downloads read them.
+        const resolved = await resolveChapters({ id: String(clip.vod_id), vod: sourceVod, live, chat, own: signedIn(req), asPerson: signedIn(req) ? (fn) => asPerson(req, res, fn) : null, stored: await storedChaptersOf(clip.vod_id) }).catch(() => null);
         const rows = clipChaptersOf(resolved && resolved.chapters, clip);
         if (!rows.length) return notFoundVtt(req, res);
         // One playback window bounds selection and rendering alike; viewer-authorized bytes are
@@ -1654,7 +1658,8 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         if (!live.isId(id)) return notFoundVtt(req, res);
         const vod = await currentItem(req, res, 'vod', id);
         if (!vod) return notFoundVtt(req, res);
-        const resolved = await resolveChapters({ id, vod, live, chat, stored: await storedChaptersOf(id) });
+        const viewer = signedIn(req);
+        const resolved = await resolveChapters({ id, vod, live, chat, own: viewer, asPerson: viewer ? (fn) => asPerson(req, res, fn) : null, stored: await storedChaptersOf(id) });
         if (!resolved.chapters.length) return notFoundVtt(req, res);
         return sendVtt(res, renderChaptersVtt(resolved.chapters, vod.duration_seconds), restrictedBytes(req, vod));
     });
@@ -1938,7 +1943,7 @@ ${more || ''}
         let clipChapterRows = [];
         if (clip.vod_id && live.isId(String(clip.vod_id))) {
             const currentSource = await currentItem(req, res, 'vod', String(clip.vod_id));
-            if (currentSource) clipChapterRows = await resolveChapters({ id: String(clip.vod_id), vod: currentSource, live, chat, stored: await storedChaptersOf(clip.vod_id) }).then((r) => r.chapters).catch(() => []);
+            if (currentSource) clipChapterRows = await resolveChapters({ id: String(clip.vod_id), vod: currentSource, live, chat, own: signedIn(req), asPerson: signedIn(req) ? (fn) => asPerson(req, res, fn) : null, stored: await storedChaptersOf(clip.vod_id) }).then((r) => r.chapters).catch(() => []);
         }
         const clipChapters = clipChaptersOf(clipChapterRows, clip);
         const side = companion({ kind: 'clip', id, watchId: clip.watch_id || null, chat: null, chapters: clipChapters, transcript: segs, long: false });
