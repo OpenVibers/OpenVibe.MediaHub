@@ -1,21 +1,57 @@
 'use strict';
 /**
- * Caption translations (M32, Review 6): ai-edit.translationsFor chunks the transcript at the
- * ai.translate workflow's 120-texts-per-call limit and caches per (upload, language) VERSIONED
- * by transcript revision. A cold translation runs only for an authorized ask (queueCold);
- * anonymous reads serve the warm cache or nothing. The workflow is faked at the fetch boundary.
+ * Caption translations (M32, Reviews 6-7): a web GET never spends AI budget synchronously.
+ * translationsFor serves only done+current-revision cache rows; a signed-in may-see ask
+ * enqueues a pending row, and the ai-edit sweep's drainTranslations translates it boundedly
+ * (chunked at the ai.translate workflow's 120-texts-per-call limit, keys versioned by
+ * transcript revision). The workflow is faked at the fetch boundary; the DB is a Map fake
+ * honouring the pending/done states. Run: node test/video-captions-translate.test.js
  */
 const assert = require('assert');
 const { createAiEdit } = require('../server/video/ai-edit');
 
 (async () => {
-    const cache = new Map();   // `${id}|${lang}` -> { segments, rev }
+    const cache = new Map();   // `${id}|${lang}` -> { segments, rev, state }
+    const ais = new Map();     // upload id -> ai row (the drain's JOIN stand-in)
     const db = {
-        maybe: async (sql, [id, lang, rev]) => { const h = cache.get(`${id}|${lang}`); return h && (rev === undefined || h.rev === rev) ? h : null; },
-        query: async (sql, [id, lang, rev, segments]) => { cache.set(`${id}|${lang}`, { segments, rev }); },
-        many: async (sql, [id, rev]) => [...cache.entries()]
-            .filter(([k, v]) => k.startsWith(`${id}|`) && (rev === undefined || v.rev === rev))
-            .map(([k]) => ({ lang: k.split('|')[1] })),
+        maybe: async (sql, [id, lang, rev]) => {
+            const h = cache.get(`${id}|${lang}`);
+            return h && h.state === 'done' && (rev === undefined || h.rev === rev) ? h : null;
+        },
+        query: async (sql, params) => {
+            if (/^INSERT INTO video_upload_captions/.test(sql)) {
+                const [id, lang, rev] = params;
+                const cur = cache.get(`${id}|${lang}`);
+                if (!cur || cur.rev !== rev) cache.set(`${id}|${lang}`, { segments: '[]', rev, state: 'pending' });
+                return;
+            }
+            if (/^UPDATE video_upload_captions/.test(sql)) {
+                const [id, lang, segments] = params;
+                const cur = cache.get(`${id}|${lang}`);
+                if (cur) cache.set(`${id}|${lang}`, { ...cur, segments, state: 'done' });
+                return;
+            }
+            if (/^DELETE FROM video_upload_captions/.test(sql)) {
+                const [id, lang] = params;
+                const cur = cache.get(`${id}|${lang}`);
+                if (cur && cur.state === 'pending') cache.delete(`${id}|${lang}`);
+            }
+        },
+        many: async (sql, params = []) => {
+            if (/FROM video_upload_captions c JOIN/.test(sql)) {
+                return [...cache.entries()]
+                    .filter(([, v]) => v.state === 'pending')
+                    .map(([k, v]) => {
+                        const id = k.split('|')[0];
+                        const ai = ais.get(id) || { segments: [], language: 'en' };
+                        return { upload_id: id, lang: k.split('|')[1], rev: v.rev, ai_segments: JSON.stringify(ai.segments), language: ai.language };
+                    });
+            }
+            const [id, rev] = params;
+            return [...cache.entries()]
+                .filter(([k, v]) => k.startsWith(`${id}|`) && v.state === 'done' && (rev === undefined || v.rev === rev))
+                .map(([k]) => ({ lang: k.split('|')[1] }));
+        },
     };
     const runCalls = [];
     const fetchImpl = async (url, opts = {}) => {
@@ -39,51 +75,64 @@ const { createAiEdit } = require('../server/video/ai-edit');
     const row = { id: 'vup_1' };
     const segments = Array.from({ length: 250 }, (_, i) => ({ start: i * 2, end: i * 2 + 1, text: `line ${i}` }));
     const ai = { segments, language: 'en' };
+    ais.set('vup_1', ai);
     const rev = aiEdit.transcriptRev(ai);
     assert.match(rev, /^[0-9a-f]{16}$/, 'revision is a short hash');
 
-    // Cold + anonymous: nothing serves, no AI run is spent.
-    assert.strictEqual(await aiEdit.translationsFor(row, ai, 'es', { queueCold: false }), null, 'anonymous cold ask queues nothing');
-    assert.strictEqual(runCalls.length, 0, 'no run spent for an anonymous read');
+    // Cold + anonymous: nothing serves, nothing queues, no AI run.
+    assert.strictEqual(await aiEdit.translationsFor(row, ai, 'es', { mayQueue: false }), null, 'anonymous cold ask queues nothing');
+    assert.strictEqual(cache.size, 0, 'no row written for an anonymous ask');
+    assert.strictEqual(runCalls.length, 0, 'no run spent');
 
-    // Cold + authorized: chunked at 120, keys versioned by revision.
-    const out = await aiEdit.translationsFor(row, ai, 'es', { queueCold: true });
-    assert.strictEqual(out.length, 250, 'every segment translated');
-    assert.strictEqual(out[0].translation, 'ES:line 0');
-    assert.strictEqual(out[249].translation, 'ES:line 249');
-    assert.deepStrictEqual([out[3].start, out[3].end], [6, 7], 'timings preserved');
+    // Cold + authorized: enqueues pending, still spends nothing synchronously.
+    assert.strictEqual(await aiEdit.translationsFor(row, ai, 'es', { mayQueue: true }), null, 'the enqueueing ask itself serves nothing yet');
+    assert.strictEqual(runCalls.length, 0, 'a GET never spends AI budget synchronously');
+    assert.strictEqual(cache.get('vup_1|es').state, 'pending', 'a pending row is queued');
+    assert.deepStrictEqual(await aiEdit.captionLangs('vup_1', ai), [], 'pending is not advertised');
+    assert.strictEqual(await aiEdit.translationsFor(row, ai, 'es', { mayQueue: false }), null, 'pending does not serve anonymously');
+
+    // The sweep drains it: chunked at 120, keys versioned by revision.
+    assert.strictEqual(await aiEdit.drainTranslations(), 1, 'the drain lands one translation');
     assert.strictEqual(runCalls.length, 3, `chunked at 120 per run (${runCalls.length} runs)`);
     assert.deepStrictEqual(runCalls.map((c) => c.input.texts.length), [120, 120, 10], 'chunk sizes');
     assert.ok(runCalls.every((c) => c.workflow === 'ai.translate'), 'all runs are the translate workflow');
     assert.ok(runCalls.every((c) => c.input.object_id === 'video-upload:vup_1' && c.input.lang === 'es' && c.input.source_lang === 'en'), 'inputs carry key, target and source languages');
-    assert.ok(runCalls.every((c) => c.idempotency_key === `media-hub.captions.translate:vup_1:es:${rev}:${runCalls.indexOf(c)}`), 'idempotency keys carry the transcript revision');
+    assert.ok(runCalls.every((c, i) => c.idempotency_key === `media-hub.captions.translate:vup_1:es:${rev}:${i}`), 'idempotency keys carry the transcript revision');
 
-    // Warm + anonymous: served from cache, no new run; canonical form hits the same entry.
-    const warm = await aiEdit.translationsFor(row, ai, 'es', { queueCold: false });
+    // Warm + anonymous: served, no new run; canonical form hits the same entry.
+    const warm = await aiEdit.translationsFor(row, ai, 'es', { mayQueue: false });
     assert.strictEqual(runCalls.length, 3, 'the warm ask spends no run');
+    assert.strictEqual(warm.length, 250);
     assert.strictEqual(warm[10].translation, 'ES:line 10');
-    assert.strictEqual((await aiEdit.translationsFor(row, ai, 'ES', { queueCold: false }))[10].translation, 'ES:line 10', 'a non-canonical ask reads the canonical cache entry');
-    assert.deepStrictEqual(await aiEdit.captionLangs('vup_1', ai), ['es'], 'the cached language lists at its revision');
+    assert.deepStrictEqual([warm[3].start, warm[3].end], [6, 7], 'timings preserved');
+    assert.strictEqual((await aiEdit.translationsFor(row, ai, 'ES', { mayQueue: false }))[10].translation, 'ES:line 10', 'a non-canonical ask reads the canonical cache entry');
+    assert.deepStrictEqual(await aiEdit.captionLangs('vup_1', ai), ['es'], 'the done language lists at its revision');
 
-    // Junk language: never a cache key, never AI work.
-    assert.strictEqual(await aiEdit.translationsFor(row, ai, '../../etc', { queueCold: true }), null, 'junk language translates nothing');
+    // Junk language: never a cache key, never queued, never AI work.
+    assert.strictEqual(await aiEdit.translationsFor(row, ai, '../../etc', { mayQueue: true }), null, 'junk language queues nothing');
+    assert.strictEqual(cache.size, 1, 'no junk row written');
     assert.strictEqual(runCalls.length, 3, 'no run spent on junk');
 
-    // Reanalysis (new timings/text): the stale entry misses anonymously and re-keys when authorized.
+    // Reanalysis: the stale done row misses, re-enqueues at the new revision, drains fresh.
     const ai2 = { segments: segments.map((x, i) => (i === 0 ? { ...x, text: 'line zero, revised' } : x)), language: 'en' };
+    ais.set('vup_1', ai2);
     assert.notStrictEqual(aiEdit.transcriptRev(ai2), rev, 'a changed transcript changes the revision');
-    assert.strictEqual(await aiEdit.translationsFor(row, ai2, 'es', { queueCold: false }), null, 'a stale-revision entry is not served');
+    assert.strictEqual(await aiEdit.translationsFor(row, ai2, 'es', { mayQueue: false }), null, 'a stale-revision entry is not served');
     assert.deepStrictEqual(await aiEdit.captionLangs('vup_1', ai2), [], 'a stale-revision entry is not advertised');
-    const fresh = await aiEdit.translationsFor(row, ai2, 'es', { queueCold: true });
-    assert.strictEqual(runCalls.length, 6, 'the revised transcript retranslates');
-    assert.strictEqual(fresh[0].translation, 'ES:line zero, revised');
+    assert.strictEqual(await aiEdit.translationsFor(row, ai2, 'es', { mayQueue: true }), null, 'the revised ask re-enqueues');
+    assert.strictEqual(cache.get('vup_1|es').state, 'pending', 'the stale done row became pending at the new revision');
+    assert.strictEqual(await aiEdit.drainTranslations(), 1, 'the drain lands the revised translation');
+    assert.strictEqual(runCalls.length, 6, 'the revised transcript retranslates in the drain');
+    assert.strictEqual((await aiEdit.translationsFor(row, ai2, 'es', { mayQueue: false }))[0].translation, 'ES:line zero, revised');
     assert.ok(runCalls.slice(3).every((c) => c.idempotency_key.includes(`:${aiEdit.transcriptRev(ai2)}:`)), 'the new runs key by the new revision');
-    assert.deepStrictEqual(await aiEdit.captionLangs('vup_1', ai2), ['es'], 'the revised entry lists');
 
-    // Disabled AI (no secret): no runs, no translation — callers answer 404 in that language.
+    // Disabled AI (no secret): warm cache still serves; a cold ask queues nothing.
     const off = createAiEdit({ s, media: {}, config: { ...config, oauth: {} }, fetchImpl, log: { warn() {}, log() {} } });
-    assert.strictEqual(await off.translationsFor(row, ai, 'fr', { queueCold: true }), null, 'disabled AI translates nothing');
+    assert.strictEqual((await off.translationsFor(row, ai2, 'es', { mayQueue: false }))[0].translation, 'ES:line zero, revised', 'disabled AI still serves the warm cache');
+    assert.strictEqual(await off.translationsFor(row, ai2, 'fr', { mayQueue: true }), null, 'disabled AI queues nothing');
+    assert.strictEqual(cache.has('vup_1|fr'), false, 'no pending row while disabled');
+    assert.strictEqual(await off.drainTranslations(), 0, 'disabled AI drains nothing');
     assert.strictEqual(runCalls.length, 6, 'no run spent while disabled');
 
-    console.log('video-captions-translate: canonical tags, revision-versioned cache + keys, anonymous cold queues nothing, warm served, 120-chunking, disabled null');
+    console.log('video-captions-translate: canonical tags, revision versioning, GET queues never spends, bounded drain, warm serve, disabled');
 })().catch((e) => { console.error(e); process.exit(1); });

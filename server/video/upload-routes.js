@@ -424,7 +424,10 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
         if (own || who.staff) return true;
         if (row.state !== 'active' || row.status !== 'ready') return false;
         if (ctx.sharing) {
-            const share = await ctx.sharing.shareOf('video', row.id).catch(() => null);
+            // A lookup FAILURE fails closed (Review 7): only a proven-absent share row may
+            // fall back to the legacy column; an error must never read as "public".
+            let share;
+            try { share = await ctx.sharing.shareOf('video', row.id); } catch { return false; }
             if (share) return await ctx.sharing.canView(req.viewer, 'video', row.id).catch(() => false);
         }
         return up.canSee(row, who);
@@ -688,7 +691,8 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
     async function vttCacheable(req, row) {
         if (signedIn(req) || !row || row.visibility !== 'public') return false;
         if (ctx.sharing) {
-            const share = await ctx.sharing.shareOf('video', row.id).catch(() => null);
+            let share;
+            try { share = await ctx.sharing.shareOf('video', row.id); } catch { return false; }   // fail closed (Review 7)
             if (share && share.audience !== 'public') return false;
         }
         return true;
@@ -700,9 +704,10 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
         const sourceBase = langBase(x.ai.language || 'en');
         const cacheable = await vttCacheable(req, x.row);
         if (!lang || langBase(lang) === sourceBase) return sendVtt(res, renderCaptionsVtt(x.ai.segments), cacheable);
-        // Cold translation is queued only by an authorized (signed-in, may-see) ask (Review 6);
-        // an anonymous public read serves the warm cache or a plain 404, never AI spend.
-        const segs = ctx.videoAi && ctx.videoAi.translationsFor ? await ctx.videoAi.translationsFor(x.row, x.ai, lang, { queueCold: signedIn(req) }).catch(() => null) : null;
+        // A GET never spends AI budget synchronously (Review 7): a signed-in may-see ask
+        // ENQUEUES the cold translation (the ai-edit sweep drains it boundedly); until then
+        // this language answers a plain 404. Anonymous reads never enqueue.
+        const segs = ctx.videoAi && ctx.videoAi.translationsFor ? await ctx.videoAi.translationsFor(x.row, x.ai, lang, { mayQueue: signedIn(req) }).catch(() => null) : null;
         return segs && segs.length ? sendVtt(res, renderCaptionsVtt(segs), cacheable) : notFoundVtt(req, res);
     });
     r.get('/u/:id/chapters.vtt', async (req, res) => {
