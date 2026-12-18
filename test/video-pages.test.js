@@ -116,7 +116,7 @@ function startLive() {
     // Live's answer since T4 step 5: playback_url is the playlist, file_url the file.
     const hlsFirstVod = { ...secondVod, id: 105, title: 'Playlist first', playback_url: 'https://openvibe.media/o/med_105/master.m3u8',
         hls_url: 'https://openvibe.media/o/med_105/master.m3u8', file_url: 'https://openvibe.media/v/105' };
-    const state = { down: false, chatDown: false, commentPosts: [] };
+    const state = { down: false, chatDown: false, commentPosts: [], vod101Private: false, clip201Unlisted: false };
     const server = http.createServer((req, res) => {
         const url = new URL(req.url, 'http://x');
         const json = (status, body) => {
@@ -217,7 +217,7 @@ function startLive() {
         const vodDetail = /^\/api\/vods\/(\d+)$/.exec(p);
         if (vodDetail) {
             if (vodDetail[1] === '103') return json(404, { error: 'not found' });
-            if (vodDetail[1] === '101') return json(200, { vod: publicVod, clips: [clipListItem] });
+            if (vodDetail[1] === '101') return json(200, { vod: state.vod101Private ? { ...publicVod, visibility: 'private' } : publicVod, clips: [clipListItem] });
             if (vodDetail[1] === '102') return json(200, { vod: unlistedVod, clips: [] });
             if (vodDetail[1] === '104') return json(200, { vod: secondVod, clips: [] });
             if (vodDetail[1] === '106') return json(200, { vod: thinVod, clips: [] });
@@ -228,7 +228,7 @@ function startLive() {
         }
         const clipDetail = /^\/api\/clips\/(\d+)$/.exec(p);
         if (clipDetail) {
-            if (clipDetail[1] === '201') return json(200, { clip: publicClip });
+            if (clipDetail[1] === '201') return json(200, { clip: state.clip201Unlisted ? { ...publicClip, visibility: 'unlisted' } : publicClip });
             return json(404, { error: 'not found' });
         }
         const comments = /^\/api\/comments\/(vod|clip)\/(\d+)$/.exec(p);
@@ -261,6 +261,8 @@ function startLive() {
         server.listen(0, '127.0.0.1', () => resolve({
             url: `http://127.0.0.1:${server.address().port}`,
             setDown: (v) => { state.down = v; },
+            setVod101Private: (v) => { state.vod101Private = v; },
+            setClip201Unlisted: (v) => { state.clip201Unlisted = v; },
             setChatDown: (v) => { state.chatDown = v; },
             commentPosts: state.commentPosts,
             close: () => new Promise((r) => server.close(r)),
@@ -922,6 +924,23 @@ function countOccurrences(haystack, needle) {
             const plain = await getVideo('/c/201/captions.vtt');
             assert.strictEqual(plain.status, 200);
             assert.ok(plain.text.includes('Clip words here'), 'no ask serves the source transcript');
+            assert.ok(String(es.headers['cache-control']).includes('max-age=300') && !String(es.headers['cache-control']).includes('private'), 'an anonymous public clip translation is shared-cacheable');
+            assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=../../etc')).status, 404, 'an invalid language tag 404s instead of returning source text');
+            // Each revocation separately (20:53): clip unlisted only, then source private only.
+            live.setClip201Unlisted(true);
+            try {
+                assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 404, 'clip unlisted: translation stops serving');
+                assert.strictEqual((await getVideo('/c/201/captions.vtt')).status, 404, 'clip unlisted: source track stops serving');
+                const maker = t.network.addUser('clipper');
+                const own = await request(t.base, '/c/201/captions.vtt?lang=es', 'openvibe.video', { headers: { Cookie: t.signIn(maker) } });
+                assert.strictEqual(own.status, 200, 'the maker still reads their unlisted clip translation');
+                assert.ok(String(own.headers['cache-control']).includes('private') && String(own.headers['cache-control']).includes('no-store'), 'a viewer-only track is never shared-cached');
+            } finally { live.setClip201Unlisted(false); }
+            live.setVod101Private(true);
+            try {
+                assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 404, 'source private: translation stops serving though the clip is public');
+                assert.strictEqual((await getVideo('/c/201/captions.vtt')).status, 404, 'source private: source track stops serving');
+            } finally { live.setVod101Private(false); }
         } finally {
             if (realLangs) t.ctx.videoAi.objectCaptionLangs = realLangs; else delete t.ctx.videoAi.objectCaptionLangs;
         }

@@ -742,7 +742,7 @@ function createVideoRoutes(ctx) {
         styles: ['kit.css'],
     }, 404);
     const notFoundVtt = (_req, res) => res.status(404).set('Content-Type', 'text/plain; charset=utf-8').send('Not found');
-    const sendVtt = (res, body) => res.set('Content-Type', 'text/vtt; charset=utf-8').set('Cache-Control', cache.htmlHeaders({ maxAge: 300 })).send(body);
+    const sendVtt = (res, body, cacheable = false) => res.set('Content-Type', 'text/vtt; charset=utf-8').set('Cache-Control', cacheable ? cache.htmlHeaders({ maxAge: 300 }) : 'private, no-store').send(body);
 
     const cleanCaptionLang = (v) => (ctx.videoAi && ctx.videoAi.canonicalTag ? ctx.videoAi.canonicalTag(v) : (/^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$/.test(String(v || '')) ? String(v) : null));
     const langNameOf = (tag) => { try { return new Intl.DisplayNames(['en'], { type: 'language' }).of(tag); } catch { return String(tag).split('-')[0].toUpperCase(); } };
@@ -1615,48 +1615,63 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
     r.get('/v/:id/captions.vtt', async (req, res) => {
         const id = String(req.params.id || '');
         if (!live.isId(id)) return notFoundVtt(req, res);
-        const data = await live.vod(id);
+        let data = await live.currentVod(id);
+        if (!data || !data.vod || data.vod.visibility !== 'public') data = await ownView(req, res, 'vod', id);
         if (!data || !data.vod) return notFoundVtt(req, res);
         const segs = transcriptSegments(data.vod);
         if (!segs.length) return notFoundVtt(req, res);
         // What was heard rides along: "[laughter]", "[applause]", "[music]". Live down or an older Live: speech only.
         let sounds = [];
         try { const out = await live.vodSounds(id); sounds = soundCues(out && out.cues); } catch { sounds = []; }
-        return sendVtt(res, renderCaptionsVtt(withSounds(segs, sounds)));
+        return sendVtt(res, renderCaptionsVtt(withSounds(segs, sounds)), !signedIn(req) && data.vod.visibility === 'public');
     });
 
     r.get('/c/:id/captions.vtt', async (req, res) => {
         const id = String(req.params.id || '');
         if (!live.isId(id)) return notFoundVtt(req, res);
-        const data = await live.clip(id);
+        let data = await live.currentClip(id);
+        let ownerRead = false;
+        if (!data || !data.clip || data.clip.visibility !== 'public') {
+            data = await ownView(req, res, 'clip', id);
+            ownerRead = Boolean(data && data.clip);
+        }
         if (!data || !data.clip) return notFoundVtt(req, res);
+        // The recording fresh too (20:53): a public clip whose source went private serves no tracks;
+        // the maker's own read (ownerRead) is the only exception, and it is never shared-cached.
+        const sourceData = data.clip.vod_id && live.isId(String(data.clip.vod_id)) ? await live.currentVod(Number(data.clip.vod_id)).catch(() => null) : null;
+        const sourcePublic = Boolean(sourceData && sourceData.vod && sourceData.vod.visibility === 'public');
+        if (!ownerRead && !(data.clip.visibility === 'public' && sourcePublic)) return notFoundVtt(req, res);
+        const cacheable = !ownerRead && !signedIn(req) && data.clip.visibility === 'public' && sourcePublic;
         // A translation language proxies Media's stored clip track (M36); the source language
         // (or no ask) serves Live's clip transcript below. Unknown languages 404 — a track is
-        // never relabelled.
-        const reqLang = cleanCaptionLang(req.query && req.query.lang);
+        // never relabelled, and an invalid tag is rejected, not answered with source text.
+        const langAsk = req.query && req.query.lang != null && String(req.query.lang) !== '';
+        const reqLang = langAsk ? cleanCaptionLang(req.query.lang) : null;
+        if (langAsk && !reqLang) return notFoundVtt(req, res);
         if (reqLang) {
             const { entries, sourceBase } = await captionLangsForItem(data.clip, await viewerTokenFor(req, res));
             const isSource = sourceBase && reqLang.split('-')[0].toLowerCase() === sourceBase;
             if (!isSource) {
                 if (!entries.some((e) => e.lang === reqLang) || !ctx.media || !ctx.media.clipCaptionsText) return notFoundVtt(req, res);
                 const text = await ctx.media.clipCaptionsText(id, reqLang, await viewerTokenFor(req, res));
-                return text ? sendVtt(res, text) : notFoundVtt(req, res);
+                return text ? sendVtt(res, text, cacheable) : notFoundVtt(req, res);
             }
         }
         const segs = transcriptSegments(data.clip);
         if (!segs.length) return notFoundVtt(req, res);
-        return sendVtt(res, renderCaptionsVtt(segs));
+        return sendVtt(res, renderCaptionsVtt(segs), cacheable);
     });
 
     r.get('/v/:id/chapters.vtt', async (req, res) => {
         const id = String(req.params.id || '');
         if (!live.isId(id)) return notFoundVtt(req, res);
-        const data = await live.vod(id);
+        let data = await live.currentVod(id);
+        if (!data || !data.vod || data.vod.visibility !== 'public') data = await ownView(req, res, 'vod', id);
         if (!data || !data.vod) return notFoundVtt(req, res);
         const vod = data.vod;
         const resolved = await resolveChapters({ id, vod, live, chat });
         if (!resolved.chapters.length) return notFoundVtt(req, res);
-        return sendVtt(res, renderChaptersVtt(resolved.chapters, vod.duration_seconds));
+        return sendVtt(res, renderChaptersVtt(resolved.chapters, vod.duration_seconds), !signedIn(req) && vod.visibility === 'public');
     });
 
     /** The recording a numbered address names: public, or the signed-in owner's own view. Null (and 404) when neither. */
