@@ -357,6 +357,161 @@ const VERSE = 'Got some ashwagandha. Got me some magnesium. Got me some daba. Go
         assert.strictEqual(await requeueSummaries(t.ctx.s), 0, 'sixteen attempts in all');
     });
 
+    await check('downloads for an upload (M42): file, transcript, chapters, details and ZIP, gated like the page', async () => {
+        await db.query('UPDATE video_uploads SET duration_seconds = 300 WHERE id = $1', [kimOther]);
+        await db.query(`INSERT INTO video_upload_ai (upload_id, status, attempts, overview, chapters, segments, highlights, language, updated_at)
+                        VALUES ($1, 'done', 1, '', $2, $3, '[]', 'en', '2026-01-01T00:00:00.000Z')
+                        ON CONFLICT (upload_id) DO UPDATE SET status = 'done', chapters = $2, segments = $3, updated_at = EXCLUDED.updated_at`,
+            [kimOther, JSON.stringify([{ start: 0, title: 'Opening' }, { start: 30, title: 'The middle' }]), JSON.stringify([{ start: 1, end: 2, text: 'uploaded words' }])]);
+        await db.query(`INSERT INTO video_upload_ai (upload_id, status, attempts, overview, chapters, segments, highlights, language, updated_at)
+                        VALUES ($1, 'done', 1, '', '[]', $2, '[]', 'en', '2026-01-01T00:00:00.000Z')
+                        ON CONFLICT (upload_id) DO UPDATE SET status = 'done', segments = $2, updated_at = EXCLUDED.updated_at`,
+            [kimPrivate, JSON.stringify([{ start: 1, end: 2, text: 'diary words' }])]);
+        const otherPath = `/watch?v=${await watchOf(kimOther)}`;
+        const page = await vreq(t.base, otherPath, { cookie: samCookie });
+        assert.ok(page.text.includes(`/u/${kimOther}/download/video`) && page.text.includes(`/u/${kimOther}/download/transcript.txt`) && page.text.includes(`/u/${kimOther}/download/chapters.vtt`) && page.text.includes(`/u/${kimOther}/download/all.zip`), 'the download menu offers the file, transcript, chapters and ZIP');
+        const txt = await vreq(t.base, `/u/${kimOther}/download/transcript.txt`);
+        assert.strictEqual(txt.status, 200, txt.text);
+        assert.ok(txt.text.includes('uploaded words'));
+        assert.ok(/no-cache/.test(txt.headers['cache-control'] || ''), 'public downloads revalidate on every serve');
+        const vtt = await vreq(t.base, `/u/${kimOther}/download/chapters.vtt`);
+        assert.strictEqual(vtt.status, 200);
+        assert.ok(vtt.text.includes('The middle'));
+        const info = await vreq(t.base, `/u/${kimOther}/download/info.json`);
+        assert.strictEqual(info.status, 200);
+        assert.ok(info.text.includes('"upload_id"') && info.text.includes('Cat on the stairs'), 'details name the upload');
+        const zipRes = await vreq(t.base, `/u/${kimOther}/download/all.zip`);
+        assert.strictEqual(zipRes.status, 200);
+        assert.ok(zipRes.text.startsWith('PK'), 'the ZIP downloads');
+        assert.ok(/no-cache/.test(zipRes.headers['cache-control'] || ''), 'the public ZIP revalidates on every serve');
+        const video = await vreq(t.base, `/u/${kimOther}/download/video`);
+        assert.strictEqual(video.status, 200, video.text);
+        assert.ok(/attachment/.test(video.headers['content-disposition'] || '') && (video.headers['content-disposition'] || '').includes('.mp4'), 'the file downloads as a named attachment');
+        const unl = await vreq(t.base, `/u/${main}/download/transcript.txt`);
+        assert.strictEqual(unl.status, 200, unl.text);
+        assert.strictEqual(unl.headers['cache-control'], 'private, no-store', 'unlisted downloads are never shared-cached');
+        assert.strictEqual((await vreq(t.base, `/u/${kimPrivate}/download/transcript.txt`)).status, 404, 'a guest finds no private download');
+        const own = await vreq(t.base, `/u/${kimPrivate}/download/transcript.txt`, { cookie: kimCookie });
+        assert.strictEqual(own.status, 200);
+        assert.ok(own.text.includes('diary words'));
+        assert.strictEqual(own.headers['cache-control'], 'private, no-store', 'the owner\'s private download is never shared-cached');
+    });
+
+    await check('Sharing failure fails closed on upload reads; the ZIP is byte-bounded (20:53)', async () => {
+        const otherPath = `/watch?v=${await watchOf(kimOther)}`;
+        const realShareOf = t.ctx.sharing.shareOf;
+        t.ctx.sharing.shareOf = async () => { throw new Error('sharing down'); };
+        try {
+            assert.strictEqual((await vreq(t.base, otherPath)).status, 404, 'anonymous: a failed share lookup is not a legacy public');
+            assert.strictEqual((await vreq(t.base, `/u/${kimOther}/download/all.zip`)).status, 404, 'anonymous download fails closed too');
+            assert.strictEqual((await vreq(t.base, otherPath, { cookie: kimCookie })).status, 200, 'the owner still sees their own page');
+        } finally { t.ctx.sharing.shareOf = realShareOf; }
+        const prevBound = t.ctx.config.uploadZipMaxBytes;
+        t.ctx.config.uploadZipMaxBytes = 64;
+        try {
+            assert.strictEqual((await vreq(t.base, `/u/${kimOther}/download/all.zip`)).status, 413, 'a ZIP over the byte bound is refused, not built unbounded');
+        } finally { t.ctx.config.uploadZipMaxBytes = prevBound; }
+        // Final authority decides the bytes (21:44): the entry gate reads public, the final
+        // read says people-only -- a guest gets no transcript, the owner still downloads.
+        await t.ctx.sharing.register(`user:${kim.subject}`, 'video', kimOther, 'public');
+        const realShareOf2 = t.ctx.sharing.shareOf;
+        let shareCalls = 0;
+        t.ctx.sharing.shareOf = async (...a) => {
+            shareCalls++;
+            // Flip the REAL row mid-request (register is create-only): shareOf and
+            // canView must agree, as they do when an owner actually changes audience.
+            if (shareCalls === 2) await db.query("UPDATE shares SET audience = 'people' WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [kimOther]);
+            return realShareOf2(...a).catch(() => undefined);
+        };
+        try {
+            const guest = await vreq(t.base, `/u/${kimOther}/download/transcript.txt`);
+            assert.strictEqual(guest.status, 404, `guest: final people-only audience refuses the bytes (got ${guest.status}, calls=${shareCalls})`);
+            assert.ok(!guest.text.includes('uploaded words'), 'no transcript bytes leak under a private cache header');
+            assert.strictEqual((await vreq(t.base, `/u/${kimOther}/download/transcript.txt`, { cookie: kimCookie })).status, 200, 'the owner still downloads');
+        } finally {
+            t.ctx.sharing.shareOf = realShareOf2;
+            await db.query("DELETE FROM shares WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [kimOther]);
+        }
+    });
+
+    await check('an audience flipped during assembly still refuses the bytes at send time (21:44)', async () => {
+        // Entry and early reads say public; the flip lands after them (the assembly window).
+        // Only the send-time re-read sees people-only -- and it must decide the bytes.
+        await t.ctx.sharing.register(`user:${kim.subject}`, 'video', kimOther, 'public');
+        const realShareOf = t.ctx.sharing.shareOf;
+        let shareCalls = 0;
+        t.ctx.sharing.shareOf = async (...a) => {
+            shareCalls++;
+            if (shareCalls === 3) await db.query("UPDATE shares SET audience = 'people' WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [kimOther]);
+            return realShareOf(...a).catch(() => undefined);
+        };
+        try {
+            const guest = await vreq(t.base, `/u/${kimOther}/download/transcript.txt`);
+            assert.strictEqual(guest.status, 404, `guest: send-time people-only audience refuses the transcript (got ${guest.status}, calls=${shareCalls})`);
+            assert.ok(!guest.text.includes('uploaded words'), 'no transcript bytes under a flipped audience');
+            const zip = await vreq(t.base, `/u/${kimOther}/download/all.zip`);
+            assert.strictEqual(zip.status, 404, 'guest: send-time people-only audience refuses the ZIP too');
+            assert.strictEqual((await vreq(t.base, `/u/${kimOther}/download/transcript.txt`, { cookie: kimCookie })).status, 200, 'the owner still downloads');
+        } finally {
+            t.ctx.sharing.shareOf = realShareOf;
+            await db.query("DELETE FROM shares WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [kimOther]);
+        }
+    });
+    await check('send-time decision uses the fresh upload and cache label (09:46)', async () => {
+        const realShareOf3 = t.ctx.sharing.shareOf;
+        // (a) Removal during assembly: entry reads public; the row is removed before send.
+        await t.ctx.sharing.register(`user:${kim.subject}`, 'video', kimOther, 'public');
+        let callsA = 0;
+        t.ctx.sharing.shareOf = async (...a) => {
+            callsA++;
+            if (callsA === 2) await db.query("UPDATE video_uploads SET state = 'removed' WHERE id = $1", [kimOther]);
+            return realShareOf3(...a).catch(() => undefined);
+        };
+        try {
+            const guest = await vreq(t.base, `/u/${kimOther}/download/transcript.txt`);
+            assert.strictEqual(guest.status, 404, 'a removal during assembly refuses the transcript');
+            assert.ok(!guest.text.includes('uploaded words'), 'no bytes after removal');
+        } finally {
+            t.ctx.sharing.shareOf = realShareOf3;
+            await db.query("UPDATE video_uploads SET state = 'active' WHERE id = $1", [kimOther]);
+        }
+        // (b) Legacy upload (no share row) switched private in its column during assembly.
+        await db.query("DELETE FROM shares WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [kimOther]);
+        await db.query("UPDATE video_uploads SET visibility = 'public' WHERE id = $1", [kimOther]);
+        let callsB = 0;
+        t.ctx.sharing.shareOf = async (...a) => {
+            callsB++;
+            if (callsB === 2) await db.query("UPDATE video_uploads SET visibility = 'private' WHERE id = $1", [kimOther]);
+            return realShareOf3(...a).catch(() => undefined);
+        };
+        try {
+            const guest = await vreq(t.base, `/u/${kimOther}/download/transcript.txt`);
+            assert.strictEqual(guest.status, 404, 'a legacy private switch during assembly refuses the transcript');
+            assert.ok(!guest.text.includes('uploaded words'), 'no bytes under the switched-private column');
+        } finally {
+            t.ctx.sharing.shareOf = realShareOf3;
+            await db.query("UPDATE video_uploads SET visibility = 'public' WHERE id = $1", [kimOther]);
+        }
+        // (c) Public -> link at send time: bytes serve, but never under the entry's public cache label.
+        await t.ctx.sharing.register(`user:${kim.subject}`, 'video', kimOther, 'public');
+        let callsC = 0;
+        t.ctx.sharing.shareOf = async (...a) => {
+            callsC++;
+            if (callsC === 3) await db.query("UPDATE shares SET audience = 'link' WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [kimOther]);
+            return realShareOf3(...a).catch(() => undefined);
+        };
+        try {
+            const guest = await vreq(t.base, `/u/${kimOther}/download/transcript.txt`);
+            assert.strictEqual(guest.status, 200, 'a link audience still serves the bytes');
+            const cc = guest.headers['cache-control'] || '';
+            assert.ok(/no-store/.test(cc) && !/public/.test(cc), `link serves are never publicly cached (got ${cc})`);
+        } finally {
+            t.ctx.sharing.shareOf = realShareOf3;
+            await db.query("DELETE FROM shares WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [kimOther]);
+            await db.query("UPDATE video_uploads SET visibility = 'public', state = 'active' WHERE id = $1", [kimOther]);
+        }
+    });
+
     await check('clip the best moment (M41): the top-scored highlight as a one-tap clip for a signed-in viewer', async () => {
         await db.query('UPDATE video_uploads SET duration_seconds = 300 WHERE id = $1', [kimOther]);
         await db.query(`INSERT INTO video_upload_ai (upload_id, status, attempts, overview, chapters, segments, highlights, language, updated_at)
