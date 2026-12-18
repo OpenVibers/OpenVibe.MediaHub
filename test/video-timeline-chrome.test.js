@@ -3,7 +3,7 @@
  * The shared timeline bar on the watch player (M24) in real headless Chrome, over a short local video:
  *   - the bar mounts under the player from the video's own metadata, bound both ways (a scrub on the
  *     bar seeks the video);
- *   - hovering while paused paints the 640 px still from the frames template at the resolved frame;
+ *   - hovering while paused paints the storyboard sheet tile at the resolved frame (Media thumbnails.vtt, 08:01);
  *   - hovering while playing paints the sheet tile, and the sheet loads once however often the same
  *     area is hovered (no request storm).
  *
@@ -77,16 +77,8 @@ const framesIx = {
     ranges: [{ from_ms: 0, to_ms: 2000 }, { from_ms: 3000, to_ms: 6000 }],
     gaps: [{ from_ms: 2000, to_ms: 3000, reason: 'restart' }],
     markers: [{ id: 'restart_e1', at_ms: 3000, kind: 'restart' }],
-    frames: {
-        status: 'ready',
-        max_distance_ms: 60000,
-        sheets: [{
-            url: '/frames/s0.webp', from_ms: 0, to_ms: 12000, cols: 12, rows: 1, tile_w: 160, tile_h: 90,
-            tiles: Array.from({ length: 12 }, (_, i) => ({ index: i, at_ms: i * 1000 })),
-        }],
-        recent: [],
-        frame_url_template: '/frames/image?at_ms={at_ms}',
-    },
+    // Media's ACTUAL preview shape (08:01): a WebVTT storyboard, not a frames index.
+    thumbnails: { vtt_url: '/v1/timelines/med_test/thumbnails.vtt', interval_seconds: 6 },
 };
 const hits = {};
 const server = http.createServer((req, res) => {
@@ -112,11 +104,16 @@ const server = http.createServer((req, res) => {
         res.end(fs.readFileSync(p === '/ov-timeline.js' ? timelineJs : path.join(root, 'public', 'js', 'video-timeline.js')));
         return;
     }
-    if (p === '/v1/timelines/med_test' && globalThis.__emptyRanges) { res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ ranges: [], gaps: [], markers: [], frames: framesIx.frames })); }
+    if (p === '/v1/timelines/med_test' && globalThis.__emptyRanges) { res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ ranges: [], gaps: [], markers: [], thumbnails: framesIx.thumbnails })); }
     if (p === '/v1/timelines/med_test') {
         res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
         res.end(JSON.stringify(framesIx));
         return;
+    }
+    if (p === '/v1/timelines/med_test/thumbnails.vtt') {
+        const cues = Array.from({ length: 12 }, (_, i) => `${String(Math.floor(i * 6 / 3600)).padStart(2, '0')}:${String(Math.floor(i * 6 / 60) % 60).padStart(2, '0')}:${String((i * 6) % 60).padStart(2, '0')}.000 --> ${String(Math.floor((i * 6 + 6) / 3600)).padStart(2, '0')}:${String(Math.floor((i * 6 + 6) / 60) % 60).padStart(2, '0')}:${String(((i * 6 + 6) % 60)).padStart(2, '0')}.000\n/frames/s0.webp#xywh=${i * 160},0,160,90`).join('\n\n');
+        res.writeHead(200, { 'content-type': 'text/vtt', 'cache-control': 'no-store' });
+        return res.end(`WEBVTT\n\n${cues}\n`);
     }
     if (p.startsWith('/frames/')) {
         res.writeHead(200, { 'content-type': 'image/svg+xml', 'cache-control': 'no-store' });
@@ -166,14 +163,12 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
             assert.ok(ov2, 'leaving the gap hides the chip');
         }
 
-        // Paused from the start: the hover paints the 640 px still at a real frame time.
+        // Paused from the start: the hover paints the storyboard sheet tile at a real frame time.
         await page.evaluate(() => window.__hoverFrac(0.5, false));
         await wait(400);
         let t = await page.evaluate(() => window.__thumb());
         assert.ok(t && t.shown && !t.empty, 'the paused hover shows a frame');
-        const m = /at_ms=(\d+)/.exec(t.bg);
-        assert.ok(m, `the paused still comes from the template (${t.bg})`);
-        assert.ok(Number(m[1]) >= 0 && Number(m[1]) <= duration * 1000, `the still is at a frame inside the video (${m[1]}ms of ${Math.round(duration * 1000)}ms)`);
+        assert.ok(t.bg.includes('/frames/s0.webp'), `the paused still comes from the storyboard sheet (${t.bg})`);
         assert.ok(/^\d+:\d{2}$/.test(t.title), `the preview title is elapsed time in vod mode, not a wall clock (${t.title})`);
         assert.ok(t.goLiveHidden && !/live/i.test(t.behind), `vod mode hides Go live and the Live label (behind="${t.behind}")`);
         assert.ok(/left$/.test(t.behind), `at the start the bar says how much is left, position 0 included (behind="${t.behind}")`);

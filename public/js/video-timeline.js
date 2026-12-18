@@ -16,6 +16,41 @@
 (function () {
     'use strict';
 
+        // A WebVTT storyboard (image#xywh cues) -> Shared ov-timeline sheets.
+        function storyboardFrames(text, vttUrl) {
+            const ts = (v) => {
+                const m = /^(?:(\d+):)?(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?$/.exec(String(v).trim());
+                return m ? (((+m[1] || 0) * 3600 + (+m[2]) * 60 + (+m[3])) * 1000 + (+(m[4] || 0))) : null;
+            };
+            const byUrl = new Map();
+            for (const block of String(text || '').split(/\r?\n\r?\n/)) {
+                const lines = block.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+                const tLine = lines.find((l) => l.includes('-->'));
+                const imgLine = lines.find((l) => l.includes('#xywh='));
+                if (!tLine || !imgLine) continue;
+                const at = ts(tLine.split('-->')[0]);
+                const m = /^(.*)#xywh=(\d+),(\d+),(\d+),(\d+)$/.exec(imgLine);
+                if (at == null || !m) continue;
+                let url;
+                try { url = new URL(m[1], vttUrl).toString(); } catch { continue; }
+                if (!byUrl.has(url)) byUrl.set(url, []);
+                byUrl.get(url).push({ at, x: +m[2], y: +m[3], w: +m[4], h: +m[5] });
+            }
+            const sheets = [];
+            for (const [url, cues] of byUrl) {
+                cues.sort((a, b) => a.at - b.at);
+                const tile_w = cues[0].w || 160;
+                const tile_h = cues[0].h || 90;
+                sheets.push({
+                    url, tile_w, tile_h,
+                    cols: Math.max(...cues.map((c) => Math.round(c.x / tile_w))) + 1,
+                    rows: Math.max(...cues.map((c) => Math.round(c.y / tile_h))) + 1,
+                    tiles: cues.map((c, i) => ({ index: i, at_ms: c.at })),
+                });
+            }
+            return sheets.length ? { status: 'ready', sheets, recent: [] } : null;
+        }
+
     function absolutize(frames, base) {
         if (!frames || !base) return frames;
         const fix = (u) => {
@@ -151,6 +186,19 @@
                     }
                     if (body.broadcast && typeof body.broadcast === 'object') serverBroadcast = body.broadcast;
                     if (frames) framesCache = absolutize(frames, framesUrl);
+                    else if (body.thumbnails && body.thumbnails.vtt_url) {
+                        // Media's actual preview shape (08:01): a WebVTT storyboard under
+                        // thumbnails, not a frames index. Synthesize Shared's sheets from its
+                        // cues (one sheet per sprite image, tiles in cue order).
+                        const vttUrl = new URL(body.thumbnails.vtt_url, typeof location !== "undefined" ? location.href : framesUrl).toString();
+                        fetch(vttUrl, { credentials: 'same-origin' })
+                            .then((r) => (r.ok ? r.text() : ''))
+                            .then((txt) => {
+                                const synth = storyboardFrames(txt, vttUrl);
+                                if (synth) { framesCache = synth; ensureTl(); }
+                            })
+                            .catch(() => { /* storyboard unreadable: the bar stays, previews show the time */ });
+                    }
                     ensureTl();
                     if (retryPending && framesCache && framesCache.status === 'pending') {
                         setTimeout(() => loadFrames(false), 30000);
