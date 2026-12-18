@@ -2830,12 +2830,12 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
     }
     /** The whole catalog, waiting for a walk when there is none yet or it is old (the sitemap). */
     function catalog() {
-        if (catalogCache && Date.now() - catalogCache.at < SITEMAP_TTL_MS) return Promise.resolve(catalogCache);
+        if (catalogCache && catalogCache.at - Date.now() <= 60_000 && Date.now() - catalogCache.at < SITEMAP_TTL_MS) return Promise.resolve(catalogCache);
         return refreshCatalog();
     }
     /** What is known now, never waiting: a stale or missing catalog starts a walk in the background. */
     async function catalogIndex() {
-        if (!catalogCache || Date.now() - catalogCache.at >= SITEMAP_TTL_MS) refreshCatalog().catch(() => {});
+        if (!catalogCache || catalogCache.at - Date.now() > 60_000 || Date.now() - catalogCache.at >= SITEMAP_TTL_MS) refreshCatalog().catch(() => {});
         return catalogCache ? catalogCache.index : new Map();
     }
 
@@ -2913,18 +2913,21 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
         const verdicts = new Map();
         if (!readFailed && ids.size) {
             try {
-                // One current snapshot of ready uploads and their shares (11:31), bounded like
-                // the build's own latest(500) universe; anything absent from it -- removed,
-                // not-ready, or simply not there -- verdicts false below.
-                const current = await ctx.s.db.many(`SELECT u.id, u.visibility, s.audience AS share_audience
+                // One current snapshot (11:31), rechecked for the EXACT candidate ids (11:40):
+                // a second top-500 list, even audience-blind, drops the oldest public upload
+                // the moment a newer private one exists. Rows are re-read now (readiness from
+                // the fresh row: removed/not-ready/missing verdicts false), and the audience
+                // verdict rides the same effectivePublic rule the build used.
+                const current = await ctx.s.db.many(`SELECT u.id, u.status, u.state, u.visibility
                     FROM video_uploads u
-                    LEFT JOIN shares s ON s.service = 'mediahub' AND s.kind = 'video' AND s.resource_id = u.id
-                    WHERE u.status = 'ready' AND u.state = 'active'
-                    ORDER BY u.id DESC LIMIT 500`) || [];
+                    WHERE u.id = ANY($1)`, [[...ids]]) || [];
                 const byId = new Map(current.map((r) => [String(r.id), r]));
+                const ordered = [...ids].map((id) => byId.get(id)).filter(Boolean);
+                const pub = await publicVerdicts(ordered);
+                const pubById = new Map(ordered.map((r, i) => [String(r.id), pub[i]]));
                 for (const id of ids) {
                     const r = byId.get(id);
-                    verdicts.set(id, Boolean(r && (r.share_audience != null ? r.share_audience === 'public' : r.visibility === 'public')));
+                    verdicts.set(id, Boolean(r && r.status === 'ready' && r.state === 'active' && pubById.get(id) === true));
                 }
             } catch { readFailed = true; }
         }
@@ -2992,7 +2995,9 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
             }
             return sendXml(xml);
         }
-        if (Date.now() - served.at >= SITEMAP_TTL_MS) rebuildSitemap();
+        // Expired -- or stamped far in the future by a clock step (11:40): a snapshot whose
+        // build finished under a jumped clock would otherwise never expire again.
+        if (served.at - Date.now() > 60_000 || Date.now() - served.at >= SITEMAP_TTL_MS) rebuildSitemap();
         return sendXml(xml);
     });
     async function buildSitemap() {

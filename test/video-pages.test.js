@@ -839,6 +839,37 @@ function countOccurrences(haystack, needle) {
         assert.ok(!removedMap.includes('<loc>https://openvibe.video/@kim</loc>'), 'and its upload-only channel entry');
     });
 
+    await check('the serve rechecks the exact candidate ids, not a second top-500 (11:40)', async () => {
+        // 500 public uploads plus one newer private: the build's latest(500) still carries
+        // every public watch entry, and the serve-time recheck must verdict those exact ids --
+        // a second audience-blind top-500 scan would push the oldest public upload out and
+        // drop its watch URL.
+        const db = t.ctx.s.db;
+        const owner = t.network.addUser('boundary');
+        const idOf = (i) => `vup_T${String(i).padStart(6, '0')}`;
+        const ins = (id, visibility) => db.query(`INSERT INTO video_uploads (id, watch_id, owner, owner_username, title, description, visibility, media_vod_id, content_type, size_bytes, part_size, parts_expected, parts_received, status, state, created_at, updated_at, ready_at) VALUES ($1, NULL, $2, 'boundary', $3, '', $4, NULL, 'video/mp4', 10, 10, 1, 1, 'ready', 'active', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`, [id, `user:${owner.subject}`, `Boundary ${id}`, visibility]);
+        try {
+            for (let i = 1; i <= 500; i++) await ins(idOf(i), 'public');
+            await ins(idOf(501), 'private');
+            // Expire once (M50's pattern), then poll on the real clock: holding the mock
+            // through the polls would stamp the client catalog cache in the future and
+            // poison later checks' list reads.
+            { const realNow = Date.now; Date.now = () => realNow() + 11 * 60 * 1000; try { await getVideo('/sitemap.xml'); } finally { Date.now = realNow; } }
+            const oldest = `<loc>https://openvibe.video/u/${idOf(1)}</loc>`;
+            let map = '';
+            for (let i = 0; i < 60 && !map.includes(oldest); i++) { map = (await getVideo('/sitemap.xml')).text.replace(/&amp;/g, '&'); if (!map.includes(oldest)) await new Promise((r) => setTimeout(r, 250)); }
+            assert.ok(map.includes(oldest), 'the oldest of 500 public uploads keeps its watch entry with a newer private upload present');
+            assert.ok(!map.includes(`/u/${idOf(501)}</loc>`), 'and the private newest upload has no entry');
+        } finally {
+            await db.query("DELETE FROM video_uploads WHERE id LIKE 'vup_T0%'");
+            // Settle the cache past the deletion before later checks: expire once and poll
+            // until the boundary entries are gone, so no stale in-flight build (joined by a
+            // later check's expire) can serve a snapshot from before its uploads existed.
+            { const realNow = Date.now; Date.now = () => realNow() + 11 * 60 * 1000; try { await getVideo('/sitemap.xml'); } finally { Date.now = realNow; } }
+            for (let i = 0; i < 60; i++) { const text = (await getVideo('/sitemap.xml')).text.replace(/&amp;/g, '&'); if (!text.includes(`/u/${idOf(1)}</loc>`)) break; await new Promise((r) => setTimeout(r, 250)); }
+        }
+    });
+
     await check('wall-clock and relative ?t= redirect to the numeric offset (M51)', async () => {
         const wall = await getVideo('/v/101?t=2026-10-12T09%3A30%3A10Z');
         assert.strictEqual(wall.status, 302, 'an ISO t= redirects instead of rendering');
