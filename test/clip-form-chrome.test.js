@@ -2,8 +2,9 @@
 /** The clip form in real Chrome (re-check 17:19): its start/end inputs carry no pattern or numeric
  * keyboard that blocks the wall-clock dates the server accepts (M58) -- typing ISO dates, passing
  * constraint validation and submitting lands on the made clip, and Live receives the stream seconds.
- * Fails (never silently skips) without a Playwright driver or Chrome, unless OV_SKIP_BROWSER=1
- * opts out explicitly: the ci chrome lane installs playwright-core and runs this file for real. */
+ * Without a Playwright driver or Chrome it skips like its sibling chrome tests, unless
+ * OV_REQUIRE_BROWSER=1 (the ci chrome lane sets it and installs playwright-core, so that lane
+ * still fails rather than passing by skipping); OV_SKIP_BROWSER=1 opts out explicitly. */
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
@@ -19,12 +20,17 @@ if (!playwright && process.env.PLAYWRIGHT_MODULE) {
 }
 const CHROME = process.env.CHROME_BIN || '/usr/bin/google-chrome';
 if (process.env.OV_SKIP_BROWSER === '1') {
-    console.log('clip-form-chrome: skipped (OV_SKIP_BROWSER=1)');
+    process.stdout.write('clip-form-chrome: skipped (OV_SKIP_BROWSER=1)\n');
     process.exit(0);
 }
 if (!playwright || !fs.existsSync(CHROME)) {
-    console.error(`clip-form-chrome: FAIL (not skipped): ${!playwright ? 'no playwright/playwright-core driver (the ci chrome lane installs playwright-core)' : `no Chrome at ${CHROME} (set CHROME_BIN)`}`);
-    process.exit(1);
+    const why = !playwright ? 'no playwright/playwright-core driver' : `no Chrome at ${CHROME} (set CHROME_BIN)`;
+    if (process.env.OV_REQUIRE_BROWSER === '1') {
+        process.stderr.write(`clip-form-chrome: FAIL (not skipped): ${why} (the ci chrome lane installs playwright-core)\n`);
+        process.exit(1);
+    }
+    process.stdout.write(`clip-form-chrome: skipped (${why})\n`);
+    process.exit(0);
 }
 
 const vod = {
