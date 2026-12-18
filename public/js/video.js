@@ -465,7 +465,7 @@
                 let shown = 0;
                 lines.forEach(function (l) {
                     const hit = !q || l.textContent.toLowerCase().indexOf(q) !== -1;
-                    l.hidden = !hit;
+                    ((l.closest && l.closest('.ovv-line-row')) || l).hidden = !hit;
                     if (hit) shown++;
                 });
                 if (empty) empty.hidden = shown > 0;

@@ -25,7 +25,8 @@ const cache = require('openvibe-shared/cache-policy');
 const { sameOrigin } = require('../http/principal');
 const { html, raw, notice, askAgent } = require('../render/html');
 const { markAttr } = require('../render/name-mark');
-const { companion, deleteAction, actionMenu } = require('./watch-ui');
+const { companion, momentAt, momentStrip, deleteAction, actionMenu } = require('./watch-ui');
+const { downloadMenu, sendText, transcriptFormats, chapterFormats, infoJson, fileBase, disposition, zip } = require('./downloads');
 
 /** An AI overview that is the analyser's own measurements (no model wrote it: "Length analysed: 2:13. Streams: …"),
  *  never shown as the video's summary (the owner's phone, 11-18). ai-edit.js asks for a model's summary again. */
@@ -43,13 +44,21 @@ function chapterName(title, i) {
 /** The AI's chapters → the rows the chapter list draws ({ offset_seconds, description }); a repeated name is numbered. */
 function chapterRows(list) {
     const seen = new Map();
-    return (Array.isArray(list) ? list : []).filter((c) => c && Number.isFinite(Number(c.start))).map((c, i) => {
+    return (Array.isArray(list) ? list : []).filter((c) => c && finiteScalar(c.start) != null).map((c, i) => {
         let name = chapterName(c.title, i);
         const n = (seen.get(name) || 0) + 1;
         seen.set(name, n);
         if (n > 1) name = `${name} (${n})`;
-        return { offset_seconds: Math.max(0, Math.floor(Number(c.start))), description: name };
+        return { offset_seconds: Math.max(0, Math.floor(finiteScalar(c.start))), description: name };
     });
+}
+/** A cue time only as a finite scalar (23:51): a boolean or array decoy-coerces through
+ *  Number() (true -> 1s, [5] -> 5s), so anything but a finite number or a numeric string
+ *  is not a time at all -- null, never a guessed second. */
+function finiteScalar(v) {
+    if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+    if (typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v))) return Number(v);
+    return null;
 }
 /**
  * The transcript as lines a person reads (11-18: one 133-second segment showed as "1 lines"): a long segment is split at
@@ -60,18 +69,34 @@ function transcriptLines(segments) {
     for (const g of Array.isArray(segments) ? segments : []) {
         const text = String((g && g.text) || '').replace(/\s+/g, ' ').trim();
         if (!text) continue;
-        const start = Math.max(0, Number(g.start) || 0);
-        const end = Number(g.end) > start ? Number(g.end) : start;
+        // Strict bounds (23:21): a blank or non-numeric start is not zero -- the cue is
+        // malformed and skipped whole rather than timed at 0 and offered a clip form.
+        const rawStart = finiteScalar(g.start);
+        if (rawStart == null || rawStart < 0) continue;
+        const start = rawStart;
+        // A known end rides along on the line (M44): without it a cue spoken 0-5s before a gap to 20s would
+        // clip as 0-20s. Split lines get their proportional end too; no known end, no end carried.
+        const endScalar = finiteScalar(g.end);
+        const knownEnd = endScalar != null && endScalar > start ? endScalar : null;
+        const end = knownEnd != null ? knownEnd : start;
         const parts = text.match(/[^.!?]+[.!?]+["')\]]*\s*|[^.!?]+$/g) || [text];
-        if (parts.length < 2 || end - start < 8) { out.push({ start, text }); continue; }
+        if (parts.length < 2 || end - start < 8) { out.push(knownEnd != null ? { start, text, end } : { start, text }); continue; }
         let at = 0, buf = '', from = 0;
         for (const part of parts) {
             if (!buf) from = at;
             buf = buf ? `${buf} ${part.trim()}` : part.trim();
             at += part.length;
-            if (buf.length >= 44) { out.push({ start: start + (end - start) * (from / text.length), text: buf }); buf = ''; }
+            if (buf.length >= 44) {
+                const lineStart = start + (end - start) * (from / text.length);
+                const lineEnd = Math.max(lineStart, start + (end - start) * (at / text.length));
+                out.push(knownEnd != null ? { start: lineStart, text: buf, end: lineEnd } : { start: lineStart, text: buf });
+                buf = '';
+            }
         }
-        if (buf) out.push({ start: start + (end - start) * (from / text.length), text: buf });
+        if (buf) {
+            const lineStart = start + (end - start) * (from / text.length);
+            out.push(knownEnd != null ? { start: lineStart, text: buf, end } : { start: lineStart, text: buf });
+        }
     }
     return out.slice(0, 5000);
 }
@@ -139,7 +164,7 @@ function createUploadApi({ ctx, config }) {
         if (!row) return undefined;
         try {
             const b = req.body || {};
-            const updated = await up.update(row, { title: b.title, description: b.description, visibility: b.visibility, audience: b.audience });
+            const updated = await up.update(row, { title: b.title, description: b.description, visibility: b.visibility, audience: b.audience, audienceRev: b.aud_rev, actor: { subject: who(req).requester.slice(5) } });
             return res.json({ upload: { id: updated.id, title: updated.title, visibility: updated.visibility } });
         } catch (err) { return problem(res, err); }
     });
@@ -222,7 +247,7 @@ function createUploadApi({ ctx, config }) {
 /** The pages; `h` carries the video site's helpers (page, notFound, signedIn, ownerOf, mustSignIn, sameSite, isStaff, cards). */
 function mountUploadPages(r, h) {
     const { ctx, page, notFound, signedIn, ownerOf, mustSignIn, sameSite, isStaff, visibilityOptions, visibilityLabel, durationLabel, dateLabel, httpsUrl, fileOf, hlsAttrs, grid, card, renderCaptionsVtt, renderChaptersVtt, vttTime, sendVtt, notFoundVtt, playlistForm, upNext, whatItIs, shareButton, renderVod, renderClip, parseClock,
-        titleLine, watchFacts, watchAbout, watchMore, visibilityChoices, visibilityBadge, editButton, partyLink, likeButton, likesOf } = h;
+        titleLine, watchFacts, watchAbout, watchMore, visibilityChoices, visibilityBadge, editButton, partyLink, likeButton, likesOf, videoLd } = h;
     const up = ctx.videoUploads;
     const comments = createCommentsClient({ config: ctx.config, fetchImpl: ctx.fetchImpl || globalThis.fetch });
     const commentLimit = rateLimit({ windowMs: 60_000, limit: 10, standardHeaders: true, legacyHeaders: false });
@@ -424,7 +449,10 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
         if (own || who.staff) return true;
         if (row.state !== 'active' || row.status !== 'ready') return false;
         if (ctx.sharing) {
-            const share = await ctx.sharing.shareOf('video', row.id).catch(() => null);
+            // A lookup FAILURE fails closed (Review 7): only a proven-absent share row may
+            // fall back to the legacy column; an error must never read as "public".
+            let share;
+            try { share = await ctx.sharing.shareOf('video', row.id); } catch { return false; }
             if (share) return await ctx.sharing.canView(req.viewer, 'video', row.id).catch(() => false);
         }
         return up.canSee(row, who);
@@ -512,6 +540,15 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
         return h.renderVod(req, res, String(ref.id));
     });
 
+    /** Effective Everyone-public right now: the sharing row decides when there is one (fail-closed
+     *  on a failed lookup), else the legacy bit; without a sharing lookup nothing lists. */
+    async function effectivePublic(row) {
+        if (!ctx.sharing || !ctx.sharing.shareOf) return false;
+        const share = await ctx.sharing.shareOf('video', row.id).catch(() => undefined);
+        if (share === undefined) return false;
+        return share ? share.audience === 'public' : row.visibility === 'public';
+    }
+
     /** An upload's watch page, rendered (as /watch?v=<watch id>, or by its /u/<id> until it has an id). */
     async function renderUpload(req, res, row) {
         const who = whoOf(req);
@@ -524,7 +561,11 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
         const ai = ready ? await ctx.videoAi.forUpload(row) : null;
         // Done, or asked again for a summary with its first run's captions and chapters kept (ai-edit.js).
         const aiDone = Boolean(ai && (ai.status === 'done' || (Array.isArray(ai.segments) && ai.segments.length)));
-        const tracks = aiDone ? html`${ai.segments.length ? html`<track kind="captions" label="Captions (AI)" src="/u/${row.id}/captions.vtt" default>` : ''}${ai.chapters.length ? html`<track kind="chapters" src="/u/${row.id}/chapters.vtt">` : ''}` : '';
+        const captionLangs = aiDone && ai.segments.length && ctx.videoAi && ctx.videoAi.captionLangs && ready
+            ? await ctx.videoAi.captionLangs(row.id, ai).catch(() => [])
+            : [];
+        const langLabel = (l) => { try { return new Intl.DisplayNames(['en'], { type: 'language' }).of(l) || l; } catch { return l; } };
+        const tracks = aiDone ? html`${ai.segments.length ? html`<track kind="captions" label="Captions (AI)" src="/u/${row.id}/captions.vtt" default>` : ''}${captionLangs.filter((l) => cleanLang(l) && langBase(l) !== langBase(ai.language || 'en')).map((l) => html`<track kind="captions" srclang="${l}" label="Captions (${langLabel(l)})" src="/u/${row.id}/captions.vtt?lang=${encodeURIComponent(l)}">`)}${ai.chapters.length ? html`<track kind="chapters" src="/u/${row.id}/chapters.vtt">` : ''}` : '';
         // The page's one address: /watch?v=<watch id> (its /u/<id> redirects here until an id exists).
         const watchPath = row.watch_id ? `/watch?v=${row.watch_id}` : `/u/${row.id}`;
         // Relative ?t=-90s (plan-dvr §2.1, M54): an upload has no stream start, so only the relative
@@ -540,7 +581,13 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
             return res.redirect(302, `${watchPath}${watchPath.includes('?') ? '&' : '?'}${q.toString()}`);
         }
         if (ready && !own) await up.view(row);
-        const listed = ready && row.state === 'active' && row.visibility === 'public';
+        // Listed = ready and effectively Everyone-accessible right now (re-check): the sharing row
+        // decides when there is one (fail-closed in the helper), else the legacy bit. This one
+        // decision drives indexing, the page cache and the VideoObject structured data alike.
+        // Resolved independently of the cuts helper (20:53) and fail-closed: without a sharing
+        // lookup the legacy bit alone never lists an upload, helper or not.
+        const effPublic = await effectivePublic(row);
+        const listed = ready && row.state === 'active' && effPublic;
         const channel = row.owner_username;
         // What this video is (the market outcomes): an upload, the day it was uploaded, how long it is, how many people
         // watched it. The channel is in the byline under the title.
@@ -562,7 +609,6 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
         // A viewer's clip of a public upload (M39): the owner keeps Studio; anyone signed in may cut
         // up to the clip cap from a public original, credited to them as a private copy of their own.
         const clipCap = (ctx.config.videoCuts && ctx.config.videoCuts.clipMaxSeconds) || 60;
-        const effPublic = ctx.videoCuts && ctx.videoCuts.effectivePublic ? await ctx.videoCuts.effectivePublic(row) : row.visibility === 'public';
         const viewerClip = ready && row.state === 'active' && !row.edited_from && effPublic && !own && ctx.videoCuts && ctx.videoCuts.enabled;
         // Clip the best moment (M41): the top-scored AI highlight as a one-tap clip for the same
         // signed-in viewer the manual Clip form serves. The label rounds; the submitted seconds are
@@ -575,7 +621,7 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
             if (ctx.videoCuts.sourceEligible && !ctx.videoCuts.sourceEligible(row)) return null;
             const dur = Number(row.duration_seconds);
             const top = ai.highlights
-                .map((h) => ({ start: Math.max(0, Number(h.start)), end: Math.min(dur, Number(h.end)), score: Number(h.score) || 0 }))
+                .map((h) => ({ start: Math.max(0, finiteScalar(h.start) ?? NaN), end: Math.min(dur, finiteScalar(h.end) ?? NaN), score: Number(h.score) || 0 }))
                 .filter((h) => Number.isFinite(h.start) && Number.isFinite(h.end) && h.end - h.start >= 3 && h.start < dur)
                 .sort((a, b) => (b.score - a.score) || (a.start - b.start))[0];
             return top && top.end - top.start <= clipCap ? { start: top.start, end: top.end } : null;
@@ -612,14 +658,15 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
         // box with the facts, the words and the AI summary; chapters and the transcript beside the player; More from the
         // channel and related videos down the side. Edit opens the panel under the player: title, description, who can see
         // it, the AI's edited copies and Studio.
-        const staffOnly = manage && !own;
         // Likes (11-18): an upload is liked like a recording, by its number.
         const likes = ready && likeButton && likesOf ? await likesOf(req, 'upload', row.seq).catch(() => null) : null;
         const aiSummary = aiDone && ai.overview && !isFactsOverview(ai.overview) ? String(ai.overview).trim() : '';
         const chapterList = aiDone ? chapterRows(ai.chapters) : [];
         const lines = aiDone ? transcriptLines(ai.segments) : [];
+        const dlMenu = ready ? downloadMenu({ kind: 'upload', id: row.id, item: { ...row, file_size: row.size_bytes, username: row.owner_username, thumbnail_url: null }, has: { transcript: lines.length, chapters: chapterList.length } }) : '';
         const side = ready ? companion({ kind: 'upload', id: row.id, watchId: row.watch_id || null, chat: null, chapters: chapterList.length > 1 ? chapterList : [],
             transcript: lines, long: Number(row.duration_seconds) >= 3600, downloads: false,
+            lineClip: viewerClip && signedIn(req) && ctx.videoCuts.sourceEligible(row) && Number.isFinite(Number(row.duration_seconds)) && Number(row.duration_seconds) > 0 ? { action: `/u/${row.id}/clip`, cap: clipCap, duration: Number(row.duration_seconds) || null } : null,
             notes: { chapters: 'Made by AI from the video', transcript: 'Written by AI from the audio — it can be wrong' } }) : null;
         const channelRows = ready && channel ? await up.channel(channel, 49).catch(() => []) : [];
         const channelCount = channelRows.length + (channelRows.some((x) => x.id === row.id) || !listed ? 0 : 1);
@@ -630,37 +677,104 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
         const livePublic = String((ctx.config.video && ctx.config.video.livePublicUrl) || 'https://openvibe.live').replace(/\/+$/, '');
         const relatedRows = ready ? await relatedTo(row, moreRows, 8).catch(() => []) : [];
         const sideCards = (id, title, rows, link) => (rows.length ? html`<section class="ovv-panel ovv-also" aria-labelledby="${id}"><header class="ovv-panel-head"><h2 id="${id}">${title}</h2>${link || ''}</header><div class="ovv-grid ovv-grid--side ovv-rail">${rows.map(uploadCard)}</div></section>` : '');
-        const ownerBar = manage ? html`<div class="ovv-ownerbar${staffOnly ? ' is-staff' : ''}" role="group" aria-label="${staffOnly ? 'Staff tools on this video' : 'Your video'}">${staffOnly
+        // Fresh row + audience right before the public metadata goes out (21:44): a revocation
+        // that landed while this page rendered (thread, channel rows, related lookups above)
+        // must not leave an indexable VideoObject, an og:image or a shared-cacheable page.
+        // Fail closed: a row that cannot be re-read lists nothing.
+        // One snapshot for the fresh row AND the share row (02:37): the radio's
+        // visibility and the form's revision token must come from the same instant,
+        // or a flip between the two reads pairs a stale Public radio with the
+        // current Private token and the save undoes the privacy change.
+        let freshRow = null;
+        let shareNow = null;
+        try {
+            const snap = await ctx.s.db.tx(async (t) => {
+                const fr = await t.maybe('SELECT * FROM video_uploads WHERE id = $1', [row.id]);
+                const sh = fr && ctx.sharing ? await t.maybe('SELECT * FROM shares WHERE service = $1 AND kind = $2 AND resource_id = $3', [ctx.sharing.SERVICE || 'mediahub', 'video', String(fr.id)]) : null;
+                return { fr, sh };
+            }, { isolation: 'repeatable read' });
+            freshRow = snap.fr;
+            shareNow = snap.sh;
+        } catch { freshRow = null; }
+        // ONE final audience decision (01:55) drives access AND every piece of metadata:
+        // the share row read once (legacy bit only when no row), fail-closed when the lookup
+        // itself fails. Two reads could disagree mid-flip -- page allowed by the second
+        // while the first's public verdict shipped indexable JSON-LD and public caching.
+        let audienceNow = null;
+        if (freshRow) {
+            audienceNow = ctx.sharing ? (shareNow ? shareNow.audience : (freshRow.visibility === 'unlisted' ? 'link' : freshRow.visibility)) : (freshRow.visibility === 'unlisted' ? 'link' : freshRow.visibility);
+        }
+        // The audience revision this form was built from (02:29): the share row's own
+        // revision (legacy rows: their visibility). The manage POST refuses an audience
+        // change carrying an older token, so a stale form can never undo a concurrent
+        // privacy change -- it saves the metadata only.
+        const audRevNow = shareNow ? `${shareNow.audience}:${shareNow.revision}` : `legacy:${freshRow ? freshRow.visibility : ''}`;
+        const listedNow = Boolean(freshRow && freshRow.state === 'active' && freshRow.status === 'ready' && audienceNow === 'public');
+        // The badge and radio show the CURRENT audience, never the legacy column
+        // (05:56): the column can diverge from the share row, and a Public radio on
+        // an unlisted video would publish it on a title-only save.
+        const visNow = audienceNow === 'link' ? 'unlisted' : audienceNow === 'public' ? 'public' : 'private';
+        // A Specific-people video keeps the audience select for EVERY manager (owner
+        // or staff, 06:06): the visibility radios have no people choice, so mapping
+        // people to the Private radio made a staff title save submit Private and
+        // revoke every invitee. The select preserves the existing audience by default.
+        // The final authorization decides the response itself (22:03): a guest whose access
+        // was revoked mid-render gets the plain 404, never this rendered page. Link
+        // audiences still watch (unlisted, unindexed above); the owner/staff keep their page.
+        // Access AND audience come from this one decision (02:06): an invited "Specific
+        // people" viewer (audience 'people', not manage) still watches — canView re-checks
+        // their membership now, failing closed — while the page stays noindex/no-store
+        // because listedNow is false for every audience but 'public'.
+        // Management is derived from the FRESH row too (02:17): the owner/staff
+        // bits above were computed from the row as first read, so an ownership
+        // change mid-render would otherwise carry the old owner's controls --
+        // and page access -- into this response.
+        const ownNow = Boolean(freshRow && who.requester && freshRow.owner === who.requester);
+        const manageNow = ownNow || who.staff;
+        const staffOnly = manageNow && !ownNow;
+        let mayWatchNow = false;
+        if (freshRow && freshRow.state !== 'removed') {
+            if (manageNow) mayWatchNow = true;
+            else if (freshRow.state === 'active' && freshRow.status === 'ready') {
+                if (audienceNow === 'public' || audienceNow === 'link') mayWatchNow = true;
+                else if (audienceNow === 'people' && ctx.sharing) mayWatchNow = await ctx.sharing.canView(req.viewer, 'video', freshRow.id).catch(() => false);
+            }
+        }
+        if (!mayWatchNow) return notFound(req, res);
+        const ownerBar = manageNow ? html`<div class="ovv-ownerbar${staffOnly ? ' is-staff' : ''}" role="group" aria-label="${staffOnly ? 'Staff tools on this video' : 'Your video'}">${staffOnly
             ? html`<span class="ovv-ownerbar-who is-staff"><i class="ovg-fill" data-ov-icon="key" aria-hidden="true"></i> As staff${channel ? html` · <span${markAttr({ username: channel })}>@${channel}</span>'s video` : ''}</span>`
-            : html`<span class="ovv-ownerbar-who"><i class="ovg-fill" data-ov-icon="user" aria-hidden="true"></i> Your video</span>`}<a class="ovv-vis-link" href="#manage" data-ovv-open="manage" title="Change who can see it">${visibilityBadge(row.visibility)}</a><span class="ovv-ownerbar-tools">${editButton('video')}${deleteAction({ action: `/u/${row.id}`, what: 'video' })}</span></div>` : '';
-        const studio = own && ready && row.state === 'active' && studioVideoEdit ? html`<a class="ovv-btn" href="${studioEditUrl(row)}"><i class="ovg-fill" data-ov-icon="scissors" aria-hidden="true"></i> Trim and cover in Studio</a>` : '';
-        const ownerPanel = manage ? html`<details class="ovv-panel ovv-owner" id="manage"${req.query.edit === '1' ? raw(' open') : ''}><summary><h2 id="h-owner"><i class="ovg-fill" data-ov-icon="pencil" aria-hidden="true"></i> Edit this video</h2><span class="ovv-fine">Title, description, who can see it</span></summary>
-<form class="ovv-owner-form" method="post" action="/u/${row.id}/manage">
+            : html`<span class="ovv-ownerbar-who"><i class="ovg-fill" data-ov-icon="user" aria-hidden="true"></i> Your video</span>`}<a class="ovv-vis-link" href="#manage" data-ovv-open="manage" title="Change who can see it">${visibilityBadge(visNow)}</a><span class="ovv-ownerbar-tools">${editButton('video')}${deleteAction({ action: `/u/${row.id}`, what: 'video' })}</span></div>` : '';
+        const studio = ownNow && ready && row.state === 'active' && studioVideoEdit ? html`<a class="ovv-btn" href="${studioEditUrl(row)}"><i class="ovg-fill" data-ov-icon="scissors" aria-hidden="true"></i> Trim and cover in Studio</a>` : '';
+        const ownerPanel = manageNow ? html`<details class="ovv-panel ovv-owner" id="manage"${req.query.edit === '1' ? raw(' open') : ''}><summary><h2 id="h-owner"><i class="ovg-fill" data-ov-icon="pencil" aria-hidden="true"></i> Edit this video</h2><span class="ovv-fine">Title, description, who can see it</span></summary>
+<form class="ovv-owner-form" method="post" action="/u/${row.id}/manage"><input type="hidden" name="aud_rev" value="${audRevNow}">
 <label class="ovv-field"><span>Title</span><input name="title" type="text" maxlength="120" value="${row.title}" required></label>
 <label class="ovv-field"><span>Description</span><textarea name="description" rows="4" maxlength="5000" placeholder="What is it about? Words people search for help them find it.">${row.description}</textarea></label>
-${own && currentAudience === 'people' ? html`<label class="ovv-field"><span>Who can see it</span><select name="audience">${audienceOptions(currentAudience)}</select></label>` : visibilityChoices(VIS.includes(row.visibility) ? row.visibility : 'public')}
+${audienceNow === 'people' ? html`<label class="ovv-field"><span>Who can see it</span><select name="audience">${audienceOptions(audienceNow)}</select></label>` : visibilityChoices(visNow)}
 <button class="ovv-btn ovv-btn--primary" type="submit">Save changes</button>
 </form>
 ${aiSummary && aiSummary !== row.description ? html`<form class="ovv-owner-ai" method="post" action="/u/${row.id}/manage"><input type="hidden" name="description" value="${aiSummary}"><p class="ovv-fine"><span class="ovv-ai-chip">AI summary</span> ${aiSummary}</p><button class="ovv-btn ovv-btn--small" type="submit">Use it as the description</button></form>` : ''}
+${aiDone && ai.segments && ai.segments.length ? html`<form class="ovv-owner-form" method="post" action="/u/${row.id}/captions/translate"><label class="ovv-field"><span>Translate the captions</span><input name="lang" type="text" size="10" maxlength="35" placeholder="es" required></label><p class="ovv-fine">Queue a translation of this video's captions (for example <code>es</code> or <code>pt-BR</code>). It runs in the background and the translated track joins the captions menu once it is ready.</p><button class="ovv-btn ovv-btn--small" type="submit">Queue translation</button></form>` : ''}
 ${studio ? html`<p class="ovv-owner-studio">${studio}</p>` : ''}
-${cutsOn ? cutPanel(row, cuts, cutBusy, reel) : ''}
+${cutsOn && ownNow ? cutPanel(row, cuts, cutBusy, reel) : ''}
 </details>` : '';
+        const moment = listedNow ? momentAt(chapterList, req.query.t, lines) : null;
         return page(req, res, {
-            index: listed, noindex: !listed,
-            ...(listed ? {} : { cache: cache.htmlHeaders({ private: true }) }),
-            title: row.title,
+            index: listedNow, noindex: !listedNow,
+            ...(listedNow ? {} : { cache: cache.htmlHeaders({ private: true }) }),
+            title: moment ? `${moment.title} — ${row.title}` : row.title,
             styles: ['kit.css', 'thread.css', 'thread-inline.css'],
             localStyles: [],
-            description: about,
-            canonical: `${ctx.config.video.url}${watchPath}`,
-            ...(listed && thumb ? { image: thumb, ogType: 'video.other' } : {}),
+            description: moment ? (moment.excerpt ? `${moment.title}: ${moment.excerpt}` : moment.title) : about,
+            canonical: moment ? `${ctx.config.video.url}${watchPath}${watchPath.includes('?') ? '&' : '?'}t=${moment.start}` : `${ctx.config.video.url}${watchPath}`,
+            ...(listedNow && thumb ? { image: thumb, ogType: 'video.other' } : {}),
+            ...(listedNow ? { jsonLd: [videoLd({ base: ctx.config.video.url, path: watchPath, item: { ...row, ...(vod || {}), username: row.owner_username, display_name: channel, view_count: row.views }, title: row.title, description: about, chapterList })] } : {}),
             sharedScripts: ready ? ['ov-thread.js'] : [],
             scripts: ready ? ['js/video.js', 'js/comments.js'] : [],
             player: !!(ready && vod),
             body: html`<div class="ovv-watch ovv-watch--vod ovv-watch--upload">
 <div class="ovv-col ovv-col--main">
 <div class="ovv-stage">
-${req.query.saved === '1' ? notice('Saved.', 'ok') : ''}${req.query.reported === '1' ? notice('Thanks: the report reached OpenVibe staff.', 'ok') : ''}
+${req.query.saved === '1' ? notice('Saved.', 'ok') : ''}${req.query.aud === 'stale' ? notice('Who can see it was changed elsewhere, so that part was not saved. Your title and description were.', 'warn') : ''}${req.query.reported === '1' ? notice('Thanks: the report reached OpenVibe staff.', 'ok') : ''}
 ${row.state === 'hidden' ? notice('Hidden after reports: only you and OpenVibe staff can see it until staff decide.', 'warn') : ''}
 ${row.visibility === 'private' && ready ? notice('Private: only you (and OpenVibe staff) can see this video.', 'info') : ''}
 ${original && original.state !== 'removed' ? html`<p class="ovv-fine ovv-edited-from">An edited copy of <a href="${original.watch_id ? `/watch?v=${original.watch_id}` : `/u/${original.id}`}">${original.title}</a>, made by the AI cut.</p>` : ''}
@@ -670,16 +784,17 @@ ${ready && vod ? html`<div class="ovv-player-wrap"><video class="ovv-player" dat
                 : html`<p>The upload stopped before the end (${row.parts_received} of ${row.parts_expected} parts). Upload the file again from <a href="/upload">Upload</a>.</p>`}</div>`}
 <div class="ovv-head">
 ${titleLine('Upload', row.title)}
+${momentStrip(moment)}
 ${ownerBar}
 <div class="ovv-head-row">
 ${channel ? html`<div class="ovv-byline"><a class="ovv-avatar" href="/@${channel}" aria-hidden="true" tabindex="-1">${channel.slice(0, 1).toUpperCase()}${/^[A-Za-z0-9_]{1,32}$/.test(channel) ? html`<img src="${ctx.config.networkUrl}/avatar/${channel}" alt="" loading="lazy">` : ''}</a><div class="ovv-byline-text"><a class="ovv-channel-name" href="/@${channel}"${markAttr({ username: channel })}>@${channel}</a><span class="ovv-meta">${channelCount > 48 ? '48+ videos' : `${channelCount} ${channelCount === 1 ? 'video' : 'videos'}`}<span data-ovv-followers="${channel}" hidden></span></span></div>${own ? '' : html`<a class="ovv-btn ovv-follow" href="${livePublic}/@${channel}" data-ovv-follow="${channel}" title="Follow @${channel}"><i class="ovg-fill" data-ov-icon="plus" aria-hidden="true"></i> <span class="ovv-follow-w">Follow</span></a>`}</div>` : ''}
-${ready ? html`<div class="ovv-actions-shell"><div class="ovv-actions">${likes ? likeButton(likes, 'upload', row.seq) : ''}${saveForm}${raw(shareButton({ cls: 'ovv-btn', url: `${ctx.config.video.url}${watchPath}`, title: row.title, text: about, image: thumb || '', timeFrom: vod ? '.ovv-player' : null, kind: 'video', id: row.id }))}${clipForm}${bestClipForm}${watchMore({ path: watchPath, kind: 'video', items: [], extras: html`${vod ? partyLink(watchPath, row.title, vod) : ''}${raw(askAgent({ text: `About the video “${row.title}” on OpenVibe.Video (${ctx.config.video.url}${watchPath}): ` }))}` })}</div></div>` : ''}
+${ready ? html`<div class="ovv-actions-shell"><div class="ovv-actions">${likes ? likeButton(likes, 'upload', row.seq) : ''}${saveForm}${raw(shareButton({ cls: 'ovv-btn', url: `${ctx.config.video.url}${watchPath}`, title: row.title, text: about, image: thumb || '', timeFrom: vod ? '.ovv-player' : null, kind: 'video', id: row.id }))}${dlMenu}${clipForm}${bestClipForm}${watchMore({ path: watchPath, kind: 'video', items: [], extras: html`${vod ? partyLink(watchPath, row.title, vod) : ''}${raw(askAgent({ text: `About the video “${row.title}” on OpenVibe.Video (${ctx.config.video.url}${watchPath}): ` }))}` })}</div></div>` : ''}
 </div>
 </div>
 </div>
 ${ownerPanel}
-${watchAbout({ related: [row.title, ...(aiDone && Array.isArray(ai.tags) ? ai.tags.filter((t) => typeof t === 'string' && t).slice(0, 4) : [])].filter(Boolean).join(' '), facts: watchFacts(row.views, row.created_at, row.duration_seconds, row.visibility), description: said || aiSummary || opening || (manage ? 'No description yet: add one with Edit.' : 'No description yet.'), ai: said ? aiSummary : '', path: watchPath, chapters: [], tags: aiDone && Array.isArray(ai.tags) ? ai.tags.filter((t) => typeof t === 'string' && t).slice(0, 12) : [],
-        from: html`${!said && manage ? html`<p class="ovv-about-from"><a href="#manage" data-ovv-open="manage">Add a description</a>: the words people search for help them find it.</p>` : ''}${manage && ready && ai && (ai.status === 'queued' || ai.status === 'running') ? html`<p class="ovv-about-from">Captions, chapters and a summary are being made by OpenVibe.AI.</p>` : ''}` })}
+${watchAbout({ related: [row.title, ...(aiDone && Array.isArray(ai.tags) ? ai.tags.filter((t) => typeof t === 'string' && t).slice(0, 4) : [])].filter(Boolean).join(' '), facts: watchFacts(row.views, row.created_at, row.duration_seconds, row.visibility), description: said || aiSummary || opening || (manageNow ? 'No description yet: add one with Edit.' : 'No description yet.'), ai: said ? aiSummary : '', path: watchPath, chapters: [], tags: aiDone && Array.isArray(ai.tags) ? ai.tags.filter((t) => typeof t === 'string' && t).slice(0, 12) : [],
+        from: html`${!said && manageNow ? html`<p class="ovv-about-from"><a href="#manage" data-ovv-open="manage">Add a description</a>: the words people search for help them find it.</p>` : ''}${manageNow && ready && ai && (ai.status === 'queued' || ai.status === 'running') ? html`<p class="ovv-about-from">Captions, chapters and a summary are being made by OpenVibe.AI.</p>` : ''}` })}
 <section class="ovv-panel ovv-comments">${commentsHtml}</section>
 ${!own && ready ? html`<details class="ovv-panel ovv-report"><summary>Report this video</summary>
 <form method="post" action="/u/${row.id}/report">
@@ -720,18 +835,203 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
         const ai = await ctx.videoAi.forUpload(row);
         return ai && (ai.status === 'done' || (Array.isArray(ai.segments) && ai.segments.length)) ? { row, ai } : null;
     }
+    // Canonical capped tags via ai-edit (Review 6); the regex is the never-crashes fallback.
+    const cleanLang = (v) => (ctx.videoAi && ctx.videoAi.canonicalLang ? ctx.videoAi.canonicalLang(v) : (/^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$/.test(String(v || '')) ? String(v) : null));
+    const langBase = (v) => String(v || '').split('-')[0].toLowerCase();
+    /** ONE final authority read for an upload track (21:53, 22:21, 23:30): re-read AFTER
+     *  the AI read/fetch, and the same fresh row + share read decides BOTH whether bytes
+     *  serve and whether they may be shared-cached -- a revocation that lands while
+     *  forUpload/translationsFor are in flight must not ship guest bytes on the entry-time
+     *  allow, and the cache label must never come from a different (staler or later) read
+     *  than the serve decision. Public serves anyone and is cacheable only anonymously;
+     *  link serves anyone with the link but is never cacheable; people/private serves only
+     *  a signed-in viewer canView admits; a failed lookup fails closed for everyone but
+     *  the owner/staff. `mine` (owner or staff on the FRESH row) gates paid-work enqueue. */
+    async function trackDecision(req, row) {
+        const deny = { serve: false, cacheable: false, mine: false };
+        const fresh = row && row.id ? await up.byId(row.id).catch(() => null) : null;
+        if (!fresh || fresh.state === 'removed') return deny;
+        const who = whoOf(req);
+        const mine = Boolean(who.requester && fresh.owner === who.requester) || who.staff;
+        if (mine) return { serve: true, cacheable: false, mine };
+        if (fresh.state !== 'active' || fresh.status !== 'ready') return deny;
+        if (ctx.sharing) {
+            let share;
+            try { share = await ctx.sharing.shareOf('video', fresh.id); } catch { return deny; }
+            if (share) {
+                if (share.audience === 'public') return { serve: true, cacheable: !signedIn(req), mine };
+                if (share.audience === 'link') return { serve: true, cacheable: false, mine };
+                const serve = Boolean(signedIn(req) && await ctx.sharing.canView(req.viewer, 'video', fresh.id).catch(() => false));
+                return { serve, cacheable: false, mine };
+            }
+        }
+        const serve = up.canSee(fresh, who);
+        return { serve, cacheable: serve && !signedIn(req) && fresh.visibility === 'public', mine };
+    }
     r.get('/u/:id/captions.vtt', async (req, res) => {
         const x = await aiOf(req);
-        return x && x.ai.segments.length ? sendVtt(res, renderCaptionsVtt(x.ai.segments)) : notFoundVtt(req, res);
+        if (!x || !x.ai.segments.length) return notFoundVtt(req, res);
+        const lang = cleanLang(req.query && req.query.lang);
+        const sourceBase = langBase(x.ai.language || 'en');
+        if (!lang || langBase(lang) === sourceBase) {
+            const decided = await trackDecision(req, x.row);
+            if (!decided.serve) return notFoundVtt(req, res);
+            return sendVtt(res, renderCaptionsVtt(x.ai.segments), !decided.cacheable);
+        }
+        // A GET never queues generation (00:25): translation is paid work, so a cold
+        // language answers 404 here however authorized the reader is -- generation is
+        // queued only by the explicit owner/staff POST below, and the sweep rechecks
+        // authority + revision before spending. Warm rows still serve as before.
+        const pre = await trackDecision(req, x.row);
+        if (!pre.serve) return notFoundVtt(req, res);
+        const segs = ctx.videoAi && ctx.videoAi.translationsFor ? await ctx.videoAi.translationsFor(x.row, x.ai, lang, { mayQueue: false }).catch(() => null) : null;
+        if (!segs || !segs.length) return notFoundVtt(req, res);
+        const decided = await trackDecision(req, x.row);
+        if (!decided.serve) return notFoundVtt(req, res);
+        return sendVtt(res, renderCaptionsVtt(segs), !decided.cacheable);
+    });
+    // The explicit translation ask (00:25): only the upload's owner or staff may queue
+    // generation, on the final decision's say-so; everyone else gets the plain 404.
+    r.post('/u/:id/captions/translate', mustSignIn('here', 'Sign in to translate captions.'), async (req, res) => {
+        const x = await aiOf(req);
+        if (!x || !x.ai.segments.length) return notFoundVtt(req, res);
+        const decided = await trackDecision(req, x.row);
+        if (!decided.serve || !decided.mine || !signedIn(req)) return notFoundVtt(req, res);
+        // Every session-authenticated write here takes the same-origin guard (01:31), not
+        // just form bodies: a cross-site page riding this session must not spend AI budget
+        // as the owner. The owner's panel form (urlencoded/multipart) additionally lands
+        // back on the watch page; programmatic same-origin callers keep the JSON answers.
+        if (!sameSite(req, res, `/u/${x.row.id}`)) return undefined;
+        const formPost = Boolean(req.is && (req.is('application/x-www-form-urlencoded') || req.is('multipart/form-data')));
+        const lang = cleanLang((req.query && req.query.lang) || (req.body && req.body.lang));
+        if (!lang || langBase(lang) === langBase(x.ai.language || 'en')) {
+            if (formPost) return page(req, res, { title: 'Not queued', body: html`<h1>Not queued</h1><p>A translation language is required, and it must differ from the captions language.</p><p><a href="/u/${x.row.id}">Back to the video</a></p>` }, 422);
+            return res.status(400).json({ error: 'a translation language is required' });
+        }
+        const segs = ctx.videoAi && ctx.videoAi.translationsFor ? await ctx.videoAi.translationsFor(x.row, x.ai, lang, { mayQueue: true }).catch(() => null) : null;
+        // null means no job was queued (AI off, or the queue refused the row): never call that queued.
+        if (!segs) {
+            if (formPost) return page(req, res, { title: 'Not queued', body: html`<h1>Not queued</h1><p>Translation is unavailable right now, so nothing was queued.</p><p><a href="/u/${x.row.id}">Back to the video</a></p>` }, 503);
+            return res.status(503).json({ error: 'translation unavailable' });
+        }
+        if (formPost) return res.redirect(303, `/u/${x.row.id}`);
+        return segs.length ? res.json({ ready: true, lang }) : res.status(202).json({ queued: true, lang });
     });
     r.get('/u/:id/chapters.vtt', async (req, res) => {
         const x = await aiOf(req);
-        return x && x.ai.chapters.length ? sendVtt(res, renderChaptersVtt(x.ai.chapters.map((c) => ({ offset_seconds: c.start, description: c.title })), x.row.duration_seconds)) : notFoundVtt(req, res);
+        if (!x || !x.ai.chapters.length) return notFoundVtt(req, res);
+        const decided = await trackDecision(req, x.row);
+        if (!decided.serve) return notFoundVtt(req, res);
+        return sendVtt(res, renderChaptersVtt(x.ai.chapters.map((c) => ({ offset_seconds: c.start, description: c.title })), x.row.duration_seconds), !decided.cacheable);
     });
 
     const commentFailure = (req, res, row, err) => page(req, res, { title: 'Comment not sent',
         body: html`<h1>Comment not sent</h1><p>${err.message}</p><p><a href="${row.watch_id ? `/watch?v=${row.watch_id}` : `/u/${row.id}`}#comments">Go back</a></p>`,
     }, err.status && err.status >= 400 && err.status <= 599 ? err.status : 422);
+    // Downloads for an upload (M42): the same treatments recordings and clips have had — the file as an
+    // attachment (proxied from Media's signed URL, Range passed through), the AI transcript and chapters
+    // in every format, the details, and everything but the video in one ZIP. Gated exactly like the watch
+    // page; cache policy mirrors downloads.js (viewer-authorized or non-public = private no-store).
+    const UPLOAD_EXT = { 'video/mp4': 'mp4', 'video/webm': 'webm', 'video/quicktime': 'mov', 'video/x-matroska': 'mkv' };
+    r.get('/u/:id/download/:file', async (req, res) => {
+        const row = await up.byId(req.params.id);
+        if (!row || row.state === 'removed' || !(await maySeeUpload(req, row))) return notFound(req, res);
+        const file = String(req.params.file || '');
+        const share = ctx.sharing ? await ctx.sharing.shareOf('video', row.id).catch(() => undefined) : null;
+        // The final read decides the bytes, not only the cache header (21:44): if the audience
+        // dropped to people-only (or the lookup failed) after the entry gate allowed this
+        // request, a guest gets no file, transcript or ZIP -- however `priv` labels the answer.
+        {
+            const who = whoOf(req);
+            const mine = Boolean(who.requester && row.owner === who.requester) || who.staff;
+            let allowed = mine;
+            if (!allowed && share !== undefined) {
+                allowed = share ? (share.audience === 'public' || share.audience === 'link'
+                    || Boolean(req.viewer && await ctx.sharing.canView(req.viewer, 'video', row.id).catch(() => false)))
+                    : up.canSee(row, who);
+            }
+            if (!allowed) return notFound(req, res);
+        }
+        // The last word at the moment of sending (09:46): each send point re-decides from
+        // the FRESH upload row + share via trackDecision -- a removal during assembly, a
+        // legacy upload switched private, or a public->link flip must refuse the bytes or
+        // drop the public cache label, never ride the entry reads.
+        const freshDecision = () => trackDecision(req, row);
+        const ready = row.status === 'ready' && row.state === 'active';
+        const name = fileBase({ ...row, username: row.owner_username }, 'upload');
+        const watchPath = row.watch_id ? `/watch?v=${row.watch_id}` : `/u/${row.id}`;
+        const seconds = Number(row.duration_seconds) || 0;
+        const meta = { ref: { upload_id: row.id }, title: row.title, channel: row.owner_username || null, date: /^\d{4}-\d{2}-\d{2}/.test(String(row.created_at || '')) ? String(row.created_at).slice(0, 10) : null, length: seconds ? durationLabel(seconds) : null, seconds: seconds || null, long: seconds >= 3600, url: `${ctx.config.video.url}${watchPath}`, recordingUrl: null };
+        const missing = () => res.status(404).set({ 'Content-Type': 'text/plain; charset=utf-8', 'X-Robots-Tag': 'noindex' }).send('Not found');
+        const badLink = () => res.status(502).set('Content-Type', 'text/plain; charset=utf-8').send('OpenVibe.Media did not give a download link; try again in a minute.');
+        if (file === 'video') {
+            if (!ready || !row.media_vod_id) return missing();
+            let upstream;
+            try {
+                const signed = await ctx.media.vodSignedUrl(row.media_vod_id, 3600);
+                const rawUrl = signed && signed.ok && signed.data && signed.data.url;
+                if (!rawUrl) return badLink();
+                const u = new URL(rawUrl);
+                const mediaBase = String((ctx.config.media && ctx.config.media.url) || '').replace(/\/+$/, '');
+                const url = mediaBase ? `${mediaBase}${u.pathname}${u.search}` : rawUrl;
+                upstream = await (ctx.fetchImpl || globalThis.fetch)(url, { headers: req.headers.range ? { Range: String(req.headers.range) } : {}, redirect: 'follow' });
+            } catch { return badLink(); }
+            if (!upstream.ok && upstream.status !== 206) { try { await upstream.body?.cancel(); } catch { /* gone */ } return badLink(); }
+            if (!(await freshDecision()).serve) { try { await upstream.body?.cancel(); } catch { /* gone */ } return notFound(req, res); }
+            res.set({ 'Content-Disposition': disposition(`${name}.${UPLOAD_EXT[row.content_type] || 'mp4'}`), 'Content-Type': upstream.headers.get('content-type') || row.content_type || 'video/mp4', 'Cache-Control': 'private, no-store', 'X-Robots-Tag': 'noindex', 'X-Content-Type-Options': 'nosniff' });
+            for (const h of ['content-length', 'content-range', 'accept-ranges']) { const v = upstream.headers.get(h); if (v) res.set(h, v); }
+            res.status(upstream.status === 206 ? 206 : 200);
+            if (upstream.body) { const { Readable } = require('stream'); return Readable.fromWeb(upstream.body).pipe(res); }
+            return res.send(Buffer.from(await upstream.arrayBuffer()));
+        }
+        const ai = ready ? await ctx.videoAi.forUpload(row) : null;
+        const aiDone = Boolean(ai && (ai.status === 'done' || (Array.isArray(ai.segments) && ai.segments.length)));
+        // Built lazily per file (20:53): a transcript-only read never pays for chapters, and back.
+        const loadSegs = () => (aiDone ? transcriptLines(ai.segments) : []);
+        const loadChs = () => (aiDone ? chapterRows(ai.chapters) : []);
+        const infoItem = { ...row, username: row.owner_username, ai_overview: aiDone ? ai.overview : null, view_count: row.views };
+        const textFiles = () => {
+            const out = [];
+            const segs = loadSegs();
+            const chs = loadChs();
+            if (segs.length) for (const ext of ['txt', 'srt', 'vtt', 'json']) out.push({ name: `${name}.transcript.${ext}`, data: ext === 'vtt' ? renderCaptionsVtt(segs) : transcriptFormats[ext](meta, segs) });
+            if (chs.length) out.push({ name: `${name}.chapters.txt`, data: chapterFormats.txt(meta, chs) }, { name: `${name}.chapters.vtt`, data: renderChaptersVtt(chs, seconds) }, { name: `${name}.chapters.json`, data: chapterFormats.json(meta, chs) });
+            return out;
+        };
+        const tr = /^transcript\.(txt|srt|vtt|json)$/.exec(file);
+        if (tr) {
+            const segs = loadSegs();
+            if (!segs.length) return missing();
+            const ext = tr[1];
+            const decided = await freshDecision();
+            if (!decided.serve) return notFound(req, res);
+            return sendText(res, !decided.cacheable, `${name}.transcript.${ext}`, ext, ext === 'vtt' ? renderCaptionsVtt(segs) : transcriptFormats[ext](meta, segs));
+        }
+        const ch = /^chapters\.(txt|vtt|json)$/.exec(file);
+        if (ch) {
+            const chs = loadChs();
+            if (!chs.length) return missing();
+            const ext = ch[1];
+            const decided = await freshDecision();
+            if (!decided.serve) return notFound(req, res);
+            return sendText(res, !decided.cacheable, `${name}.chapters.${ext}`, ext, ext === 'vtt' ? renderChaptersVtt(chs, seconds) : chapterFormats[ext](meta, chs));
+        }
+        if (file === 'info.json' || file === 'all.zip') {
+            if (!ready) return missing();
+            const texts = textFiles();
+            const listing = Object.fromEntries(texts.map((f) => [f.name.slice(name.length + 1), f.name]));
+            const info = infoJson(meta, infoItem, 'upload', { video: `${meta.url}/download/video`, ...listing });
+            const decided = await freshDecision();
+            if (!decided.serve) return notFound(req, res);
+            if (file === 'info.json') return sendText(res, !decided.cacheable, `${name}.info.json`, 'json', info);
+            texts.push({ name: `${name}.info.json`, data: info });
+            const zipMaxBytes = Number(ctx.config && ctx.config.uploadZipMaxBytes) || 8 * 1024 * 1024;
+            if (texts.reduce((n, t) => n + Buffer.byteLength(t.data), 0) > zipMaxBytes) return res.status(413).set({ 'Content-Type': 'text/plain; charset=utf-8', 'X-Robots-Tag': 'noindex' }).send('Too large');
+            return sendText(res, !decided.cacheable, `${name}.zip`, 'zip', zip(texts.map((t) => ({ name: `${name}/${t.name}`, data: t.data }))));
+        }
+        return missing();
+    });
+
     const commentReturn = (row, sort, deleted = null) => {
         const path = row.watch_id ? `/watch?v=${row.watch_id}` : `/u/${row.id}`;
         return `${path}${path.includes('?') ? '&' : '?'}sort=${sort}${deleted ? `&deleted=${deleted}` : ''}#comments`;
@@ -786,7 +1086,36 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
         if (!sameSite(req, res, `/u/${row.id}`)) return undefined;
         try {
             const b = req.body || {};
-            await up.update(row, { title: b.title === undefined ? undefined : b.title, description: b.description, visibility: b.visibility === undefined ? undefined : b.visibility, audience: b.audience === undefined ? undefined : b.audience });
+            // Audience revision guard (02:29): a form built before a concurrent privacy
+            // change must not undo it. Stale token -> metadata saves, audience does not.
+            let audStale = false;
+            let audienceUnchanged = false;
+            if (b.visibility !== undefined || b.audience !== undefined) {
+                if (b.aud_rev === undefined) audStale = true;   // no revision, no audience change (02:58)
+                else {
+                    const cur = ctx.sharing ? await ctx.sharing.shareOf('video', row.id).catch(() => null) : null;
+                    const curToken = cur ? `${cur.audience}:${cur.revision}` : `legacy:${row.visibility}`;
+                    audStale = String(b.aud_rev) !== curToken;
+                    // The existing audience by default (06:06): a form that submits the
+                    // audience it was built with changes nothing -- skip the write
+                    // entirely (a staff same-audience write is refused by Sharing's
+                    // editor policy, and the metadata save must not fail with it).
+                    audienceUnchanged = !audStale && cur && b.visibility === undefined && String(b.audience) === cur.audience;
+                }
+            }
+            // Separate saves (02:37): metadata first, then the audience under its
+            // revision -- a ShareError from the atomic audience write means the
+            // audience moved since the form was built; the metadata already saved.
+            await up.update(row, { title: b.title === undefined ? undefined : b.title, description: b.description });
+            if (!audStale && !audienceUnchanged && (b.visibility !== undefined || b.audience !== undefined)) {
+                try {
+                    await up.update(row, { visibility: b.visibility, audience: b.audience, audienceRev: b.aud_rev, actor: { subject: String(who.requester || '').replace(/^user:/, ''), staff: who.staff } });
+                } catch (aerr) {
+                    if (aerr instanceof ShareError && (aerr.code === 'share.audience_changed' || aerr.code === 'share.changed' || aerr.status === 412)) audStale = true;
+                    else throw aerr;
+                }
+            }
+            if (audStale) return res.redirect(303, `/u/${row.id}?saved=1&aud=stale`);
         } catch (err) {
             if (!(err instanceof UploadError || err instanceof ShareError)) throw err;
             return page(req, res, { title: 'Not saved', body: html`<h1>Not saved</h1><p>${err.detail}</p><p><a href="${row.watch_id ? `/watch?v=${row.watch_id}` : `/u/${row.id}`}">Back</a></p>` }, err.status);
