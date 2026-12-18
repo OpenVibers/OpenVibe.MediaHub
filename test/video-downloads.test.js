@@ -90,7 +90,7 @@ function startLive() {
         }
         return json(200, m[1] === 'vods' ? { vod: item, clips: [] } : { clip: item });
     });
-    return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({ url: `http://127.0.0.1:${server.address().port}`, vods, calls, close: () => new Promise((r) => server.close(r)) })));
+    return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({ url: `http://127.0.0.1:${server.address().port}`, vods, clips, calls, close: () => new Promise((r) => server.close(r)) })));
 }
 
 /** Files of a .zip (stored or deflated), checked against their CRC. */
@@ -345,6 +345,20 @@ function unzip(buf) {
             if (realLangs) t.ctx.videoAi.objectCaptionLangs = realLangs; else delete t.ctx.videoAi.objectCaptionLangs;
             live.vods[6026].visibility = 'public';
         }
+    });
+
+    await check('source changed during ZIP assembly: the old source\'s archive is not sent (07:52)', async () => {
+        let release;
+        let enteredResolve;
+        thumbHold = { wait: new Promise((r) => { release = r; }), entered: () => enteredResolve && enteredResolve() };
+        const entered = new Promise((r) => { enteredResolve = r; });
+        const pending = t.get('/c/505/download/all.zip');
+        try {
+            await entered;   // assembly under way on source 6026 (cover fetch in flight)
+            live.clips[505].vod_id = 6031;   // re-pointed mid-assembly at another readable recording
+            release();
+            assert.strictEqual((await pending).status, 404, 'bytes built from the old source are refused after the change');
+        } finally { thumbHold = null; release(); live.clips[505].vod_id = 6026; }
     });
 
     await check('an unlisted recording: files and ZIP download with the link, never shared-cached (re-check)', async () => {

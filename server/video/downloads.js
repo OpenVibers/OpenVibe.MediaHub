@@ -531,6 +531,20 @@ function mountDownloads(r, deps) {
             const found = await load(req, res, kind, id);
             if (!found) return notFound(req, res);
             const { item, own, priv, source } = found;
+            // Bound to the exact build (07:52): a recheck that merely still PASSES while the
+            // clip was re-pointed or re-trimmed mid-assembly would ship the old source's
+            // bytes. Identity + source + window must match, or the response is refused.
+            const buildKeyOf = (f) => {
+                const win = kind === 'clip' ? clipWindowOf(f.item) : null;
+                return [kind, String(f.item.id), f.source ? String(f.source.id) : '',
+                    win ? `${win.start}:${win.stop}` : String(f.item.duration_seconds ?? f.item.duration ?? ''),
+                    f.item.visibility || '', f.source ? (f.source.visibility || '') : ''].join('|');
+            };
+            const buildKey = buildKeyOf(found);
+            const recheck = async () => {
+                const again = await load(req, res, kind, id);
+                return again && buildKeyOf(again) === buildKey ? again : null;
+            };
             const meta = metaOf(kind, id, item);
             const name = fileBase(item, kind);
 
@@ -586,7 +600,7 @@ function mountDownloads(r, deps) {
                     const tbody = trMatch[2] === 'vtt' ? renderCaptionsVtt(tsegs) : transcriptFormats[trMatch[2]](meta, tsegs);
                     // Rechecked immediately before sending (07:20): the inventory and segment
                     // reads above awaited -- a share revoked during them gets no track bytes.
-                    const againTr = await load(req, res, kind, id);
+                    const againTr = await recheck();
                     if (!againTr) return notFound(req, res);
                     // Viewer-authorized bytes (re-check 10:57): a restricted track read with the viewer's
                     // token goes out private no-store even when Live's detail looks public.
@@ -613,7 +627,7 @@ function mountDownloads(r, deps) {
             const info = infoJson(meta, item, kind, { video: `${meta.url}/download/video`, ...listing });
             if (file === 'info.json') {
                 // Rechecked immediately before sending (07:20): textFiles awaited above.
-                const againInfo = await load(req, res, kind, id);
+                const againInfo = await recheck();
                 if (!againInfo) return notFound(req, res);
                 return sendText(res, againInfo.priv, `${name}.info.json`, 'json', info);
             }
@@ -623,7 +637,7 @@ function mountDownloads(r, deps) {
             if (t) inZip.push({ name: `${name}/${name}.${t.ext}`, data: t.body });
             // Rechecked immediately before sending (07:07): assembly awaited translations, chat
             // and chapters -- a share revoked during that wait must not receive the archive.
-            const again = await load(req, res, kind, id);
+            const again = await recheck();
             if (!again) return notFound(req, res);
             return sendText(res, again.priv, `${name}.zip`, 'zip', zip(inZip));
         };
