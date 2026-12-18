@@ -274,6 +274,30 @@ const VERSE = 'Got some ashwagandha. Got me some magnesium. Got me some daba. Go
             await dropShare();
             await db.query("UPDATE video_uploads SET visibility = 'public' WHERE id = $1", [kimOther]);
         }
+        // Revoked while the page renders (21:44): the entry gate and the early audience read see
+        // public, the audience drops to link before the metadata is emitted -- no indexable
+        // VideoObject, noindex, never shared-cached.
+        const realShareOf2 = t.ctx.sharing.shareOf;
+        let shareCalls = 0;
+        t.ctx.sharing.shareOf = async (...a) => {
+            shareCalls++;
+            const share = await realShareOf2(...a).catch(() => undefined);
+            return shareCalls > 2 && share ? { ...share, audience: 'link' } : share;
+        };
+        try {
+            await dropShare();
+            await t.ctx.sharing.register(`user:${kim.subject}`, 'video', kimOther, 'public');
+            const page4 = await vreq(t.base, otherPath);
+            assert.strictEqual(page4.status, 200, 'revoked mid-render: the guest page renders');
+            assert.ok(shareCalls >= 3, 'the audience was re-read before the metadata went out');
+            assert.ok(!anyLd(page4.text).some((x) => x['@type'] === 'VideoObject'), 'revoked mid-render: no VideoObject from the early allow');
+            assert.ok(page4.text.includes('<meta name="robots" content="noindex">'), 'revoked mid-render: noindex');
+            assert.strictEqual(page4.headers['cache-control'], 'private, no-store', 'revoked mid-render: never shared-cached');
+        } finally {
+            t.ctx.sharing.shareOf = realShareOf2;
+            await dropShare();
+            await db.query("UPDATE video_uploads SET visibility = 'public' WHERE id = $1", [kimOther]);
+        }
     });
 
     await t.close();

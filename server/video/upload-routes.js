@@ -516,6 +516,15 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
         return h.renderVod(req, res, String(ref.id));
     });
 
+    /** Effective Everyone-public right now: the sharing row decides when there is one (fail-closed
+     *  on a failed lookup), else the legacy bit; without a sharing lookup nothing lists. */
+    async function effectivePublic(row) {
+        if (!ctx.sharing || !ctx.sharing.shareOf) return false;
+        const share = await ctx.sharing.shareOf('video', row.id).catch(() => undefined);
+        if (share === undefined) return false;
+        return share ? share.audience === 'public' : row.visibility === 'public';
+    }
+
     /** An upload's watch page, rendered (as /watch?v=<watch id>, or by its /u/<id> until it has an id). */
     async function renderUpload(req, res, row) {
         const who = whoOf(req);
@@ -535,12 +544,7 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
         // decision drives indexing, the page cache and the VideoObject structured data alike.
         // Resolved independently of the cuts helper (20:53) and fail-closed: without a sharing
         // lookup the legacy bit alone never lists an upload, helper or not.
-        const effPublic = await (async () => {
-            if (!ctx.sharing || !ctx.sharing.shareOf) return false;
-            const share = await ctx.sharing.shareOf('video', row.id).catch(() => undefined);
-            if (share === undefined) return false;
-            return share ? share.audience === 'public' : row.visibility === 'public';
-        })();
+        const effPublic = await effectivePublic(row);
         const listed = ready && row.state === 'active' && effPublic;
         const channel = row.owner_username;
         // What this video is (the market outcomes): an upload, the day it was uploaded, how long it is, how many people
@@ -647,16 +651,22 @@ ${aiSummary && aiSummary !== row.description ? html`<form class="ovv-owner-ai" m
 ${studio ? html`<p class="ovv-owner-studio">${studio}</p>` : ''}
 ${cutsOn ? cutPanel(row, cuts, cutBusy, reel) : ''}
 </details>` : '';
+        // Fresh row + audience right before the public metadata goes out (21:44): a revocation
+        // that landed while this page rendered (thread, channel rows, related lookups above)
+        // must not leave an indexable VideoObject, an og:image or a shared-cacheable page.
+        // Fail closed: a row that cannot be re-read lists nothing.
+        const freshRow = await up.byId(row.id).catch(() => null);
+        const listedNow = Boolean(freshRow && freshRow.state === 'active' && freshRow.status === 'ready' && await effectivePublic(freshRow));
         return page(req, res, {
-            index: listed, noindex: !listed,
-            ...(listed ? {} : { cache: cache.htmlHeaders({ private: true }) }),
+            index: listedNow, noindex: !listedNow,
+            ...(listedNow ? {} : { cache: cache.htmlHeaders({ private: true }) }),
             title: row.title,
             styles: ['kit.css', 'thread.css', 'thread-inline.css'],
             localStyles: [],
             description: about,
             canonical: `${ctx.config.video.url}${watchPath}`,
-            ...(listed && thumb ? { image: thumb, ogType: 'video.other' } : {}),
-            ...(listed ? { jsonLd: [videoLd({ base: ctx.config.video.url, path: watchPath, item: { ...row, ...(vod || {}), username: row.owner_username, display_name: channel, view_count: row.views }, title: row.title, description: about, chapterList })] } : {}),
+            ...(listedNow && thumb ? { image: thumb, ogType: 'video.other' } : {}),
+            ...(listedNow ? { jsonLd: [videoLd({ base: ctx.config.video.url, path: watchPath, item: { ...row, ...(vod || {}), username: row.owner_username, display_name: channel, view_count: row.views }, title: row.title, description: about, chapterList })] } : {}),
             sharedScripts: ready ? ['ov-thread.js'] : [],
             scripts: ready ? ['js/video.js', 'js/comments.js'] : [],
             player: !!(ready && vod),
