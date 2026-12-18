@@ -1036,7 +1036,7 @@ function createVideoRoutes(ctx) {
         if (!rec || !rec.joined || String(rec.vod_id) !== String(vod.id) || !Array.isArray(rec.parts)) return [];
         const num = (v) => (v != null && String(v).trim() !== '' && Number.isFinite(Number(v)) ? Number(v) : null);
         return rec.parts
-            .map((p) => {
+            .map((p, index) => {
                 if (!p) return null;
                 const streamOffset = num(p.stream_offset_sec);
                 const start = num(p.start_sec);
@@ -1045,7 +1045,13 @@ function createVideoRoutes(ctx) {
                 // outside the known words stays blank rather than being invented or echoed raw.
                 const why = String(p.why || p.reason || '').trim().toLowerCase();
                 const reason = why === 'restart' || why === 'network' || why === 'away' ? why : '';
-                return streamOffset != null && streamOffset >= 0 && start != null && start >= 0 && duration != null && duration > 0 ? { start, duration, streamOffset, reason } : null;
+                // The producer's own gap-before claim and this part's place in the original list
+                // (20:53): a gap row may only be claimed when the two verified neighbours were
+                // originally adjacent, or the producer verified the gap itself -- never across a
+                // part verification dropped, whose playable time is not a gap.
+                const gapBeforeRaw = num(p.gap_before_sec);
+                const gapBefore = gapBeforeRaw != null && gapBeforeRaw >= 0 ? gapBeforeRaw : null;
+                return streamOffset != null && streamOffset >= 0 && start != null && start >= 0 && duration != null && duration > 0 ? { start, duration, streamOffset, reason, index, gapBefore } : null;
             })
             .filter(Boolean)
             .sort((a, b) => a.start - b.start);
@@ -1955,7 +1961,7 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         // how long the broadcast was away, and why when the producer said. Display only, never a link.
         const partsList = joinedParts.length >= 2 ? html`<div class="ovv-about-parts"><h3>Parts</h3>${joinedParts.map((p, i) => {
             const prev = joinedParts[i - 1];
-            const gapSec = prev ? p.streamOffset - (prev.streamOffset + prev.duration) : 0;
+            const gapSec = !prev ? 0 : p.gapBefore != null ? p.gapBefore : p.index === prev.index + 1 ? Math.max(0, p.streamOffset - (prev.streamOffset + prev.duration)) : 0;
             const gapRow = prev && Number.isFinite(gapSec) && gapSec > 0 ? html`<span class="ovv-about-part-gap">Gap · ${durationWords(gapSec)}${p.reason ? html` · ${p.reason}` : ''}</span>` : '';
             return html`${gapRow}<a href="${watchPath}${watchPath.includes('?') ? '&' : '?'}t=${Math.round(p.start * 1000) / 1000}">Part ${i + 1} · ${clock(p.start)} · ${durationWords(p.duration)}</a>`;
         })}</div>` : '';
