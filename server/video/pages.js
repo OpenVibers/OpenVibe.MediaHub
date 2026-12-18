@@ -2302,14 +2302,32 @@ ${more || ''}
         // awaits could still publish the old chapter names. Re-read clip + bound source
         // now, freshness proof required for structured data, and demand the same source
         // and exact window the chapter read used (the entry clip + its vod).
-        const finalPairData = live.currentClip ? await live.currentClip(id).catch(() => null) : null;
-        const finalClip = finalPairData && finalPairData.clip;
-        const finalSourceData = clip.vod_id && finalClip && String(finalClip.vod_id || '') === String(clip.vod_id) && live.isId(String(clip.vod_id))
+        const firstFinalData = live.currentClip ? await live.currentClip(id).catch(() => null) : null;
+        const firstFinalClip = firstFinalData && firstFinalData.clip;
+        const finalSourceData = clip.vod_id && firstFinalClip && String(firstFinalClip.vod_id || '') === String(clip.vod_id) && live.isId(String(clip.vod_id))
             ? await live.currentVod(Number(clip.vod_id)).catch(() => null) : null;
         const finalSourceVod = finalSourceData && finalSourceData.vod;
-        const pairProven = Boolean(finalPairData && finalPairData._freshProof === true && finalClip && finalClip.visibility === 'public'
-            && JSON.stringify(clipWindowOf(finalClip)) === JSON.stringify(clipWindowOf(clip))
-            && (!clip.vod_id || (finalSourceData && finalSourceData._freshProof === true && finalSourceVod && finalSourceVod.visibility === 'public')));
+        // Bind both reads to one revision (11:17): the clip can be unlisted or trimmed while
+        // the separate source read waits, so the clip is re-read after it and must still
+        // describe the same source and exact window -- or neither read counts, and the bound
+        // revision (not the first read) is the one rendering carries forward.
+        const boundPairData = firstFinalClip && live.currentClip ? await live.currentClip(id).catch(() => null) : null;
+        const boundClip = boundPairData && boundPairData.clip;
+        const pairBound = Boolean(boundPairData && boundPairData._freshProof === true && boundClip
+            && String(boundClip.vod_id || '') === String(clip.vod_id || '')
+            && JSON.stringify(clipWindowOf(boundClip)) === JSON.stringify(clipWindowOf(clip)));
+        const finalPairData = pairBound ? boundPairData : firstFinalData;
+        const finalClip = pairBound ? boundClip : firstFinalClip;
+        const sourceProven = Boolean(finalSourceData && finalSourceData._freshProof === true && finalSourceVod);
+        // Crawlability gates only the structured data: both sides still public under the one
+        // bound revision.
+        const pairProven = Boolean(pairBound && boundClip.visibility === 'public'
+            && (!clip.vod_id || (sourceProven && finalSourceVod.visibility === 'public')));
+        // Readability for this viewer is authorization, kept apart from crawlability (11:17):
+        // a readable direct unlisted clip (source still public) keeps its chapter navigation
+        // while its pair is unchanged -- the public-only gate must not strip it.
+        const pairReadable = Boolean(pairBound && boundClip.visibility !== 'private'
+            && (!clip.vod_id || (sourceProven && finalSourceVod.visibility === 'public')));
         // Withhold on mismatch everywhere (10:29 point 2, 10:39): the rows follow the
         // SAME final decision as structured data. Anonymous rendering is pairProven
         // outright -- no freshness proof, a private/unlisted final source, a re-point
@@ -2318,7 +2336,8 @@ ${more || ''}
         // authorized chapters even from a private source); only a renamed owner whose
         // subject-verified read is the sole answer falls back to that as-viewer pair.
         // Cleared rows feed nothing -- companion, chapter track/badge, downloads -- below.
-        let rowsPairOk = pairProven;
+        let rowsPairOk = pairProven || pairReadable;
+        let rowClip = pairBound ? boundClip : null;
         if (!rowsPairOk && signedIn(req)) {
             const clipBody = await asPerson(req, res, (token) => live.clipAs(token, id)).catch(() => null);
             const viewerClip = clipBody && clipBody.clip;
@@ -2326,22 +2345,46 @@ ${more || ''}
                 const srcBody = clip.vod_id && String(viewerClip.vod_id || '') === String(clip.vod_id) && live.isId(String(clip.vod_id))
                     ? await asPerson(req, res, (token) => live.vodAs(token, Number(clip.vod_id))).catch(() => null) : null;
                 const viewerSource = srcBody && srcBody.vod;
-                rowsPairOk = Boolean(clipBody._freshProof === true && String(viewerClip.vod_id || '') === String(clip.vod_id)
+                let pairOk = Boolean(clipBody._freshProof === true && String(viewerClip.vod_id || '') === String(clip.vod_id)
                     && JSON.stringify(clipWindowOf(viewerClip)) === JSON.stringify(clipWindowOf(clip))
                     && (!clip.vod_id || (srcBody && srcBody._freshProof === true && viewerSource)));
+                let boundViewer = viewerClip;
+                if (pairOk && clip.vod_id) {
+                    // The same one-revision binding on the authenticated reads (11:17): the
+                    // clip re-read after the source wait must still describe the chapter pair.
+                    const reBody = await asPerson(req, res, (token) => live.clipAs(token, id)).catch(() => null);
+                    const reClip = reBody && reBody.clip;
+                    pairOk = Boolean(reBody && reBody._freshProof === true && reClip
+                        && String(reClip.vod_id || '') === String(clip.vod_id)
+                        && JSON.stringify(clipWindowOf(reClip)) === JSON.stringify(clipWindowOf(clip)));
+                    if (pairOk) boundViewer = reClip;
+                }
+                rowsPairOk = pairOk;
+                if (pairOk) rowClip = boundViewer;
             } else {
                 const fallbackClip = await currentItem(req, res, 'clip', id).catch(() => null);
                 const fallbackSource = clip.vod_id && fallbackClip && String(fallbackClip.vod_id || '') === String(clip.vod_id)
                     ? await currentItem(req, res, 'vod', String(clip.vod_id)).catch(() => null) : null;
-                rowsPairOk = Boolean(fallbackClip && String(fallbackClip.vod_id || '') === String(clip.vod_id)
+                let pairOk = Boolean(fallbackClip && String(fallbackClip.vod_id || '') === String(clip.vod_id)
                     && JSON.stringify(clipWindowOf(fallbackClip)) === JSON.stringify(clipWindowOf(clip))
                     && (!clip.vod_id || fallbackSource));
+                let boundFallback = fallbackClip;
+                if (pairOk && clip.vod_id) {
+                    const reClip = await currentItem(req, res, 'clip', id).catch(() => null);
+                    pairOk = Boolean(reClip && String(reClip.vod_id || '') === String(clip.vod_id)
+                        && JSON.stringify(clipWindowOf(reClip)) === JSON.stringify(clipWindowOf(clip)));
+                    if (pairOk) boundFallback = reClip;
+                }
+                rowsPairOk = pairOk;
+                if (pairOk) rowClip = boundFallback;
             }
         }
         if (!rowsPairOk) clipChapterRows = [];
-        // Bounds render from the one verified at the end (10:39): finalClip when present,
-        // else the earlier fresh read, else the entry clip.
-        const clipForChapters = finalClip || freshClip || clip;
+        // Bounds render from the clip that authorized the rows (11:17): the bound final
+        // revision, the signed-in proof's re-read, or the fallback's own read -- never a
+        // different clip than the authorized one. Earlier fresh/entry reads are last resorts
+        // for a page whose rows were withheld anyway.
+        const clipForChapters = rowClip || finalClip || freshClip || clip;
         const clipChapters = clipChaptersOf(clipChapterRows, clipForChapters);
         const side = companion({ kind: 'clip', id, watchId: clip.watch_id || null, chat: null, chapters: clipChapters, transcript: segs, long: false, downloads: !cutting && downloadsOk });
 
