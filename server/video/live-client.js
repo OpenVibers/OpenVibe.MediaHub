@@ -279,6 +279,11 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
         vodMemories(id) {
             return getJson(`/api/vods/${id}/memories`);
         },
+        /** Authority read of a recording's moments (?fresh=1): bypasses the shared-read cache, so
+         *  two reads around an edit actually differ (IndexNow's send-time approval, 10:17). */
+        vodMemoriesFresh(id) {
+            return getJson(`/api/vods/${id}/memories`, { fresh: true });
+        },
         /** A stream's Rundown episode (its chapters come from topic shifts), or null when there is none. */
         rundownEpisode(streamId) {
             return isId(streamId) ? getJson(`/api/rundown/e/${streamId}`) : Promise.resolve(null);
