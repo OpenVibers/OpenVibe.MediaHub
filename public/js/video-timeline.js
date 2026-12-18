@@ -67,6 +67,22 @@
         return frames;
     }
 
+    // Only a bare same-timeline storyboard asset on Media's origin may get a retry cache key.
+    // Any query, signed/opaque route, or external asset keeps its exact URL on every attempt.
+    function sheetRetryUrl(src, storyboard, timeline, attempt) {
+        if (!attempt) return src;
+        try {
+            const endpoints = [src, storyboard, timeline].map((url) => new URL(url));
+            const [asset, , snapshot] = endpoints;
+            const dir = snapshot.pathname.replace(/\/$/, '') + '/';
+            if (!/^https?:$/.test(asset.protocol) || endpoints.some((u) =>
+                u.origin !== snapshot.origin || u.username || u.password || /[?#]/.test(u.href))) return src;
+            if (!asset.pathname.startsWith(dir) || !/^[a-z0-9_-]+\.(?:jpe?g|png|webp|avif)$/i.test(asset.pathname.slice(dir.length))) return src;
+            asset.searchParams.set('mv', String(attempt));
+            return asset.href;
+        } catch { return src; }
+    }
+
     function mount(barEl) {
         if (barEl.dataset.ovvTimelineMounted || !window.OpenVibeTimeline) return;
         const wrap = barEl.closest('.ovv-player-wrap');
@@ -172,14 +188,16 @@
         // been measured (08:49) -- installing guessed dimensions first let the wrong crop
         // reach the already-open hover, which a bar redraw does not repaint. Until decode
         // the preview stays on its placeholder (the time on the quiet glyph).
-        function measureSheets(frames, done) {
+        function measureSheets(frames, storyboard, done) {
             const sheets = (frames && frames.sheets) || [];
             let pending = sheets.length;
             const settled = () => { if (--pending <= 0) done(frames); };
             if (!pending) { done(frames); return; }
             for (const sh of sheets) {
+                const original = sh.url;
                 let attempt = 0;
                 const tryLoad = () => {
+                    const src = sheetRetryUrl(original, storyboard, framesUrl, attempt);
                     const im = new Image();
                     im.onload = () => {
                         const cols = Math.round(im.naturalWidth / sh.tile_w);
@@ -189,14 +207,16 @@
                             for (const t of sh.tiles || []) {
                                 if (Number.isFinite(t.x) && Number.isFinite(t.y)) t.index = Math.round(t.y / sh.tile_h) * cols + Math.round(t.x / sh.tile_w);
                             }
-                            sh.verified = true;   // only a decode verifies the dimensions (09:00)
+                            // Keep the exact decoded variant. The first URI may still be failing or negatively cached.
+                            sh.url = src;
+                            sh.verified = true;
                         }
                         settled();
                     };
                     // A transient failure retries; a sheet that never decodes stays unverified
                     // and is dropped at publish time -- never painted at guessed dimensions.
                     im.onerror = () => { if (++attempt < 3) tryLoad(); else settled(); };
-                    im.src = attempt ? `${sh.url}${sh.url.includes('?') ? '&' : '?'}mv=${attempt}` : sh.url;
+                    im.src = src;
                 };
                 tryLoad();
             }
@@ -237,7 +257,7 @@
                             .then((r) => (r.ok ? r.text() : ''))
                             .then((txt) => {
                                 const synth = storyboardFrames(txt, vttUrl);
-                                if (synth) measureSheets(synth, (fr) => {
+                                if (synth) measureSheets(synth, vttUrl, (fr) => {
                                     const verified = (fr.sheets || []).filter((sh) => sh.verified);
                                     if (verified.length) { fr.sheets = verified; framesCache = fr; }
                                     ensureTl();

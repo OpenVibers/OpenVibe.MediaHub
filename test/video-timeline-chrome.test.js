@@ -44,6 +44,7 @@ function findTimelineJs() {
     return null;
 }
 const timelineJs = findTimelineJs();
+const timelineCss = timelineJs && path.join(path.dirname(timelineJs), 'ov-timeline.css');
 if (!playwright || !fs.existsSync(chrome) || !timelineJs) {
     const why = !playwright ? 'no Playwright' : !fs.existsSync(chrome) ? 'no Chrome' : 'no ov-timeline.js in the openvibe-shared pin yet';
     if (process.env.OV_REQUIRE_BROWSER === '1') {
@@ -93,6 +94,10 @@ let mediaBase = '';
 let holdSprite = false;
 const parkedSprites = [];
 let spriteFailuresLeft = 0;
+let rejectBareSprite = false;
+let signedSprite = false;
+const signedQuery = '?exp=fixture&sig=fixture-only';
+const spriteRequests = [];
 const mediaServer = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
     const p = url.pathname;
@@ -108,19 +113,25 @@ const mediaServer = http.createServer((req, res) => {
     if (p === '/v1/timelines/med_test/storyboard.vtt') {
         // Sparse on purpose (08:26): the x=320 tile is missing, so the x=480 cue must paint
         // by its explicit coordinates (three tile-widths), never by cue order (two).
-        const cue = (a, b, x) => `${a} --> ${b}\n/v1/timelines/med_test/sprite.jpg#xywh=${x},0,160,90`;
+        const cue = (a, b, x) => `${a} --> ${b}\n/v1/timelines/med_test/sprite.jpg${signedSprite ? signedQuery : ''}#xywh=${x},0,160,90`;
         const cues = [cue('00:00:00.000', '00:00:02.000', 0), cue('00:00:02.000', '00:00:04.000', 160), cue('00:00:04.000', '00:00:06.000', 480), cue('00:00:06.000', '00:00:08.000', 640)].join('\n\n');
         res.writeHead(200, { 'content-type': 'text/vtt', 'cache-control': 'no-store' });
         return res.end(`WEBVTT\n\n${cues}\n`);
     }
     if (p === '/v1/timelines/med_test/sprite.jpg') {
+        spriteRequests.push(url.search);
+        if ((rejectBareSprite && !url.search) || (signedSprite && url.search !== signedQuery)) {
+            res.writeHead(rejectBareSprite ? 503 : 403, { 'cache-control': 'no-store' });
+            res.end('fixture refusal');
+            return;
+        }
         // The fixture sheet: a 1920x90 SVG (12 tiles across) under the sprite route's name.
-        // Served as SVG so the browser actually decodes and measures it (08:35).
+        // Distinct pixels in the x=480 cell prove the correct asset and crop actually paint.
         const sendSprite = () => {
             res.writeHead(200, { 'content-type': 'image/svg+xml', 'cache-control': 'no-store' });
-            res.end('<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="90"><rect width="1920" height="90" fill="#345"/></svg>');
+            res.end('<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="90"><rect width="1920" height="90" fill="#345"/><rect x="480" width="160" height="90" fill="#14b478"/></svg>');
         };
-        if (spriteFailuresLeft > 0) { spriteFailuresLeft--; res.writeHead(500); res.end('transient'); return; }
+        if (spriteFailuresLeft > 0) { spriteFailuresLeft--; res.writeHead(503, { 'cache-control': 'no-store' }); res.end('transient'); return; }
         if (holdSprite) { parkedSprites.push(sendSprite); return; }
         sendSprite();
         return;
@@ -148,6 +159,11 @@ const server = http.createServer((req, res) => {
     if (p === '/ov-timeline.js' || p === '/video-timeline.js') {
         res.writeHead(200, { 'content-type': 'application/javascript' });
         res.end(fs.readFileSync(p === '/ov-timeline.js' ? timelineJs : path.join(root, 'public', 'js', 'video-timeline.js')));
+        return;
+    }
+    if (p === '/ov-timeline.css' && timelineCss && fs.existsSync(timelineCss)) {
+        res.writeHead(200, { 'content-type': 'text/css' });
+        res.end(fs.readFileSync(timelineCss));
         return;
     }
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
@@ -198,7 +214,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
         // Until the sprite decodes the hover stays on its placeholder (08:49): no guessed
         // crop reaches the first hover. The sprite response is held here on purpose.
         holdSprite = true;
-        await page.reload();
+        await page.reload({ waitUntil: 'domcontentloaded' });
         await page.waitForFunction(() => document.getElementById('main').readyState >= 1, null, { timeout: 12000 });
         await page.waitForFunction(() => !!document.querySelector('.ovtl-track'), null, { timeout: 12000 });
         {
@@ -295,20 +311,54 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
         assert.ok(Math.abs(ctAfter) < 1, `a scrub on an empty snapshot does not seek (${ctAfter}s)`);
         globalThis.__emptyRanges = false;
 
-        // A transient sprite failure retries to a VERIFIED decode (09:00): the sheet still
-        // paints twelve wide, never the five-column guess a failed decode would publish.
-        spriteFailuresLeft = 1;
-        await page.reload();
+        // The unversioned reference keeps returning 503 even after recovery. Only the successfully
+        // decoded retry is paintable; an assertion on background-size/URL alone would miss blank pixels.
+        rejectBareSprite = true;
+        const retriesStart = spriteRequests.length;
+        await page.reload({ waitUntil: 'domcontentloaded' });
         await page.waitForFunction(() => document.getElementById('main').readyState >= 1, null, { timeout: 12000 });
         await page.waitForFunction(() => !!document.querySelector('.ovtl-track'), null, { timeout: 12000 });
         await page.evaluate(() => { const v = document.getElementById('main'); v.currentTime = 0; v.dispatchEvent(new Event('timeupdate')); });
-        await wait(600);
-        await page.evaluate(() => window.__hoverFrac(0.5, false));
-        await wait(400);
+        await page.waitForFunction(() => {
+            window.__hoverFrac(4 / document.getElementById('main').duration, false);
+            const frame = window.__thumb();
+            return frame && !frame.empty && frame.bg.includes('?mv=1');
+        });
         const retried = await page.evaluate(() => window.__thumb());
         const retriedW = parseFloat(((retried && retried.size) || '').split(' ')[0]);
         assert.ok(retried && !retried.empty && retried.w > 0 && Math.abs(retriedW - 12 * retried.w) <= 1,
-            `after one failed decode the retry verifies the true twelve-wide sheet (painted=${retriedW} at ${retried && retried.w}px)`);
+            `the retry verifies the true twelve-wide sheet (painted=${retriedW} at ${retried && retried.w}px)`);
+        assert.deepStrictEqual(spriteRequests.slice(retriesStart, retriesStart + 2), ['', '?mv=1']);
+        const pixel = await page.locator('.ovtl-thumb').screenshot({ animations: 'disabled' });
+        const rgb = await page.evaluate(async (png) => {
+            const im = new Image(); im.src = 'data:image/png;base64,' + png; await im.decode();
+            const canvas = document.createElement('canvas');
+            canvas.width = im.naturalWidth; canvas.height = im.naturalHeight;
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(im, 0, 0);
+            return [...ctx.getImageData(canvas.width >>> 1, canvas.height >>> 1, 1, 1).data].slice(0, 3);
+        }, pixel.toString('base64'));
+        assert.deepStrictEqual(rgb, [20, 180, 120], 'the decoded retry actually paints the distinct x=480 tile');
+        console.log('video-timeline-chrome: persistent original 503; decoded retry paints the 12-column x=480 tile');
+        rejectBareSprite = false;
+
+        // With a signed or otherwise parameterized reference, retry the exact authorized URL.
+        const signedStart = spriteRequests.length;
+        signedSprite = true;
+        spriteFailuresLeft = 1;
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        await page.waitForFunction(() => !!document.querySelector('.ovtl-track'), null, { timeout: 12000 });
+        await page.waitForFunction(() => {
+            const v = document.getElementById('main');
+            if (!(v.readyState >= 1)) return false;
+            window.__hoverFrac(4 / v.duration, false);
+            const frame = window.__thumb();
+            return frame && !frame.empty && frame.bg.includes('?exp=fixture&sig=fixture-only');
+        });
+        const signedAttempts = spriteRequests.slice(signedStart);
+        assert.ok(signedAttempts.length >= 2 && signedAttempts.every(q => q === signedQuery), 'the signed URL is never mutated across retries or paint');
+        console.log('video-timeline-chrome: signed retry and render keep the exact URL');
+        signedSprite = false;
 
         // A sprite that never decodes keeps the placeholder: unverified sheets never publish.
         spriteFailuresLeft = 99;
