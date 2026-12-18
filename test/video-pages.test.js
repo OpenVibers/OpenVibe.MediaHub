@@ -797,6 +797,20 @@ function countOccurrences(haystack, needle) {
             assert.ok(watched.includes('/watch?v=w201new&t=5'), 'the rebuilt link uses the current watch address');
             assert.ok(!watched.includes('/c/201?t=5'), 'the old numbered link is gone');
         } finally { live.setClip201WatchId(null); }
+        // Creator-edited chapters (00:45): saved chapters are the current chapter source
+        // for BOTH the recording's moments and the clip's rebased links.
+        const saver = t.network.addUser('boss', { role: 'admin' });   // staff may edit chapters; the fake VOD carries no creator subject
+        const saverHeaders = { Cookie: t.signIn(saver), Origin: 'https://openvibe.video', 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/x-www-form-urlencoded' };
+        const saved = await request(t.base, '/v/101/chapters', 'openvibe.video', { method: 'POST', headers: saverHeaders, body: new URLSearchParams({ chapters_text: '0:00 Saved opener\n0:12 Saved twelve' }).toString() });
+        assert.strictEqual(saved.status, 302, `the owner saves creator chapters (${saved.status})`);
+        const savedMap = (await getVideo('/sitemap.xml')).text.replace(/&amp;/g, '&');
+        assert.ok(savedMap.includes('/v/101?t=12'), 'the recording moment rebuilds from creator chapters');
+        assert.ok(!savedMap.includes('/v/101?t=10'), 'the automatic recording moment is gone');
+        assert.ok(savedMap.includes('/c/201?t=7'), 'the clip link rebuilds from creator chapters (12-5)');
+        assert.ok(!savedMap.includes('/c/201?t=5'), 'the automatic clip link is gone');
+        await request(t.base, '/v/101/chapters', 'openvibe.video', { method: 'POST', headers: saverHeaders, body: new URLSearchParams({ chapters_text: '' }).toString() });
+        const clearedMap = (await getVideo('/sitemap.xml')).text.replace(/&amp;/g, '&');
+        assert.ok(clearedMap.includes('/v/101?t=10') && clearedMap.includes('/c/201?t=5'), 'cleared: automatic moments serve again');
         // Deadline (21:44): detail reads that stall past the serve deadline drop their moments
         // instead of holding the sitemap open.
         live.setDetailSlowMs(3000);

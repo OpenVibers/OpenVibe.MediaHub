@@ -2683,9 +2683,19 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
                     try {
                         if (c.kind === 'vod') {
                             const d = await live.currentVod(c.id);
-                            if (d && d.vod && d.vod.visibility === 'public' && !d.vod.is_recording) {
+                            const vod = d && d.vod;
+                            if (vod && vod.visibility === 'public' && !vod.is_recording) {
+                                freshThumbs.set(`vod:${c.id}`, vod.thumbnail_url || null);
+                                if (Date.now() > deadlineAt) return;
+                                // Rebuild the recording's moment links from its CURRENT chapter
+                                // source too (00:45: automatic or creator-saved, whichever the
+                                // resolver returns now), under its current watch address.
+                                const liveNow = live.vodMemoriesFresh ? { ...live, vodMemories: (vid) => live.vodMemoriesFresh(vid) } : live;
+                                const resolved = await resolveChapters({ id: String(c.id), vod, live: liveNow, chat, own: false, asPerson: null, stored: await storedChaptersOf(c.id) }).catch(() => null);
+                                const at = vod.watch_id ? `/watch?v=${vod.watch_id}` : `/v/${c.id}`;
+                                const cut = at.includes('?') ? '&' : '?';
+                                rebuiltMoments.set(`vod:${c.id}`, ((resolved && resolved.chapters) || []).slice(0, 200).map((row) => `${base}${at}${cut}t=${row.offset_seconds}`));
                                 ok.add(`vod:${c.id}`);
-                                freshThumbs.set(`vod:${c.id}`, d.vod.thumbnail_url || null);
                             }
                         } else {
                             const cd = await live.currentClip(c.id).catch(() => null);
@@ -2709,7 +2719,7 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
                             // locs would point at the wrong moments. Not finished by the deadline
                             // -> no rebuilt entries this serve (fail closed, as before).
                             const liveNow = live.vodMemoriesFresh ? { ...live, vodMemories: (vid) => live.vodMemoriesFresh(vid) } : live;
-                            const resolved = await resolveChapters({ id: String(srcId), vod: sourceVod, live: liveNow, chat: { streamEvents: async () => [] }, own: false, asPerson: null, stored: null }).catch(() => null);
+                            const resolved = await resolveChapters({ id: String(srcId), vod: sourceVod, live: liveNow, chat: { streamEvents: async () => [] }, own: false, asPerson: null, stored: await storedChaptersOf(srcId) }).catch(() => null);
                             const rowsNow = clipChaptersOf(resolved && resolved.chapters, clip).slice(0, 200);
                             const at = clip.watch_id ? `/watch?v=${clip.watch_id}` : `/c/${c.id}`;
                             const cut = at.includes('?') ? '&' : '?';
@@ -2737,14 +2747,14 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
                     if (!fresh) { const { images, ...rest } = u; return rest; }
                     return { ...u, images: [thumbVariant(fresh)] };
                 });
-            if (!rebuiltMoments.size) return kept;
-            // Clip moment links are the rebuilt current ones (00:23), never the snapshot's:
-            // drop the warmed clip entries and append the rebuilt locs under the same
-            // item lastmod/artwork the warmed entries carried.
+            // Moment links (both kinds) are the rebuilt current ones (00:23, 00:45), never
+            // the snapshot's: drop the warmed moment entries and append the rebuilt locs
+            // under the same item lastmod/artwork the warmed entries carried. A moment
+            // whose rebuild did not finish by the deadline is omitted this serve.
             const priorOf = new Map();
             for (const u of urls) {
                 const c = checks.get(u.loc);
-                if (c && c.kind === 'clip' && !priorOf.has(`clip:${c.id}`)) priorOf.set(`clip:${c.id}`, u);
+                if (c && !priorOf.has(`${c.kind}:${c.id}`)) priorOf.set(`${c.kind}:${c.id}`, u);
             }
             const rebuiltEntries = [];
             for (const [key, locs] of rebuiltMoments) {
@@ -2752,7 +2762,7 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
                 const fresh = freshThumbs.get(key);
                 for (const loc of locs) rebuiltEntries.push({ loc, ...(prior && prior.lastmod ? { lastmod: prior.lastmod } : {}), ...(fresh ? { images: [thumbVariant(fresh)] } : {}) });
             }
-            return [...kept.filter((u) => { const c = checks.get(u.loc); return !(c && c.kind === 'clip'); }), ...rebuiltEntries];
+            return [...kept.filter((u) => !checks.get(u.loc)), ...rebuiltEntries];
         };
         if (!sitemapCache) await rebuildSitemap();
         const served = sitemapCache;
