@@ -54,12 +54,34 @@ const OUTPUT = {
 (async () => {
     const ai = await startStub((req, body) => ({ status: req.method === 'GET' ? 200 : 201, body: { run: { id: 'run_1', status: 'succeeded', output: OUTPUT } } }));
     const live = await startStub(() => ({ body: { vods: [], clips: [], items: [], hasMore: false } }));
-    const t = await boot({ env: { MEDIAHUB_VIDEO_URL: 'https://openvibe.video', MEDIAHUB_LIVE_URL: live.url, MEDIAHUB_LIVE_PUBLIC_URL: 'https://openvibe.live', MEDIAHUB_CHAT_URL: live.url, OV_AI_INTERNAL_URL: ai.url } });
+    const pinged = [];
+    const fakeIndexNow = { enabled: true, pingSoon: (urls) => { pinged.push(...urls); return urls.length; }, keyFile: (_req, _res, next) => next() };
+    const t = await boot({ env: { MEDIAHUB_VIDEO_URL: 'https://openvibe.video', MEDIAHUB_LIVE_URL: live.url, MEDIAHUB_LIVE_PUBLIC_URL: 'https://openvibe.live', MEDIAHUB_CHAT_URL: live.url, OV_AI_INTERNAL_URL: ai.url }, indexnow: fakeIndexNow });
     const kim = t.network.addUser('kim');
     const sam = t.network.addUser('sam');
     const kimCookie = t.signIn(kim);
     const samCookie = t.signIn(sam);
     let id;
+
+    async function sitemapXml() {
+        return (await vreq(t.base, '/sitemap.xml')).text.replace(/&amp;/g, '&');
+    }
+    async function watchAt(uploadId) {
+        const row = await t.ctx.videoUploads.byId(uploadId);
+        return row.watch_id ? `/watch?v=${row.watch_id}` : `/u/${uploadId}`;
+    }
+    const makeUpload = async (title, cookie) => {
+        const start = await vreq(t.base, '/api/v1/videos', { method: 'POST', json: { title, size: 10, content_type: 'video/mp4', name: 'u.mp4', visibility: 'public' }, cookie });
+        const uploadId = start.json().upload.id;
+        await vreq(t.base, `/api/v1/videos/${uploadId}/parts/1`, { method: 'PUT', body: Buffer.alloc(10, 1), cookie });
+        await vreq(t.base, `/api/v1/videos/${uploadId}/complete`, { method: 'POST', cookie });
+        for (let i = 0; i < 20; i++) {
+            const p = await page(`/u/${uploadId}`, { cookie });
+            if (p.status === 200 && p.text.includes('data-ovv-video')) break;
+            await new Promise((r) => setTimeout(r, 50));
+        }
+        return uploadId;
+    };
 
     async function page(path, opts = {}) {
         let r = await vreq(t.base, path, opts);
@@ -87,10 +109,19 @@ const OUTPUT = {
         assert.ok((await vreq(t.base, `/u/${id}/chapters.vtt`)).text.includes('Waves'));
     });
 
-    await check('owner saves chapters: page, chapters.vtt, downloads and notes use them instead of the AI chapters', async () => {
+    await check('owner saves chapters: page, chapters.vtt, downloads, sitemap and IndexNow use them instead of the AI chapters', async () => {
+        const at = await watchAt(id), sep = at.includes('?') ? '&' : '?';
+        const warmBefore = await sitemapXml();
+        assert.ok(warmBefore.includes(`<loc>https://openvibe.video${at}${sep}t=40</loc>`) && warmBefore.includes(`<loc>https://openvibe.video${at}${sep}t=130</loc>`), 'warm sitemap has the AI chapter moments before the edit');
+        pinged.length = 0;
         const save = await vreq(t.base, `/u/${id}/chapters`, { method: 'POST', cookie: kimCookie, form: { chapters_text: '0:00 Cold open\n0:10 The good part' } });
         assert.strictEqual(save.status, 303, save.text.slice(0, 300));
         assert.strictEqual(save.headers.location, `/u/${id}?chapters=saved`);
+        assert.ok(pinged.includes(`https://openvibe.video${at}`) && pinged.includes(`https://openvibe.video${at}${sep}t=10`), 'IndexNow announces the edited chapter moments');
+        assert.ok(!pinged.some((u) => u.endsWith('t=40') || u.endsWith('t=130')), 'IndexNow drops the stale AI moments');
+        const warmAfter = await sitemapXml();
+        assert.ok(warmAfter.includes(`<loc>https://openvibe.video${at}${sep}t=10</loc>`), 'warm sitemap immediately carries the edited moments');
+        assert.ok(!warmAfter.includes(`${at}${sep}t=40</loc>`) && !warmAfter.includes(`${at}${sep}t=130</loc>`), 'warm sitemap drops the stale AI moments');
         const view = await page(`/u/${id}?chapters=saved`);
         assert.ok(view.text.includes('Your chapters are saved.'), 'saved notice');
         assert.ok(view.text.includes('Cold open') && view.text.includes('The good part'), 'the saved chapters are on the page');
@@ -131,9 +162,16 @@ const OUTPUT = {
     });
 
     await check('empty save clears the creator chapters and returns the upload to its AI chapters', async () => {
+        const at = await watchAt(id), sep = at.includes('?') ? '&' : '?';
+        pinged.length = 0;
         const clear = await vreq(t.base, `/u/${id}/chapters`, { method: 'POST', cookie: kimCookie, form: { chapters_text: '   ' } });
         assert.strictEqual(clear.status, 303);
         assert.strictEqual(clear.headers.location, `/u/${id}?chapters=cleared`);
+        assert.ok(pinged.includes(`https://openvibe.video${at}${sep}t=40`) && pinged.includes(`https://openvibe.video${at}${sep}t=130`), 'IndexNow announces the restored AI moments');
+        assert.ok(!pinged.some((u) => u.endsWith('t=10')), 'IndexNow drops the cleared saved moment');
+        const warmCleared = await sitemapXml();
+        assert.ok(warmCleared.includes(`<loc>https://openvibe.video${at}${sep}t=40</loc>`) && warmCleared.includes(`<loc>https://openvibe.video${at}${sep}t=130</loc>`), 'warm sitemap restores the AI moments');
+        assert.ok(!warmCleared.includes(`${at}${sep}t=10</loc>`), 'warm sitemap drops the cleared saved moment');
         const pageAfter = await page(`/u/${id}?chapters=cleared`);
         assert.ok(pageAfter.text.includes('Your chapters were removed; the automatic chapters are back.'));
         assert.ok(pageAfter.text.includes('Waves') && !pageAfter.text.includes('Cold open'), 'automatic chapters are back');
@@ -142,6 +180,31 @@ const OUTPUT = {
         assert.ok(vtt.text.includes('Waves') && !vtt.text.includes('Cold open'));
         const row = await t.ctx.s.db.maybe('SELECT 1 AS yes FROM video_upload_chapters WHERE upload_id = $1', [id]);
         assert.strictEqual(row, null, 'the stored row is gone');
+    });
+
+    await check('a single saved chapter renders on the watch page', async () => {
+        const save = await vreq(t.base, `/u/${id}/chapters`, { method: 'POST', cookie: kimCookie, form: { chapters_text: '0:00 Solo chapter' } });
+        assert.strictEqual(save.status, 303);
+        const view = await page(`/u/${id}`);
+        assert.ok(view.text.includes('data-ovv-chapter="0"') && view.text.includes('Solo chapter'), 'the one saved chapter is listed on the page');
+        await vreq(t.base, `/u/${id}/chapters`, { method: 'POST', cookie: kimCookie, form: { chapters_text: '' } });
+    });
+
+    await check('a saved-chapter upload with no AI analysis still appears on the page, sitemap and IndexNow', async () => {
+        const id2 = await makeUpload('Saved only', kimCookie);
+        assert.strictEqual(await t.ctx.s.db.maybe('SELECT 1 AS yes FROM video_upload_ai WHERE upload_id = $1', [id2]), null, 'no AI row for this upload');
+        const at = await watchAt(id2), sep = at.includes('?') ? '&' : '?';
+        pinged.length = 0;
+        const save = await vreq(t.base, `/u/${id2}/chapters`, { method: 'POST', cookie: kimCookie, form: { chapters_text: '0:00 Only saved' } });
+        assert.strictEqual(save.status, 303);
+        assert.ok(pinged.includes(`https://openvibe.video${at}`) && pinged.includes(`https://openvibe.video${at}${sep}t=0`), 'IndexNow announces a saved-only upload');
+        const view = await page(`/u/${id2}`);
+        assert.ok(view.text.includes('data-ovv-chapter="0"') && view.text.includes('Only saved'), 'single saved chapter on the watch page');
+        // Expire the warm sitemap so this newly created upload enters a fresh build, then poll for its moment.
+        { const realNow = Date.now; Date.now = () => realNow() + 11 * 60 * 1000; try { await sitemapXml(); } finally { Date.now = realNow; } }
+        let sm = '';
+        for (let i = 0; i < 60 && !sm.includes(`${at}${sep}t=0`); i++) { sm = await sitemapXml(); if (!sm.includes(`${at}${sep}t=0`)) await new Promise((r) => setTimeout(r, 100)); }
+        assert.ok(sm.includes(`<loc>https://openvibe.video${at}${sep}t=0</loc>`), 'the saved-only upload has its chapter moment in the sitemap');
     });
 
     await t.close();

@@ -20,6 +20,7 @@
  */
 const { createServiceTokenClient } = require('openvibe-sdk/auth');
 const { createHash } = require('crypto');
+const { effectiveUploadChapters, normaliseStoredChapters } = require('./upload-chapters');
 // AI text is stored as written: describing people is fine (owner, 2026-10-31). The overview is shown, indexed and
 // offered as the description.
 
@@ -165,20 +166,53 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
         return typeof off === 'number' && Number.isFinite(off) && off >= 0 ? off : null;
     };
     async function announcementProof(id) {
-        const row = await s.db.maybe(`SELECT a.chapters, u.watch_id FROM ${announceUpload}
-            JOIN video_upload_ai a ON a.upload_id = u.id WHERE ${announceEligible}`, [id]);
+        // Same effective chapter list as the watch page and sitemap: creator-saved chapters first, else the finished
+        // AI analysis. The public audience is checked in this same read (share row over the legacy column).
+        const row = await s.db.maybe(`SELECT a.chapters, c.chapters AS saved_chapters, u.watch_id, u.duration_seconds,
+            a.upload_id AS ai_upload_id, a.status AS ai_status, u.visibility AS legacy_visibility,
+            u.status AS upload_status, u.state AS upload_state, sh.audience AS share_audience
+            FROM ${announceUpload}
+            LEFT JOIN video_upload_chapters c ON c.upload_id = u.id
+            LEFT JOIN video_upload_ai a ON a.upload_id = u.id
+            WHERE u.id = $1`, [id]);
         if (!row) return null;
-        const chapters = parse(row.chapters, null);
-        if (!Array.isArray(chapters) || chapters.some((c) => chapterOffset(c) === null)) return null;
-        return { chapters, watchId: row.watch_id };
+        if (row.upload_status !== 'ready' || row.upload_state !== 'active') return null;
+        const audience = row.share_audience != null ? row.share_audience : row.legacy_visibility;
+        if (audience !== 'public') return null;
+        const own = normaliseStoredChapters(row.saved_chapters, row.duration_seconds);
+        const chapters = own || (row.ai_status === 'done'
+            ? effectiveUploadChapters({ saved: null, ai: row.chapters, aiDone: true, durationSeconds: row.duration_seconds }) : []);
+        if (!chapters.length || chapters.some((c) => chapterOffset(c) === null)) return null;
+        const raw = parse(own ? row.saved_chapters : row.chapters, null);
+        if (!Array.isArray(raw)) return null;
+        return { chapters, rawChapters: raw, source: own ? 'saved' : 'ai', watchId: row.watch_id, hasAi: row.ai_upload_id != null };
     }
     async function markAnnounced(id, proof) {
         // Match the acknowledged contents, not a possibly stale timestamp. This is one
         // statement: an intervening edit/reanalysis cannot mark its replacement done.
+        if (proof.source === 'saved') {
+            if (proof.hasAi) {
+                return Boolean(await s.db.maybe(`UPDATE video_upload_ai a SET announce_state = 'done', announce_at = $2, updated_at = $2
+                    FROM video_uploads u
+                    JOIN video_upload_chapters c ON c.upload_id = u.id
+                    LEFT JOIN shares sh ON sh.service = 'mediahub' AND sh.kind = 'video' AND sh.resource_id = u.id
+                    WHERE a.upload_id = $1 AND a.status = 'done' AND u.id = a.upload_id
+                      AND u.state = 'active' AND u.status = 'ready' AND COALESCE(sh.audience, u.visibility) = 'public'
+                      AND c.chapters = $3::jsonb AND u.watch_id IS NOT DISTINCT FROM $4 RETURNING a.upload_id`,
+                [id, s.iso(), JSON.stringify(proof.rawChapters), proof.watchId]));
+            }
+            const row = await s.db.maybe(`SELECT c.chapters, u.watch_id
+                FROM video_uploads u
+                JOIN video_upload_chapters c ON c.upload_id = u.id
+                LEFT JOIN shares sh ON sh.service = 'mediahub' AND sh.kind = 'video' AND sh.resource_id = u.id
+                WHERE u.id = $1 AND u.state = 'active' AND u.status = 'ready'
+                  AND COALESCE(sh.audience, u.visibility) = 'public'`, [id]);
+            return Boolean(row && row.watch_id === proof.watchId && JSON.stringify(parse(row.chapters, null)) === JSON.stringify(proof.rawChapters));
+        }
         return Boolean(await s.db.maybe(`UPDATE video_upload_ai a SET announce_state = 'done', announce_at = $2, updated_at = $2
             FROM ${announceUpload} WHERE ${announceEligible}
               AND a.chapters = $3::jsonb AND u.watch_id IS NOT DISTINCT FROM $4 RETURNING a.upload_id`,
-        [id, s.iso(), JSON.stringify(proof.chapters), proof.watchId]));
+        [id, s.iso(), JSON.stringify(proof.rawChapters), proof.watchId]));
     }
 
     /** Announce only the proved current public watch page and chapter URLs. Failed reads,
@@ -255,6 +289,16 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
             }
             return await markAnnounced(id, proof);
         } catch { /* announcing is best-effort; the sweep resumes it from announce_state */ return false; }
+    }
+
+    /** Creator chapter edits/clears: persist a pending announcement when an AI row exists, then send the effective list
+     *  now (the next sweep retries if the immediate send could not land). */
+    async function announceChapters(id) {
+        if (!indexnow || !indexnow.enabled || (!indexnow.ping && !indexnow.pingSoon)) return false;
+        try {
+            await s.db.query("UPDATE video_upload_ai SET announce_state = 'pending', announce_at = NULL, updated_at = $2 WHERE upload_id = $1", [id, s.iso()]);
+        } catch { /* best-effort: the immediate announce still uses the effective chapter list */ }
+        return await announce(id);
     }
 
     /** Resume announcements whose chunks never landed (01:20): each sweep takes the oldest
@@ -576,7 +620,7 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
     }
 
     return {
-        enabled, sweep,
+        enabled, sweep, announceChapters,
         translationsFor, drainTranslations, captionLangs, canonicalLang, transcriptRev,
         objectCaptionLangs, canonicalTag,
         async forUpload(row) {

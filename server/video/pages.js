@@ -60,6 +60,7 @@ const labelsUi = require('../render/labels-ui');
 const formatBytes = (b) => rules.formatBytes(b).replace(/\.0 /, ' ');
 const { createVideoApiRoutes } = require('./api');
 const { createUploadApi, mountUploadPages } = require('./upload-routes');
+const { effectiveUploadChapters } = require('./upload-chapters');
 const { ACCESS_COOKIE, REFRESH_COOKIE } = require('../auth/sso');
 const { mountDownloads, downloadMenu, translationEntriesFor } = require('./downloads');
 const { actionMenu, deleteAction, menuLinks, companion, momentAt, momentStrip, whatItIs, shareButton, lengthWords, dayLabel, streamDate } = require('./watch-ui');
@@ -2892,15 +2893,27 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
     // watch page's rule -- finite, non-negative offsets only -- over the stored rows, with
     // duplicate links dropped. Callers pass their lastmod policy (build: the upload's day;
     // serve: the cached entry's day).
+    // The one effective upload-chapter query used by both the cold build and warm serve revalidation (saved chapters
+    // from video_upload_chapters win; AI chapters from a finished analysis fill in). Rows without either are omitted.
+    const UPLOAD_MOMENT_ROWS = `SELECT u.id, u.watch_id, u.visibility, u.updated_at, u.duration_seconds,
+            c.chapters AS saved_chapters, a.chapters AS ai_chapters, a.status AS ai_status, s.audience AS share_audience
+        FROM video_uploads u
+        LEFT JOIN video_upload_chapters c ON c.upload_id = u.id
+        LEFT JOIN video_upload_ai a ON a.upload_id = u.id
+        LEFT JOIN shares s ON s.service = 'mediahub' AND s.kind = 'video' AND s.resource_id = u.id
+        WHERE u.status = 'ready' AND u.state = 'active'
+          AND (c.upload_id IS NOT NULL OR (a.status = 'done' AND a.chapters IS NOT NULL))
+        ORDER BY u.updated_at DESC LIMIT 500`;
     function uploadMomentEntries(row, lastmodOf) {
-        let chapters = row.chapters_json;
-        if (typeof chapters === 'string') { try { chapters = JSON.parse(chapters); } catch { return []; } }
+        const chapters = effectiveUploadChapters({
+            saved: row.saved_chapters, ai: row.ai_chapters, aiDone: row.ai_status === 'done', durationSeconds: row.duration_seconds,
+        });
         const at = row.watch_id ? `/watch?v=${row.watch_id}` : `/u/${row.id}`;
         const cut = at.includes('?') ? '&' : '?';
         const seen = new Set();
         const out = [];
-        for (const c of (Array.isArray(chapters) ? chapters : []).slice(0, 200)) {
-            const off = Number(c && (c.offset_seconds != null ? c.offset_seconds : c.start));
+        for (const c of chapters.slice(0, 200)) {
+            const off = Number(c && c.offset_seconds);
             if (!Number.isFinite(off) || off < 0) continue;
             const loc = `${base}${at}${cut}t=${off}`;
             if (seen.has(loc)) continue;
@@ -2924,12 +2937,7 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
         let rows = [];
         let readFailed = false;
         try {
-            rows = await ctx.s.db.many(`SELECT u.id, u.watch_id, u.visibility, u.updated_at, a.chapters AS chapters_json, s.audience AS share_audience
-                FROM video_uploads u
-                JOIN video_upload_ai a ON a.upload_id = u.id AND a.status = 'done'
-                LEFT JOIN shares s ON s.service = 'mediahub' AND s.kind = 'video' AND s.resource_id = u.id
-                WHERE u.status = 'ready' AND u.state = 'active' AND a.chapters IS NOT NULL
-                ORDER BY u.updated_at DESC LIMIT 500`) || [];
+            rows = await ctx.s.db.many(UPLOAD_MOMENT_ROWS) || [];
         } catch { readFailed = true; }
         // The verdicts come from ONE CURRENT snapshot (11:31), never the cached rows: removal
         // flips an upload's state without touching its share, so a cached row still reads
@@ -3094,12 +3102,7 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
         // The current effective audience decides per upload (share row over the legacy bit), fail closed.
         const momentUploadByLoc = new Map();
         try {
-            const rows = await ctx.s.db.many(`SELECT u.id, u.watch_id, u.visibility, u.updated_at, a.chapters AS chapters_json, s.audience AS share_audience
-                FROM video_uploads u
-                JOIN video_upload_ai a ON a.upload_id = u.id AND a.status = 'done'
-                LEFT JOIN shares s ON s.service = 'mediahub' AND s.kind = 'video' AND s.resource_id = u.id
-                WHERE u.status = 'ready' AND u.state = 'active' AND a.chapters IS NOT NULL
-                ORDER BY u.updated_at DESC LIMIT 500`);
+            const rows = await ctx.s.db.many(UPLOAD_MOMENT_ROWS);
             for (const row of rows) {
                 const pub = row.share_audience != null ? row.share_audience === 'public' : row.visibility === 'public';
                 if (!pub) continue;

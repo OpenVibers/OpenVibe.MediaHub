@@ -27,53 +27,15 @@ const { html, raw, notice, askAgent } = require('../render/html');
 const { markAttr } = require('../render/name-mark');
 const { companion, momentAt, momentStrip, deleteAction, actionMenu } = require('./watch-ui');
 const { downloadMenu, sendText, transcriptFormats, chapterFormats, infoJson, fileBase, disposition, zip } = require('./downloads');
+const { finiteScalar, chapterRows, normaliseStoredChapters, effectiveUploadChapters } = require('./upload-chapters');
 
 /** An AI overview that is the analyser's own measurements (no model wrote it: "Length analysed: 2:13. Streams: …"),
  *  never shown as the video's summary (the owner's phone, 11-18). ai-edit.js asks for a model's summary again. */
 const isFactsOverview = (t) => /^Length analysed:/.test(String(t || '').trim());
 
-/** A chapter's name as a list says it: its first sentence, at most seven words (the AI names a chapter by the words said
- *  there, which ran to a whole verse: "Got some ashwagandha. Got me some magnesium. Got me some daba. Got me"). */
-function chapterName(title, i) {
-    const t = String(title || '').replace(/\s+/g, ' ').trim();
-    if (!t || /^(highlight|start)$/i.test(t)) return i === 0 ? 'Start' : 'Highlight';
-    const first = ((t.match(/^.*?[.!?](?=\s|$)/) || [t])[0]).replace(/[.!?]+$/, '').trim() || t;
-    const words = first.split(' ');
-    return words.length > 7 ? `${words.slice(0, 7).join(' ')}…` : first;
-}
-/** The AI's chapters → the rows the chapter list draws ({ offset_seconds, description }); a repeated name is numbered. */
-function chapterRows(list) {
-    const seen = new Map();
-    return (Array.isArray(list) ? list : []).filter((c) => c && finiteScalar(c.start) != null).map((c, i) => {
-        let name = chapterName(c.title, i);
-        const n = (seen.get(name) || 0) + 1;
-        seen.set(name, n);
-        if (n > 1) name = `${name} (${n})`;
-        return { offset_seconds: Math.max(0, Math.floor(finiteScalar(c.start))), description: name };
-    });
-}
-/** Creator-saved upload chapters (video_upload_chapters) → sorted rows, or null when none/invalid. */
-function normaliseStoredChapters(list, durationSeconds) {
-    const length = Math.max(0, Number(durationSeconds) || 0);
-    const out = (Array.isArray(list) ? list : []).map((c) => {
-        if (!c || typeof c !== 'object') return null;
-        const offset = finiteScalar(c.offset_seconds);
-        const title = String(c.description == null ? '' : c.description).replace(/\s+/g, ' ').trim().slice(0, 120);
-        if (offset == null || offset < 0 || !title) return null;
-        const at = Math.floor(offset);
-        if (length > 0 && at >= length) return null;
-        return { offset_seconds: at, description: title };
-    }).filter(Boolean).sort((a, b) => a.offset_seconds - b.offset_seconds);
-    return out.length ? out : null;
-}
 /** A cue time only as a finite scalar (23:51): a boolean or array decoy-coerces through
  *  Number() (true -> 1s, [5] -> 5s), so anything but a finite number or a numeric string
- *  is not a time at all -- null, never a guessed second. */
-function finiteScalar(v) {
-    if (typeof v === 'number') return Number.isFinite(v) ? v : null;
-    if (typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v))) return Number(v);
-    return null;
-}
+ *  is not a time at all -- null, never a guessed second. Shared in ./upload-chapters.js. */
 /**
  * The transcript as lines a person reads (11-18: one 133-second segment showed as "1 lines"): a long segment is split at
  * its sentences, short ones joined to about a line, each line timed in proportion to where its words fall.
@@ -268,9 +230,7 @@ function mountUploadPages(r, h) {
         if (!row || !row.id) return null;
         try {
             const saved = await ctx.s.db.maybe('SELECT chapters FROM video_upload_chapters WHERE upload_id = $1', [row.id]);
-            if (!saved) return null;
-            const list = typeof saved.chapters === 'string' ? JSON.parse(saved.chapters) : saved.chapters;
-            return normaliseStoredChapters(list, row.duration_seconds);
+            return saved ? normaliseStoredChapters(saved.chapters, row.duration_seconds) : null;
         } catch { return null; }
     }
     /** An upload's chapters: the creator's saved list first, else the AI's highlights, like a recording (M38). */
@@ -281,7 +241,7 @@ function mountUploadPages(r, h) {
             ai = row && row.status === 'ready' && ctx.videoAi ? await ctx.videoAi.forUpload(row).catch(() => null) : null;
         }
         const aiDone = Boolean(ai && (ai.status === 'done' || (Array.isArray(ai.segments) && ai.segments.length)));
-        return { chapters: aiDone ? chapterRows(ai.chapters) : [], own: false };
+        return { chapters: aiDone ? effectiveUploadChapters({ ai: ai.chapters, aiDone: true, durationSeconds: row && row.duration_seconds }) : [], own: false };
     }
     const comments = createCommentsClient({ config: ctx.config, fetchImpl: ctx.fetchImpl || globalThis.fetch });
     const commentLimit = rateLimit({ windowMs: 60_000, limit: 10, standardHeaders: true, legacyHeaders: false });
@@ -701,7 +661,7 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
         const aiSummary = aiDone && ai.overview && !isFactsOverview(ai.overview) ? String(ai.overview).trim() : '';
         const lines = aiDone ? transcriptLines(ai.segments) : [];
         const dlMenu = ready ? downloadMenu({ kind: 'upload', id: row.id, item: { ...row, file_size: row.size_bytes, username: row.owner_username, thumbnail_url: null }, has: { transcript: lines.length, chapters: chapterList.length } }) : '';
-        const side = ready ? companion({ kind: 'upload', id: row.id, watchId: row.watch_id || null, chat: null, chapters: chapterList.length > 1 ? chapterList : [],
+        const side = ready ? companion({ kind: 'upload', id: row.id, watchId: row.watch_id || null, chat: null, chapters: chapterList,
             transcript: lines, long: Number(row.duration_seconds) >= 3600, downloads: false,
             lineClip: viewerClip && signedIn(req) && ctx.videoCuts.sourceEligible(row) && Number.isFinite(Number(row.duration_seconds)) && Number(row.duration_seconds) > 0 ? { action: `/u/${row.id}/clip`, cap: clipCap, duration: Number(row.duration_seconds) || null } : null,
             notes: { chapters: chaptersOwn ? 'From your chapters' : 'Made by AI from the video', transcript: 'Written by AI from the audio — it can be wrong' } }) : null;
@@ -975,6 +935,7 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
         const text = String((req.body && req.body.chapters_text) || '');
         if (!text.trim()) {
             await ctx.s.db.exec('DELETE FROM video_upload_chapters WHERE upload_id = $1', [row.id]);
+            try { if (ctx.videoAi && typeof ctx.videoAi.announceChapters === 'function') await ctx.videoAi.announceChapters(row.id); } catch { /* announcement is best-effort */ }
             return res.redirect(303, `/u/${row.id}?chapters=cleared`);
         }
         const parsed = parseChaptersText(text, row.duration_seconds);
@@ -983,6 +944,7 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
         }
         await ctx.s.db.exec('INSERT INTO video_upload_chapters (upload_id, chapters, updated_by, updated_at) VALUES ($1, $2, $3, $4) ON CONFLICT (upload_id) DO UPDATE SET chapters = EXCLUDED.chapters, updated_by = EXCLUDED.updated_by, updated_at = EXCLUDED.updated_at',
             [row.id, JSON.stringify(parsed.chapters), who.requester, ctx.s.iso()]);
+        try { if (ctx.videoAi && typeof ctx.videoAi.announceChapters === 'function') await ctx.videoAi.announceChapters(row.id); } catch { /* announcement is best-effort */ }
         return res.redirect(303, `/u/${row.id}?chapters=saved`);
     });
 
