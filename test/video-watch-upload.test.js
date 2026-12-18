@@ -245,6 +245,7 @@ const VERSE = 'Got some ashwagandha. Got me some magnesium. Got me some daba. Go
         assert.strictEqual(rel.headers.location, `/watch?v=${wid}&t=295`, 'five seconds before the end, converted once, parameters intact');
         const wall = await vreq(t.base, `/u/${kimOther}?t=2026-10-12T09%3A30%3A10Z`);
         assert.strictEqual(wall.status, 200, 'a wall-clock date stays plain after the chain too');
+        assert.ok(wall.text.includes(`<link rel="canonical" href="https://openvibe.video/watch?v=${wid}">`), 'the ISO chain lands on the plain watch page (canonical carries no t)');
     });
 
     await t.close();
