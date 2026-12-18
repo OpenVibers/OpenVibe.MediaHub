@@ -224,6 +224,51 @@ const VERSE = 'Got some ashwagandha. Got me some magnesium. Got me some daba. Go
         try {
             assert.strictEqual((await vreq(t.base, `/u/${kimOther}/download/all.zip`)).status, 413, 'a ZIP over the byte bound is refused, not built unbounded');
         } finally { t.ctx.config.uploadZipMaxBytes = prevBound; }
+        // Final authority decides the bytes (21:44): the entry gate reads public, the final
+        // read says people-only -- a guest gets no transcript, the owner still downloads.
+        await t.ctx.sharing.register(`user:${kim.subject}`, 'video', kimOther, 'public');
+        const realShareOf2 = t.ctx.sharing.shareOf;
+        let shareCalls = 0;
+        t.ctx.sharing.shareOf = async (...a) => {
+            shareCalls++;
+            // Flip the REAL row mid-request (register is create-only): shareOf and
+            // canView must agree, as they do when an owner actually changes audience.
+            if (shareCalls === 2) await db.query("UPDATE shares SET audience = 'people' WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [kimOther]);
+            return realShareOf2(...a).catch(() => undefined);
+        };
+        try {
+            const guest = await vreq(t.base, `/u/${kimOther}/download/transcript.txt`);
+            assert.strictEqual(guest.status, 404, `guest: final people-only audience refuses the bytes (got ${guest.status}, calls=${shareCalls})`);
+            assert.ok(!guest.text.includes('uploaded words'), 'no transcript bytes leak under a private cache header');
+            assert.strictEqual((await vreq(t.base, `/u/${kimOther}/download/transcript.txt`, { cookie: kimCookie })).status, 200, 'the owner still downloads');
+        } finally {
+            t.ctx.sharing.shareOf = realShareOf2;
+            await db.query("DELETE FROM shares WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [kimOther]);
+        }
+    });
+
+    await check('an audience flipped during assembly still refuses the bytes at send time (21:44)', async () => {
+        // Entry and early reads say public; the flip lands after them (the assembly window).
+        // Only the send-time re-read sees people-only -- and it must decide the bytes.
+        await t.ctx.sharing.register(`user:${kim.subject}`, 'video', kimOther, 'public');
+        const realShareOf = t.ctx.sharing.shareOf;
+        let shareCalls = 0;
+        t.ctx.sharing.shareOf = async (...a) => {
+            shareCalls++;
+            if (shareCalls === 3) await db.query("UPDATE shares SET audience = 'people' WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [kimOther]);
+            return realShareOf(...a).catch(() => undefined);
+        };
+        try {
+            const guest = await vreq(t.base, `/u/${kimOther}/download/transcript.txt`);
+            assert.strictEqual(guest.status, 404, `guest: send-time people-only audience refuses the transcript (got ${guest.status}, calls=${shareCalls})`);
+            assert.ok(!guest.text.includes('uploaded words'), 'no transcript bytes under a flipped audience');
+            const zip = await vreq(t.base, `/u/${kimOther}/download/all.zip`);
+            assert.strictEqual(zip.status, 404, 'guest: send-time people-only audience refuses the ZIP too');
+            assert.strictEqual((await vreq(t.base, `/u/${kimOther}/download/transcript.txt`, { cookie: kimCookie })).status, 200, 'the owner still downloads');
+        } finally {
+            t.ctx.sharing.shareOf = realShareOf;
+            await db.query("DELETE FROM shares WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [kimOther]);
+        }
     });
 
     await t.close();
