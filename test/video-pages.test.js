@@ -924,7 +924,7 @@ function countOccurrences(haystack, needle) {
             const plain = await getVideo('/c/201/captions.vtt');
             assert.strictEqual(plain.status, 200);
             assert.ok(plain.text.includes('Clip words here'), 'no ask serves the source transcript');
-            assert.ok(String(es.headers['cache-control']).includes('max-age=300') && !String(es.headers['cache-control']).includes('private'), 'an anonymous public clip translation is shared-cacheable');
+            assert.ok(String(es.headers['cache-control']).includes('max-age=0') && !String(es.headers['cache-control']).includes('private') && !String(es.headers['cache-control']).includes('max-age=300'), 'an anonymous public clip translation revalidates on every serve, never fresh');
             assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=../../etc')).status, 404, 'an invalid language tag 404s instead of returning source text');
             // Each revocation separately (20:53): clip unlisted only, then source private only.
             live.setClip201Unlisted(true);
@@ -941,6 +941,15 @@ function countOccurrences(haystack, needle) {
                 assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 404, 'source private: translation stops serving though the clip is public');
                 assert.strictEqual((await getVideo('/c/201/captions.vtt')).status, 404, 'source private: source track stops serving');
             } finally { live.setVod101Private(false); }
+            // Revoked during the downstream fetch (21:52): bytes in hand do not serve. The
+            // post-fetch recheck of clip and source decides -- the maker included.
+            const realClipText = t.ctx.media.clipCaptionsText;
+            t.ctx.media.clipCaptionsText = async (...a) => { live.setVod101Private(true); return realClipText(...a); };
+            try {
+                assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 404, 'source revoked during the translation fetch: no bytes for a guest');
+                const maker2 = t.network.addUser('clipper');
+                assert.strictEqual((await request(t.base, '/c/201/captions.vtt?lang=es', 'openvibe.video', { headers: { Cookie: t.signIn(maker2) } })).status, 404, 'the maker too: borrowed-source authority rechecked after the fetch');
+            } finally { t.ctx.media.clipCaptionsText = realClipText; live.setVod101Private(false); }
         } finally {
             if (realLangs) t.ctx.videoAi.objectCaptionLangs = realLangs; else delete t.ctx.videoAi.objectCaptionLangs;
         }
