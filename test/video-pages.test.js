@@ -253,6 +253,8 @@ function startLive() {
         const clipDetail = /^\/api\/clips\/(\d+)$/.exec(p);
         if (clipDetail) {
             if (clipDetail[1] === '201') return json(200, { clip: publicClip });
+            if (clipDetail[1] === '212') return json(200, { clip: { ...publicClip, id: 212, title: 'Fractional clip', start_time: 5.5, end_time: 15.25, duration_seconds: 9.75 } });
+            if (clipDetail[1] === '213') return json(200, { clip: { ...publicClip, id: 213, title: 'Windowless clip', start_time: undefined, end_time: undefined, duration_seconds: undefined } });
             if (clipDetail[1] === '206') return json(200, { clip: { ...publicClip, id: 206, vod_id: 102, title: 'A clip from an unlisted recording' } });
             if (clipDetail[1] === '207') return json(200, { clip: { ...publicClip, id: 207, start_time: 3600, end_time: 3610, duration_seconds: 10, title: 'A late clip' } });
             if (clipDetail[1] === '208') return json(200, { clip: { ...publicClip, id: 208, start_time: 5, end_time: 13, duration_seconds: 100, title: 'A clip whose duration lies' } });
@@ -521,6 +523,14 @@ function countOccurrences(haystack, needle) {
         assert.strictEqual(cld.creator.url, 'https://openvibe.video/@clipper');
         assert.strictEqual(cld.isLiveBroadcast, undefined);
         assert.deepStrictEqual(cld.isPartOf, { '@type': 'VideoObject', url: 'https://openvibe.video/v/101' }, 'part of its recording');
+        const clipLdNode = graphOf(r.text).find((x) => x['@type'] === 'Clip');
+        assert.ok(clipLdNode && clipLdNode.url === 'https://openvibe.video/c/201', 'the clip page carries a JSON-LD Clip node beside the VideoObject (M70)');
+        assert.strictEqual(clipLdNode.startOffset, 5, 'Clip startOffset is the window start in the source');
+        assert.strictEqual(clipLdNode.endOffset, 15, 'Clip endOffset is the window stop');
+        assert.deepStrictEqual(clipLdNode.partOfVideo, { '@type': 'VideoObject', url: 'https://openvibe.video/v/101' }, 'Clip partOfVideo names its recording');
+        const fracLd = graphOf((await getVideo('/c/212')).text).find((x) => x['@type'] === 'Clip');
+        assert.ok(fracLd && fracLd.startOffset === 5.5 && fracLd.endOffset === 15.25, 'fractional Clip offsets stay exact, never floored');
+        assert.strictEqual(graphOf((await getVideo('/c/213')).text).find((x) => x['@type'] === 'Clip'), undefined, 'a clip with no mappable window carries no Clip node');
         assert.strictEqual(cld.duration, 'PT10S');
         assert.ok(r.text.includes('src="https://openvibe.media/c/201"'), 'the clip playback url');
         assert.ok(r.text.includes('Made by <span data-ov-user="clipper">Clipper</span>'), 'attributed to the person who made it, marked');

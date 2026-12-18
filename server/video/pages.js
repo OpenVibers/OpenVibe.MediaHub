@@ -384,6 +384,28 @@ function videoLd({ base, path, item, title, description, chapterList, partOf }) 
     };
 }
 
+/** JSON-LD Clip for a clip page (media-brain item 8, M70): the clip as a segment of its source
+ * recording -- exact window offsets from clipWindowOf (the one playback window; fractional ends
+ * stay fractional) and partOfVideo to the source page. Null without a source or a mappable
+ * window, so the VideoObject node stands alone there, as before. */
+function clipLd({ base, path, item, title, description, partOf }) {
+    const win = partOf ? clipWindowOf(item) : null;
+    if (!win) return null;
+    const thumb = httpsUrl(item.thumbnail_url);
+    return {
+        '@context': 'https://schema.org',
+        '@type': 'Clip',
+        name: String(title || item.title || 'Clip').slice(0, 110),
+        url: `${base}${path}`,
+        description: String(description || title || '').slice(0, 500) || undefined,
+        startOffset: win.start,
+        endOffset: win.stop,
+        partOfVideo: { '@type': 'VideoObject', url: `${base}${partOf}` },
+        ...(thumb ? { thumbnailUrl: [thumb] } : {}),
+        ...(item.created_at ? { uploadDate: isoTime(item.created_at) } : {}),
+    };
+}
+
 // A watch page's title: streamers reuse stream titles ("Fortnite!" titled twelve different recordings' pages on
 // 2026-10-17), so the channel and the day make each page's title its own in search results and browser tabs.
 function watchTitle(title, who, iso) {
@@ -2143,7 +2165,7 @@ ${more || ''}
             description: clip.ai_overview || factualDescription('clip', clip),
             canonical: `${base}${watchPath}`,
             ...(ownOnly || aiClip ? {} : {
-                jsonLd: videoLd({ base, path: watchPath, item: clip, title: clip.title || 'Clip', description: clip.ai_overview || factualDescription('clip', clip) || attribution, partOf: sourceVod && sourceVod !== 'down' && sourceVod.watch_id ? `/watch?v=${sourceVod.watch_id}` : (clip.vod_id ? `/v/${clip.vod_id}` : null) }),
+                jsonLd: [videoLd({ base, path: watchPath, item: clip, title: clip.title || 'Clip', description: clip.ai_overview || factualDescription('clip', clip) || attribution, partOf: sourceVod && sourceVod !== 'down' && sourceVod.watch_id ? `/watch?v=${sourceVod.watch_id}` : (clip.vod_id ? `/v/${clip.vod_id}` : null) }), clipLd({ base, path: watchPath, item: clip, title: clip.title || 'Clip', description: clip.ai_overview || factualDescription('clip', clip) || attribution, partOf: sourceVod && sourceVod !== 'down' && sourceVod.watch_id ? `/watch?v=${sourceVod.watch_id}` : (clip.vod_id ? `/v/${clip.vod_id}` : null) })].filter(Boolean),
                 image: httpsUrl(clip.thumbnail_url) || undefined, ogType: 'video.other',
             }),
             sharedScripts: ['ov-views.js', 'ov-thread.js', ...PREFS_SHARED],
