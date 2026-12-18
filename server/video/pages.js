@@ -1290,7 +1290,7 @@ ${kind === 'vod' && showChapters ? html`<form class="ovv-owner-form" method="pos
     });
 
     // ── Uploads: /upload, /u/:id, /me/videos (server/video/upload-routes.js) ──
-    const uploadCard = mountUploadPages(r, { ctx, page, notFound, signedIn, ownerOf, mustSignIn, sameSite, isStaff, visibilityOptions, visibilityLabel, durationLabel, dateLabel, httpsUrl, fileOf, hlsAttrs, grid, card, renderCaptionsVtt, renderChaptersVtt, vttTime, sendVtt, notFoundVtt, playlistForm, upNext, whatItIs, shareButton, renderVod, renderClip,
+    const uploadCard = mountUploadPages(r, { ctx, page, notFound, signedIn, ownerOf, mustSignIn, sameSite, isStaff, visibilityOptions, visibilityLabel, durationLabel, dateLabel, httpsUrl, fileOf, hlsAttrs, grid, card, renderCaptionsVtt, renderChaptersVtt, vttTime, sendVtt, notFoundVtt, restrictedBytes, playlistForm, upNext, whatItIs, shareButton, renderVod, renderClip,
         titleLine, watchFacts, watchAbout, watchMore, visibilityChoices, visibilityBadge, editButton, partyLink, likeButton, likesOf, parseClock });
 
     // ── Downloads: /v/:id/download/:file and /c/:id/download/:file (server/video/downloads.js) ──
@@ -1688,14 +1688,17 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
     r.get('/v/:id/captions.vtt', async (req, res) => {
         const id = String(req.params.id || '');
         if (!live.isId(id)) return notFoundVtt(req, res);
-        const data = await live.vod(id);
-        if (!data || !data.vod) return notFoundVtt(req, res);
-        const segs = transcriptSegments(data.vod);
+        // The same current-access read as the chapters track: fresh/as the viewer, never the cached
+        // vod -- a recording just made private yields no transcript to a guest, however warm the
+        // cache was while it was public (M55); the owner still reads it, private no-store.
+        const vod = await currentItem(req, res, 'vod', id);
+        if (!vod) return notFoundVtt(req, res);
+        const segs = transcriptSegments(vod);
         if (!segs.length) return notFoundVtt(req, res);
         // What was heard rides along: "[laughter]", "[applause]", "[music]". Live down or an older Live: speech only.
         let sounds = [];
         try { const out = await live.vodSounds(id); sounds = soundCues(out && out.cues); } catch { sounds = []; }
-        return sendVtt(res, renderCaptionsVtt(withSounds(segs, sounds)));
+        return sendVtt(res, renderCaptionsVtt(withSounds(segs, sounds)), restrictedBytes(req, vod));
     });
 
     r.get('/c/:id/chapters.vtt', async (req, res) => {

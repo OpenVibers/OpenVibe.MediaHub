@@ -28,7 +28,7 @@ function vreq(base, path, { method = 'GET', cookie, json, body, form } = {}) {
             res.on('end', () => {
                 if (res.statusCode === 301 && method === 'GET' && res.headers.location) { vreq(base, res.headers.location, { cookie }).then(resolve, reject); return; }
                 const text = Buffer.concat(chunks).toString('utf8');
-                resolve({ status: res.statusCode, text, json: () => JSON.parse(text) });
+                resolve({ status: res.statusCode, headers: res.headers, text, json: () => JSON.parse(text) });
             });
         });
         req.on('error', reject);
@@ -199,6 +199,25 @@ const VERSE = 'Got some ashwagandha. Got me some magnesium. Got me some daba. Go
         assert.ok(!(await vreq(t.base, otherPath, { cookie: samCookie })).text.includes('Clip the best moment'), 'a short highlight on an oversized source shows no clip button');
         await db.query('UPDATE video_uploads SET duration_seconds = 300 WHERE id = $1', [kimOther]);
         assert.ok((await vreq(t.base, otherPath, { cookie: samCookie })).text.includes('Clip the best moment'), 'back inside the limit, the button returns');
+    });
+
+    await check('an upload\'s caption and chapter tracks carry the cache policy of their current audience (M55)', async () => {
+        const cacheOf = (r) => (r.headers && r.headers['cache-control']) || '';
+        await db.query('UPDATE video_upload_ai SET segments = $2 WHERE upload_id = $1', [kimOther, JSON.stringify([{ start: 0, end: 2, text: 'Hello from captions' }])]);
+        const pub = await vreq(t.base, `/u/${kimOther}/captions.vtt`);
+        assert.strictEqual(pub.status, 200, 'a guest reads the public upload\'s captions');
+        assert.ok(pub.text.includes('Hello from captions'));
+        assert.ok(/max-age=0/.test(cacheOf(pub)) && !/no-store/.test(cacheOf(pub)), 'the effectively-public track revalidates publicly');
+        await db.query(`INSERT INTO video_upload_ai (upload_id, status, attempts, overview, chapters, segments, highlights, language, updated_at) VALUES ($1, 'done', 1, '', $2, $3, '[]', 'en', '2026-01-01T00:00:00.000Z') ON CONFLICT (upload_id) DO UPDATE SET status = 'done', chapters = $2, segments = $3, updated_at = EXCLUDED.updated_at`,
+            [kimPrivate, JSON.stringify([{ start: 0, title: 'Secret start' }]), JSON.stringify([{ start: 0, end: 2, text: 'Secret words' }])]);
+        assert.strictEqual((await vreq(t.base, `/u/${kimPrivate}/captions.vtt`)).status, 404, 'a guest finds no private upload captions');
+        const own = await vreq(t.base, `/u/${kimPrivate}/captions.vtt`, { cookie: kimCookie });
+        assert.strictEqual(own.status, 200, 'the owner reads their private captions');
+        assert.ok(own.text.includes('Secret words'));
+        assert.ok(/private/.test(cacheOf(own)) && /no-store/.test(cacheOf(own)), 'viewer-authorized bytes are private, no-store');
+        const ownChapters = await vreq(t.base, `/u/${kimPrivate}/chapters.vtt`, { cookie: kimCookie });
+        assert.strictEqual(ownChapters.status, 200, 'and their private chapters');
+        assert.ok(ownChapters.text.includes('Secret start') && /no-store/.test(cacheOf(ownChapters)), 'with the same private cache policy');
     });
 
     await t.close();

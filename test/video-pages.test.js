@@ -614,6 +614,25 @@ function countOccurrences(haystack, needle) {
             'the laugh sits between the lines; a cue that is not a bracketed tag, or runs backwards, is dropped');
     });
 
+    await check('captions.vtt follows current access: warmed public transcript gone to guests once private (M55)', async () => {
+        const cacheOf = (r) => (r.headers && (r.headers['cache-control'] || (r.headers.get && r.headers.get('cache-control')))) || '';
+        const pub = await getVideo('/v/101/captions.vtt');
+        assert.strictEqual(pub.status, 200);
+        assert.ok(/max-age=0/.test(cacheOf(pub)) && !/no-store/.test(cacheOf(pub)), 'the public track revalidates on every serve, never shared-served stale');
+        live.setVod101Private(true);
+        try {
+            assert.strictEqual((await getVideo('/v/101/captions.vtt')).status, 404, 'a newly private recording yields no transcript to a guest, however warm the cache was');
+            const streamer = t.network.addUser('streamer');
+            const own = await request(t.base, '/v/101/captions.vtt', 'openvibe.video', { headers: { Cookie: t.signIn(streamer) } });
+            assert.strictEqual(own.status, 200, 'the owner still reads the transcript');
+            assert.ok(/private/.test(cacheOf(own)) && /no-store/.test(cacheOf(own)), 'owner-authorized bytes are private, no-store');
+            assert.ok(own.text.includes('[laughter]') && own.text.includes('Second line done'), 'with what was heard, as before');
+        } finally {
+            live.setVod101Private(false);
+        }
+        assert.strictEqual((await getVideo('/v/101/captions.vtt')).status, 200, 'public again serves guests');
+    });
+
     await check('chapters.vtt runs each moment to the next or the end', async () => {
         const r = await getVideo('/v/101/chapters.vtt');
         assert.strictEqual(r.status, 200);

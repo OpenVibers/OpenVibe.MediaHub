@@ -221,7 +221,7 @@ function createUploadApi({ ctx, config }) {
 
 /** The pages; `h` carries the video site's helpers (page, notFound, signedIn, ownerOf, mustSignIn, sameSite, isStaff, cards). */
 function mountUploadPages(r, h) {
-    const { ctx, page, notFound, signedIn, ownerOf, mustSignIn, sameSite, isStaff, visibilityOptions, visibilityLabel, durationLabel, dateLabel, httpsUrl, fileOf, hlsAttrs, grid, card, renderCaptionsVtt, renderChaptersVtt, vttTime, sendVtt, notFoundVtt, playlistForm, upNext, whatItIs, shareButton, renderVod, renderClip, parseClock,
+    const { ctx, page, notFound, signedIn, ownerOf, mustSignIn, sameSite, isStaff, visibilityOptions, visibilityLabel, durationLabel, dateLabel, httpsUrl, fileOf, hlsAttrs, grid, card, renderCaptionsVtt, renderChaptersVtt, vttTime, sendVtt, notFoundVtt, restrictedBytes, playlistForm, upNext, whatItIs, shareButton, renderVod, renderClip, parseClock,
         titleLine, watchFacts, watchAbout, watchMore, visibilityChoices, visibilityBadge, editButton, partyLink, likeButton, likesOf } = h;
     const up = ctx.videoUploads;
     const comments = createCommentsClient({ config: ctx.config, fetchImpl: ctx.fetchImpl || globalThis.fetch });
@@ -710,11 +710,13 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
     }
     r.get('/u/:id/captions.vtt', async (req, res) => {
         const x = await aiOf(req);
-        return x && x.ai.segments.length ? sendVtt(res, renderCaptionsVtt(x.ai.segments)) : notFoundVtt(req, res);
+        // maySeeUpload gates who may read; the cache policy follows current visibility too (M55):
+        // effectively-public tracks revalidate publicly, viewer-authorized bytes are private, no-store.
+        return x && x.ai.segments.length ? sendVtt(res, renderCaptionsVtt(x.ai.segments), restrictedBytes(req, x.row)) : notFoundVtt(req, res);
     });
     r.get('/u/:id/chapters.vtt', async (req, res) => {
         const x = await aiOf(req);
-        return x && x.ai.chapters.length ? sendVtt(res, renderChaptersVtt(x.ai.chapters.map((c) => ({ offset_seconds: c.start, description: c.title })), x.row.duration_seconds)) : notFoundVtt(req, res);
+        return x && x.ai.chapters.length ? sendVtt(res, renderChaptersVtt(x.ai.chapters.map((c) => ({ offset_seconds: c.start, description: c.title })), x.row.duration_seconds), restrictedBytes(req, x.row)) : notFoundVtt(req, res);
     });
 
     const commentFailure = (req, res, row, err) => page(req, res, { title: 'Comment not sent',
