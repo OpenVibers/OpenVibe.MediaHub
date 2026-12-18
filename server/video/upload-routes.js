@@ -712,15 +712,25 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
         const ai = await ctx.videoAi.forUpload(row);
         return ai && (ai.status === 'done' || (Array.isArray(ai.segments) && ai.segments.length)) ? { row, ai } : null;
     }
+    // Cache policy follows the CURRENT effective audience (20:53): a Sharing-only demotion to a
+    // link audience (legacy column still public) leaves the track readable by guests but no
+    // longer shared-cacheable. A failed lookup is restricted bytes, never public ones.
+    async function uploadTrackRestricted(req, row) {
+        if (signedIn(req) || !row || row.visibility !== 'public') return true;
+        if (!ctx.sharing || !ctx.sharing.shareOf) return true;
+        const share = await ctx.sharing.shareOf('video', row.id).catch(() => undefined);
+        if (share === undefined) return true;
+        return share ? share.audience !== 'public' : restrictedBytes(req, row);
+    }
     r.get('/u/:id/captions.vtt', async (req, res) => {
         const x = await aiOf(req);
         // maySeeUpload gates who may read; the cache policy follows current visibility too (M55):
         // effectively-public tracks revalidate publicly, viewer-authorized bytes are private, no-store.
-        return x && x.ai.segments.length ? sendVtt(res, renderCaptionsVtt(x.ai.segments), restrictedBytes(req, x.row)) : notFoundVtt(req, res);
+        return x && x.ai.segments.length ? sendVtt(res, renderCaptionsVtt(x.ai.segments), await uploadTrackRestricted(req, x.row)) : notFoundVtt(req, res);
     });
     r.get('/u/:id/chapters.vtt', async (req, res) => {
         const x = await aiOf(req);
-        return x && x.ai.chapters.length ? sendVtt(res, renderChaptersVtt(x.ai.chapters.map((c) => ({ offset_seconds: c.start, description: c.title })), x.row.duration_seconds), restrictedBytes(req, x.row)) : notFoundVtt(req, res);
+        return x && x.ai.chapters.length ? sendVtt(res, renderChaptersVtt(x.ai.chapters.map((c) => ({ offset_seconds: c.start, description: c.title })), x.row.duration_seconds), await uploadTrackRestricted(req, x.row)) : notFoundVtt(req, res);
     });
 
     const commentFailure = (req, res, row, err) => page(req, res, { title: 'Comment not sent',

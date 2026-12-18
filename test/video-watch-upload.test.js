@@ -243,6 +243,18 @@ const VERSE = 'Got some ashwagandha. Got me some magnesium. Got me some daba. Go
         assert.strictEqual((await vreq(t.base, `/u/${kimOther}/chapters.vtt`)).status, 404, 'and the warmed chapters');
         await db.query("UPDATE shares SET audience = 'public' WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [String(kimOther)]);
         assert.strictEqual((await vreq(t.base, `/u/${kimOther}/captions.vtt`)).status, 200, 'public again in Sharing: guests read again');
+        // Link-only audience (20:53): guests may still read, but the bytes are no longer public --
+        // both tracks go out private, no-store while the legacy column still says public.
+        await db.query("UPDATE shares SET audience = 'link' WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [String(kimOther)]);
+        const linkCap = await vreq(t.base, `/u/${kimOther}/captions.vtt`);
+        assert.strictEqual(linkCap.status, 200, 'link audience: guests still read the captions');
+        assert.ok(/private/.test((linkCap.headers && linkCap.headers['cache-control']) || '') && /no-store/.test((linkCap.headers && linkCap.headers['cache-control']) || ''), '...but no longer shared-cacheable: private, no-store');
+        const linkCh = await vreq(t.base, `/u/${kimOther}/chapters.vtt`);
+        assert.strictEqual(linkCh.status, 200, 'link audience: guests still read the chapters');
+        assert.ok(/private/.test((linkCh.headers && linkCh.headers['cache-control']) || '') && /no-store/.test((linkCh.headers && linkCh.headers['cache-control']) || ''), 'chapters carry the same private policy');
+        await db.query("UPDATE shares SET audience = 'public' WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [String(kimOther)]);
+        const pubAgain = await vreq(t.base, `/u/${kimOther}/captions.vtt`);
+        assert.ok(pubAgain.status === 200 && !/no-store/.test((pubAgain.headers && pubAgain.headers['cache-control']) || ''), 'public again: revalidates publicly');
     });
 
     await t.close();
