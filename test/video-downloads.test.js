@@ -264,6 +264,42 @@ function unzip(buf) {
         assert.strictEqual(v.headers.get('location'), `https://openvibe.media/c/505?download=1&name=${encodeURIComponent('Clip from stream - Maticus - 2026-10-26')}`);
     });
 
+    await check('a clip revoked after the cached read: no chapter metadata or download row (07:07)', async () => {
+        live.clips[505].visibility = 'private';
+        const page = await t.get('/c/505');
+        assert.ok(!page.text.includes('/c/505/download/video'), 'no download row for a revoked clip');
+        assert.ok(!page.text.includes('<track kind="chapters"'), 'no chapters track for a revoked clip');
+        assert.ok(!page.text.includes('Birds at the feeder'), 'no chapter metadata for a revoked clip');
+        live.clips[505].visibility = 'public';
+    });
+
+    await check('a clip re-cut after the cached read: chapters follow the fresh window (07:20)', async () => {
+        live.clips[505].start_time = 100;   // the trim moved: the 900 s moment falls outside the cut
+        try {
+            const page = await t.get('/c/505');
+            assert.ok(!page.text.includes('A robot drives by'), 'no in-window chapter from the old cut');
+        } finally { live.clips[505].start_time = 871.5; }
+    });
+
+    await check('a corrected source start: the share-link conversion follows the fresh source (07:29)', async () => {
+        const started = live.vods[6026].stream_started_at;
+        live.vods[6026].stream_started_at = '2026-10-26 20:55:19';   // corrected +100 s after the cached read
+        try {
+            const res = await t.get('/c/505?t=2026-10-26T21:08:39Z');
+            assert.strictEqual(res.status, 200, 'no redirect computed from the stale cached source start');
+        } finally { live.vods[6026].stream_started_at = started; }
+    });
+
+    await check('a clip re-pointed after the cached read: the full-recording link follows the current source (07:41)', async () => {
+        live.clips[505].vod_id = 6030;   // re-pointed at a different (private) recording after caching
+        try {
+            const page = await t.get('/c/505');
+            assert.ok(!page.text.includes('/v/6026?t=871.5'), 'no full-recording link built from the cached source');
+            assert.ok(!page.text.includes('ovv-full-rec'), 'no full-recording button while the current source is unreadable');
+            assert.ok(!page.text.includes('/c/505/download/video'), 'no download offers while the linked source is unreadable');
+        } finally { live.clips[505].vod_id = 6026; }
+    });
+
     await check('a private recording: its owner downloads it (a signed link), anyone else finds nothing', async () => {
         assert.strictEqual((await t.get('/v/6030/download/transcript.txt')).status, 404);
         assert.strictEqual((await t.get('/v/6030/download/video', { as: sam })).status, 404);
@@ -273,9 +309,9 @@ function unzip(buf) {
         // Anonymous public bytes revalidate (06:56): never a five-minute shared-cache
         // window for a translation or archive after revocation.
         const pubTxt = await t.get('/v/6026/download/transcript.txt');
-        assert.strictEqual(pubTxt.headers.get('cache-control'), 'public, max-age=0, must-revalidate', 'anonymous public text must revalidate');
+        assert.strictEqual(pubTxt.headers.get('cache-control'), 'public, no-cache', 'anonymous public text must revalidate');
         const pubZip = await t.get('/v/6026/download/all.zip');
-        assert.strictEqual(pubZip.headers.get('cache-control'), 'public, max-age=0, must-revalidate', 'the anonymous public ZIP must revalidate');
+        assert.strictEqual(pubZip.headers.get('cache-control'), 'public, no-cache', 'the anonymous public ZIP must revalidate');
         assert.ok(mine.text.includes('[0:01] secret'));
         const chs = await t.get('/v/6030/download/chapters.txt', { as: maticus });
         assert.strictEqual(chs.text, '0:00 Start\n0:05 Private moment\n', 'its chapters, read from Live as the owner');
@@ -392,11 +428,24 @@ function unzip(buf) {
         const txt = await t.get('/c/505/download/chapters.txt');
         assert.strictEqual(txt.status, 200);
         assert.ok(txt.text.includes('A robot drives by'), 'TXT carries the rebased chapters');
+        assert.strictEqual(txt.headers.get('cache-control'), 'public, no-cache', 'public chapter downloads are no-cache: a disconnected cache can never serve them stale after revocation');
         const z = await t.get('/c/505/download/all.zip');
+        assert.strictEqual(z.headers.get('cache-control'), 'public, no-cache', 'the public ZIP is no-cache too');
         assert.strictEqual(z.status, 200);
         const files = unzip(z.buffer);
         const names = Object.keys(files);
         assert.ok(names.some((n) => n.endsWith('.chapters.vtt')), `the zip carries the clip chapters (${names.join(', ')})`);
+        const pic = await t.get('/c/505/download/thumbnail');
+        assert.strictEqual(pic.status, 200, 'the public clip thumbnail downloads');
+        assert.strictEqual(pic.headers.get('cache-control'), 'public, no-cache', 'the public thumbnail is no-cache, never shared-served stale after revocation');
+        const etag = pic.headers.get('etag');
+        if (etag) {
+            // A conditional request is answered by origin under the same policy (no-cache means a shared
+            // cache must revalidate before it may serve anything, so a fresh copy cannot outlive revocation).
+            const cond = await t.get('/c/505/download/thumbnail', { headers: { 'if-none-match': etag } });
+            assert.ok(cond.status === 200 || cond.status === 304, 'origin answers the conditional thumbnail request');
+            assert.strictEqual(cond.headers.get('cache-control'), 'public, no-cache', 'and under the same no-cache policy');
+        }
         assert.strictEqual((await t.get('/c/999/download/chapters.vtt')).status, 404, 'an unknown clip 404s');
         // Revoked source access (re-check 10:57): the chapters above warmed every cache while the
         // source was public; once Live says the source is private, a guest's clip downloads and ZIP
@@ -408,6 +457,10 @@ function unzip(buf) {
         const srcOwn = await t.get('/c/505/download/chapters.txt', { as: maticus });
         assert.strictEqual(srcOwn.status, 200, 'the source owner still downloads the clip chapters');
         assert.strictEqual(srcOwn.headers.get('cache-control'), 'private, no-store', 'source-owner downloads are never shared-cached');
+        assert.strictEqual((await t.get('/c/505/download/thumbnail')).status, 404, 'a guest finds no clip thumbnail once the source is private');
+        const picOwn = await t.get('/c/505/download/thumbnail', { as: maticus });
+        assert.strictEqual(picOwn.status, 200, 'the source owner still downloads the clip thumbnail');
+        assert.strictEqual(picOwn.headers.get('cache-control'), 'private, no-store', 'source-owner thumbnails are never shared-cached');
         live.vods[6026].visibility = 'public';
         // Unlisted clip (re-check): downloads serve, but never with a shared cache header.
         const unl = await t.get('/c/506/download/chapters.txt');

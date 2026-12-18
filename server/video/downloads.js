@@ -447,9 +447,10 @@ function mountDownloads(r, deps) {
     function sendText(res, own, file, ext, body) {
         res.set({
             'Content-Type': TYPES[ext], 'Content-Disposition': disposition(file), 'X-Robots-Tag': 'noindex',
-            // Anonymous public bytes revalidate every time (06:56): a shared cache must
-            // never keep serving a translation or archive after access is revoked.
-            'Cache-Control': own ? 'private, no-store' : 'public, max-age=0, must-revalidate', 'X-Content-Type-Options': 'nosniff',
+            // Public downloads are no-cache (re-check): a cache may store them but must revalidate before
+            // every use, so a disconnected cache errors instead of serving chapters or a ZIP stale after
+            // the item goes private. (max-age=0 alone still let such a cache serve the stale copy.)
+            'Cache-Control': own ? 'private, no-store' : 'public, no-cache', 'X-Content-Type-Options': 'nosniff',
         });
         return res.send(body);
     }
@@ -576,7 +577,9 @@ function mountDownloads(r, deps) {
             if (file === 'thumbnail') {
                 const t = await thumbnail(item);
                 if (!t) return missing(res);
-                res.set({ 'Content-Type': t.type, 'Content-Disposition': disposition(`${name}.${t.ext}`), 'X-Robots-Tag': 'noindex', 'Cache-Control': priv ? 'private, no-store' : 'public, max-age=0, must-revalidate' });
+                // Same revocation-safe policy as the text downloads (no-cache): a public thumbnail must
+                // revalidate before every use, or a shared cache keeps serving it after the item goes private.
+                res.set({ 'Content-Type': t.type, 'Content-Disposition': disposition(`${name}.${t.ext}`), 'X-Robots-Tag': 'noindex', 'Cache-Control': priv ? 'private, no-store' : 'public, no-cache' });
                 return res.send(t.body);
             }
 
