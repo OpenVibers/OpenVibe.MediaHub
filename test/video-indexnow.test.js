@@ -192,6 +192,30 @@ function request(base, path, host) {
         assert.deepStrictEqual(await v.sweep(), { pinged: 1 }, 'restored clip and source: announces');
     });
 
+    await check('a clip trimmed during the wait submits offsets from the FINAL window (23:42)', async () => {
+        const feeds = { vods: [], clips: [] };
+        const live = fakeLive(feeds);
+        const backing = { clip: { id: 501, vod_id: 101, start_time: 5, end_time: 15, duration_seconds: 10, visibility: 'public' } };
+        live.currentClip = async (id) => ({ clip: { ...backing.clip } });
+        live.currentVod = async (id) => ({ vod: { id: Number(id), duration_seconds: 45, visibility: 'public' } });
+        let trimmed = false;
+        live.vodMemories = async () => {
+            // Eligibility resolves chapters through the memories read; the trim lands then,
+            // after the eligibility clip read already captured the old window.
+            if (!trimmed) { trimmed = true; backing.clip = { ...backing.clip, start_time: 8, end_time: 18 }; }
+            return { memories: [{ offset_seconds: 0, description: 'Cold open' }, { offset_seconds: 10, description: 'Intro setup' }, { offset_seconds: 30, description: 'Later' }] };
+        };
+        live.agentSteps = async () => null;
+        live.isId = (x) => /^\d+$/.test(String(x || ''));
+        const indexnow = fakeIndexNow();
+        const v = createVideoIndexNow({ config, live, indexnow, log: quiet, recheckDelayMs: 50 });
+        assert.deepStrictEqual(await v.sweep(), { pinged: 0 }, 'prime');
+        feeds.clips.unshift({ kind: 'clip', id: 501, watch_id: 'w501', title: 'clip 501', channel: { username: 'clipper' } });
+        assert.deepStrictEqual(await v.sweep(), { pinged: 1 }, 'the trimmed clip still announces');
+        assert.ok(indexnow.pinged.includes('https://openvibe.video/watch?v=w501&t=2'), 'the in-window chapter rides at its FINAL-window offset (10-8), not the eligibility one (10-5)');
+        assert.ok(!indexnow.pinged.includes('https://openvibe.video/watch?v=w501&t=5'), 'no stale eligibility-window offset is submitted');
+    });
+
     await check('without a key nothing is read and nothing starts', async () => {
         const live = fakeLive({ vods: [], clips: [] });
         const v = createVideoIndexNow({ config, live, indexnow: fakeIndexNow(false), log: quiet });
