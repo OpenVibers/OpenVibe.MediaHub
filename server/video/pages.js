@@ -742,7 +742,7 @@ function createVideoRoutes(ctx) {
         styles: ['kit.css'],
     }, 404);
     const notFoundVtt = (_req, res) => res.status(404).set('Content-Type', 'text/plain; charset=utf-8').send('Not found');
-    const sendVtt = (res, body, cacheable = false) => res.set('Content-Type', 'text/vtt; charset=utf-8').set('Cache-Control', cacheable ? cache.htmlHeaders({ maxAge: 300 }) : 'private, no-store').send(body);
+    const sendVtt = (res, body, cacheable = false) => res.set('Content-Type', 'text/vtt; charset=utf-8').set('Cache-Control', cacheable ? cache.htmlHeaders({ maxAge: 0, swr: 0 }) : 'private, no-store').send(body);
 
     const cleanVodLang = (v) => (ctx.videoAi && ctx.videoAi.canonicalTag ? ctx.videoAi.canonicalTag(v) : (/^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$/.test(String(v || '')) ? String(v) : null));
     const langNameOf = (tag) => { try { return new Intl.DisplayNames(['en'], { type: 'language' }).of(tag); } catch { return String(tag).split('-')[0].toUpperCase(); } };
@@ -1612,13 +1612,25 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
     }));
 
     // ── WebVTT tracks ───────────────────────────────────────
+    /** Recording-track authority re-read at send time (21:52): the translation/sound fetches
+     *  take long enough for a revocation to land, and bytes in hand must not ship on the
+     *  entry-time decision. Public right now serves (revalidating for anonymous reads);
+     *  otherwise only the viewer's own authorized view of the recording serves, private. */
+    async function vodTrackDecision(req, res, id) {
+        const again = await live.currentVod(id).catch(() => null);
+        const vod = again && again.vod;
+        if (!vod) return { serve: false, cacheable: false };
+        if (vod.visibility === 'public') return { serve: true, cacheable: !signedIn(req) };
+        const own = await ownView(req, res, 'vod', id).catch(() => null);
+        return { serve: Boolean(own && own.vod), cacheable: false };
+    }
+
     r.get('/v/:id/captions.vtt', async (req, res) => {
         const id = String(req.params.id || '');
         if (!live.isId(id)) return notFoundVtt(req, res);
         let data = await live.currentVod(id);
         if (!data || !data.vod || data.vod.visibility !== 'public') data = await ownView(req, res, 'vod', id);
         if (!data || !data.vod) return notFoundVtt(req, res);
-        const cacheable = !signedIn(req) && data.vod.visibility === 'public';
         // A translation language proxies Media's stored track (M35); the source language
         // (or no ask) serves Live's transcript below. Unknown languages 404 — a track is
         // never relabelled, and an invalid tag is rejected, not answered with source text (20:53).
@@ -1631,7 +1643,9 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
             if (!isSource) {
                 if (!entries.some((e) => e.lang === reqLang) || !ctx.media || !ctx.media.vodCaptionsText) return notFoundVtt(req, res);
                 const text = await ctx.media.vodCaptionsText(id, reqLang, await viewerTokenFor(req, res));
-                return text ? sendVtt(res, text, cacheable) : notFoundVtt(req, res);
+                if (!text) return notFoundVtt(req, res);
+                const decided = await vodTrackDecision(req, res, id);
+                return decided.serve ? sendVtt(res, text, decided.cacheable) : notFoundVtt(req, res);
             }
         }
         const segs = transcriptSegments(data.vod);
@@ -1639,7 +1653,8 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         // What was heard rides along: "[laughter]", "[applause]", "[music]". Live down or an older Live: speech only.
         let sounds = [];
         try { const out = await live.vodSounds(id); sounds = soundCues(out && out.cues); } catch { sounds = []; }
-        return sendVtt(res, renderCaptionsVtt(withSounds(segs, sounds)), cacheable);
+        const decided = await vodTrackDecision(req, res, id);
+        return decided.serve ? sendVtt(res, renderCaptionsVtt(withSounds(segs, sounds)), decided.cacheable) : notFoundVtt(req, res);
     });
 
     r.get('/v/:id/chapters.vtt', async (req, res) => {
@@ -1651,7 +1666,8 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         const vod = data.vod;
         const resolved = await resolveChapters({ id, vod, live, chat });
         if (!resolved.chapters.length) return notFoundVtt(req, res);
-        return sendVtt(res, renderChaptersVtt(resolved.chapters, vod.duration_seconds), !signedIn(req) && vod.visibility === 'public');
+        const decided = await vodTrackDecision(req, res, id);
+        return decided.serve ? sendVtt(res, renderChaptersVtt(resolved.chapters, vod.duration_seconds), decided.cacheable) : notFoundVtt(req, res);
     });
 
     /** The recording a numbered address names: public, or the signed-in owner's own view. Null (and 404) when neither. */

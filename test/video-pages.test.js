@@ -918,7 +918,7 @@ function countOccurrences(haystack, needle) {
             const en = await getVideo('/v/101/captions.vtt?lang=en');
             assert.strictEqual(en.status, 200);
             assert.ok(en.text.includes('Hi &amp; bye'), 'the source language serves the Live transcript');
-            assert.ok(String(es.headers['cache-control']).includes('max-age=300') && !String(es.headers['cache-control']).includes('private'), 'an anonymous public translation is shared-cacheable');
+            assert.ok(String(es.headers['cache-control']).includes('max-age=0') && !String(es.headers['cache-control']).includes('private') && !String(es.headers['cache-control']).includes('max-age=300'), 'an anonymous public translation revalidates on every serve (main policy), never fresh');
             assert.strictEqual((await getVideo('/v/101/captions.vtt?lang=../../etc')).status, 404, 'an invalid language tag 404s instead of returning source text (20:53)');
             // Revoked after warm-up (20:53): the fresh read stops every track for guests at once;
             // the owner keeps theirs, never shared-cached.
@@ -932,6 +932,18 @@ function countOccurrences(haystack, needle) {
                 assert.strictEqual(own.status, 200, 'the owner still reads the translation of their private recording');
                 assert.ok(String(own.headers['cache-control']).includes('private') && String(own.headers['cache-control']).includes('no-store'), 'a privileged track is never shared-cached');
             } finally { live.setVod101Private(false); }
+            // Revoked during the translation fetch (21:52): the entry read saw public, the
+            // bytes arrived after the revocation -- reauthorized at send, a guest gets
+            // nothing and the owner keeps theirs, private.
+            const realVodText = t.ctx.media.vodCaptionsText;
+            t.ctx.media.vodCaptionsText = async (...a) => { live.setVod101Private(true); return realVodText(...a); };
+            try {
+                assert.strictEqual((await getVideo('/v/101/captions.vtt?lang=es')).status, 404, 'revoked during the fetch: no translated bytes for a guest');
+                const owner2 = t.network.addUser('streamer');
+                const own2 = await request(t.base, '/v/101/captions.vtt?lang=es', 'openvibe.video', { headers: { Cookie: t.signIn(owner2) } });
+                assert.strictEqual(own2.status, 200, 'the owner reauthorizes at send and keeps their track');
+                assert.ok(String(own2.headers['cache-control']).includes('private') && String(own2.headers['cache-control']).includes('no-store'), 'still never shared-cached');
+            } finally { t.ctx.media.vodCaptionsText = realVodText; live.setVod101Private(false); }
         } finally {
             t.ctx.videoAi.objectCaptionLangs = realLangs;
         }
