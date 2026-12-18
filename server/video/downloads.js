@@ -280,19 +280,23 @@ const CLIP_FILES = new Set(['video', 'thumbnail', 'info.json', 'all.zip', 'trans
  * exactly what the page shows.
  */
 function mountDownloads(r, deps) {
-    const { live, chat, ownView, asPerson, notFound, base, httpsUrl, fetchImpl, log,
+    const { live, chat, ownView, currentItem, asPerson, notFound, base, httpsUrl, fetchImpl, log, storedChapters,
         transcriptSegments, chatMessageRows, renderCaptionsVtt, renderChaptersVtt } = deps;
 
-    /** The item as the page shows it to this reader (public, or their own private one) → { item, own } or null. */
+    /**
+     * The item under current access at serve time (re-check 10:57) → { item, own } or null: one fresh
+     * (or as-viewer) read, never the cached-visibility fallback — the renamed private owner resolves by
+     * subject, a stranger by Live's 404. `own` marks viewer-authorized reads: their bytes (files and the
+     * ZIP alike) go out private, no-store, and chapters are read as the viewer.
+     */
     async function load(req, res, kind, id) {
-        let data = kind === 'vod' ? await live.vod(id) : await live.clip(id);
-        let own = false;
-        if (!data || !(kind === 'vod' ? data.vod : data.clip)) {
-            data = await ownView(req, res, kind, id);
-            own = true;
-        }
-        const item = data && (kind === 'vod' ? data.vod : data.clip);
-        return item ? { item, own } : null;
+        const item = await currentItem(req, res, kind, id);
+        if (!item) return null;
+        const own = Boolean(req.viewer && req.viewer.kind === 'user' && req.viewer.subject);
+        // Cache policy follows current visibility too (re-check 11:24): an unlisted item's files and
+        // ZIP are never shared-cached, whoever holds the link.
+        const priv = own || item.visibility !== 'public';
+        return { item, own, priv };
     }
 
     function metaOf(kind, id, item) {
@@ -313,7 +317,7 @@ function mountDownloads(r, deps) {
     /** The recording's chapters from the same resolver the watch page and chapters.vtt use. */
     async function chapterList(req, res, id, item, own) {
         try {
-            const out = await resolveChapters({ id, vod: item, live, chat, own, asPerson: own ? (fn) => asPerson(req, res, fn) : null });
+            const out = await resolveChapters({ id, vod: item, live, chat, own, asPerson: own ? (fn) => asPerson(req, res, fn) : null, stored: storedChapters ? await storedChapters(id).catch(() => null) : null });
             return out.chapters;
         } catch { return []; }
     }
@@ -383,7 +387,7 @@ function mountDownloads(r, deps) {
             if (!live.isId(id) || !allowed.has(file)) return notFound(req, res);
             const found = await load(req, res, kind, id);
             if (!found) return notFound(req, res);
-            const { item, own } = found;
+            const { item, own, priv } = found;
             const meta = metaOf(kind, id, item);
             const name = fileBase(item, kind);
 
@@ -415,7 +419,7 @@ function mountDownloads(r, deps) {
             if (file === 'thumbnail') {
                 const t = await thumbnail(item);
                 if (!t) return missing(res);
-                res.set({ 'Content-Type': t.type, 'Content-Disposition': disposition(`${name}.${t.ext}`), 'X-Robots-Tag': 'noindex', 'Cache-Control': own ? 'private, no-store' : 'public, max-age=3600' });
+                res.set({ 'Content-Type': t.type, 'Content-Disposition': disposition(`${name}.${t.ext}`), 'X-Robots-Tag': 'noindex', 'Cache-Control': priv ? 'private, no-store' : 'public, max-age=3600' });
                 return res.send(t.body);
             }
 
@@ -424,28 +428,28 @@ function mountDownloads(r, deps) {
                 const segs = transcriptSegments(item);
                 if (!segs.length) return missing(res);
                 const body = ext === 'vtt' ? renderCaptionsVtt(segs) : transcriptFormats[ext](meta, segs);
-                return sendText(res, own, `${name}.transcript.${ext}`, ext, body);
+                return sendText(res, priv, `${name}.transcript.${ext}`, ext, body);
             }
             if (what === 'chat') {
                 const rows = await chatRows(item);
                 if (!rows.length) return missing(res);
-                return sendText(res, own, `${name}.chat.${ext}`, ext, chatFormats[ext](meta, rows));
+                return sendText(res, priv, `${name}.chat.${ext}`, ext, chatFormats[ext](meta, rows));
             }
             if (what === 'chapters') {
                 const chs = await chapterList(req, res, id, item, own);
                 if (!chs.length) return missing(res);
                 const body = ext === 'vtt' ? renderChaptersVtt(chs, item.duration_seconds) : chapterFormats[ext](meta, chs);
-                return sendText(res, own, `${name}.chapters.${ext}`, ext, body);
+                return sendText(res, priv, `${name}.chapters.${ext}`, ext, body);
             }
             const texts = await textFiles(req, res, kind, id, item, own, meta, name);
             const listing = Object.fromEntries(texts.map((f) => [f.name.slice(name.length + 1), f.name]));
             const info = infoJson(meta, item, kind, { video: `${meta.url}/download/video`, ...listing });
-            if (file === 'info.json') return sendText(res, own, `${name}.info.json`, 'json', info);
+            if (file === 'info.json') return sendText(res, priv, `${name}.info.json`, 'json', info);
             // all.zip: a folder named after the item, every text file, the details and the cover picture.
             const t = await thumbnail(item);
             const inZip = [{ name: `${name}/${name}.info.json`, data: info }, ...texts.map((f) => ({ name: `${name}/${f.name}`, data: f.data }))];
             if (t) inZip.push({ name: `${name}/${name}.${t.ext}`, data: t.body });
-            return sendText(res, own, `${name}.zip`, 'zip', zip(inZip));
+            return sendText(res, priv, `${name}.zip`, 'zip', zip(inZip));
         };
     }
 

@@ -11,7 +11,7 @@ const assert = require('assert');
 const http = require('http');
 const { boot, check, done } = require('./helpers/boot');
 
-function vreq(base, path, { method = 'GET', cookie, json, body } = {}) {
+function vreq(base, path, { method = 'GET', cookie, json, body, form } = {}) {
     return new Promise((resolve, reject) => {
         const u = new URL(base + path);
         const h = { Host: 'openvibe.video' };
@@ -19,7 +19,8 @@ function vreq(base, path, { method = 'GET', cookie, json, body } = {}) {
         if (method !== 'GET') h['sec-fetch-site'] = 'same-origin';
         let data;
         if (json) { data = Buffer.from(JSON.stringify(json)); h['content-type'] = 'application/json'; }
-        if (body) { data = body; h['content-type'] = 'application/octet-stream'; }
+        else if (form) { data = Buffer.from(new URLSearchParams(form).toString()); h['content-type'] = 'application/x-www-form-urlencoded'; }
+        else if (body) { data = body; h['content-type'] = 'application/octet-stream'; }
         if (data) h['content-length'] = data.length;
         const req = http.request({ hostname: u.hostname, port: u.port, path: u.pathname + u.search, method, headers: h }, (res) => {
             const chunks = [];
@@ -27,7 +28,7 @@ function vreq(base, path, { method = 'GET', cookie, json, body } = {}) {
             res.on('end', () => {
                 if (res.statusCode === 301 && method === 'GET' && res.headers.location) { vreq(base, res.headers.location, { cookie }).then(resolve, reject); return; }
                 const text = Buffer.concat(chunks).toString('utf8');
-                resolve({ status: res.statusCode, text, json: () => JSON.parse(text) });
+                resolve({ status: res.statusCode, headers: res.headers, text, json: () => JSON.parse(text) });
             });
         });
         req.on('error', reject);
@@ -168,6 +169,73 @@ const VERSE = 'Got some ashwagandha. Got me some magnesium. Got me some daba. Go
         assert.strictEqual(await requeueSummaries(t.ctx.s), 1, 'twelve is no longer the end');
         await db.query("UPDATE video_upload_ai SET status = 'done', attempts = 16, updated_at = $1 WHERE upload_id = $2", [at(3 * 86400e3), main]);
         assert.strictEqual(await requeueSummaries(t.ctx.s), 0, 'sixteen attempts in all');
+    });
+
+    await check('clip the best moment (M41): the top-scored highlight as a one-tap clip for a signed-in viewer', async () => {
+        await db.query('UPDATE video_uploads SET duration_seconds = 300 WHERE id = $1', [kimOther]);
+        await db.query(`INSERT INTO video_upload_ai (upload_id, status, attempts, overview, chapters, segments, highlights, language, updated_at)
+                        VALUES ($1, 'done', 1, '', '[]', '[]', $2, 'en', '2026-01-01T00:00:00.000Z')
+                        ON CONFLICT (upload_id) DO UPDATE SET status = 'done', highlights = $2, updated_at = EXCLUDED.updated_at`,
+            [kimOther, JSON.stringify([{ start: 2, end: 5, score: 1, excerpt: 'early' }, { start: 4.8, end: 64.8, score: 9, excerpt: 'the peak' }])]);
+        const otherPath = `/watch?v=${await watchOf(kimOther)}`;
+        const page = await vreq(t.base, otherPath, { cookie: samCookie });
+        assert.ok(page.text.includes('Clip the best moment · 0:04–1:04'), 'the label rounds the exact range for reading');
+        assert.ok(page.text.includes(`action="/u/${kimOther}/clip"`) && page.text.includes('value="4.8"') && page.text.includes('value="64.8"'), 'the one-tap form submits the exact seconds, unrounded');
+        assert.ok(!(await vreq(t.base, otherPath, { cookie: kimCookie })).text.includes('Clip the best moment'), 'the owner sees no best-moment form (Studio is theirs)');
+        assert.ok(!(await vreq(t.base, otherPath)).text.includes('Clip the best moment'), 'a guest sees no best-moment form');
+        const posted = await vreq(t.base, `/u/${kimOther}/clip`, { method: 'POST', cookie: samCookie, form: { start: '4.8', end: '64.8' } });
+        assert.strictEqual(posted.status, 303, posted.text);
+        const cut = await db.maybe('SELECT ranges FROM video_cuts WHERE upload_id = $1 ORDER BY created_at DESC LIMIT 1', [kimOther]);
+        assert.deepStrictEqual(typeof cut.ranges === 'string' ? JSON.parse(cut.ranges) : cut.ranges, [[4.8, 64.8]], 'the queued clip is exactly the best moment, fractions kept');
+        // Too long for the endpoint (M41 re-check): the best moment over the cap hides the button.
+        await db.query("UPDATE video_upload_ai SET highlights = $2 WHERE upload_id = $1", [kimOther, JSON.stringify([{ start: 10, end: 130, score: 9, excerpt: 'overlong' }])]);
+        assert.ok(!(await vreq(t.base, otherPath, { cookie: samCookie })).text.includes('Clip the best moment'), 'a best moment longer than the cap shows no clip button');
+        // Oversized source (re-check): a short highlight still hides the button, by the same check the POST
+        // enforces (413 cut.too_long) — never a button that can only fail.
+        assert.strictEqual(t.ctx.videoCuts.sourceEligible({ duration_seconds: 300 }), true, 'a short source is eligible');
+        await db.query("UPDATE video_upload_ai SET highlights = $2 WHERE upload_id = $1", [kimOther, JSON.stringify([{ start: 4.8, end: 64.8, score: 9, excerpt: 'the peak' }])]);
+        await db.query('UPDATE video_uploads SET duration_seconds = 20000 WHERE id = $1', [kimOther]);
+        assert.strictEqual(t.ctx.videoCuts.sourceEligible({ duration_seconds: 20000 }), false, 'an oversized source is not');
+        assert.ok(!(await vreq(t.base, otherPath, { cookie: samCookie })).text.includes('Clip the best moment'), 'a short highlight on an oversized source shows no clip button');
+        await db.query('UPDATE video_uploads SET duration_seconds = 300 WHERE id = $1', [kimOther]);
+        assert.ok((await vreq(t.base, otherPath, { cookie: samCookie })).text.includes('Clip the best moment'), 'back inside the limit, the button returns');
+    });
+
+    await check('relative ?t= on an uploaded watch page redirects to the plain second (M54)', async () => {
+        const otherPath = `/watch?v=${await watchOf(kimOther)}`;
+        const rel = await vreq(t.base, `${otherPath}&t=-5s`);
+        assert.strictEqual(rel.status, 302, 'a relative t= redirects instead of rendering');
+        assert.strictEqual(rel.headers.location, `${otherPath}&t=295`, 'five seconds before the upload\'s own end (duration 300)');
+        const numeric = await vreq(t.base, `${otherPath}&t=10`);
+        assert.strictEqual(numeric.status, 200, 'plain seconds are never redirected');
+        const wall = await vreq(t.base, `${otherPath}&t=2026-10-12T09%3A30%3A10Z`);
+        assert.strictEqual(wall.status, 200, 'a wall-clock date stays on the plain page (an upload has no stream start)');
+        await db.query('UPDATE video_uploads SET duration_seconds = 0 WHERE id = $1', [kimOther]);
+        const noDur = await vreq(t.base, `${otherPath}&t=-5s`);
+        assert.strictEqual(noDur.status, 200, 'a duration-less upload never redirects');
+        await db.query('UPDATE video_uploads SET duration_seconds = 300 WHERE id = $1', [kimOther]);
+    });
+
+    await check('relative ?t= on the /u/:id fallback address (no watch id yet) redirects the same way (M63)', async () => {
+        const savedWatch = await watchOf(kimOther);
+        const savedMedia = (await db.maybe('SELECT media_vod_id FROM video_uploads WHERE id = $1', [kimOther])).media_vod_id;
+        const fallback = `/u/${kimOther}`;
+        // No watch id and no Media VOD to resolve one from: /u/:id renders here instead of 301ing.
+        await db.query('UPDATE video_uploads SET watch_id = NULL, media_vod_id = NULL WHERE id = $1', [kimOther]);
+        try {
+            const rel = await vreq(t.base, `${fallback}?t=-5s`);
+            assert.strictEqual(rel.status, 302, 'a relative t= redirects on the fallback address too');
+            assert.strictEqual(rel.headers.location, `${fallback}?t=295`, 'five seconds before the upload\'s own end (duration 300), no v parameter invented');
+            const numeric = await vreq(t.base, `${fallback}?t=10`);
+            assert.strictEqual(numeric.status, 200, 'plain seconds are never redirected');
+            const wall = await vreq(t.base, `${fallback}?t=2026-10-12T09%3A30%3A10Z`);
+            assert.strictEqual(wall.status, 200, 'a wall-clock date stays on the plain page (an upload has no stream start)');
+            await db.query('UPDATE video_uploads SET duration_seconds = 0 WHERE id = $1', [kimOther]);
+            const noDur = await vreq(t.base, `${fallback}?t=-5s`);
+            assert.strictEqual(noDur.status, 200, 'a duration-less upload never redirects');
+        } finally {
+            await db.query('UPDATE video_uploads SET duration_seconds = 300, watch_id = $2, media_vod_id = $3 WHERE id = $1', [kimOther, savedWatch, savedMedia]);
+        }
     });
 
     await t.close();
