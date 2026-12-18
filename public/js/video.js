@@ -307,8 +307,11 @@
             button.addEventListener('click', async function () {
                 const video = document.querySelector('.ovv-player');
                 const url = new URL(button.getAttribute('data-ovv-copy-time'), location.origin);
-                const seconds = video && Number.isFinite(video.currentTime) ? Math.floor(video.currentTime) : 0;
-                if (seconds > 0) url.searchParams.set('t', String(seconds));
+                const now = video && Number.isFinite(video.currentTime) ? video.currentTime : 0;
+                // With a wall-clock base the copied link uses ?t=<ISO> at the exact position (plan-dvr §1); otherwise plain seconds.
+                const wallBase = Number(button.getAttribute('data-ovv-copy-time-base'));
+                if (now > 0 && Number.isFinite(wallBase)) url.searchParams.set('t', new Date(wallBase + now * 1000).toISOString());
+                else if (now > 0) url.searchParams.set('t', String(Math.floor(now)));
                 try {
                     await navigator.clipboard.writeText(url.href);
                     const label = button.innerHTML;

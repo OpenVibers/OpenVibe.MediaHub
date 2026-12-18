@@ -452,6 +452,8 @@ function countOccurrences(haystack, needle) {
         assert.deepStrictEqual(ld.creator, ld.author);
         assert.strictEqual(ld.isLiveBroadcast, undefined, 'recordings are not live broadcasts');
         assert.ok(Array.isArray(ld.hasPart) && ld.hasPart.length >= 1 && ld.hasPart.every((c) => c['@type'] === 'Clip' && Number.isInteger(c.startOffset) && c.url.startsWith('https://openvibe.video/v/101?t=')), 'chapters as key moments');
+        const vodCopyBase = Number((/<button[^>]*data-ovv-copy-time="[^"]*"[^>]*data-ovv-copy-time-base="(\d+)"/.exec(r.text) || [])[1]);
+        assert.strictEqual(vodCopyBase, Date.UTC(2026, 9, 12, 9, 30, 0), 'the copy-time button carries the stream wall-clock base (M71)');
         assert.match(r.text, /<meta property="og:image" content="https:\/\/openvibe\.media\/t\/101\.jpg"/, 'the thumbnail is the share image');
         assert.ok(r.text.includes('data-ovv-hls="https://openvibe.media/o/med_101/master.m3u8"'), 'the timeline playlist');
         assert.ok(r.text.includes('data-ov-mini-hls="https://openvibe.media/o/med_101/master.m3u8"'), 'and the small player is given the same playlist');
@@ -521,6 +523,8 @@ function countOccurrences(haystack, needle) {
         assert.strictEqual(cld.creator.url, 'https://openvibe.video/@clipper');
         assert.strictEqual(cld.isLiveBroadcast, undefined);
         assert.deepStrictEqual(cld.isPartOf, { '@type': 'VideoObject', url: 'https://openvibe.video/v/101' }, 'part of its recording');
+        const clipCopyBase = Number((/<button[^>]*data-ovv-copy-time="[^"]*"[^>]*data-ovv-copy-time-base="(\d+)"/.exec(r.text) || [])[1]);
+        assert.strictEqual(clipCopyBase, Date.UTC(2026, 9, 12, 9, 30, 0) + 5000, 'the clip copy-time base is the source stream start plus the clip start (M71)');
         assert.strictEqual(cld.duration, 'PT10S');
         assert.ok(r.text.includes('src="https://openvibe.media/c/201"'), 'the clip playback url');
         assert.ok(r.text.includes('Made by <span data-ov-user="clipper">Clipper</span>'), 'attributed to the person who made it, marked');

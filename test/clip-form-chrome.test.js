@@ -161,6 +161,20 @@ function localVideoAsset(port, url, method = 'GET', body = null, headers = {}) {
         });
         await page.waitForURL((u) => u.pathname === '/c/701' && u.searchParams.get('made') === '1', { timeout: 15000, waitUntil: 'commit' });
         assert.deepStrictEqual(captured, [{ vod_id: 501, start_time: 100, end_time: 130 }], 'Live received the converted stream seconds');
+        // Copy link at time (M71): with a wall-clock base the copied link is ?t=<ISO> at the exact position.
+        await page.waitForLoadState('domcontentloaded');
+        await page.waitForSelector('.ovv-player');
+        await page.waitForSelector('[data-ovv-copy-time]', { state: 'attached' });
+        await page.evaluate(() => {
+            const v = document.querySelector('.ovv-player');
+            Object.defineProperty(v, 'currentTime', { configurable: true, get: () => 65.5 });
+            window.__copiedLink = null;
+            try { Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: (t) => { window.__copiedLink = t; return Promise.resolve(); } } }); }
+            catch { navigator.clipboard.writeText = (t) => { window.__copiedLink = t; return Promise.resolve(); }; }
+            document.querySelector('[data-ovv-copy-time]').click();
+        });
+        await page.waitForFunction(() => window.__copiedLink);
+        assert.ok((await page.evaluate(() => window.__copiedLink || '')).includes('t=2026-10-12T09%3A32%3A45.500Z'), 'the copied link is wall-clock at the exact position');
         process.stdout.write('clip-form-chrome: typed ISO dates submit in Chrome and land on the made clip\n');
         await ctx.close();
     } finally {
