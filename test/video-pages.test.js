@@ -124,7 +124,8 @@ function startLive() {
     // Live's answer since T4 step 5: playback_url is the playlist, file_url the file.
     const hlsFirstVod = { ...secondVod, id: 105, title: 'Playlist first', playback_url: 'https://openvibe.media/o/med_105/master.m3u8',
         hls_url: 'https://openvibe.media/o/med_105/master.m3u8', file_url: 'https://openvibe.media/v/105' };
-    const state = { down: false, chatDown: false, commentPosts: [], detailSlowMs: 0, clip201Thumb: null };
+    const state = { down: false, chatDown: false, commentPosts: [], detailSlowMs: 0, clip201Thumb: null, clipFeedThumb: null };
+    const feedClip = () => (state.clipFeedThumb ? { ...clipListItem, thumbnail_url: state.clipFeedThumb } : clipListItem);
     const server = http.createServer(async (req, res) => {
         const url = new URL(req.url, 'http://x');
         const json = (status, body) => {
@@ -192,8 +193,8 @@ function startLive() {
         }
         if (p === '/api/clips') {
             const username = url.searchParams.get('username');
-            if (!username) return json(200, { clips: feedExtra ? [clipListItem, { ...clipListItem, id: 202, title: 'A private clip', visibility: 'private', watch_id: null, created_at: '2026-10-13T02:00:00.000Z' }] : [clipListItem], total: 399, hasMore: true });
-            if (username === 'streamer') return json(200, { clips: [clipListItem], total: 1, hasMore: false });
+            if (!username) return json(200, { clips: feedExtra ? [feedClip(), { ...clipListItem, id: 202, title: 'A private clip', visibility: 'private', watch_id: null, created_at: '2026-10-13T02:00:00.000Z' }] : [feedClip()], total: 399, hasMore: true });
+            if (username === 'streamer') return json(200, { clips: [feedClip()], total: 1, hasMore: false });
             return json(200, { clips: [], total: 0, hasMore: false });
         }
         // What was heard (Live's sound cues, C15): a laugh, and two cues that must never reach the captions.
@@ -300,6 +301,7 @@ function startLive() {
             setDetailSlowMs: (v) => { state.detailSlowMs = v; },
             setWithRevokedClip: (v) => { state.withRevokedClip = v; },
             setClip201Thumb: (v) => { state.clip201Thumb = v; },
+            setClipFeedThumb: (v) => { state.clipFeedThumb = v; },
             setChatDown: (v) => { state.chatDown = v; },
             commentPosts: state.commentPosts,
             close: () => new Promise((r) => server.close(r)),
@@ -701,6 +703,36 @@ function countOccurrences(haystack, needle) {
         const clipMomentEntry = map.split('<url>').find((u) => u.includes('/c/201?t=5')) || '';
         assert.ok(clipMomentEntry.includes('<image:image>') && clipMomentEntry.includes('https://openvibe.media/t/201.jpg?w=640&fmt=webp'), 'the clip moment carries the FRESH clip thumbnail as its image, never the stale catalog one (20:14)');
         assert.ok(!clipMomentEntry.includes('<video:video>') && !clipMomentEntry.includes('/c/201.mp4'), 'no per-moment video entry from a stale preview or catalog duration (20:14)');
+        // Reverse direction (ported from #720): the catalog feed copy now carries a stale thumbnail while
+        // the fresh clip read has none -- the moment entry must carry no image at all.
+        live.setClipFeedThumb('https://openvibe.media/t/STALE201.jpg');
+        try {
+            // 22 minutes: past the catalog stamp phase 1's rebuild may have taken under the advanced
+            // clock too, so the catalog really re-reads the feed (with the stale thumb) for this build.
+            Date.now = () => nowReal() + 22 * 60 * 1000;
+            await getVideo('/sitemap.xml');
+        } finally { Date.now = nowReal; }
+        let staleMap = '';
+        for (let i = 0; i < 50 && !staleMap; i++) {
+            const text = (await getVideo('/sitemap.xml')).text.replace(/&amp;/g, '&');
+            const entry = text.split('<url>').find((x) => x.includes('/c/201?t=5')) || '';
+            if (entry && !entry.includes('<image:image>')) staleMap = text;
+            else await new Promise((r) => setTimeout(r, 300));
+        }
+        live.setClipFeedThumb(null);
+        assert.ok(staleMap, 'the clip moment is still listed');
+        const staleEntry = staleMap.split('<url>').find((x) => x.includes('/c/201?t=5')) || '';
+        assert.ok(!staleEntry.includes('<image:image>') && !staleEntry.includes('STALE201'), 'a stale catalog thumbnail never reaches the XML (re-check)');
+        // Serve-time recheck (20:53): revoke the source with NO clock advance -- the warmed
+        // snapshot's moments leave the very next serve; public again restores them.
+        live.setVod101Private(true);
+        try {
+            const revokedMap = (await getVideo('/sitemap.xml')).text.replace(/&amp;/g, '&');
+            assert.ok(!revokedMap.includes('/c/201?t=5'), 'a clip moment whose source just went private leaves the next serve at once');
+            assert.ok(!revokedMap.includes('/v/101?t=10'), 'and the recording moment with it');
+        } finally { live.setVod101Private(false); }
+        const restoredMap = (await getVideo('/sitemap.xml')).text.replace(/&amp;/g, '&');
+        assert.ok(restoredMap.includes('/c/201?t=5'), 'public again: moments serve again');
         assert.ok(map.includes('<loc>https://openvibe.video/c/201?t=5</loc>'), 'the public clip\'s rebased moment is in the sitemap');
         assert.ok(!map.includes('/v/102?t='), 'no moment from the unlisted recording, chapters or not');
         assert.ok(!map.includes('/c/203?t='), 'no moment from the private clip');
@@ -1010,7 +1042,23 @@ function countOccurrences(haystack, needle) {
     });
 
     await check('the sitemap carries a video entry for each listed recording and clip', async () => {
-        const map = (await getVideo('/sitemap.xml')).text;
+        // Isolation from the M50 check above (ported from #720): its thumbnail overrides are
+        // cleared, but a built snapshot can still carry them -- expire and poll for a rebuild.
+        live.setClip201Thumb(null);
+        live.setClipFeedThumb(null);
+        const nowRealIsolation = Date.now;
+        try {
+            Date.now = () => nowRealIsolation() + 22 * 60 * 1000;
+            await getVideo('/sitemap.xml');
+        } finally { Date.now = nowRealIsolation; }
+        let map = '';
+        for (let i = 0; i < 50 && !map; i++) {
+            const text = (await getVideo('/sitemap.xml')).text;
+            const entry = text.split('<url>').find((x) => x.includes('<loc>https://openvibe.video/c/201</loc>')) || '';
+            if (entry && !entry.includes('<image:image>') && !entry.includes('<video:video>')) map = text;
+            else await new Promise((r) => setTimeout(r, 300));
+        }
+        assert.ok(map, 'a rebuilt sitemap without the M50 thumbnail overrides');
         assert.ok(map.includes('xmlns:video="http://www.google.com/schemas/sitemap-video/1.1"'));
         assert.ok(map.includes('xmlns:image="http://www.google.com/schemas/sitemap-image/1.1"'));
         assert.ok(!map.includes('<video:live>'), 'recordings and clips are not currently live');

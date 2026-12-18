@@ -2636,6 +2636,44 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
         // started before the revocation, so a still-revoked joined snapshot is rebuilt fresh past it,
         // and uploads (with any /@name entry only they support) that still cannot be verified are omitted from this answer.
         const sendXml = (xml) => res.type('application/xml').set('Cache-Control', cache.htmlHeaders({ maxAge: 0, swr: 0 })).send(xml);
+        // Chapter moments rechecked at serve time (20:53): the warmed snapshot keeps moments whose
+        // recording/clip/source went private since the build; fresh reads decide this serve, fail
+        // closed, cache untouched (re-publication serves them again). No clock advance needed.
+        const momentsStillPublic = async (snapshot, urls) => {
+            const checks = snapshot && snapshot.momentChecks;
+            if (!checks || !checks.size) return urls;
+            // A stale snapshot serves as pinned (its rebuild rechecks at build time); the serve-time
+            // recheck binds fresh snapshots, where a revocation must land at once.
+            if (Date.now() - snapshot.at >= SITEMAP_TTL_MS) return urls;
+            const byItem = new Map();
+            for (const u of urls) {
+                const c = checks.get(u.loc);
+                if (c) {
+                    const key = `${c.kind}:${c.id}`;
+                    if (!byItem.has(key)) byItem.set(key, c);
+                }
+            }
+            if (!byItem.size) return urls;
+            const ok = new Set();
+            const items = [...byItem.values()];
+            for (let i = 0; i < items.length; i += 8) {
+                await Promise.all(items.slice(i, i + 8).map(async (c) => {
+                    try {
+                        if (c.kind === 'vod') {
+                            const d = await live.currentVod(c.id);
+                            if (d && d.vod && d.vod.visibility === 'public' && !d.vod.is_recording) ok.add(`vod:${c.id}`);
+                        } else {
+                            const cd = await live.currentClip(c.id).catch(() => null);
+                            const clip = cd && cd.clip;
+                            if (!clip || clip.visibility !== 'public') return;
+                            const sd = await live.currentVod(clip.vod_id).catch(() => null);
+                            if (sd && sd.vod && sd.vod.visibility === 'public') ok.add(`clip:${c.id}`);
+                        }
+                    } catch { /* fail closed: unconfirmed moments drop */ }
+                }));
+            }
+            return urls.filter((u) => { const c = checks.get(u.loc); return !c || ok.has(`${c.kind}:${c.id}`); });
+        };
         if (!sitemapCache) await rebuildSitemap();
         const served = sitemapCache;
         if (served.uploads.length && !await uploadsStillPublic(served.uploads)) {
@@ -2653,12 +2691,12 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
                     const name = /\/@([A-Za-z0-9_]{1,32})$/.exec(String(u.loc || ''));
                     return name && fresh.itemDays && fresh.itemDays.has(name[1]) ? { ...u, lastmod: fresh.itemDays.get(name[1]) } : u;
                 });
-                return sendXml(seo.sitemapXml(kept));
+                return sendXml(seo.sitemapXml(await momentsStillPublic(fresh, kept)));
             }
-            return sendXml(fresh.xml);
+            return sendXml(seo.sitemapXml(await momentsStillPublic(fresh, fresh.urls)));
         }
         if (Date.now() - served.at >= SITEMAP_TTL_MS) rebuildSitemap();
-        return sendXml(served.xml);
+        return sendXml(seo.sitemapXml(await momentsStillPublic(served, served.urls)));
     });
     async function buildSitemap() {
         const [{ vods, clips }, uploaded, shelf] = await Promise.all([catalog(), ctx.videoUploads.latest(500), shelves.shelves()]);
@@ -2727,6 +2765,7 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
         // wait on up to 200 sequential lookups (re-check): enrichment runs at bounded concurrency under
         // a small explicit deadline — whatever is not reached this build is announced by the sweep at
         // publish time instead. Best-effort: the watch pages above stand regardless.
+        const momentChecks = new Map();   // loc -> { kind, id, sourceId }: what a serve must recheck
         try {
             const jobs = [];
             for (const it of vods.slice(0, 100)) { const id = Number(it && it.id); if (Number.isSafeInteger(id) && id > 0) jobs.push({ kind: 'vod', id, it }); }
@@ -2747,7 +2786,11 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
                     // thumbnail as its image, like M64.
                     const rows = ((resolved && resolved.chapters) || []).slice(0, 200);
                     const thumb = thumbVariant(vod.thumbnail_url);
-                    return rows.map((row) => ({ loc: `${base}${at}${cut}t=${row.offset_seconds}`, lastmod: day(vod.updated_at || vod.created_at), ...(thumb ? { images: [thumb] } : {}) }));
+                    return rows.map((row) => {
+                        const loc = `${base}${at}${cut}t=${row.offset_seconds}`;
+                        momentChecks.set(loc, { kind: 'vod', id: job.id });
+                        return { loc, lastmod: day(vod.updated_at || vod.created_at), ...(thumb ? { images: [thumb] } : {}) };
+                    });
                 }
                 const { rows: foundRows, thumbnail_url } = await clipMomentRows(live, job.id, deadline);
                 const rows = foundRows.slice(0, 200);
@@ -2757,7 +2800,11 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
                 // As for recordings above: no per-moment video entry pairing a chapter segment with
                 // the whole clip file, and no duration from the cached catalog row -- the clip's own
                 // entry keeps the one accurate video entry; the moment carries the fresh thumbnail.
-                return rows.map((row) => ({ loc: `${base}${at}${cut}t=${row.offset_seconds}`, lastmod: day(job.it.updated_at || job.it.created_at), ...(thumb ? { images: [thumb] } : {}) }));
+                return rows.map((row) => {
+                    const loc = `${base}${at}${cut}t=${row.offset_seconds}`;
+                    momentChecks.set(loc, { kind: 'clip', id: job.id, sourceId: Number(job.it.vod_id) });
+                    return { loc, lastmod: day(job.it.updated_at || job.it.created_at), ...(thumb ? { images: [thumb] } : {}) };
+                });
             };
             const deadline = Date.now() + 1500;
             const found = new Array(jobs.length);
@@ -2777,7 +2824,7 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
             clearTimeout(timer);
             for (const rows of found) if (rows) urls.push(...rows);
         } catch { /* moments are best-effort discovery; the watch pages above stand */ }
-        sitemapCache = { at: Date.now(), xml: seo.sitemapXml(urls), uploads: published, urls, itemDays };
+        sitemapCache = { at: Date.now(), xml: seo.sitemapXml(urls), uploads: published, urls, itemDays, momentChecks };
         return sitemapCache;
     }
 
