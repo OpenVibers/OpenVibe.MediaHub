@@ -264,15 +264,20 @@ function clipChaptersOf(list, clip) {
  * rows its watch page lists. Used where only an id is at hand (the sitemap; the sweep's own copy
  * lands with its branch). Returns [] on any doubt.
  */
-async function clipMomentRows(live, clipId) {
+async function clipMomentRows(live, clipId, deadline = 0) {
+    // Between-step deadline checks (re-check): a caller on a clock (the sitemap's cold build) passes
+    // one; work already in flight stops at the next step instead of running its whole chain out.
+    const stale = () => deadline && Date.now() > deadline;
     try {
         const clipData = await live.currentClip(clipId);
         const clip = clipData && clipData.clip;
         const vodId = clip && Number(clip.vod_id);
         if (!clip || clip.visibility !== 'public' || clip.auto_generated || !Number.isSafeInteger(vodId) || vodId <= 0) return [];
+        if (stale()) return [];
         const sourceData = await live.currentVod(vodId);
         const sourceVod = sourceData && sourceData.vod;
         if (!sourceVod || sourceVod.visibility !== 'public') return [];
+        if (stale()) return [];
         const resolved = await resolveChapters({ id: String(vodId), vod: sourceVod, live, chat: { streamEvents: async () => [] }, own: false, asPerson: null, stored: null }).catch(() => null);
         return clipChaptersOf(resolved && resolved.chapters, clip);
     } catch { return []; }
