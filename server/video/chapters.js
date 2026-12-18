@@ -376,7 +376,7 @@ async function clipMomentRows(live, clipId, deadline = 0) {
  * back from the item's duration; an ISO time counts from the stream's start (plus baseOffset, a clip's
  * start inside its source). Anything unparseable or out of range is null — the plain page, never an error.
  */
-function seekOffset(t, startedAt, durationSeconds, baseOffset = 0) {
+function seekOffset(t, startedAt, durationSeconds, baseOffset = 0, parts = null) {
     if (t == null || String(t).trim() === '') return null;
     const raw = String(t).trim();
     if (/^\d+(?:\.\d+)?$/.test(raw)) return null;
@@ -393,7 +393,17 @@ function seekOffset(t, startedAt, durationSeconds, baseOffset = 0) {
     const when = utcSeconds(raw);
     const from = utcSeconds(startedAt);
     if (!Number.isFinite(when) || !Number.isFinite(from)) return null;
-    const off = (when - from) - (Number(baseOffset) || 0);
+    let off = (when - from) - (Number(baseOffset) || 0);
+    if (Array.isArray(parts) && !parts.length) return null;   // joined, zero verified parts: no honest wall-clock map
+    if (Array.isArray(parts)) {
+        // Joined playback (20:41): wall-clock maps through the verified parts, not a flat stream
+        // start -- a flat start is wrong by the accumulated gaps and part offsets. A wall time
+        // inside a gap has no video position: plain page.
+        const streamSec = when - from;
+        const part = parts.find((pt) => streamSec >= pt.streamOffset && streamSec < pt.streamOffset + pt.duration);
+        if (!part) return null;
+        off = part.start + (streamSec - part.streamOffset) - (Number(baseOffset) || 0);
+    }
     const d = Number(durationSeconds);
     if (off < 0 || (Number.isFinite(d) && d > 0 && off > d)) return null;   // outside the playable window: plain page, no redirect
     return Math.round(off * 1000) / 1000;
@@ -403,6 +413,10 @@ function seekOffset(t, startedAt, durationSeconds, baseOffset = 0) {
 function seekRedirect(req, res, path, offset) {
     if (offset == null) return false;
     const q = new URLSearchParams(req.query);
+    // The path may already carry a parameter (a canonical /watch?v=<id> page): it stays once,
+    // from the path, never duplicated out of req.query (a doubled v reads as one bad id).
+    const qi = path.indexOf('?');
+    if (qi >= 0) for (const k of new URLSearchParams(path.slice(qi + 1)).keys()) q.delete(k);
     q.set('t', String(offset));
     res.redirect(302, `${path}${path.includes('?') ? '&' : '?'}${q.toString()}`);
     return true;

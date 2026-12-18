@@ -307,8 +307,16 @@
             button.addEventListener('click', async function () {
                 const video = document.querySelector('.ovv-player');
                 const url = new URL(button.getAttribute('data-ovv-copy-time'), location.origin);
-                const seconds = video && Number.isFinite(video.currentTime) ? Math.floor(video.currentTime) : 0;
-                if (seconds > 0) url.searchParams.set('t', String(seconds));
+                const now = video && Number.isFinite(video.currentTime) ? video.currentTime : 0;
+                // With a wall-clock map the copied link uses ?t=<ISO> at the exact position (plan-dvr §1, 20:41);
+                // without one (uploads, unknown stream start) it stays plain elapsed seconds -- a missing
+                // map must never become a 1970 timestamp.
+                const mapRaw = button.getAttribute('data-ovv-copy-time-map');
+                const segs = mapRaw ? mapRaw.split(',').map((seg) => seg.split(':').map(Number)).filter((pr) => pr.length === 3 && Number.isFinite(pr[0]) && Number.isFinite(pr[1]) && Number.isFinite(pr[2])) : [];
+                const nowMs = now * 1000;
+                const seg = segs.find((pr) => pr[0] <= nowMs && (pr[1] < 0 || nowMs < pr[1])) || null;
+                if (now > 0 && seg) url.searchParams.set('t', new Date(seg[2] + (nowMs - seg[0])).toISOString());
+                else if (now > 0) url.searchParams.set('t', String(Math.floor(now)));
                 try {
                     await navigator.clipboard.writeText(url.href);
                     const label = button.innerHTML;
