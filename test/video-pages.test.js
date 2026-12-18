@@ -1058,7 +1058,17 @@ function countOccurrences(haystack, needle) {
     await check('a mixed channel keeps only its Live items day once its newer upload is revoked (re-check 18:11)', async () => {
         const db = t.ctx.s.db;
         const expire = async () => { const realNow = Date.now; Date.now = () => realNow() + 11 * 60 * 1000; try { await getVideo('/sitemap.xml'); } finally { Date.now = realNow; } };
-        const pollFor = async (needle) => { for (let i = 0; i < 60; i++) { const text = (await getVideo('/sitemap.xml')).text.replace(/&amp;/g, '&'); if (text.includes(needle)) return text; await new Promise((r) => setTimeout(r, 250)); } return null; };
+        const pollFor = async (needle, { expireWhileWaiting = false } = {}) => {
+            for (let i = 0; i < 60; i++) {
+                // A previous stale serve can have left a rebuild that sampled before the upload was ready.
+                // Exercise a new TTL expiry while waiting for the post-publication sitemap generation.
+                if (expireWhileWaiting) await expire();
+                const text = (await getVideo('/sitemap.xml')).text.replace(/&amp;/g, '&');
+                if (text.includes(needle)) return text;
+                await new Promise((r) => setTimeout(r, 250));
+            }
+            return null;
+        };
         const streamerDay = (xml) => { const m = /<loc>https:\/\/openvibe\.video\/@streamer<\/loc>(?:<lastmod>([^<]*)<\/lastmod>)?/.exec(xml || ''); return m && m[1] ? m[1] : null; };
         // The channel's own day first, from its Live items alone ('streamer' owns the public recording).
         await expire();
@@ -1077,8 +1087,7 @@ function countOccurrences(haystack, needle) {
         for (let i = 0; i < 80; i++) { const row = await db.maybe('SELECT status, thumbnail_url FROM video_uploads WHERE id = $1', [id]); if (row && row.status === 'ready' && row.thumbnail_url) break; await new Promise((r) => setTimeout(r, 50)); }
         // A newer day than the channel's Live items: while public, the upload advances the entry.
         await db.query("UPDATE video_uploads SET ready_at = '2026-12-25T00:00:00.000Z' WHERE id = $1", [id]);
-        await expire();
-        const advanced = await pollFor('/@streamer</loc><lastmod>2026-12-25</lastmod>');
+        const advanced = await pollFor('/@streamer</loc><lastmod>2026-12-25</lastmod>', { expireWhileWaiting: true });
         assert.ok(advanced, 'while public, the upload advanced the mixed channel entry');
         // Sharing-only revocation (the legacy column still says public), then a request whose every
         // rebuild check keeps failing -- forced with a counter stub: rebuild verdicts pass this
