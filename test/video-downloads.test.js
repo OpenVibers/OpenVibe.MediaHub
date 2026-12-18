@@ -267,6 +267,14 @@ function unzip(buf) {
         live.clips[505].visibility = 'public';
     });
 
+    await check('a clip re-cut after the cached read: chapters follow the fresh window (07:20)', async () => {
+        live.clips[505].start_time = 100;   // the trim moved: the 900 s moment falls outside the cut
+        try {
+            const page = await t.get('/c/505');
+            assert.ok(!page.text.includes('A robot drives by'), 'no in-window chapter from the old cut');
+        } finally { live.clips[505].start_time = 871.5; }
+    });
+
     await check('a private recording: its owner downloads it (a signed link), anyone else finds nothing', async () => {
         assert.strictEqual((await t.get('/v/6030/download/transcript.txt')).status, 404);
         assert.strictEqual((await t.get('/v/6030/download/video', { as: sam })).status, 404);

@@ -2260,11 +2260,13 @@ ${more || ''}
         // No current clip -> no chapter metadata, no download row, no seek window.
         const currentClip = await currentItem(req, res, 'clip', id);
         let clipChapterRows = [];
-        if (currentClip && clip.vod_id && live.isId(String(clip.vod_id))) {
-            const currentSource = await currentItem(req, res, 'vod', String(clip.vod_id));
-            if (currentSource) clipChapterRows = await resolveChapters({ id: String(clip.vod_id), vod: currentSource, live, chat, own: signedIn(req), asPerson: signedIn(req) ? (fn) => asPerson(req, res, fn) : null, stored: await storedChaptersOf(clip.vod_id) }).then((r) => r.chapters).catch(() => []);
+        // The CURRENT clip's source and window (07:20): a clip still readable but re-cut or
+        // re-pointed since the cached first read must not show chapters from the old cut.
+        if (currentClip && currentClip.vod_id && live.isId(String(currentClip.vod_id))) {
+            const currentSource = await currentItem(req, res, 'vod', String(currentClip.vod_id));
+            if (currentSource) clipChapterRows = await resolveChapters({ id: String(currentClip.vod_id), vod: currentSource, live, chat, own: signedIn(req), asPerson: signedIn(req) ? (fn) => asPerson(req, res, fn) : null, stored: await storedChaptersOf(currentClip.vod_id) }).then((r) => r.chapters).catch(() => []);
         }
-        const clipChapters = clipChaptersOf(clipChapterRows, clip);
+        const clipChapters = clipChaptersOf(clipChapterRows, currentClip);
         const side = companion({ kind: 'clip', id, watchId: clip.watch_id || null, chat: null, chapters: clipChapters, transcript: segs, long: false });
         const likes = await likesOf(req, 'clip', id);
 
