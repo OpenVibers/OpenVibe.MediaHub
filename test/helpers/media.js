@@ -39,6 +39,8 @@ async function startMedia({ maxSingle = 256 * 1024 * 1024 } = {}) {
     const requests = [];
     const deleted = [];
     const vods = new Map();        // OpenVibe.Video uploads: id → { id, title, visibility, user_id, bytes, types, status }
+    const captions = new Map();    // "v6026|es" → WebVTT text (seeded by tests)
+    const vodCaptions = new Map(); // "vodId|lang" → WebVTT text (seeded by tests)
     const deletedVods = [];
     const vodState = { duration: 42.5, completeFails: false };
     let vodSeq = 0;
@@ -94,6 +96,25 @@ async function startMedia({ maxSingle = 256 * 1024 * 1024 } = {}) {
         const entry = { method: req.method, path, query: url.search, authorization: req.headers.authorization || null, subject: req.headers['x-ov-subject'] || null, bytes: raw.length };
         requests.push(entry);
         if (state.down) return problem(res, 503, 'media.down', 'Media is restarting');
+        // ── Stored caption tracks (/v/:id/captions.vtt, /c/:id/captions.vtt?lang=, the M37 upstream) ──
+        const capMatch = /^\/(v|c)\/(\d+)\/captions\.vtt$/.exec(path);
+        if (capMatch && req.method === 'GET') {
+            const lang = url.searchParams.get('lang') || '';
+            const hit = captions.get(`${capMatch[1]}${capMatch[2]}|${lang}`);
+            if (hit) {
+                // Restricted tracks ride only with a viewer token (never the bare service read, never anonymous).
+                const auth = String(req.headers.authorization || '');
+                const isViewer = auth.startsWith('Bearer ') && auth !== `Bearer ${SERVICE_TOKEN}`;
+                if (hit.visibility !== 'public' && !isViewer) return problem(res, 404, 'media.not_found', 'No captions in that language');
+                res.writeHead(200, { 'Content-Type': 'text/vtt; charset=utf-8' });
+                return res.end(hit.text);
+            }
+            // The M35 proxy's VOD tracks (seedVodCaptions) share this one handler.
+            const text = capMatch[1] === 'v' ? vodCaptions.get(`${capMatch[2]}|${lang}`) : null;
+            if (!text) return problem(res, 404, 'media.not_found', 'No captions in that language');
+            res.writeHead(200, { 'Content-Type': 'text/vtt; charset=utf-8' });
+            return res.end(text);
+        }
         if (!path.startsWith('/api/v2/') && !path.startsWith('/o/') && !path.startsWith('/api/v1/') && !path.startsWith('/v/')) return problem(res, 404, 'route.not_found', 'no such route');
 
         // ── A VOD's bytes at its signed address (/v/vod-<id>.mp4?exp=&sig=stand-in, what …/signed-url hands out), with
@@ -261,8 +282,10 @@ async function startMedia({ maxSingle = 256 * 1024 * 1024 } = {}) {
             });
         }
 
-        const obj = objects.get(tail[0]);
+        const obj = objects.get(tail[0]) || [...objects.values()].find((o) => o.legacy_ref === tail[0]) || null;
         if (!obj) return problem(res, 404, 'media.object.not_found', 'No such object in this namespace');
+        // Real tenant boundary (M37 fix): an object seeded with an app_id resolves only in its own tenant.
+        if (obj.app_id && obj.app_id !== rest[0]) return problem(res, 404, 'media.object.not_found', 'No such object in this namespace');
         const sub = tail.slice(1);
 
         // PUT /objects/:id/content
@@ -377,8 +400,10 @@ async function startMedia({ maxSingle = 256 * 1024 * 1024 } = {}) {
         url, objects, sessions, requests, deleted, state, vods, deletedVods, vodState,
         bytesOf: (id) => (objects.get(id) && objects.get(id).bytes) || null,
         objectOf: (id) => objects.get(id) || null,
+        seedCaptions: (kind, id, lang, text, visibility = 'public') => captions.set(`${kind}${id}|${lang}`, { text, visibility }),
         setDown: (v) => { state.down = v; },
         setTokenRejects: (v) => { state.tokenRejects = v; },
+        seedVodCaptions: (id, lang, text) => vodCaptions.set(`${id}|${lang}`, text),
         downloadCalls: () => state.downloadCalls,
         busyDownloads: (n = 1) => { state.downloadBusy = n; },
         reset: () => { requests.length = 0; },
