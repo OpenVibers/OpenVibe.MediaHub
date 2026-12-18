@@ -2983,8 +2983,7 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
     // upload-backed entry is simply omitted. Moments are re-derived from the snapshot's rows,
     // so a revocation leaves at the very next serve and a restore returns likewise; a failed
     // read verdicts everything false (fail closed). The cache stays untouched.
-    async function serveableSitemapXml(entry) {
-        if (!entry || !Array.isArray(entry.urls)) return entry && entry.xml;
+    async function serveableSitemapUrls(entry, urls) {
         let rows = [];
         let readFailed = false;
         try {
@@ -3029,7 +3028,7 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
         for (const u of entry.uploads || []) if (verdicts.get(String(u.id)) === true && u.owner_username) userLive.add(u.owner_username);
         const kept = [];
         const keptLocs = new Set();
-        for (const u of entry.urls) {
+        for (const u of urls) {
             if (cachedMoments && cachedMoments.has(u.loc)) continue;                    // moments re-derived below
             if (u.upload != null && verdicts.get(String(u.upload)) !== true) continue;  // watch entries
             if (u.uploadOnly && !userLive.has(u.uploadOnly)) continue;                  // upload-only channels
@@ -3045,7 +3044,7 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
                 derived.push(e);
             }
         }
-        return seo.sitemapXml([...kept, ...derived]);
+        return [...kept, ...derived];
     }
     r.get('/sitemap.xml', async (req, res) => {
         // A warmed sitemap revalidates its uploads against the current Sharing audience before it is
@@ -3058,23 +3057,150 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
         // started before the revocation, so a still-revoked joined snapshot is rebuilt fresh past it,
         // and uploads (with any /@name entry only they support) that still cannot be verified are omitted from this answer.
         const sendXml = (xml) => res.type('application/xml').set('Cache-Control', cache.htmlHeaders({ maxAge: 0, swr: 0 })).send(xml);
+        // Chapter moments rechecked at serve time (20:53): the warmed snapshot keeps moments whose
+        // recording/clip/source went private since the build; fresh reads decide this serve, fail
+        // closed, cache untouched (re-publication serves them again). No clock advance needed.
+        const momentsStillPublic = async (snapshot, urls, deadlineAt) => {
+            const checks = snapshot.momentChecks || new Map();
+            const probes = snapshot.momentProbes;
+            if (!checks.size && (!probes || !probes.size)) return urls;
+            // Even an expired snapshot is checked (21:44): past its TTL it would otherwise
+            // republish a revoked moment until the rebuild behind it lands. Probes (01:55)
+            // cover items that were eligible at build but had no chapters then -- chapters
+            // saved since are picked up at serve time instead of waiting out the TTL.
+            const byItem = new Map();
+            if (probes) for (const [key, c] of probes) byItem.set(key, c);
+            for (const u of urls) {
+                const c = checks.get(u.loc);
+                if (c) {
+                    const key = `${c.kind}:${c.id}`;
+                    if (!byItem.has(key)) byItem.set(key, c);
+                }
+            }
+            if (!byItem.size) return urls;
+            if (performance.now() >= deadlineAt) return urls.filter((u) => !checks.has(u.loc));
+            // Every chapter source fresh on this path too (01:55): memories, agent steps and
+            // the Rundown episode all bypass this client's cache -- a warmed snapshot must
+            // not emit cached agent offsets after the source moved.
+            const liveNow = { ...live,
+                ...(live.vodMemoriesFresh ? { vodMemories: (vid) => live.vodMemoriesFresh(vid) } : {}),
+                ...(live.agentStepsFresh ? { agentSteps: (vid) => live.agentStepsFresh(vid) } : {}),
+                ...(live.rundownEpisodeFresh ? { rundownEpisode: (sid) => live.rundownEpisodeFresh(sid) } : {}) };
+            const freshThumbs = new Map();
+            const rebuiltMoments = new Map();   // clip key -> current moment locs (00:23)
+            const items = [...byItem.values()];
+            const runChecks = (async () => {
+            for (let i = 0; i < items.length; i += 8) {
+                if (performance.now() >= deadlineAt) break;
+                await Promise.all(items.slice(i, i + 8).map(async (c) => {
+                    if (performance.now() >= deadlineAt) return;
+                    try {
+                        if (c.kind === 'vod') {
+                            const d = await live.currentVod(c.id);
+                            const vod = d && d.vod;
+                            if (vod && vod.visibility === 'public' && !vod.is_recording) {
+                                if (performance.now() >= deadlineAt) return;
+                                // Rebuild the recording's moment links from its CURRENT chapter
+                                // source too (00:45: automatic or creator-saved, whichever the
+                                // resolver returns now), under its current watch address.
+                                const stored = await storedChaptersOf(c.id);
+                                if (performance.now() >= deadlineAt) return;
+                                const resolved = await resolveChapters({ id: String(c.id), vod, live: liveNow, chat, own: false, asPerson: null, stored }).catch(() => null);
+                                if (performance.now() >= deadlineAt) return;
+                                // Access re-verified after the chapter reads (02:05): a revocation
+                                // landing during resolveChapters must not emit on this serve either.
+                                const recheckData = await live.currentVod(c.id).catch(() => null);
+                                const reVod = recheckData && recheckData.vod;
+                                if (performance.now() >= deadlineAt || !reVod || reVod.visibility !== 'public' || reVod.is_recording
+                                    || String(reVod.watch_id || '') !== String(vod.watch_id || '')) return;
+                                freshThumbs.set(`vod:${c.id}`, reVod.thumbnail_url || null);
+                                const at = reVod.watch_id ? `/watch?v=${reVod.watch_id}` : `/v/${c.id}`;
+                                const cut = at.includes('?') ? '&' : '?';
+                                rebuiltMoments.set(`vod:${c.id}`, { at, locs: ((resolved && resolved.chapters) || []).slice(0, 200).map((row) => `${base}${at}${cut}t=${row.offset_seconds}`) });
+                            }
+                        } else {
+                            const cd = await live.currentClip(c.id).catch(() => null);
+                            const clip = cd && cd.clip;
+                            if (!clip || clip.visibility !== 'public') return;
+                            // Bound to the source the moment was built from (21:44): the clip must
+                            // still point at that recording, and that recording must still be public.
+                            const srcId = Number(c.sourceId);
+                            if (!Number.isSafeInteger(srcId) || srcId <= 0 || Number(clip.vod_id) !== srcId) return;
+                            // AI clips stay out of search: a clip that became auto-generated drops.
+                            if (clip.auto_generated) return;
+                            if (performance.now() >= deadlineAt) return;
+                            const sd = await live.currentVod(srcId).catch(() => null);
+                            const sourceVod = sd && sd.vod;
+                            if (!sourceVod || sourceVod.visibility !== 'public') return;
+                            if (performance.now() >= deadlineAt) return;
+                            // Rebuild the links from CURRENT source chapters and the clip's
+                            // CURRENT watch address (00:23): editing the source chapters moves
+                            // every rebased offset (a same-source trim likewise), and the warmed
+                            // locs would point at the wrong moments. Not finished by the deadline
+                            // -> no rebuilt entries this serve (fail closed, as before).
+                            const stored = await storedChaptersOf(srcId);
+                            if (performance.now() >= deadlineAt) return;
+                            const resolved = await resolveChapters({ id: String(srcId), vod: sourceVod, live: liveNow, chat: { streamEvents: async () => [] }, own: false, asPerson: null, stored }).catch(() => null);
+                            if (performance.now() >= deadlineAt) return;
+                            const reSourceData = await live.currentVod(srcId).catch(() => null);
+                            const reSource = reSourceData && reSourceData.vod;
+                            if (performance.now() >= deadlineAt || !reSource || reSource.visibility !== 'public') return;
+                            // Finish with the clip itself: its access can change during the chapter
+                            // or source reads without changing its window. Use only this row's art.
+                            const reClipData = await live.currentClip(c.id).catch(() => null);
+                            const reClip = reClipData && reClipData.clip;
+                            if (performance.now() >= deadlineAt || !reClip || reClip.visibility !== 'public' || reClip.auto_generated
+                                || Number(reClip.vod_id) !== srcId || String(reClip.watch_id || '') !== String(clip.watch_id || '')
+                                || JSON.stringify(clipWindowOf(reClip)) !== JSON.stringify(clipWindowOf(clip))) return;
+                            freshThumbs.set(`clip:${c.id}`, reClip.thumbnail_url || null);
+                            const rowsNow = clipChaptersOf(resolved && resolved.chapters, reClip).slice(0, 200);
+                            const at = reClip.watch_id ? `/watch?v=${reClip.watch_id}` : `/c/${c.id}`;
+                            const cut = at.includes('?') ? '&' : '?';
+                            rebuiltMoments.set(`clip:${c.id}`, { at, locs: rowsNow.map((row) => `${base}${at}${cut}t=${row.offset_seconds}`) });
+                        }
+                    } catch { /* fail closed: unconfirmed moments drop */ }
+                }));
+            }
+            })();
+            // The checks answer within a small deadline (21:44): a stalled read must not hold the
+            // sitemap, and a row it could not verify by then drops from this serve (fail closed).
+            let timer;
+            await Promise.race([runChecks, new Promise((r) => { timer = setTimeout(r, Math.max(0, deadlineAt - performance.now())); })]);
+            clearTimeout(timer);
+            // Moment links and artwork are rebuilt from the final authority rows; never
+            // serve a warmed moment whose recheck did not finish by the deadline.
+            const priorOf = new Map();
+            for (const u of urls) {
+                const c = checks.get(u.loc);
+                if (c && !priorOf.has(`${c.kind}:${c.id}`)) priorOf.set(`${c.kind}:${c.id}`, u);
+            }
+            const rebuiltEntries = [];
+            for (const [key, rebuilt] of rebuiltMoments) {
+                // A probed item with no warmed moment entry takes its lastmod from its own
+                // base entry in this serve (01:55).
+                const prior = priorOf.get(key) || urls.find((u) => u.loc === `${base}${rebuilt.at}`);
+                const fresh = freshThumbs.get(key);
+                for (const loc of rebuilt.locs) rebuiltEntries.push({ loc, ...(prior && prior.lastmod ? { lastmod: prior.lastmod } : {}), ...(fresh ? { images: [thumbVariant(fresh)] } : {}) });
+            }
+            return [...urls.filter((u) => !checks.has(u.loc)), ...rebuiltEntries];
+        };
         if (!sitemapCache) await rebuildSitemap();
         const served = sitemapCache;
-        // One serve-time snapshot decides the whole answer (11:20): serveableSitemapXml returns
-        // null only when a published upload failed that snapshot, and this request then rebuilds
-        // past it (a rebuild joined mid-flight may predate the revocation, so it re-verifies up
-        // to twice) before fail-closing to Live items only.
-        let xml = await serveableSitemapXml(served);
-        if (xml === null) {
+        const deadlineAt = performance.now() + 1500; // one Live authority budget across upload retries
+        // Live reads are bounded but may be slow. Check upload readiness and Sharing after
+        // those reads, from one snapshot, so no Live await can stale the whole upload verdict.
+        const serveable = async (snapshot) => serveableSitemapUrls(snapshot, await momentsStillPublic(snapshot, snapshot.urls, deadlineAt));
+        let urls = await serveable(served);
+        if (urls === null) {
             await rebuildSitemap();
             let fresh = sitemapCache;
-            xml = await serveableSitemapXml(fresh);
-            for (let attempt = 0; attempt < 2 && xml === null; attempt++) {
+            urls = await serveable(fresh);
+            for (let attempt = 0; attempt < 2 && urls === null; attempt++) {
                 await rebuildSitemap();
                 fresh = sitemapCache;
-                xml = await serveableSitemapXml(fresh);
+                urls = await serveable(fresh);
             }
-            if (xml === null) {
+            if (urls === null) {
                 // Fail-closed fallback (re-check 18:11): uploads and upload-only channels go, and a
                 // mixed channel's lastmod is rebuilt from Live items only -- this snapshot may carry
                 // a revoked upload's newer day, which no verified read has confirmed.
@@ -3082,14 +3208,14 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
                     const name = /\/@([A-Za-z0-9_]{1,32})$/.exec(String(u.loc || ''));
                     return name && fresh.itemDays && fresh.itemDays.has(name[1]) ? { ...u, lastmod: fresh.itemDays.get(name[1]) } : u;
                 });
-                return sendXml(seo.sitemapXml(kept));
+                return sendXml(seo.sitemapXml(await momentsStillPublic(fresh, kept, deadlineAt)));
             }
-            return sendXml(xml);
+            return sendXml(seo.sitemapXml(urls));
         }
-        // Expired -- or stamped far in the future by a clock step (11:40): a snapshot whose
-        // build finished under a jumped clock would otherwise never expire again.
+        // Expired -- or stamped far in the future by a clock step: start a new build
+        // without swapping the pinned snapshot this request just verified.
         if (served.at - Date.now() > 60_000 || Date.now() - served.at >= SITEMAP_TTL_MS) rebuildSitemap();
-        return sendXml(xml);
+        return sendXml(seo.sitemapXml(urls));
     });
     async function buildSitemap() {
         const [{ vods, clips }, uploaded, shelf] = await Promise.all([catalog(), ctx.videoUploads.latest(500), shelves.shelves()]);
@@ -3178,6 +3304,8 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
         // wait on up to 200 sequential lookups (re-check): enrichment runs at bounded concurrency under
         // a small explicit deadline — whatever is not reached this build is announced by the sweep at
         // publish time instead. Best-effort: the watch pages above stand regardless.
+        const momentChecks = new Map();   // loc -> { kind, id, sourceId }: what a serve must recheck
+        const momentProbes = new Map();   // kind:id -> check: every eligible job, chapters or not (01:55)
         try {
             const jobs = [];
             for (const it of vods.slice(0, 100)) { const id = Number(it && it.id); if (Number.isSafeInteger(id) && id > 0) jobs.push({ kind: 'vod', id, it }); }
@@ -3186,17 +3314,42 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
                 if (job.kind === 'vod') {
                     const data = await live.currentVod(job.id).catch(() => null);
                     const vod = data && data.vod;
-                    if (!vod || vod.visibility !== 'public' || vod.is_recording || thinRecording(vod, transcriptSegments(vod).length)) return [];
-                    if (Date.now() > deadline) return [];
-                    const resolved = await resolveChapters({ id: String(job.id), vod, live, chat, own: false, asPerson: null, stored: null }).catch(() => null);
+                    if (Date.now() >= deadline || !vod || vod.visibility !== 'public' || vod.is_recording || thinRecording(vod, transcriptSegments(vod).length)) return [];
+                    momentProbes.set(`vod:${job.id}`, { kind: 'vod', id: job.id });
+                    const stored = await storedChaptersOf(job.id);
+                    if (Date.now() >= deadline) return [];
+                    const resolved = await resolveChapters({ id: String(job.id), vod, live, chat, own: false, asPerson: null, stored }).catch(() => null);
+                    if (Date.now() >= deadline) return [];
                     const at = vod.watch_id ? `/watch?v=${vod.watch_id}` : `/v/${job.id}`;
                     const cut = at.includes('?') ? '&' : '?';
-                    return ((resolved && resolved.chapters) || []).slice(0, 200).map((row) => ({ loc: `${base}${at}${cut}t=${row.offset_seconds}`, lastmod: day(vod.updated_at || vod.created_at) }));
+                    // A moment entry carries no <video:video> of its own (20:14): pairing a chapter's
+                    // segment duration with the whole recording file misdescribes both. The one accurate
+                    // video entry stays on the item's own URL (sitemapVideo above); chapters ride as
+                    // Clip hasPart metadata in the watch page's JSON-LD. The moment carries the fresh
+                    // thumbnail as its image, like M64.
+                    const rows = ((resolved && resolved.chapters) || []).slice(0, 200);
+                    const thumb = thumbVariant(vod.thumbnail_url);
+                    return rows.map((row) => {
+                        const loc = `${base}${at}${cut}t=${row.offset_seconds}`;
+                        momentChecks.set(loc, { kind: 'vod', id: job.id });
+                        return { loc, lastmod: day(vod.updated_at || vod.created_at), ...(thumb ? { images: [thumb] } : {}) };
+                    });
                 }
-                const rows = await clipMomentRows(live, job.id, deadline);
+                const { rows: foundRows, thumbnail_url, vod_id: sourceVodId, window: clipWin } = await clipMomentRows(live, job.id, deadline, storedChaptersOf);
+                if (Date.now() >= deadline) return [];
+                if (sourceVodId != null) momentProbes.set(`clip:${job.id}`, { kind: 'clip', id: job.id, sourceId: Number(sourceVodId), winStart: clipWin ? clipWin.start : undefined, winStop: clipWin ? clipWin.stop : undefined });
+                const rows = foundRows.slice(0, 200);
                 const at = job.it.watch_id ? `/watch?v=${job.it.watch_id}` : `/c/${job.id}`;
                 const cut = at.includes('?') ? '&' : '?';
-                return rows.slice(0, 200).map((row) => ({ loc: `${base}${at}${cut}t=${row.offset_seconds}`, lastmod: day(job.it.updated_at || job.it.created_at) }));
+                const thumb = thumbVariant(thumbnail_url);
+                // As for recordings above: no per-moment video entry pairing a chapter segment with
+                // the whole clip file, and no duration from the cached catalog row -- the clip's own
+                // entry keeps the one accurate video entry; the moment carries the fresh thumbnail.
+                return rows.map((row) => {
+                    const loc = `${base}${at}${cut}t=${row.offset_seconds}`;
+                    momentChecks.set(loc, { kind: 'clip', id: job.id, sourceId: Number(sourceVodId), winStart: clipWin ? clipWin.start : undefined, winStop: clipWin ? clipWin.stop : undefined });
+                    return { loc, lastmod: day(job.it.updated_at || job.it.created_at), ...(thumb ? { images: [thumb] } : {}) };
+                });
             };
             const deadline = Date.now() + 1500;
             const found = new Array(jobs.length);
@@ -3204,7 +3357,7 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
             const workers = Promise.all(Array.from({ length: Math.min(8, jobs.length) }, async () => {
                 while (next < jobs.length) {
                     const i = next++;
-                    if (Date.now() > deadline) return;
+                    if (Date.now() >= deadline) return;
                     found[i] = await momentRows(jobs[i]).catch(() => []);
                 }
             }));
@@ -3216,7 +3369,7 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
             clearTimeout(timer);
             for (const rows of found) if (rows) urls.push(...rows);
         } catch { /* moments are best-effort discovery; the watch pages above stand */ }
-        sitemapCache = { at: Date.now(), xml: seo.sitemapXml(urls), uploads: published, urls, itemDays, momentUploadByLoc };
+        sitemapCache = { at: Date.now(), uploads: published, urls, itemDays, momentUploadByLoc, momentChecks, momentProbes };
         return sitemapCache;
     }
 

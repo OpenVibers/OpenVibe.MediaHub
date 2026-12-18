@@ -300,7 +300,8 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
             return getJson(`/api/vods/${id}/memories`);
         },
         /** Authority read of a recording's moments (?fresh=1): bypasses the shared-read cache, so
-         *  two reads around an edit actually differ (IndexNow's send-time approval, 10:17). */
+         *  two reads around an edit actually differ (IndexNow's send-time approval, 10:17). The
+         *  sitemap's serve-time chapter rebuild reads current chapters the same way. */
         vodMemoriesFresh(id) {
             return getJson(`/api/vods/${id}/memories`, { fresh: true });
         },
@@ -308,8 +309,18 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
         rundownEpisode(streamId) {
             return isId(streamId) ? getJson(`/api/rundown/e/${streamId}`) : Promise.resolve(null);
         },
+        /** Authority read of the Rundown episode (?fresh=1): the sitemap's serve-time chapter
+         *  rebuild must not emit this client's cached episode after the producer moved a topic. */
+        rundownEpisodeFresh(streamId) {
+            return isId(streamId) ? getJson(`/api/rundown/e/${streamId}`, { fresh: true }) : Promise.resolve(null);
+        },
         agentSteps(id) {
             return getJson(`/api/vods/${id}/agent-steps`);
+        },
+        /** Authority read of an agent recording's steps (?fresh=1): step offsets update in
+         *  place, so the sitemap warm path reads past the cache (02:05). */
+        agentStepsFresh(id) {
+            return getJson(`/api/vods/${id}/agent-steps`, { fresh: true });
         },
         agentStepsAs: (token, id) => asPerson(token, 'GET', `/api/vods/${id}/agent-steps`),
         /** What was heard in a VOD, as caption cues in its own time ("[laughter]"; Live's sound-captions.js), or null. */

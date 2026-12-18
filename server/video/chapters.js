@@ -310,23 +310,32 @@ function clipChaptersOf(list, clip) {
  * rows its watch page lists. Used where only an id is at hand (the sitemap; the sweep's own copy
  * lands with its branch). Returns [] on any doubt.
  */
-async function clipMomentRows(live, clipId, deadline = 0) {
+async function clipMomentRows(live, clipId, deadline = 0, storedOf = null) {
     // Between-step deadline checks (re-check): a caller on a clock (the sitemap's cold build) passes
     // one; work already in flight stops at the next step instead of running its whole chain out.
-    const stale = () => deadline && Date.now() > deadline;
+    const stale = () => deadline && Date.now() >= deadline;
+    const noMoment = { rows: [], thumbnail_url: null, preview_url: null, username: null, vod_id: null };
     try {
         const clipData = await live.currentClip(clipId);
         const clip = clipData && clipData.clip;
         const vodId = clip && Number(clip.vod_id);
-        if (!clip || clip.visibility !== 'public' || clip.auto_generated || !Number.isSafeInteger(vodId) || vodId <= 0) return [];
-        if (stale()) return [];
+        if (!clip || clip.visibility !== 'public' || clip.auto_generated || !Number.isSafeInteger(vodId) || vodId <= 0) return noMoment;
+        if (stale()) return noMoment;
         const sourceData = await live.currentVod(vodId);
         const sourceVod = sourceData && sourceData.vod;
-        if (!sourceVod || sourceVod.visibility !== 'public') return [];
-        if (stale()) return [];
-        const resolved = await resolveChapters({ id: String(vodId), vod: sourceVod, live, chat: { streamEvents: async () => [] }, own: false, asPerson: null, stored: null }).catch(() => null);
-        return clipChaptersOf(resolved && resolved.chapters, clip);
-    } catch { return []; }
+        if (!sourceVod || sourceVod.visibility !== 'public') return noMoment;
+        if (stale()) return noMoment;
+        // Creator-saved chapters are the current chapter source too (00:58): a clip whose
+        // source carries ONLY creator chapters must still seed bounded moment candidates
+        // at build, or serve-time rebuilds have no check entry to rebuild from.
+        const stored = storedOf ? await storedOf(vodId).catch(() => null) : null;
+        if (stale()) return noMoment;
+        const resolved = await resolveChapters({ id: String(vodId), vod: sourceVod, live, chat: { streamEvents: async () => [] }, own: false, asPerson: null, stored }).catch(() => null);
+        if (stale()) return noMoment;
+        // Thumbnail, preview and uploader ride along from this fresh read (re-check): a caller must
+        // never fall back to the cached catalog copy of the clip, which can be minutes stale.
+        return { rows: clipChaptersOf(resolved && resolved.chapters, clip), thumbnail_url: clip.thumbnail_url || null, preview_url: clip.preview_url || null, username: clip.username || null, vod_id: vodId, window: clipWindowOf(clip) };
+    } catch { return noMoment; }
 }
 
 /**
