@@ -84,7 +84,7 @@ function startLive() {
         }
         return json(200, m[1] === 'vods' ? { vod: item, clips: [] } : { clip: item });
     });
-    return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({ url: `http://127.0.0.1:${server.address().port}`, vods, calls, close: () => new Promise((r) => server.close(r)) })));
+    return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({ url: `http://127.0.0.1:${server.address().port}`, vods, clips, calls, close: () => new Promise((r) => server.close(r)) })));
 }
 
 /** Files of a .zip (stored or deflated), checked against their CRC. */
@@ -256,6 +256,15 @@ function unzip(buf) {
         assert.strictEqual((await t.get('/c/505/download/transcript.txt')).status, 404, 'nothing to transcribe');
         const v = await t.get('/c/505/download/video');
         assert.strictEqual(v.headers.get('location'), `https://openvibe.media/c/505?download=1&name=${encodeURIComponent('Clip from stream - Maticus - 2026-10-26')}`);
+    });
+
+    await check('a clip revoked after the cached read: no chapter metadata or download row (07:07)', async () => {
+        live.clips[505].visibility = 'private';
+        const page = await t.get('/c/505');
+        assert.ok(!page.text.includes('/c/505/download/video'), 'no download row for a revoked clip');
+        assert.ok(!page.text.includes('<track kind="chapters"'), 'no chapters track for a revoked clip');
+        assert.ok(!page.text.includes('Birds at the feeder'), 'no chapter metadata for a revoked clip');
+        live.clips[505].visibility = 'public';
     });
 
     await check('a private recording: its owner downloads it (a signed link), anyone else finds nothing', async () => {
