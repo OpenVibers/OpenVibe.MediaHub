@@ -1,7 +1,7 @@
 'use strict';
-// What openvibe.video tells an agent about itself (openvibe-shared/agent-layer): /.well-known/agent.json.
-// Video's own public read API, docs and OpenAPI live on this host. Video has no dedicated MCP
-// server; the shared agent layer can still point agents to the network's discovery tools.
+// What openvibe.video tells an agent about itself (openvibe-shared/agent-layer): /.well-known/agent.json and
+// /.well-known/mcp.json. Video's own public read API, docs and OpenAPI live on this host. Video has no
+// dedicated MCP server; it advertises the OpenVibe network MCP server.
 module.exports = {
     id: 'video',
     name: 'OpenVibe.Video',
@@ -11,6 +11,7 @@ module.exports = {
     api: '/api/v1/video',
     docs: '/docs',
     openapi: '/openapi.json',
+    mcp: { transport: 'streamable-http', url: 'https://openvibe.services/mcp' },
     policy: {
         auth: ['none', 'Network OIDC'],
         rateLimit: 'The public watch pages are not rate-limited by the app; the playlist API is limited to 120 reads a minute and 3,000 an hour per caller',

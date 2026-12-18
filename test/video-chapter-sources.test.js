@@ -22,8 +22,12 @@ function request(base, path, host) {
     });
 }
 
-function jsonResponse(body, status = 200) {
-    return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+function jsonResponse(body, status = 200, freshProof = false) {
+    // The real Live producer stamps x-ov-fresh-read: 1 on a ?fresh=1 authority read (Live
+    // #1509); the fixture models it so per-response proof gates see a valid producer.
+    const headers = { 'content-type': 'application/json' };
+    if (freshProof) headers['x-ov-fresh-read'] = '1';
+    return new Response(JSON.stringify(body), { status, headers });
 }
 
 const vod = {
@@ -36,7 +40,7 @@ const vod = {
 };
 
 (async () => {
-    const state = { rundownDown: false, eventsDown: false };
+    const state = { rundownDown: false, eventsDown: false, proofMissing: false };
     const vod2 = { ...vod, id: 502, stream_id: 2002, title: 'A stream with only AI moments' };
     const vod3 = { ...vod, id: 503, stream_id: 2003, title: 'An agent recording with every chapter source' };
     const realFetch = globalThis.fetch;
@@ -44,10 +48,10 @@ const vod = {
         const u = new URL(String(url));
         if (u.hostname === 'live.test' || u.hostname === 'chat.test') {
             const p = u.pathname;
-            if (p === '/api/vods/501') return jsonResponse({ vod, clips: [] });
-            if (p === '/api/vods/502') return jsonResponse({ vod: vod2, clips: [] });
+            if (p === '/api/vods/501') return jsonResponse({ vod, clips: [] }, 200, u.searchParams.get('fresh') === '1' && !state.proofMissing);
+            if (p === '/api/vods/502') return jsonResponse({ vod: vod2, clips: [] }, 200, u.searchParams.get('fresh') === '1' && !state.proofMissing);
             if (p === '/api/vods/502/memories') return jsonResponse({ memories: [{ offset_seconds: 15, description: 'Only AI chapter' }] });
-            if (p === '/api/vods/503') return jsonResponse({ vod: vod3, clips: [] });
+            if (p === '/api/vods/503') return jsonResponse({ vod: vod3, clips: [] }, 200, u.searchParams.get('fresh') === '1' && !state.proofMissing);
             if (p === '/api/vods/503/memories') return jsonResponse({ memories: [{ offset_seconds: 25, description: 'AI fallback moment' }] });
             if (p === '/api/vods/503/agent-steps') return jsonResponse({ task: 'Fix checkout', steps: [
                 { offset_seconds: 5, title: 'Agent setup', status: 'started' },
@@ -162,6 +166,17 @@ const vod = {
             const vtt = await getVideo('/v/502/chapters.vtt');
             assert.strictEqual(vtt.status, 200);
             assert.ok(vtt.text.includes('Only AI chapter'));
+        });
+        await check('without the producer proof header, fresh-gated chapter downloads refuse (01:55)', async () => {
+            state.proofMissing = true;
+            try {
+                const vtt = await getVideo('/v/501/chapters.vtt');
+                assert.strictEqual(vtt.status, 404, 'a fresh read without the producer proof does not authorize the download');
+                const page = await getVideo('/v/501');
+                assert.strictEqual(page.status, 200, 'the public page still renders from the ordinary read');
+            } finally { state.proofMissing = false; }
+            const healed = await getVideo('/v/501/chapters.vtt');
+            assert.strictEqual(healed.status, 200, 'with the producer proof back, the download serves');
         });
     } finally {
         await t.close();
