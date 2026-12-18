@@ -406,6 +406,28 @@ function videoLd({ base, path, item, title, description, chapterList, partOf }) 
     };
 }
 
+/** JSON-LD Clip for a clip page (media-brain item 8, M70): the clip as a segment of its source
+ * recording -- exact window offsets from clipWindowOf (the one playback window; fractional ends
+ * stay fractional) and partOfVideo to the source page. Null without a source or a mappable
+ * window, so the VideoObject node stands alone there, as before. */
+function clipLd({ base, path, item, title, description, partOf }) {
+    const win = partOf ? clipWindowOf(item) : null;
+    if (!win) return null;
+    const thumb = httpsUrl(item.thumbnail_url);
+    return {
+        '@context': 'https://schema.org',
+        '@type': 'Clip',
+        name: String(title || item.title || 'Clip').slice(0, 110),
+        url: `${base}${path}`,
+        description: String(description || title || '').slice(0, 500) || undefined,
+        startOffset: win.start,
+        endOffset: win.stop,
+        partOfVideo: { '@type': 'VideoObject', url: `${base}${partOf}` },
+        ...(thumb ? { thumbnailUrl: [thumb] } : {}),
+        ...(item.created_at ? { uploadDate: isoTime(item.created_at) } : {}),
+    };
+}
+
 // A watch page's title: streamers reuse stream titles ("Fortnite!" titled twelve different recordings' pages on
 // 2026-10-17), so the channel and the day make each page's title its own in search results and browser tabs.
 function watchTitle(title, who, iso) {
@@ -2294,6 +2316,11 @@ ${more || ''}
             if (!fresh || fresh.visibility !== 'public') moment = null;
         }
 
+        // The Clip node's partOfVideo and the VideoObject's isPartOf name the source only
+        // through the final authority below (sourceHref: the freshly read, currently public
+        // bound source) -- never a catalog copy or a bare vod_id guess, and the whole
+        // structured-data block is suppressed when the final clip is not (or no longer)
+        // public, so an unlisted clip carries neither relationship however it was warmed.
         const clipWin = clipWindowOf(clip);
         // No mappable window (re-check 16:50): both seek forms stay on the plain page -- a wall-clock
         // link would fall back to source offset 0 (a plausible but wrong seek), and a relative seek
@@ -2381,7 +2408,7 @@ ${more || ''}
             description: moment ? (moment.excerpt ? `${moment.title}: ${moment.excerpt}` : moment.title) : (clip.ai_overview || factualDescription('clip', clip)),
             canonical: moment ? `${base}${watchPath}${watchPath.includes('?') ? '&' : '?'}t=${moment.start}` : `${base}${watchPath}`,
             ...(ownOnly || aiClip || finalUnlisted ? {} : {
-                jsonLd: videoLd({ base, path: watchPath, item: clip, title: clip.title || 'Clip', description: clip.ai_overview || factualDescription('clip', clip) || attribution, partOf: sourceHref }),
+                jsonLd: [videoLd({ base, path: watchPath, item: clip, title: clip.title || 'Clip', description: clip.ai_overview || factualDescription('clip', clip) || attribution, partOf: sourceHref }), clipLd({ base, path: watchPath, item: clip, title: clip.title || 'Clip', description: clip.ai_overview || factualDescription('clip', clip) || attribution, partOf: sourceHref })].filter(Boolean),
                 image: thumbVariant(clip.thumbnail_url) || undefined, ogType: 'video.other',
             }),
             sharedScripts: ['ov-views.js', 'ov-thread.js', ...PREFS_SHARED, ...TIMELINE_SHARED],
