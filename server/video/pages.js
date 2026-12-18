@@ -1130,6 +1130,19 @@ function createVideoRoutes(ctx) {
         if (!rec || !rec.joined || String(rec.vod_id) !== String(vod.id)) return null;
         return verifiedPartsOf(vod);
     }
+    /** The segments a wall-clock time maps through for this presented VOD: a joined
+     * recording's verified parts, or -- for an ordinary split recording's part page --
+     * that part's one verified span within the stream (its stream_offset_sec), so a
+     * copied wall-clock link reopens where it was copied instead of off by the offset.
+     * Null when neither is verified (flat/elapsed handling applies upstream). */
+    function seekPartsOf(vod) {
+        const joined = joinedVerifiedParts(vod);
+        if (joined) return joined;
+        const off = vod && vod.stream_offset_sec != null ? Number(vod.stream_offset_sec) : NaN;
+        if (!Number.isFinite(off) || off < 0) return null;
+        const dur = Number(vod.duration_seconds);
+        return [{ start: 0, duration: Number.isFinite(dur) && dur > 0 ? dur : Infinity, streamOffset: off }];
+    }
     /** Wall-clock segments for Copy link at time (M71/20:41, bounded 20:53): "mediaFromMs:mediaToMs:wallBaseMs"
      * triples in the page's media time (mediaToMs -1 = unbounded). Joined playback maps through BOUNDED
      * verified part ranges -- even one verified part keeps its known stream offset, and positions outside
@@ -1138,7 +1151,7 @@ function createVideoRoutes(ctx) {
     function copyTimeMap(sourceVod, offsetSec = 0, stopSec = Infinity) {
         const startSec = utcSeconds(sourceVod && sourceVod.stream_started_at);
         if (!Number.isFinite(startSec)) return null;
-        const parts = joinedVerifiedParts(sourceVod);
+        const parts = seekPartsOf(sourceVod);
         if (Array.isArray(parts) && !parts.length) return null;
         if (Array.isArray(parts)) {
             const segs = [];
@@ -2143,7 +2156,7 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         const side = companion({ kind: 'vod', id, watchId: vod.watch_id || null, chat: chatRows, chapters: mems, transcript: segs, long: Number(vod.duration_seconds) >= 3600,
             ...(chapterNote ? { notes: { chapters: chapterNote } } : {}) });
         const likes = await likesOf(req, 'vod', id);
-        if (seekRedirect(req, res, watchPath, seekOffset(req.query.t, vod.stream_started_at, vod.duration_seconds, 0, joinedVerifiedParts(vod)))) return;
+        if (seekRedirect(req, res, watchPath, seekOffset(req.query.t, vod.stream_started_at, vod.duration_seconds, 0, seekPartsOf(vod)))) return;
         const vodCopyMap = copyTimeMap(vod);
         // A chapter moment (M45): ?t= on a chapter makes this page the moment's own (title, description,
         // canonical, strip), exactly where the VideoObject and its Clip parts are emitted.
@@ -2329,8 +2342,6 @@ ${more || ''}
         // No mappable window (re-check 16:50): both seek forms stay on the plain page -- a wall-clock
         // link would fall back to source offset 0 (a plausible but wrong seek), and a relative seek
         // has no verified end to count back from.
-        if (clipWin && seekRedirect(req, res, watchPath, seekOffset(req.query.t, currentSource ? currentSource.stream_started_at : null, clipWin.stop - clipWin.start, clipWin.start, joinedVerifiedParts(currentSource)))) return;
-        const clipCopyMap = clipWin && currentSource ? copyTimeMap(currentSource, clipWin.start, clipWin.stop) : null;
         // Final authority (21:39, 10:06): re-read the current clip and its bound source right
         // before emission -- the final clip must still be public (the moment/index decision),
         // still bound to the same source, and still the same window the borrowed chapters
@@ -2372,6 +2383,14 @@ ${more || ''}
         const entryHls = String(clip.hls_url || '');
         const entrySegsJson = JSON.stringify(segs);
         clip = finalClip;
+        // Wall-clock seek and the copy-time map bind to the FINAL pair (re-check): the
+        // entry-time source map must not redirect or render timing after a trim,
+        // re-point or access loss landed during rendering. An unverifiable pair falls
+        // back to elapsed/plain time only.
+        const pairVerified = Boolean(finalClip && finalSourcePublicNow && !repointed && sameWindow(clipWin, finalWindow));
+        const finalWin = pairVerified ? finalWindow : null;
+        if (finalWin && seekRedirect(req, res, watchPath, seekOffset(req.query.t, finalSource ? finalSource.stream_started_at : null, finalWin.stop - finalWin.start, finalWin.start, finalSource ? seekPartsOf(finalSource) : null))) return;
+        const clipCopyMap = finalWin && finalSource ? copyTimeMap(finalSource, finalWin.start, finalWin.stop) : null;
         watchPath = clip.watch_id ? `/watch?v=${clip.watch_id}` : `/c/${id}`;
         facts = watchFacts(publicViewsOf(clip), clip.created_at, clip.duration_seconds != null ? clip.duration_seconds : clip.duration, clip.visibility, ownerWatched);
         if (!finalSourcePublicNow && entryVodId) downloadsOk = false;

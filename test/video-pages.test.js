@@ -1576,6 +1576,24 @@ function countOccurrences(haystack, needle) {
         assert.ok((await getVideo('/c/210')).text.includes('ovv-about-parts'), 'fresh supported again: parts return');
     });
 
+    await check('a clip wall-clock seek and copy map bind to the final pair, not the entry source (re-check)', async () => {
+        const wall = await getVideo('/c/210?t=2026-10-26T21%3A05%3A50.000Z');
+        assert.strictEqual(wall.status, 302, 'a wall-clock link into the clip window redirects');
+        assert.ok(String(wall.headers.location).includes('t=100'), `mapped through the pair to the clip offset (${wall.headers.location})`);
+        live.setDetailSlowMs(400);
+        try {
+            const pending = getVideo('/c/210?t=2026-10-26T21%3A05%3A50.000Z');
+            await new Promise((r) => setTimeout(r, 900));
+            live.setClip210VodId(6027);
+            const page = await pending;
+            assert.strictEqual(page.status, 200, 'a re-point during rendering must not redirect on the entry-time source map');
+            assert.ok(!page.text.includes('data-ovv-copy-time-map='), 'the rendered copy map is elapsed-only when the final pair cannot be verified');
+        } finally {
+            live.setClip210VodId(0);
+            live.setDetailSlowMs(0);
+        }
+    });
+
     await check('a source revoked during rendering emits no borrowed chapters (21:39)', async () => {
         const normal = (await getVideo('/c/201')).text;
         assert.ok(normal.includes('<track kind="chapters"'), 'the public source lends its chapters to the clip page');
