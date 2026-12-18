@@ -133,6 +133,8 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
             return unavailable(url, 'not JSON');
         }
         if (fresh && body && typeof body === 'object') {
+            // Explicit per-response freshness proof (00:58): this exact response came down
+            // the authority path. Non-enumerable: the body is otherwise untouched.
             Object.defineProperty(body, '_freshProof', { value: freshProof === true, enumerable: false });
         }
         return fresh ? body : remember(url, body);
@@ -265,8 +267,9 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
         vod(id) {
             return getJson(`/api/vods/${id}`);
         },
-        /** One detail read at serve time (re-check 10:57): fresh from Live, never the stale-revalidate cache,
-         *  so a warmed public answer cannot outlive the item going private. Null when Live says 404. */
+        /** One detail read at serve time (re-check 10:57): an authority read (?fresh=1 -- bypasses Live's
+         *  shared-read cache and records no view), never this client's stale-revalidate cache, so a warmed
+         *  public answer cannot outlive the item going private. Null when Live says 404. */
         currentVod(id) {
             return getJson(`/api/vods/${id}`, { fresh: true });
         },

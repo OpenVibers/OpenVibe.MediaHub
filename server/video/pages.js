@@ -810,15 +810,19 @@ function createVideoRoutes(ctx) {
      *  legacy ref, then read AI's track inventory. Any failure = no translations (source only). */
     async function vodCaptionLangs(vod, token = null) {
         try {
-            if (!ctx.videoAi || !ctx.videoAi.objectCaptionLangs) return { entries: [], sourceBase: null };
+            if (!ctx.videoAi || !ctx.videoAi.objectCaptionLangs) return { entries: [], sourceBase: null, sourceLang: null };
             // Object id from the authorized vod payload itself (never a cross-tenant lookup:
             // MediaHub's service credential cannot resolve Live-owned objects in Media's live tenant).
             const objectId = vod && /^med_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(vod.object_id || '')) ? String(vod.object_id) : null;
-            if (!objectId) return { entries: [], sourceBase: null };
+            if (!objectId) return { entries: [], sourceBase: null, sourceLang: null };
             const entries = await ctx.videoAi.objectCaptionLangs(objectId, token);
             const source = entries.map((e) => e.source_lang).find(Boolean);
-            return { entries: entries || [], sourceBase: source ? String(source).split('-')[0].toLowerCase() : null };
-        } catch { return { entries: [], sourceBase: null }; }
+            // The FULL canonical source tag (05:45): matching on the base language
+            // alone returns the source for an unstored variant ask (en-GB when only
+            // en is stored) and shadows a genuinely stored variant track.
+            const sourceLang = source ? cleanVodLang(source) : null;
+            return { entries: entries || [], sourceBase: sourceLang ? sourceLang.split('-')[0].toLowerCase() : null, sourceLang };
+        } catch { return { entries: [], sourceBase: null, sourceLang: null }; }
     }
 
     /** The creator's saved chapters for a recording (M39, as M38), or null when none were saved. */
@@ -1831,10 +1835,13 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         const reqLang = langAsk ? cleanVodLang(req.query.lang) : null;
         if (langAsk && !reqLang) return notFoundVtt(req, res);
         if (reqLang) {
-            const { entries, sourceBase } = await vodCaptionLangs(data.vod, await viewerTokenFor(req, res));
-            const isSource = sourceBase && reqLang.split('-')[0].toLowerCase() === sourceBase;
+            const { entries, sourceLang } = await vodCaptionLangs(data.vod, await viewerTokenFor(req, res));
+            // Full canonical tag first (05:45): only an exact source-tag ask falls
+            // through to the source transcript; a stored variant (en-GB) proxies its
+            // own track, and an unstored variant 404s instead of returning English.
+            const isSource = sourceLang && reqLang === sourceLang;
             if (!isSource) {
-                if (!entries.some((e) => e.lang === reqLang) || !ctx.media || !ctx.media.vodCaptionsText) return notFoundVtt(req, res);
+                if (!entries.some((e) => cleanVodLang(e.lang) === reqLang) || !ctx.media || !ctx.media.vodCaptionsText) return notFoundVtt(req, res);
                 const text = await ctx.media.vodCaptionsText(id, reqLang, await viewerTokenFor(req, res));
                 if (!text) return notFoundVtt(req, res);
                 const decided = await vodTrackDecision(req, res, id);
@@ -1995,8 +2002,8 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         const clips = Array.isArray(data.clips) ? data.clips.filter((c) => c && c.visibility !== 'private') : [];
 
         const segs = transcriptSegments(vod);
-        const captionLangs = segs.length ? await vodCaptionLangs(vod, await viewerTokenFor(req, res)) : { entries: [], sourceBase: null };
-        const translationTracks = captionLangs.entries.filter((e) => !captionLangs.sourceBase || e.lang.split('-')[0].toLowerCase() !== captionLangs.sourceBase);
+        const captionLangs = segs.length ? await vodCaptionLangs(vod, await viewerTokenFor(req, res)) : { entries: [], sourceBase: null, sourceLang: null };
+        const translationTracks = captionLangs.entries.filter((e) => !captionLangs.sourceLang || cleanVodLang(e.lang) !== captionLangs.sourceLang);
         // Chapters, comments, chat replay, the playlist form and up next do not depend on each other: asked together
         // (one after another, five services' answers in turn, the page's p95 was 581 ms on 2026-10-17).
         const fail = Symbol('failed');
@@ -2200,6 +2207,34 @@ ${more || ''}
                     ? html`<p class="ovv-source"><i class="ovg-fill" data-ov-icon="film" aria-hidden="true"></i> Cut from a stream recording that is not public any more.</p>`
                     : html`<p class="ovv-source">Cut from <a href="${fullRecording}">${sourceTitle || 'the recording it came from'}</a>${clipAt ? html` at ${clipAt}` : ''}${sourceWho ? html` · <span${markAttr({ username: clip.source_streamer_username })}>${sourceWho}</span>'s stream` : ''}</p>`;
         const facts = watchFacts(publicViewsOf(clip), clip.created_at, clip.duration_seconds != null ? clip.duration_seconds : clip.duration, clip.visibility, ownerWatched);
+        // The source parts this clip spans (M69): a clip cut across a join of a joined recording names
+        // the verified parts its window overlaps, linked to the source at each part's start. The source
+        // is read FRESH and must be public right now (20:14): the catalog copy above can outlive a
+        // revocation and would keep exposing part timings. The window is clipWindowOf's, the one
+        // playback window: end_time and duration disagreeing takes the earlier stop, and an
+        // unmappable window lists nothing.
+        // One fresh resolution for window, source and links (23:20): the clip is re-read
+        // fresh, and only a clip still pointing at the SAME recording this page's links name
+        // lists parts -- a re-pointed clip omits the list rather than mixing the new clip's
+        // window with the old source's parts. The clip's own visibility is part of the same
+        // fresh read: unlisted since the catalog copy was warmed lists nothing.
+        const freshClipData = live.currentClip ? await live.currentClip(id).catch(() => null) : null;
+        const freshClip = freshClipData && freshClipData.clip;
+        const sameSource = Boolean(freshClip && clip.vod_id && Number(freshClip.vod_id) === Number(clip.vod_id));
+        const freshSourceData = sameSource && live.isId(String(freshClip.vod_id))
+            ? await live.currentVod(Number(freshClip.vod_id)).catch(() => null)
+            : null;
+        const freshSourceVod = freshSourceData && freshSourceData.vod;
+        const partsWin = freshClip ? clipWindowOf(freshClip) : null;
+        // Held until corrected Live #1509 is deployed (00:46, 00:58): BOTH exact responses
+        // must carry the freshness proof header -- against a Live that ignores ?fresh=1
+        // they can still answer from its warm shared cache, and no shared marker or
+        // generic no-store counts as proof for these two reads.
+        const freshSupported = Boolean(freshClipData && freshClipData._freshProof === true && freshSourceData && freshSourceData._freshProof === true);
+        const spannedParts = freshSupported && freshClip && freshClip.visibility === 'public' && freshSourceVod && freshSourceVod.visibility === 'public' && partsWin
+            ? verifiedPartsOf(freshSourceVod).map((p, i) => ({ p, n: Number.isSafeInteger(p.index) ? p.index + 1 : i + 1 })).filter(({ p }) => p.start + p.duration > partsWin.start && p.start < partsWin.stop)
+            : [];
+        const sourcePartsList = spannedParts.length && sourceHref ? html`<div class="ovv-about-parts"><h3>Source parts</h3>${spannedParts.map(({ p, n }) => html`<a href="${sourceHref}${sourceHref.includes('?') ? '&' : '?'}t=${Math.round(p.start * 1000) / 1000}">Part ${n} · ${clock(p.start)} · ${durationWords(p.duration)}</a>`)}</div>` : '';
 
         const nextAttr = up.nextUrl ? html` data-ovv-next="${up.nextUrl}"` : '';
         const viewAttr = html` data-ovv-view="${livePublic}/api/views/clip/${id}"`;
@@ -2263,7 +2298,7 @@ ${channelRow(clip.source_streamer_username || clip.username, clip.source_streame
 </div>
 </div>
 ${manageable ? ownerPanel('clip', id, clip) : ''}
-${watchAbout({ related: clip.title, facts, description: clip.description || clip.ai_overview || attribution, source: clipCredit, madeBy, madeByUser: clip.username, ai: clip.ai_overview, tags: Array.isArray(clip.tags) ? clip.tags : [] })}
+${watchAbout({ related: clip.title, facts, description: clip.description || clip.ai_overview || attribution, source: clipCredit, madeBy, madeByUser: clip.username, ai: clip.ai_overview, parts: sourcePartsList, tags: Array.isArray(clip.tags) ? clip.tags : [] })}
 <section class="ovv-panel ovv-comments">${commentsHtml}</section>
 </div>
 <aside class="ovv-col ovv-col--side">
