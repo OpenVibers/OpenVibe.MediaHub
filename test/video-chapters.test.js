@@ -35,8 +35,17 @@ assert.strictEqual(streamToVodSeconds(joinedVod([{ stream_offset_sec: '', start_
 assert.deepStrictEqual(joinedPartsOf(joinedVod([{ stream_offset_sec: 28, start_sec: 0, duration_sec: Infinity }, { stream_offset_sec: 709, start_sec: 678, duration_sec: 1221 }])), [{ streamOffset: 709, startSec: 678, duration: 1221 }], 'an infinite duration is not a verified part (21:38)');
 assert.strictEqual(streamToVodSeconds(joinedVod([{ stream_offset_sec: 28, start_sec: 0, duration_sec: Infinity }]), 100), null, 'a moment inside an unverified (infinite-duration) part has no video moment');
 assert.strictEqual(streamToVodSeconds(joinedVod([{ stream_offset_sec: 28, start_sec: 0, duration_sec: 678 }, { stream_offset_sec: 709, start_sec: 678, duration_sec: 1221 }]), 707), null, 'a gap timestamp (706-709) maps to no video moment');
+assert.deepStrictEqual(joinedPartsOf(joinedVod([{ stream_offset_sec: false, start_sec: 0, duration_sec: 678 }])), [], 'a false offset is not a verified part (03:59)');
+assert.deepStrictEqual(joinedPartsOf(joinedVod([{ stream_offset_sec: 28, start_sec: 0, duration_sec: [] }])), [], 'an array duration is not a verified part');
+assert.deepStrictEqual(joinedPartsOf(joinedVod([{ stream_offset_sec: 28, start_sec: [], duration_sec: 678 }])), [], 'an array start is not a verified part');
+assert.deepStrictEqual(joinedPartsOf(joinedVod([{ stream_offset_sec: 0, start_sec: 0, duration_sec: 678 }])), [{ streamOffset: 0, startSec: 0, duration: 678 }], 'explicit zeros stay verified');
+assert.strictEqual(streamToVodSeconds(joinedVod([{ stream_offset_sec: 28, start_sec: 0, duration_sec: 678 }]), ''), null, 'a blank timestamp maps nowhere, never to zero');
+assert.strictEqual(streamToVodSeconds(joinedVod([{ stream_offset_sec: 28, start_sec: 0, duration_sec: 678 }]), '  '), null, 'a whitespace timestamp maps nowhere');
+assert.strictEqual(streamToVodSeconds(joinedVod([{ stream_offset_sec: 28, start_sec: 0, duration_sec: 678 }]), false), null, 'a false timestamp maps nowhere');
+assert.strictEqual(streamToVodSeconds(joinedVod([{ stream_offset_sec: 28, start_sec: 0, duration_sec: 678 }]), 28), 0, 'the part start maps to a real zero');
 // Chapter sources beyond AI moments: Rundown topics, Task AA broadcast events, and their merge.
 const { mergeChapters, streamEventTitle, rundownChaptersOf, eventChaptersOf, clipChaptersOf, clipWindowOf, parseChaptersText } = require('../server/video/pages');
+assert.deepStrictEqual(rundownChaptersOf({ chapters: [{ sec: '', title: 'Blank' }, { sec: 100, title: 'Real topic' }] }, joinedVod([{ stream_offset_sec: 28, start_sec: 0, duration_sec: 678 }])), [{ offset_seconds: 72, description: 'Real topic' }], 'a blank Rundown timestamp drops instead of becoming a chapter at zero');
 // The creator editor's line format (M38): "m:ss Title", plain seconds, and its refusals.
 assert.deepStrictEqual(parseChaptersText('0:00 Cold open\n1:30 The good part\n90 Duplicate second', 300).chapters,
     [{ offset_seconds: 0, description: 'Cold open' }, { offset_seconds: 90, description: 'The good part' }]);

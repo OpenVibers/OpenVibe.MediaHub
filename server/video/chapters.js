@@ -91,6 +91,19 @@ function streamEventTitle(ev) {
  * the gaps between parts left out. Null for a single-part recording; a joined recording yields
  * only its verified parts (possibly none), so a second in an unverified part has no video moment
  * and never falls back to single-part math (re-check 16:23). */
+// The one strict numeric validator (03:59): only a finite number or a nonblank numeric
+// string counts -- false, [] and blank would otherwise coerce to a fake zero timing.
+function strictNum(v) {
+    if (typeof v === 'number') return Number.isFinite(v) ? v : NaN;
+    if (typeof v === 'string') {
+        const t = v.trim();
+        if (!t) return NaN;
+        const n = +t;
+        return Number.isFinite(n) ? n : NaN;
+    }
+    return NaN;
+}
+
 function joinedPartsOf(vod) {
     const rec = vod && vod.recording;
     if (!rec || !rec.joined || String(rec.vod_id) !== String(vod.id)) return null;
@@ -99,7 +112,6 @@ function joinedPartsOf(vod) {
     const raw = Array.isArray(rec.parts) ? rec.parts : [];
     // The shared strict validator (20:53): blank reads as NaN, never 0; negative timings are not
     // verified parts. Chapters and the chat replay both map through this one harness.
-    const strictNum = (v) => (v == null || (typeof v === 'string' && v.trim() === '') ? NaN : Number(v));
     return raw
         .filter((p) => p && Number.isFinite(strictNum(p.stream_offset_sec)) && strictNum(p.stream_offset_sec) >= 0 && Number.isFinite(strictNum(p.start_sec)) && strictNum(p.start_sec) >= 0 && Number.isFinite(strictNum(p.duration_sec)) && strictNum(p.duration_sec) > 0)
         .map((p) => ({ streamOffset: strictNum(p.stream_offset_sec), startSec: strictNum(p.start_sec), duration: strictNum(p.duration_sec) }))
@@ -110,7 +122,7 @@ function joinedPartsOf(vod) {
  * On a joined recording the second is placed through its part, so a boundary after a gap lands at
  * its video moment and one inside a gap has no moment (null). */
 function streamToVodSeconds(vod, sec) {
-    const n = Number(sec);
+    const n = strictNum(sec);
     if (!Number.isFinite(n)) return null;
     const parts = joinedPartsOf(vod);
     if (parts) {
