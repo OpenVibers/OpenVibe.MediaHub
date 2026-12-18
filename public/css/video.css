@@ -480,6 +480,7 @@ a.ovv-channel-name:hover { text-decoration: underline; }
 .ovv-about-parts, .ovv-about-from { margin: 0; font-size: .88rem; color: var(--ovv-dim); }
 .ovv-about-parts i, .ovv-about-from i { margin-right: 6px; color: var(--ovv-faint); }
 .ovv-about-parts a, .ovv-about-from a { font-weight: 700; }
+.ovv-about-part-gap { color: var(--ovv-faint); }
 
 /* A panel's heading with a link on the right (Comments → Discuss on OpenVibe.Community). */
 .ovv-panel-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px 12px; margin-bottom: 4px; }
