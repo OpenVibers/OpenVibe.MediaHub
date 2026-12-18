@@ -26,6 +26,17 @@ assert.ok(long.length <= 91 && long.endsWith('…'), long);
 
 // Chapter sources beyond AI moments: Rundown topics, Task AA broadcast events, and their merge.
 const { mergeChapters, streamEventTitle, rundownChaptersOf, eventChaptersOf, clipChaptersOf, clipWindowOf, parseChaptersText } = require('../server/video/pages');
+// The creator editor's line format (M38): "m:ss Title", plain seconds, and its refusals.
+assert.deepStrictEqual(parseChaptersText('0:00 Cold open\n1:30 The good part\n90 Duplicate second', 300).chapters,
+    [{ offset_seconds: 0, description: 'Cold open' }, { offset_seconds: 90, description: 'The good part' }]);
+assert.ok(parseChaptersText('soon-ish Nope', 300).error, 'a line without a time is refused');
+assert.ok(parseChaptersText('99:99 Nope', 300).error, 'an impossible time is refused');
+assert.ok(parseChaptersText('10:00 Past the end', 300).error, 'a chapter past the end is refused');
+assert.ok(parseChaptersText('0:10', 300).error, 'a chapter without a title is refused');
+// Fractions are decimal fractions of a second, and rounding happens before the end check (round 2).
+assert.deepStrictEqual(parseChaptersText('0:00.5 Half a second', 300).chapters, [{ offset_seconds: 1, description: 'Half a second' }]);
+assert.ok(parseChaptersText('0:44.6 Past the end after rounding', 45).error, 'a time that rounds to the end is refused');
+assert.deepStrictEqual(parseChaptersText('0:44.4 Just inside', 45).chapters, [{ offset_seconds: 44, description: 'Just inside' }]);
 // A clip's chapters are its source recording's list inside the clip's window, rebased (M39).
 assert.deepStrictEqual(
     clipChaptersOf([{ offset_seconds: 0, description: 'Open' }, { offset_seconds: 10, description: 'Inside' }, { offset_seconds: 30, description: 'After' }], { start_time: 5, end_time: 15, duration_seconds: 10 }),
@@ -48,17 +59,6 @@ assert.deepStrictEqual(clipWindowOf({ start_time: 5, duration_seconds: 10 }), { 
 assert.strictEqual(clipWindowOf({ start_time: 5 }), null, 'neither end_time nor duration: unmappable');
 assert.deepStrictEqual(clipChaptersOf([{ offset_seconds: 14, description: 'Edge' }, { offset_seconds: 40, description: 'Past' }], { start_time: 5, end_time: 115, duration_seconds: 10 }),
     [{ offset_seconds: 9, description: 'Edge' }], 'selection stops at the duration bound, not the far end_time');
-// The creator editor's line format (M38): "m:ss Title", plain seconds, and its refusals.
-assert.deepStrictEqual(parseChaptersText('0:00 Cold open\n1:30 The good part\n90 Duplicate second', 300).chapters,
-    [{ offset_seconds: 0, description: 'Cold open' }, { offset_seconds: 90, description: 'The good part' }]);
-assert.ok(parseChaptersText('soon-ish Nope', 300).error, 'a line without a time is refused');
-assert.ok(parseChaptersText('99:99 Nope', 300).error, 'an impossible time is refused');
-assert.ok(parseChaptersText('10:00 Past the end', 300).error, 'a chapter past the end is refused');
-assert.ok(parseChaptersText('0:10', 300).error, 'a chapter without a title is refused');
-// Fractions are decimal fractions of a second, and rounding happens before the end check (round 2).
-assert.deepStrictEqual(parseChaptersText('0:00.5 Half a second', 300).chapters, [{ offset_seconds: 1, description: 'Half a second' }]);
-assert.ok(parseChaptersText('0:44.6 Past the end after rounding', 45).error, 'a time that rounds to the end is refused');
-assert.deepStrictEqual(parseChaptersText('0:44.4 Just inside', 45).chapters, [{ offset_seconds: 44, description: 'Just inside' }]);
 assert.strictEqual(streamEventTitle({ kind: 'device', device: 'phone', from_device: 'desktop', orientation: 'portrait' }), 'Switched desktop → phone · portrait');
 assert.strictEqual(streamEventTitle({ kind: 'device', device: 'tablet' }), 'Switched to tablet');
 assert.strictEqual(streamEventTitle({ kind: 'orientation', orientation: 'landscape' }), 'Turned landscape');

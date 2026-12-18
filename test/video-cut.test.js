@@ -2,7 +2,8 @@
 /**
  * The AI cut of an OpenVibe.Video upload (server/video/cut.js): the plans (pauses → kept ranges, the AI's highlights →
  * a reel), then the real thing with ffmpeg against the stand-in Media: the pause in a 14-second video is found and cut,
- * and the edited copy arrives as a new private upload of the owner's, pointing at its original. Only the owner may cut;
+ * and the edited copy arrives as a new private upload of the owner's, pointing at its original. Only the owner may cut
+ * (plus, M39, a signed-in viewer's capped private clip of a public original, credited to the viewer);
  * one cut at a time; a copy is not cut again; a video with no sound has no pauses; a restart retries a cut once.
  */
 const assert = require('assert');
@@ -173,6 +174,83 @@ function probe(buf) {
             assert.deepStrictEqual(ok.json().cut.kept_seconds, 60);
             await s.db.exec("UPDATE video_cuts SET status = 'failed' WHERE id = $1", [ok.json().cut.id]);
             await s.db.exec('UPDATE video_uploads SET duration_seconds = 14 WHERE id = $1', [A]);
+        });
+
+        await check('a viewer clips a public upload by time: the copy is theirs, private, credited (M39)', async () => {
+            const leePage = await t.get(`/u/${A}`, { as: lee, headers: V });
+            assert.ok(leePage.text.includes(`action="/u/${A}/clip"`), 'a signed-in viewer sees the clip form on a public upload');
+            const anonPage = await t.get(`/u/${A}`, { headers: V });
+            assert.ok(!anonPage.text.includes(`action="/u/${A}/clip"`) && anonPage.text.includes('/auth/login?next='), 'signed out gets the sign-in link, no form');
+            assert.ok(!(await t.get(`/u/${A}`, { as: kim, headers: V })).text.includes(`action="/u/${A}/clip"`), 'the owner keeps Studio, no viewer clip form');
+            // The gate itself, below the route: non-trim modes and private sources stay the owner's.
+            const rowA = await s.db.maybe('SELECT * FROM video_uploads WHERE id = $1', [A]);
+            const leeWho = { requester: `user:${lee.subject}` };
+            await assert.rejects(() => t.ctx.videoCuts.request(rowA, leeWho, 'pauses', { viewerClip: true }), (e) => e.status === 403 && e.code === 'cut.not_yours', 'a viewer clip is trim only');
+            await assert.rejects(() => t.ctx.videoCuts.request({ ...rowA, visibility: 'private' }, leeWho, 'trim', { start: 1, end: 5, viewerClip: true }), (e) => e.status === 403 && e.code === 'cut.not_yours', 'a viewer cannot clip a private source');
+            await assert.rejects(() => t.ctx.videoCuts.request({ ...rowA, duration_seconds: 300 }, leeWho, 'trim', { start: 0, end: 90, viewerClip: true }), (e) => e.status === 422 && e.code === 'cut.clip_too_long', 'a viewer clip is capped');
+            const r = await t.get(`/u/${A}/clip`, { as: lee, form: { start: '0:04', end: '0:10' }, headers: V });
+            assert.strictEqual(r.status, 303, r.text);
+            assert.ok(String(r.headers.location || '').includes('/me/videos'), 'the clipper lands on their videos');
+            await t.ctx.videoCuts.sweep();
+            const cut = await s.db.maybe('SELECT * FROM video_cuts WHERE upload_id = $1 AND owner = $2 ORDER BY created_at DESC LIMIT 1', [A, `user:${lee.subject}`]);
+            assert.ok(cut && cut.status === 'done' && cut.mode === 'trim', JSON.stringify(cut));
+            const copy = await s.db.maybe('SELECT * FROM video_uploads WHERE id = $1', [cut.result_upload_id]);
+            assert.deepStrictEqual([copy.owner, copy.visibility, copy.edited_from], [`user:${lee.subject}`, 'private', A], 'the copy is the clipper\'s private upload of the original');
+            assert.ok(copy.title.startsWith('Clip:') && copy.title.includes('at 0:04'), `credited by its moment: ${copy.title}`);
+            assert.strictEqual(copy.description || '', '', 'a viewer clip carries no source description');
+            const bytes = t.media.vods.get(Number(copy.media_vod_id)).bytes;
+            const p = probe(bytes);
+            assert.ok(p.video && Math.abs(p.duration - 6) < 0.8, `the clip is the chosen six seconds (${p.duration} s)`);
+            // Once the source is private, the route itself finds nothing for a viewer.
+            await s.db.exec("UPDATE video_uploads SET visibility = 'private' WHERE id = $1", [A]);
+            assert.strictEqual((await t.get(`/u/${A}/clip`, { as: lee, form: { start: '0:00', end: '0:05' }, headers: V })).status, 404, 'a viewer cannot clip a source they cannot see');
+            await s.db.exec("UPDATE video_uploads SET visibility = 'public' WHERE id = $1", [A]);
+        });
+
+        await check('effective audience gates the form, enqueue and the worker read; revocation cancels a queued clip (re-check)', async () => {
+            const dropShare = () => s.db.exec("DELETE FROM shares WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [A]);
+            // The legacy bit still says public, but the effective audience is link-only: no form, no enqueue.
+            await t.ctx.sharing.register(owner, 'video', A, 'link');
+            const linked = await t.get(`/u/${A}`, { as: lee, headers: V });
+            assert.ok(!linked.text.includes(`action="/u/${A}/clip"`), 'no clip form when Everyone-access is not effective, whatever the legacy bit says');
+            const refused = await t.get(`/u/${A}/clip`, { as: lee, form: { start: '0:00', end: '0:05' }, headers: V });
+            assert.strictEqual(refused.status, 403, `enqueue refused (${refused.status})`);
+            assert.ok(refused.text.includes('public video can be clipped'), 'the refusal names the effective-audience rule');
+            await dropShare();
+            // Queue a real viewer clip, then revoke Everyone-access before the worker runs: the cut
+            // is cancelled before the privileged read and no copy is left behind.
+            const copiesBefore = Number(await s.db.value('SELECT count(*) FROM video_uploads WHERE edited_from = $1 AND owner = $2', [A, `user:${lee.subject}`]));
+            const queued = await t.get(`/u/${A}/clip`, { as: lee, form: { start: '0:01', end: '0:05' }, headers: V });
+            assert.strictEqual(queued.status, 303, queued.text);
+            await t.ctx.sharing.register(owner, 'video', A, 'private');
+            await t.ctx.videoCuts.sweep();
+            const cut = await s.db.maybe('SELECT * FROM video_cuts WHERE upload_id = $1 AND owner = $2 ORDER BY created_at DESC LIMIT 1', [A, `user:${lee.subject}`]);
+            assert.deepStrictEqual([cut.status, cut.error], ['failed', 'The original is no longer available.'], 'revocation before the read cancels the queued clip');
+            assert.strictEqual(Number(await s.db.value('SELECT count(*) FROM video_uploads WHERE edited_from = $1 AND owner = $2', [A, `user:${lee.subject}`])), copiesBefore, 'no copy left behind');
+            await dropShare();
+        });
+
+        await check('a viewer clip whose source is removed mid-render is cancelled at finalize, partial copy removed (re-check)', async () => {
+            const queued = await t.get(`/u/${A}/clip`, { as: lee, form: { start: '0:00', end: '0:14' }, headers: V });
+            assert.strictEqual(queued.status, 303, queued.text);
+            const liveCopies = () => s.db.value("SELECT count(*) FROM video_uploads WHERE edited_from = $1 AND owner = $2 AND state <> 'removed'", [A, `user:${lee.subject}`]);
+            const copiesBefore = Number(await liveCopies());
+            const sweeping = t.ctx.videoCuts.sweep();
+            let flipped = false;
+            for (let i = 0; i < 200 && !flipped; i++) {
+                const c = await s.db.maybe('SELECT status FROM video_cuts WHERE upload_id = $1 AND owner = $2 ORDER BY created_at DESC LIMIT 1', [A, `user:${lee.subject}`]);
+                if (c && c.status === 'rendering') {
+                    await s.db.exec("UPDATE video_uploads SET state = 'removed' WHERE id = $1", [A]);
+                    flipped = true;
+                }
+                if (!flipped) await new Promise((r) => setTimeout(r, 50));
+            }
+            assert.ok(flipped, 'observed the rendering window to revoke inside it');
+            await sweeping;
+            const cut = await s.db.maybe('SELECT * FROM video_cuts WHERE upload_id = $1 AND owner = $2 ORDER BY created_at DESC LIMIT 1', [A, `user:${lee.subject}`]);
+            assert.deepStrictEqual([cut.status, cut.error], ['failed', 'The original is no longer available.'], 'the finalize re-read cancels a mid-render revocation');
+            assert.strictEqual(Number(await liveCopies()), copiesBefore, 'the partial copy was removed, none left behind');
+            await s.db.exec("UPDATE video_uploads SET state = 'active' WHERE id = $1", [A]);
         });
 
         await check('no sound, no pauses: the cut fails with a plain reason', async () => {
