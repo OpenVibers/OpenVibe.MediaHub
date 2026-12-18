@@ -43,13 +43,21 @@ function chapterName(title, i) {
 /** The AI's chapters → the rows the chapter list draws ({ offset_seconds, description }); a repeated name is numbered. */
 function chapterRows(list) {
     const seen = new Map();
-    return (Array.isArray(list) ? list : []).filter((c) => c && Number.isFinite(Number(c.start))).map((c, i) => {
+    return (Array.isArray(list) ? list : []).filter((c) => c && finiteScalar(c.start) != null).map((c, i) => {
         let name = chapterName(c.title, i);
         const n = (seen.get(name) || 0) + 1;
         seen.set(name, n);
         if (n > 1) name = `${name} (${n})`;
-        return { offset_seconds: Math.max(0, Math.floor(Number(c.start))), description: name };
+        return { offset_seconds: Math.max(0, Math.floor(finiteScalar(c.start))), description: name };
     });
+}
+/** A cue time only as a finite scalar (23:51): a boolean or array decoy-coerces through
+ *  Number() (true -> 1s, [5] -> 5s), so anything but a finite number or a numeric string
+ *  is not a time at all -- null, never a guessed second. */
+function finiteScalar(v) {
+    if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+    if (typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v))) return Number(v);
+    return null;
 }
 /**
  * The transcript as lines a person reads (11-18: one 133-second segment showed as "1 lines"): a long segment is split at
@@ -62,12 +70,13 @@ function transcriptLines(segments) {
         if (!text) continue;
         // Strict bounds (23:21): a blank or non-numeric start is not zero -- the cue is
         // malformed and skipped whole rather than timed at 0 and offered a clip form.
-        const rawStart = g.start != null && String(g.start).trim() !== '' ? Number(g.start) : NaN;
-        if (!Number.isFinite(rawStart) || rawStart < 0) continue;
+        const rawStart = finiteScalar(g.start);
+        if (rawStart == null || rawStart < 0) continue;
         const start = rawStart;
         // A known end rides along on the line (M44): without it a cue spoken 0-5s before a gap to 20s would
         // clip as 0-20s. Split lines get their proportional end too; no known end, no end carried.
-        const knownEnd = Number(g.end) > start ? Number(g.end) : null;
+        const endScalar = finiteScalar(g.end);
+        const knownEnd = endScalar != null && endScalar > start ? endScalar : null;
         const end = knownEnd != null ? knownEnd : start;
         const parts = text.match(/[^.!?]+[.!?]+["')\]]*\s*|[^.!?]+$/g) || [text];
         if (parts.length < 2 || end - start < 8) { out.push(knownEnd != null ? { start, text, end } : { start, text }); continue; }
@@ -590,7 +599,7 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
             if (ctx.videoCuts.sourceEligible && !ctx.videoCuts.sourceEligible(row)) return null;
             const dur = Number(row.duration_seconds);
             const top = ai.highlights
-                .map((h) => ({ start: Math.max(0, Number(h.start)), end: Math.min(dur, Number(h.end)), score: Number(h.score) || 0 }))
+                .map((h) => ({ start: Math.max(0, finiteScalar(h.start) ?? NaN), end: Math.min(dur, finiteScalar(h.end) ?? NaN), score: Number(h.score) || 0 }))
                 .filter((h) => Number.isFinite(h.start) && Number.isFinite(h.end) && h.end - h.start >= 3 && h.start < dur)
                 .sort((a, b) => (b.score - a.score) || (a.start - b.start))[0];
             return top && top.end - top.start <= clipCap ? { start: top.start, end: top.end } : null;

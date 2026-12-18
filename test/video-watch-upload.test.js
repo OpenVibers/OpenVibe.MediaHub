@@ -239,6 +239,10 @@ const VERSE = 'Got some ashwagandha. Got me some magnesium. Got me some daba. Go
         assert.strictEqual(made.headers.location, '/me/videos?clipped=1', 'and lands with the clips of the person who made it');
         const cut = await db.maybe('SELECT * FROM video_cuts WHERE upload_id = $1 AND owner = $2 ORDER BY created_at DESC LIMIT 1', [kimOther, `user:${sam.subject}`]);
         assert.ok(cut && cut.mode === 'trim', 'the viewer clip is queued against this upload');
+        // The stored interval is exactly what the form submitted (23:51), not just the mode.
+        const ranges = typeof cut.ranges === 'string' ? JSON.parse(cut.ranges) : cut.ranges;
+        const leaves = (v) => Array.isArray(v) ? v.flatMap(leaves) : (v && typeof v === 'object' ? Object.values(v).flatMap(leaves) : (Number.isFinite(Number(v)) && v !== '' && !Array.isArray(v) && typeof v !== 'boolean' ? [Number(v)] : []));
+        assert.deepStrictEqual(leaves(ranges), [0, 4.8], 'the stored clip interval matches the submitted start/end');
         // A guest gets no forms; the owner keeps Studio, also none. (The panel form itself is video-cut's check.)
         const asGuest = await vreq(t.base, otherPath);
         assert.ok(!asGuest.text.includes('ovv-line-clip'), 'no line clip for a guest');
@@ -263,11 +267,13 @@ const VERSE = 'Got some ashwagandha. Got me some magnesium. Got me some daba. Go
         await db.query('UPDATE video_upload_ai SET segments = $2 WHERE upload_id = $1',
             [kimOther, JSON.stringify([
                 { start: '', end: 4.8, text: 'Hello stairs world.' },
+                { start: true, end: 4.8, text: 'Boolean start line.' },
+                { start: [7], end: 9, text: 'Array start line.' },
                 { start: 20, end: 24, text: 'The cat descends.' },
                 { start: 'abc', end: 30, text: 'Garbled timing line.' },
             ])]);
         const malformed = lineForms((await vreq(t.base, otherPath, { cookie: samCookie })).text);
-        assert.deepStrictEqual(malformed.map((m) => [m[2], m[3]]), [['20', '24']], 'blank and non-numeric starts get no clip form, never a zero start');
+        assert.deepStrictEqual(malformed.map((m) => [m[2], m[3]]), [['20', '24']], 'blank, non-numeric, boolean and array starts get no clip form, never a coerced second');
         // Unknown duration (23:21): an upload whose length is not (yet) known exposes no
         // line buttons at all -- the trim handler would refuse every one.
         await db.query('UPDATE video_uploads SET duration_seconds = 0 WHERE id = $1', [kimOther]);
