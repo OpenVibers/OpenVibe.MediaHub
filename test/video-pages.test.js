@@ -71,7 +71,7 @@ function startLive() {
     const publicClip = {
         id: 201, vod_id: 101, title: 'A clip', start_time: 5, end_time: 15, duration_seconds: 10,
         created_at: '2026-10-26T11:00:00.000Z', view_count: 49,
-        playback_url: 'https://openvibe.media/c/201', thumbnail_url: null, visibility: 'public',
+        playback_url: 'https://openvibe.media/c/201', thumbnail_url: null, preview_url: 'https://openvibe.media/c/201.mp4', visibility: 'public',
         auto_generated: false, username: 'clipper', display_name: 'Clipper',
         source_streamer_username: 'streamer', source_streamer_display_name: 'Streamer',
         ai_overview: 'A clip overview', comment_count: 2,
@@ -124,7 +124,7 @@ function startLive() {
     // Live's answer since T4 step 5: playback_url is the playlist, file_url the file.
     const hlsFirstVod = { ...secondVod, id: 105, title: 'Playlist first', playback_url: 'https://openvibe.media/o/med_105/master.m3u8',
         hls_url: 'https://openvibe.media/o/med_105/master.m3u8', file_url: 'https://openvibe.media/v/105' };
-    const state = { down: false, chatDown: false, commentPosts: [], detailSlowMs: 0 };
+    const state = { down: false, chatDown: false, commentPosts: [], detailSlowMs: 0, clip201Thumb: null };
     const server = http.createServer(async (req, res) => {
         const url = new URL(req.url, 'http://x');
         const json = (status, body) => {
@@ -252,7 +252,7 @@ function startLive() {
         }
         const clipDetail = /^\/api\/clips\/(\d+)$/.exec(p);
         if (clipDetail) {
-            if (clipDetail[1] === '201') return json(200, { clip: publicClip });
+            if (clipDetail[1] === '201') return json(200, { clip: state.clip201Thumb ? { ...publicClip, thumbnail_url: state.clip201Thumb } : publicClip });
             if (clipDetail[1] === '206') return json(200, { clip: { ...publicClip, id: 206, vod_id: 102, title: 'A clip from an unlisted recording' } });
             if (clipDetail[1] === '207') return json(200, { clip: { ...publicClip, id: 207, start_time: 3600, end_time: 3610, duration_seconds: 10, title: 'A late clip' } });
             if (clipDetail[1] === '208') return json(200, { clip: { ...publicClip, id: 208, start_time: 5, end_time: 13, duration_seconds: 100, title: 'A clip whose duration lies' } });
@@ -299,6 +299,7 @@ function startLive() {
             setVod101Private: (v) => { state.vod101Private = v; },
             setDetailSlowMs: (v) => { state.detailSlowMs = v; },
             setWithRevokedClip: (v) => { state.withRevokedClip = v; },
+            setClip201Thumb: (v) => { state.clip201Thumb = v; },
             setChatDown: (v) => { state.chatDown = v; },
             commentPosts: state.commentPosts,
             close: () => new Promise((r) => server.close(r)),
@@ -672,6 +673,7 @@ function countOccurrences(haystack, needle) {
         // within its deadline instead of serialising up to 200 lookups.
         live.setDetailSlowMs(400);
         live.setWithRevokedClip(true);
+        live.setClip201Thumb('https://openvibe.media/t/201.jpg');
         let map;
         let elapsed;
         const nowReal = Date.now;
@@ -689,11 +691,15 @@ function countOccurrences(haystack, needle) {
             else await new Promise((r) => setTimeout(r, 300));
         }
         live.setDetailSlowMs(0);
+        live.setClip201Thumb(null);
         assert.ok(map, 'the rebuilt sitemap carries the moments once the lookups answer');
         assert.ok(elapsed < 3500, `the stale answer stayed within its enrichment budget (${elapsed}ms)`);
         assert.ok(map.includes('<loc>https://openvibe.video/v/101?t=10</loc>'), 'the public recording\'s chapter moment is in the sitemap');
         const momentEntry = map.split('<url>').find((u) => u.includes('/v/101?t=10')) || '';
         assert.ok(momentEntry.includes('<video:thumbnail_loc>') && /<video:title>[^<]+<\/video:title>/.test(momentEntry), 'the moment entry is a video entry carrying its chapter title (M67)');
+        assert.ok(momentEntry.includes('<video:uploader'), 'the moment video names its uploader, like sitemapVideo entries do (re-check)');
+        const clipMomentEntry = map.split('<url>').find((u) => u.includes('/c/201?t=5')) || '';
+        assert.ok(clipMomentEntry.includes('<video:thumbnail_loc>') && clipMomentEntry.includes('<video:content_loc>https://openvibe.media/c/201.mp4</video:content_loc>'), 'the clip moment is a video entry from the FRESH clip read (thumb + preview), never the catalog copy (re-check)');
         assert.ok(map.includes('<loc>https://openvibe.video/c/201?t=5</loc>'), 'the public clip\'s rebased moment is in the sitemap');
         assert.ok(!map.includes('/v/102?t='), 'no moment from the unlisted recording, chapters or not');
         assert.ok(!map.includes('/c/203?t='), 'no moment from the private clip');
