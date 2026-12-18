@@ -252,6 +252,10 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
      *  A pending row whose transcript revision moved on (reanalysis) is dropped stale, and
      *  completion/deletion are conditional on the SAME revision the spend was for.
      *  A failed translation stays pending for the next tick. Returns how many landed. */
+    // Bounded retries per pending row (20:53), in-process: two always-failing translations must
+    // not starve every row behind them tick after tick. Keyed by upload|lang|rev; process restart
+    // resets the count, which only ever grants a few extra tries, never unbounded spend per tick.
+    const translateAttempts = new Map();
     async function drainTranslations() {
         if (!enabled) return 0;
         let rows = [];
@@ -270,7 +274,17 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
             const ai = { segments: parse(r.ai_segments, []), language: r.language };
             if (transcriptRev(ai) !== r.rev) { await dropPending(r); continue; }
             const out = await translateChunked(r.upload_id, ai, String(r.lang), r.rev);
-            if (!out) continue;
+            if (!out) {
+                const attemptKey = `${r.upload_id}|${r.lang}|${r.rev}`;
+                const tries = (translateAttempts.get(attemptKey) || 0) + 1;
+                if (tries >= 3) { translateAttempts.delete(attemptKey); await dropPending(r); }
+                else {
+                    translateAttempts.set(attemptKey, tries);
+                    if (translateAttempts.size > 1000) translateAttempts.delete(translateAttempts.keys().next().value);
+                }
+                continue;
+            }
+            translateAttempts.delete(`${r.upload_id}|${r.lang}|${r.rev}`);
             await s.db.query("UPDATE video_upload_captions SET segments = $4, state = 'done' WHERE upload_id = $1 AND lang = $2 AND rev = $3 AND state = 'pending'", [r.upload_id, r.lang, r.rev, JSON.stringify(out)]).catch(() => {});
             done++;
         }

@@ -57,11 +57,13 @@ const { createAiEdit } = require('../server/video/ai-edit');
         },
     };
     const runCalls = [];
+    const failLangs = new Set();   // languages whose translate runs always fail (bounded-retry knob)
     const fetchImpl = async (url, opts = {}) => {
         const json = (obj) => ({ ok: true, status: 200, json: async () => obj });
         if (String(url).includes('/oauth/token')) return json({ access_token: 'tok', token_type: 'Bearer', expires_in: 3600 });
         const body = JSON.parse(opts.body || '{}');
         runCalls.push(body);
+        if (failLangs.has(body.input.lang)) return { ok: false, status: 500, json: async () => ({ error: 'forced failure' }) };
         return json({ run: { id: `run-${runCalls.length}`, output: { translations: body.input.texts.map((t) => `ES:${t}`) } } });
     };
     const s = { db, iso: () => '2026-12-17T00:00:00.000Z', now: () => Date.now() };
@@ -145,6 +147,17 @@ const { createAiEdit } = require('../server/video/ai-edit');
     assert.strictEqual(cache.has('vup_1|fr'), false, 'no pending row while disabled');
     assert.strictEqual(await off.drainTranslations(), 0, 'disabled AI drains nothing');
     assert.strictEqual(runCalls.length, 6, 'no run spent while disabled');
+
+    // Bounded retries (20:53): two always-failing pending rows cannot starve the queue forever.
+    failLangs.add('xx');
+    failLangs.add('yy');
+    const rev2 = aiEdit.transcriptRev(ai2);
+    cache.set('vup_1|xx', { segments: '[]', rev: rev2, state: 'pending' });
+    cache.set('vup_1|yy', { segments: '[]', rev: rev2, state: 'pending' });
+    assert.strictEqual(await aiEdit.translationsFor(row, ai2, 'fr', { mayQueue: true }), null, 'a good language queues behind the bad rows');
+    for (let tick = 0; tick < 6; tick++) await aiEdit.drainTranslations();
+    assert.ok(!cache.has('vup_1|xx') && !cache.has('vup_1|yy'), 'bad translations drop after bounded retries');
+    assert.strictEqual(cache.get('vup_1|fr').state, 'done', 'a good translation behind the bad ones still lands');
 
     console.log('video-captions-translate: canonical tags, revision versioning, GET queues never spends, bounded drain, warm serve, disabled');
 })().catch((e) => { console.error(e); process.exit(1); });

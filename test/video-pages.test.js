@@ -114,7 +114,7 @@ function startLive() {
     // Live's answer since T4 step 5: playback_url is the playlist, file_url the file.
     const hlsFirstVod = { ...secondVod, id: 105, title: 'Playlist first', playback_url: 'https://openvibe.media/o/med_105/master.m3u8',
         hls_url: 'https://openvibe.media/o/med_105/master.m3u8', file_url: 'https://openvibe.media/v/105' };
-    const state = { down: false, chatDown: false, commentPosts: [] };
+    const state = { down: false, chatDown: false, commentPosts: [], vod101Private: false };
     const server = http.createServer((req, res) => {
         const url = new URL(req.url, 'http://x');
         const json = (status, body) => {
@@ -215,7 +215,7 @@ function startLive() {
         const vodDetail = /^\/api\/vods\/(\d+)$/.exec(p);
         if (vodDetail) {
             if (vodDetail[1] === '103') return json(404, { error: 'not found' });
-            if (vodDetail[1] === '101') return json(200, { vod: publicVod, clips: [clipListItem] });
+            if (vodDetail[1] === '101') return json(200, { vod: state.vod101Private ? { ...publicVod, visibility: 'private' } : publicVod, clips: [clipListItem] });
             if (vodDetail[1] === '102') return json(200, { vod: unlistedVod, clips: [] });
             if (vodDetail[1] === '104') return json(200, { vod: secondVod, clips: [] });
             if (vodDetail[1] === '106') return json(200, { vod: thinVod, clips: [] });
@@ -260,6 +260,7 @@ function startLive() {
             url: `http://127.0.0.1:${server.address().port}`,
             setDown: (v) => { state.down = v; },
             setChatDown: (v) => { state.chatDown = v; },
+            setVod101Private: (v) => { state.vod101Private = v; },
             commentPosts: state.commentPosts,
             close: () => new Promise((r) => server.close(r)),
         }));
@@ -586,6 +587,16 @@ function countOccurrences(haystack, needle) {
         const r = await getVideo('/v/101/chapters.vtt');
         assert.strictEqual(r.status, 200);
         assert.strictEqual(r.text, 'WEBVTT\n\n00:00:10.000 --> 00:00:30.000\nIntro &amp; setup\n\n00:00:30.000 --> 00:00:45.000\nThe &lt;main&gt; part\n');
+    });
+
+    await check('captions and chapters stop serving the moment the recording is revoked (20:53)', async () => {
+        assert.strictEqual((await getVideo('/v/101/captions.vtt')).status, 200, 'warm: captions serve while public');
+        live.setVod101Private(true);
+        try {
+            assert.strictEqual((await getVideo('/v/101/captions.vtt')).status, 404, 'revoked: captions stop at once, no cached public copy serves');
+            assert.strictEqual((await getVideo('/v/101/chapters.vtt')).status, 404, 'revoked: chapters stop at once too');
+        } finally { live.setVod101Private(false); }
+        assert.strictEqual((await getVideo('/v/101/captions.vtt')).status, 200, 'public again: captions serve again');
     });
 
     await check('the video home is a card feed with filters and one compact signed-out line', async () => {

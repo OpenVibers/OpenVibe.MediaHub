@@ -1601,21 +1601,21 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
     r.get('/v/:id/captions.vtt', async (req, res) => {
         const id = String(req.params.id || '');
         if (!live.isId(id)) return notFoundVtt(req, res);
-        const data = await live.vod(id);
-        if (!data || !data.vod) return notFoundVtt(req, res);
+        const data = await live.currentVod(id);
+        if (!data || !data.vod || data.vod.visibility !== 'public') return notFoundVtt(req, res);
         const segs = transcriptSegments(data.vod);
         if (!segs.length) return notFoundVtt(req, res);
         // What was heard rides along: "[laughter]", "[applause]", "[music]". Live down or an older Live: speech only.
         let sounds = [];
         try { const out = await live.vodSounds(id); sounds = soundCues(out && out.cues); } catch { sounds = []; }
-        return sendVtt(res, renderCaptionsVtt(withSounds(segs, sounds)), true);   // live.vod() is the unauthenticated public read
+        return sendVtt(res, renderCaptionsVtt(withSounds(segs, sounds)), true);   // fresh public read: revocation stops serving at once
     });
 
     r.get('/v/:id/chapters.vtt', async (req, res) => {
         const id = String(req.params.id || '');
         if (!live.isId(id)) return notFoundVtt(req, res);
-        const data = await live.vod(id);
-        if (!data || !data.vod) return notFoundVtt(req, res);
+        const data = await live.currentVod(id);
+        if (!data || !data.vod || data.vod.visibility !== 'public') return notFoundVtt(req, res);
         const vod = data.vod;
         const resolved = await resolveChapters({ id, vod, live, chat });
         if (!resolved.chapters.length) return notFoundVtt(req, res);
