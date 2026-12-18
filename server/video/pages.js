@@ -2671,6 +2671,7 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
             }
             if (!byItem.size) return urls;
             const ok = new Set();
+            const freshThumbs = new Map();
             const items = [...byItem.values()];
             const deadlineAt = Date.now() + 600;
             const runChecks = (async () => {
@@ -2681,7 +2682,10 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
                     try {
                         if (c.kind === 'vod') {
                             const d = await live.currentVod(c.id);
-                            if (d && d.vod && d.vod.visibility === 'public' && !d.vod.is_recording) ok.add(`vod:${c.id}`);
+                            if (d && d.vod && d.vod.visibility === 'public' && !d.vod.is_recording) {
+                                ok.add(`vod:${c.id}`);
+                                freshThumbs.set(`vod:${c.id}`, d.vod.thumbnail_url || null);
+                            }
                         } else {
                             const cd = await live.currentClip(c.id).catch(() => null);
                             const clip = cd && cd.clip;
@@ -2690,6 +2694,8 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
                             // still point at that recording, and that recording must still be public.
                             const srcId = Number(c.sourceId);
                             if (!Number.isSafeInteger(srcId) || srcId <= 0 || Number(clip.vod_id) !== srcId) return;
+                            freshThumbs.set(`clip:${c.id}`, clip.thumbnail_url || null);
+                            if (Date.now() > deadlineAt) return;
                             const sd = await live.currentVod(srcId).catch(() => null);
                             if (sd && sd.vod && sd.vod.visibility === 'public') ok.add(`clip:${c.id}`);
                         }
@@ -2702,7 +2708,18 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
             let timer;
             await Promise.race([runChecks, new Promise((r) => { timer = setTimeout(r, Math.max(0, deadlineAt - Date.now())); })]);
             clearTimeout(timer);
-            return urls.filter((u) => { const c = checks.get(u.loc); return !c || ok.has(`${c.kind}:${c.id}`); });
+            // Artwork is rebuilt from the fresh reads (23:20): a warmed snapshot must not keep
+            // emitting the old thumbnail after it was replaced (or removed -- then no image).
+            return urls.filter((u) => { const c = checks.get(u.loc); return !c || ok.has(`${c.kind}:${c.id}`); })
+                .map((u) => {
+                    const c = checks.get(u.loc);
+                    if (!c) return u;
+                    const key = `${c.kind}:${c.id}`;
+                    if (!freshThumbs.has(key)) return u;
+                    const fresh = freshThumbs.get(key);
+                    if (!fresh) { const { images, ...rest } = u; return rest; }
+                    return { ...u, images: [thumbVariant(fresh)] };
+                });
         };
         if (!sitemapCache) await rebuildSitemap();
         const served = sitemapCache;

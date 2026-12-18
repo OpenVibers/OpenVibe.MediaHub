@@ -735,6 +735,18 @@ function countOccurrences(haystack, needle) {
         } finally { live.setVod101Private(false); }
         const restoredMap = (await getVideo('/sitemap.xml')).text.replace(/&amp;/g, '&');
         assert.ok(restoredMap.includes('/c/201?t=5'), 'public again: moments serve again');
+        // Fresh artwork (23:20): the warmed clip entry rebuilds its image from the fresh read
+        // (replaced thumb shows, removed thumb leaves no image) instead of the snapshot's copy.
+        live.setClip201Thumb('https://openvibe.media/t/NEW201.jpg');
+        try {
+            const freshArt = (await getVideo('/sitemap.xml')).text.replace(/&amp;/g, '&');
+            const clipEntry = freshArt.split('<url>').find((u) => u.includes('/c/201?t=5')) || '';
+            assert.ok(clipEntry.includes('https://openvibe.media/t/NEW201.jpg?w=640&fmt=webp'), 'the clip moment carries the replaced artwork, not the warmed copy');
+            live.setClip201Thumb(null);
+            const noArt = (await getVideo('/sitemap.xml')).text.replace(/&amp;/g, '&');
+            const bareEntry = noArt.split('<url>').find((u) => u.includes('/c/201?t=5')) || '';
+            assert.ok(!bareEntry.includes('<image>'), 'a removed thumbnail leaves no image on the warmed entry');
+        } finally { live.setClip201Thumb(null); }
         assert.ok(map.includes('<loc>https://openvibe.video/c/201?t=5</loc>'), 'the public clip\'s rebased moment is in the sitemap');
         assert.ok(!map.includes('/v/102?t='), 'no moment from the unlisted recording, chapters or not');
         assert.ok(!map.includes('/c/203?t='), 'no moment from the private clip');
