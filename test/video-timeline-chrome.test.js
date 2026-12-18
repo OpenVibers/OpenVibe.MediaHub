@@ -72,7 +72,7 @@ window.__hoverFrac = (frac, commit) => {
 };
 window.__thumb = () => {
     const th = document.querySelector('.ovtl-thumb');
-    return th ? { bg: th.style.backgroundImage, size: th.style.backgroundSize, posX: th.style.backgroundPositionX || '', posY: th.style.backgroundPositionY || '', empty: th.classList.contains('is-empty'), shown: document.querySelector('.ovtl-preview').classList.contains('is-show'), title: document.querySelector('.ovtl-preview-t b').textContent, behind: document.querySelector('.ovtl-behind').textContent, goLiveHidden: document.querySelector('.ovtl-btn.is-golive').style.display === 'none' } : null;
+    return th ? { bg: th.style.backgroundImage, size: th.style.backgroundSize, w: th.clientWidth, posX: th.style.backgroundPositionX || '', posY: th.style.backgroundPositionY || '', empty: th.classList.contains('is-empty'), shown: document.querySelector('.ovtl-preview').classList.contains('is-show'), title: document.querySelector('.ovtl-preview-t b').textContent, behind: document.querySelector('.ovtl-behind').textContent, goLiveHidden: document.querySelector('.ovtl-btn.is-golive').style.display === 'none' } : null;
 };
 </script>`;
 
@@ -111,7 +111,9 @@ const mediaServer = http.createServer((req, res) => {
         return res.end(`WEBVTT\n\n${cues}\n`);
     }
     if (p === '/v1/timelines/med_test/sprite.jpg') {
-        res.writeHead(200, { 'content-type': 'image/jpeg', 'cache-control': 'no-store' });
+        // The fixture sheet: a 1920x90 SVG (12 tiles across) under the sprite route's name.
+        // Served as SVG so the browser actually decodes and measures it (08:35).
+        res.writeHead(200, { 'content-type': 'image/svg+xml', 'cache-control': 'no-store' });
         res.end('<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="90"><rect width="1920" height="90" fill="#345"/></svg>');
         return;
     }
@@ -202,6 +204,11 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
         const x2 = parseFloat(at2 && at2.posX), x4 = parseFloat(at4 && at4.posX);
         assert.ok(x2 < 0 && x4 < 0, `both hovers paint a sheet tile (${at2 && at2.posX}, ${at4 && at4.posX})`);
         assert.ok(Math.abs(x4 / x2 - 3) < 0.05, `the x=480 tile paints at three tile-widths, not cue-order two (${x2} -> ${x4})`);
+        // The sheet paints at its TRUE width (08:35): the 1920px sprite is 12 tiles across,
+        // not the 5 occupied columns a cue-only guess gives -- a guessed grid scales the
+        // image down and shows pixels from the wrong column (x=1152 for the x=480 cue).
+        const paintedW = parseFloat((at4.size || '').split(' ')[0]);
+        assert.ok(at4.w > 0 && Math.abs(paintedW - 12 * at4.w) <= 1, `the sheet paints 12 tiles wide (${paintedW}px at ${at4.w}px a tile)`);
 
         // Playing: the sheet tile paints, and the sheet loads once across repeated hovers.
         await page.evaluate(() => document.getElementById('main').play());

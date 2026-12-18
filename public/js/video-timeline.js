@@ -47,7 +47,9 @@
                     url, tile_w, tile_h, cols, rows,
                     // The explicit sprite coordinates, not cue order (08:26): a skipped tile
                     // keeps its hole, and a cue's grid slot is where the sheet actually is.
-                    tiles: cues.map((c) => ({ index: Math.round(c.y / tile_h) * cols + Math.round(c.x / tile_w), at_ms: c.at })),
+                    // x/y ride along so the sheet can be re-indexed once its true size is
+                    // measured (measureSheets): the guess below is only the first paint.
+                    tiles: cues.map((c) => ({ index: Math.round(c.y / tile_h) * cols + Math.round(c.x / tile_w), at_ms: c.at, x: c.x, y: c.y })),
                 });
             }
             return sheets.length ? { status: 'ready', sheets, recent: [] } : null;
@@ -164,6 +166,26 @@
             }
         }
 
+        // A sheet's true grid comes from the image itself (08:35): guessing cols from the
+        // occupied cells shrinks the painted sheet, and Shared's scale then shows pixels
+        // from the wrong column. Measure once, re-index by the cues' coordinates, repaint.
+        function measureSheets(frames) {
+            for (const sh of (frames && frames.sheets) || []) {
+                const im = new Image();
+                im.onload = () => {
+                    const cols = Math.max(1, Math.round(im.naturalWidth / sh.tile_w));
+                    const rows = Math.max(1, Math.round(im.naturalHeight / sh.tile_h));
+                    if (!cols || !rows || (cols === sh.cols && rows === sh.rows)) return;
+                    sh.cols = cols; sh.rows = rows;
+                    for (const t of sh.tiles || []) {
+                        if (Number.isFinite(t.x) && Number.isFinite(t.y)) t.index = Math.round(t.y / sh.tile_h) * cols + Math.round(t.x / sh.tile_w);
+                    }
+                    ensureTl();
+                };
+                im.src = sh.url;
+            }
+        }
+
         function loadFrames(retryPending) {
             if (!framesUrl) return;
             fetch(framesUrl, { credentials: 'same-origin', headers: { accept: 'application/json' } })
@@ -199,7 +221,7 @@
                             .then((r) => (r.ok ? r.text() : ''))
                             .then((txt) => {
                                 const synth = storyboardFrames(txt, vttUrl);
-                                if (synth) { framesCache = synth; ensureTl(); }
+                                if (synth) { framesCache = synth; measureSheets(synth); ensureTl(); }
                             })
                             .catch(() => { /* storyboard unreadable: the bar stays, previews show the time */ });
                     }
