@@ -11,7 +11,8 @@
  *   PLAYWRIGHT_PATH=/path/to/playwright CHROME_BIN=/usr/bin/google-chrome node test/video-timeline-chrome.test.js
  *   OV_TIMELINE_PATH=/path/to/ov-timeline.js node test/video-timeline-chrome.test.js   (before the 4.464.0 pin)
  *
- * Skips (exit 0) when Playwright, Chrome or the pinned ov-timeline.js is unavailable.
+ * Skips (exit 0) when Playwright, Chrome or the pinned ov-timeline.js is unavailable, unless
+ * OV_REQUIRE_BROWSER=1 (the ci chrome lane sets it, so that lane fails rather than skipping).
  */
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -19,7 +20,7 @@ const http = require('node:http');
 const path = require('node:path');
 
 function findPlaywright() {
-    for (const where of [process.env.PLAYWRIGHT_PATH, 'playwright', '/home/workstation/openvibe/work/OpenVibe.Games/node_modules/playwright']) {
+    for (const where of [process.env.PLAYWRIGHT_PATH, process.env.PLAYWRIGHT_MODULE, 'playwright', 'playwright-core', '/home/workstation/openvibe/work/OpenVibe.Games/node_modules/playwright']) {
         if (!where) continue;
         try { return require(where); } catch { /* next */ }
     }
@@ -39,7 +40,12 @@ function findTimelineJs() {
 }
 const timelineJs = findTimelineJs();
 if (!playwright || !fs.existsSync(chrome) || !timelineJs) {
-    console.log(`video-timeline-chrome: skipped (${!playwright ? 'no Playwright' : !fs.existsSync(chrome) ? 'no Chrome' : 'no ov-timeline.js in the openvibe-shared pin yet'}; set PLAYWRIGHT_PATH / CHROME_BIN / OV_TIMELINE_PATH)`);
+    const why = !playwright ? 'no Playwright' : !fs.existsSync(chrome) ? 'no Chrome' : 'no ov-timeline.js in the openvibe-shared pin yet';
+    if (process.env.OV_REQUIRE_BROWSER === '1') {
+        process.stderr.write(`video-timeline-chrome: FAIL (not skipped): ${why}\n`);
+        process.exit(1);
+    }
+    console.log(`video-timeline-chrome: skipped (${why}; set PLAYWRIGHT_PATH / CHROME_BIN / OV_TIMELINE_PATH)`);
     process.exit(0);
 }
 
