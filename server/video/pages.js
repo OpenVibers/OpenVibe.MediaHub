@@ -968,7 +968,7 @@ function createVideoRoutes(ctx) {
             : html`<span class="ovv-ownerbar-who"><i class="ovg-fill" data-ov-icon="user" aria-hidden="true"></i> Your ${what}</span>`;
         return html`<div class="ovv-ownerbar${staff ? ' is-staff' : ''}" role="group" aria-label="${staff ? `Staff tools on this ${what}` : `Your ${what}`}">${who}${visibilityBadge(item.visibility)}<span class="ovv-ownerbar-tools">${editButton(what)}${deleteAction({ action: `/${kind === 'vod' ? 'v' : 'c'}/${id}`, what })}</span></div>`;
     };
-    const watchFacts = (views, date, duration, visibility, watched = null) => {
+    const watchFacts = (views, date, duration, visibility, watched = null, resumed = null) => {
         const count = Math.max(0, Number(views) || 0);
         const watchedCount = watched == null ? null : Math.max(0, Number(watched) || 0);
         const stamp = date instanceof Date ? date.getTime() : Date.parse(String(date || ''));
@@ -978,8 +978,23 @@ function createVideoRoutes(ctx) {
         const age = days == null ? '' : days === 0 ? 'today' : days < 7 ? `${days} ${days === 1 ? 'day' : 'days'} ago` : days < 35 ? `${weeks} ${weeks === 1 ? 'week' : 'weeks'} ago` : days < 365 ? `${months} ${months === 1 ? 'month' : 'months'} ago` : dayLabel(date);
         const seconds = Math.max(0, Math.floor(Number(duration) || 0));
         const length = seconds ? seconds < 60 ? `${seconds} s` : seconds < 3600 ? `${Math.round(seconds / 60)} min` : `${Math.floor(seconds / 3600)} h ${Math.round((seconds % 3600) / 60)} min` : '';
-        return html`<span>${count.toLocaleString('en-US')} ${count === 1 ? 'view' : 'views'}</span>${watchedCount != null ? html`<span>· ${watchedCount.toLocaleString('en-US')} watched</span>` : ''}${age ? html`<span>· ${age}</span>` : ''}${visibilityBadge(visibility)}${length ? html`<span>· ${length}</span>` : ''}`;
+        return html`<span>${count.toLocaleString('en-US')} ${count === 1 ? 'view' : 'views'}</span>${watchedCount != null ? html`<span>· ${watchedCount.toLocaleString('en-US')} watched</span>` : ''}${age ? html`<span>· ${age}</span>` : ''}${visibilityBadge(visibility)}${length ? html`<span>· ${length}</span>` : ''}${resumed ? html`<span>· ${resumed}</span>` : ''}`;
     };
+    /** A joined recording's own account of its restarts (plan-continuity): null unless Live's parts
+     * list verifies at least two parts (the same checks chapters map through); the gap is the stream
+     * time between parts, left out of the video. Display only -- no seek is ever derived from it. */
+    function resumedFactOf(vod) {
+        const rec = vod && vod.recording;
+        if (!rec || !rec.joined || String(rec.vod_id) !== String(vod.id) || !Array.isArray(rec.parts)) return null;
+        const parts = rec.parts
+            .filter((p) => p && p.stream_offset_sec != null && p.start_sec != null && Number.isFinite(Number(p.stream_offset_sec)) && Number.isFinite(Number(p.start_sec)) && Number(p.duration_sec) > 0)
+            .map((p) => ({ streamOffset: Number(p.stream_offset_sec), duration: Number(p.duration_sec) }))
+            .sort((a, b) => a.streamOffset - b.streamOffset);
+        if (parts.length < 2) return null;
+        let gap = 0;
+        for (let i = 1; i < parts.length; i++) gap += Math.max(0, parts[i].streamOffset - (parts[i - 1].streamOffset + parts[i - 1].duration));
+        return `Resumed ${parts.length - 1}× after a restart${gap > 0 ? ` · ${Math.round(gap)} s gap` : ''}`;
+    }
     // The public count under the player: Media's public views (Live's read carries counts from Media when it has
     // them), with Live's old view_count only as the fallback. The owner's own "N watched" asks Media real=1 with the
     // person's own Network token; anyone else's page never asks.
@@ -1879,7 +1894,7 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         const unlisted = vod.visibility === 'unlisted';
         const channelName = vod.display_name || vod.username || null;
         const liveChannel = `${livePublic}/@${vod.username}`;
-        const facts = watchFacts(publicViewsOf(vod), streamDate(vod.stream_started_at) || vod.created_at, vod.duration_seconds, vod.visibility, ownerWatched);
+        const facts = watchFacts(publicViewsOf(vod), streamDate(vod.stream_started_at) || vod.created_at, vod.duration_seconds, vod.visibility, ownerWatched, resumedFactOf(vod));
 
         const nextAttr = up.nextUrl ? html` data-ovv-next="${up.nextUrl}"` : '';
         const viewAttr = html` data-ovv-view="${livePublic}/api/views/vod/${id}"`;
