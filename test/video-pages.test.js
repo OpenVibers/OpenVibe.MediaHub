@@ -125,7 +125,7 @@ function startLive() {
     // Live's answer since T4 step 5: playback_url is the playlist, file_url the file.
     const hlsFirstVod = { ...secondVod, id: 105, title: 'Playlist first', playback_url: 'https://openvibe.media/o/med_105/master.m3u8',
         hls_url: 'https://openvibe.media/o/med_105/master.m3u8', file_url: 'https://openvibe.media/v/105' };
-    const state = { down: false, chatDown: false, commentPosts: [], detailSlowMs: 0, vod101Private: false, vod101Unlisted: false, vod101PrivateAfterFresh: -1, vod101FreshReads: 0, clip201Unlisted: false, clip210Unlisted: false, clip210VodId: 0, clip210VodIdAfterFresh: -1, clip210FreshReads: 0, clip210FreshVodId: 0, warmCache: false, warm: new Map() };
+    const state = { down: false, chatDown: false, commentPosts: [], detailSlowMs: 0, vod101Private: false, vod101Unlisted: false, vod101PrivateAfterFresh: -1, vod101UnlistedAfterFresh: -1, vod101FreshReads: 0, proofAfterReads: -1, authorityReads: 0, clip201Unlisted: false, clip210Unlisted: false, clip210VodId: 0, clip210VodIdAfterFresh: -1, clip210FreshReads: 0, clip210FreshVodId: 0, warmCache: false, warm: new Map() };
     const server = http.createServer(async (req, res) => {
         const url = new URL(req.url, 'http://x');
         let captureKey = null;
@@ -140,6 +140,10 @@ function startLive() {
 
         const p = url.pathname;
         authorityReq = req.method === 'GET' && String(url.searchParams.get('fresh') || '') === '1' && !state.freshUnsupported;
+        if (authorityReq && state.proofAfterReads >= 0) {
+            state.authorityReads++;
+            if (state.authorityReads > state.proofAfterReads) authorityReq = false;   // proof stops after N fresh reads (10:39)
+        }
         // Live's shared-read cache (23:30, 00:23): detail answers are kept ten seconds and
         // shared by path; only an authority read (?fresh=1) bypasses it -- a separate plain
         // lookup can warm it just before any other revalidation. Authority reads do not
@@ -257,7 +261,10 @@ function startLive() {
             if (vodDetail[1] === '6025') return json(200, { vod: { id: 6025, title: 'BIRD DRAMA', description: '', duration_seconds: 1899, created_at: '2026-10-26T20:54:07.000Z', thumbnail_url: null, playback_url: 'https://openvibe.media/v/6025', file_url: 'https://openvibe.media/v/6025', visibility: state.vod6025Private ? 'private' : 'public', username: 'Maticus', display_name: 'Maticus', stream_started_at: '2026-10-26 20:53:39', recording: { id: 'med_REC', vod_id: 6025, joined: true, duration_seconds: 1899, start_sec: 0, parts: [{ vod_id: 6025, start_sec: 0, duration_sec: 678, stream_offset_sec: 28 }, { vod_id: 6026, start_sec: 678, duration_sec: 1221, stream_offset_sec: 709 }] } }, clips: [] });
             if (vodDetail[1] === '101') {
                 if (state.vod101Unlisted) return json(200, { vod: { ...publicVod, visibility: 'unlisted' }, clips: [clipListItem] });
-                const freshTurnedPrivate = authorityReq && state.vod101PrivateAfterFresh >= 0 && ++state.vod101FreshReads > state.vod101PrivateAfterFresh;
+                const freshCounted = authorityReq && (state.vod101PrivateAfterFresh >= 0 || state.vod101UnlistedAfterFresh >= 0) ? ++state.vod101FreshReads : 0;
+                const freshTurnedPrivate = state.vod101PrivateAfterFresh >= 0 && freshCounted > state.vod101PrivateAfterFresh;
+                const freshTurnedUnlisted = state.vod101UnlistedAfterFresh >= 0 && freshCounted > state.vod101UnlistedAfterFresh;
+                if (freshTurnedUnlisted && !state.vod101Private && !state.vod101Unlisted) return json(200, { vod: { ...publicVod, visibility: 'unlisted' }, clips: [clipListItem] });
                 if (state.vod101Private || freshTurnedPrivate) {
                     let who = null;
                     try { who = JSON.parse(Buffer.from(String(req.headers.authorization || '').split(' ')[1].split('.')[1] || '', 'base64url').toString('utf8')).username || null; } catch { who = null; }
@@ -328,6 +335,8 @@ function startLive() {
             setDown: (v) => { state.down = v; },
             setVod101Private: (v) => { state.vod101Private = v; },
             setVod101PrivateAfterFresh: (n) => { state.vod101PrivateAfterFresh = n; state.vod101FreshReads = 0; },
+            setVod101UnlistedAfterFresh: (n) => { state.vod101UnlistedAfterFresh = n; state.vod101FreshReads = 0; },
+            setProofAfterReads: (n) => { state.proofAfterReads = n; state.authorityReads = 0; },
             setClip210VodIdAfterFresh: (n, vodId) => { state.clip210VodIdAfterFresh = n; state.clip210FreshReads = 0; state.clip210FreshVodId = vodId || 0; },
             setClip201Unlisted: (v) => { state.clip201Unlisted = v; },
             setVod101Unlisted: (v) => { state.vod101Unlisted = v; },
@@ -1424,6 +1433,34 @@ function countOccurrences(haystack, needle) {
             const ld = graphOf(page.text).find((x) => x['@type'] === 'VideoObject');
             assert.ok(!ld || !ld.hasPart || !ld.hasPart.length, 'no Clip parts from the old source once the fresh clip re-points');
         } finally { live.setClip210VodIdAfterFresh(-1, 0); }
+    });
+
+    await check('rows follow the final proof decision: unlisted source withholds anonymous chapters; owner proof decides theirs (10:39)', async () => {
+        // The final source read reports UNLISTED (200 with visibility unlisted) while the
+        // entry reads saw public: anonymous HTML withholds the borrowed rows everywhere,
+        // not only the JSON-LD parts.
+        live.setVod101UnlistedAfterFresh(2);
+        try {
+            const page = await getVideo('/c/201');
+            assert.strictEqual(page.status, 200);
+            assert.ok(!page.text.includes('<track kind="chapters"'), 'no chapter track once the final source read is unlisted');
+            assert.ok(!page.text.includes('Intro'), 'no borrowed chapter names on the page');
+            const ld = graphOf(page.text).find((x) => x['@type'] === 'VideoObject');
+            assert.ok(!ld || !ld.hasPart || !ld.hasPart.length, 'no Clip parts either');
+        } finally { live.setVod101UnlistedAfterFresh(-1); }
+        // The owner keeps authorized chapters on authenticated proof (source private
+        // throughout); when the final reads carry no proof, even their rows withhold.
+        const streamerOwner = t.network.addUser('streamer');
+        live.setVod101Private(true);
+        try {
+            const own = await request(t.base, '/c/201', 'openvibe.video', { headers: { Cookie: t.signIn(streamerOwner) } });
+            assert.ok(own.text.includes('<track kind="chapters"'), 'owner with authenticated proof keeps chapters');
+            live.setProofAfterReads(6);
+            try {
+                const ownNoProof = await request(t.base, '/c/201', 'openvibe.video', { headers: { Cookie: t.signIn(streamerOwner) } });
+                assert.ok(!ownNoProof.text.includes('<track kind="chapters"'), 'owner rows withhold when the final reads carry no proof');
+            } finally { live.setProofAfterReads(-1); }
+        } finally { live.setVod101Private(false); }
     });
 
     await check('a clip from a joined recording lists the source parts it spans (M69)', async () => {

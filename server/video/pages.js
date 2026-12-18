@@ -2310,25 +2310,38 @@ ${more || ''}
         const pairProven = Boolean(finalPairData && finalPairData._freshProof === true && finalClip && finalClip.visibility === 'public'
             && JSON.stringify(clipWindowOf(finalClip)) === JSON.stringify(clipWindowOf(clip))
             && (!clip.vod_id || (finalSourceData && finalSourceData._freshProof === true && finalSourceVod && finalSourceVod.visibility === 'public')));
-        // Withhold on mismatch everywhere (10:29 point 2): the as-viewer pair for a
-        // signed-in reader (the owner keeps their authorized chapters), the fresh pair
-        // for everyone else, must still be the pair the rows were read from. Cleared rows
-        // feed nothing -- companion, chapter track/badge, downloads menu -- below.
-        let rowsPairOk = false;
-        if (signedIn(req)) {
-            const viewerClip = await currentItem(req, res, 'clip', id).catch(() => null);
-            const viewerSource = clip.vod_id && viewerClip && String(viewerClip.vod_id || '') === String(clip.vod_id)
-                ? await currentItem(req, res, 'vod', String(clip.vod_id)).catch(() => null) : null;
-            rowsPairOk = Boolean(viewerClip && String(viewerClip.vod_id || '') === String(clip.vod_id)
-                && JSON.stringify(clipWindowOf(viewerClip)) === JSON.stringify(clipWindowOf(clip))
-                && (!clip.vod_id || viewerSource));
-        } else {
-            rowsPairOk = Boolean(finalClip && String(finalClip.vod_id || '') === String(clip.vod_id)
-                && JSON.stringify(clipWindowOf(finalClip)) === JSON.stringify(clipWindowOf(clip))
-                && (!clip.vod_id || finalSourceVod));
+        // Withhold on mismatch everywhere (10:29 point 2, 10:39): the rows follow the
+        // SAME final decision as structured data. Anonymous rendering is pairProven
+        // outright -- no freshness proof, a private/unlisted final source, a re-point
+        // or a window change all withhold, never just the JSON-LD. A signed-in reader
+        // may instead prove the pair on their own authenticated reads (the owner keeps
+        // authorized chapters even from a private source); only a renamed owner whose
+        // subject-verified read is the sole answer falls back to that as-viewer pair.
+        // Cleared rows feed nothing -- companion, chapter track/badge, downloads -- below.
+        let rowsPairOk = pairProven;
+        if (!rowsPairOk && signedIn(req)) {
+            const clipBody = await asPerson(req, res, (token) => live.clipAs(token, id)).catch(() => null);
+            const viewerClip = clipBody && clipBody.clip;
+            if (clipBody && viewerClip) {
+                const srcBody = clip.vod_id && String(viewerClip.vod_id || '') === String(clip.vod_id) && live.isId(String(clip.vod_id))
+                    ? await asPerson(req, res, (token) => live.vodAs(token, Number(clip.vod_id))).catch(() => null) : null;
+                const viewerSource = srcBody && srcBody.vod;
+                rowsPairOk = Boolean(clipBody._freshProof === true && String(viewerClip.vod_id || '') === String(clip.vod_id)
+                    && JSON.stringify(clipWindowOf(viewerClip)) === JSON.stringify(clipWindowOf(clip))
+                    && (!clip.vod_id || (srcBody && srcBody._freshProof === true && viewerSource)));
+            } else {
+                const fallbackClip = await currentItem(req, res, 'clip', id).catch(() => null);
+                const fallbackSource = clip.vod_id && fallbackClip && String(fallbackClip.vod_id || '') === String(clip.vod_id)
+                    ? await currentItem(req, res, 'vod', String(clip.vod_id)).catch(() => null) : null;
+                rowsPairOk = Boolean(fallbackClip && String(fallbackClip.vod_id || '') === String(clip.vod_id)
+                    && JSON.stringify(clipWindowOf(fallbackClip)) === JSON.stringify(clipWindowOf(clip))
+                    && (!clip.vod_id || fallbackSource));
+            }
         }
         if (!rowsPairOk) clipChapterRows = [];
-        const clipForChapters = freshClip || clip;
+        // Bounds render from the one verified at the end (10:39): finalClip when present,
+        // else the earlier fresh read, else the entry clip.
+        const clipForChapters = finalClip || freshClip || clip;
         const clipChapters = clipChaptersOf(clipChapterRows, clipForChapters);
         const side = companion({ kind: 'clip', id, watchId: clip.watch_id || null, chat: null, chapters: clipChapters, transcript: segs, long: false, downloads: !cutting && downloadsOk });
 
