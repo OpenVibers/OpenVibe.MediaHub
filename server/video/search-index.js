@@ -5,6 +5,9 @@
  * token (search.document.write on openvibe.search; Events cannot carry it, an event type has no hyphen). An upload
  * that is made private or unlisted, hidden after reports, removed or deleted is tombstoned.
  *
+ * tombstoned. (A Sharing-only revocation tombstones too: the sweep checks the current effective
+ * audience, never the legacy visibility column alone -- re-check 18:11.)
+ *
  * Runs a minute after boot and every hour, and 30 seconds after a change (kick()). Search's listing gives the stored
  * revisions; a document is re-sent one revision up only when its content hash differs from the last one sent
  * (video_search_state, migration 0013), so a quiet hour costs one listing.
@@ -59,7 +62,7 @@ function documentFor(row, { videoUrl, ai = null }) {
     };
 }
 
-function createVideoSearchIndex({ s, config, videoAi = null, fetchImpl = globalThis.fetch, log = console, tokens = null }) {
+function createVideoSearchIndex({ s, config, videoAi = null, videoCuts = null, fetchImpl = globalThis.fetch, log = console, tokens = null }) {
     const url = String((config.search && config.search.url) || '').replace(/\/+$/, '');
     const enabled = Boolean(url && (tokens || config.oauth.clientSecret) && !(config.search && config.search.videoOff));
     const auth = tokens || (enabled ? serviceAuth.createTokenClient({
@@ -103,6 +106,12 @@ function createVideoSearchIndex({ s, config, videoAi = null, fetchImpl = globalT
         const remote = await remoteDocs();
         const keep = new Set();
         for (const row of listed) {
+            // The current Sharing audience decides beside the legacy column the SELECT filtered on
+            // (re-check 18:11): a Sharing-only revocation leaves visibility = 'public', so the sweep
+            // must neither keep the document nor read the analysis for it -- not kept, the tombstone
+            // pass below deletes it. Fail closed on any doubt. (No videoCuts wired: legacy column.)
+            const current = videoCuts && videoCuts.effectivePublic ? await videoCuts.effectivePublic(row).catch(() => false) : row.visibility === 'public';
+            if (!current) continue;
             keep.add(row.id);
             const ai = videoAi && videoAi.forUpload ? await videoAi.forUpload(row).catch(() => null) : null;
             const doc = documentFor(row, { videoUrl, ai });
