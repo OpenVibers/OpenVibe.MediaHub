@@ -133,7 +133,10 @@ function streamToVodSeconds(vod, sec) {
         const endExcl = hit.startSec + hit.duration;
         const lo = Math.ceil(hit.startSec), hi = Math.ceil(endExcl) - 1;
         const r = Math.round(hit.startSec + n - hit.streamOffset);
-        return lo <= hi ? Math.min(hi, Math.max(lo, r)) : r;
+        // No whole second lies inside this part (a 10.4-10.6s sliver): the cue cannot
+        // be placed accurately, so it is omitted -- never rounded into the previous
+        // part (04:56).
+        return lo <= hi ? Math.min(hi, Math.max(lo, r)) : null;
     }
     const off = Number(vod && vod.stream_offset_sec);
     return Math.round(n - (Number.isFinite(off) && off > 0 ? off : 0));

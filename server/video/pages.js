@@ -448,7 +448,9 @@ function chatMessageRows(vod, messages, limit = 1000) {
             const s = at - streamStart;
             const p = whole.find((x) => s >= x.streamOffset && s < x.streamOffset + x.duration);   // the chapters bound (re-check 17:06): no second of grace into the gap
             if (!p) continue;
-            rows.push({ offset: Math.floor(p.startSec + s - p.streamOffset), name: m.display_name || m.username || '', username: m.username || '', sentAt: new Date(at * 1000).toISOString(), text: m.message == null ? '' : String(m.message) });
+            const off = Math.floor(p.startSec + s - p.streamOffset);
+            if (off < p.startSec) continue;   // rounds back across the join: cannot be placed accurately (04:56)
+            rows.push({ offset: off, name: m.display_name || m.username || '', username: m.username || '', sentAt: new Date(at * 1000).toISOString(), text: m.message == null ? '' : String(m.message) });
         }
         rows.sort((a, b) => a.offset - b.offset);
         if (!rows.length) return null;
@@ -2957,4 +2959,4 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
     return r;
 }
 
-module.exports = { createVideoRoutes, chapters, chapterTitle, mergeChapters, streamEventTitle, rundownChaptersOf, eventChaptersOf, clipChaptersOf, clipWindowOf, parseChaptersText };
+module.exports = { createVideoRoutes, chapters, chapterTitle, mergeChapters, streamEventTitle, rundownChaptersOf, eventChaptersOf, clipChaptersOf, clipWindowOf, parseChaptersText, chatMessageRows };

@@ -44,8 +44,21 @@ assert.strictEqual(streamToVodSeconds(joinedVod([{ stream_offset_sec: 28, start_
 assert.strictEqual(streamToVodSeconds(joinedVod([{ stream_offset_sec: 28, start_sec: 0, duration_sec: 678 }]), false), null, 'a false timestamp maps nowhere');
 assert.strictEqual(streamToVodSeconds(joinedVod([{ stream_offset_sec: 28, start_sec: 0, duration_sec: 678 }]), 28), 0, 'the part start maps to a real zero');
 assert.strictEqual(streamToVodSeconds(joinedVod([{ stream_offset_sec: 100, start_sec: 300, duration_sec: 2 }]), 101.8), 301, 'rounding never moves a moment onto the part exclusive end');
+assert.strictEqual(streamToVodSeconds(joinedVod([{ stream_offset_sec: 0, start_sec: 0, duration_sec: 10.4 }, { stream_offset_sec: 20, start_sec: 10.4, duration_sec: 0.2 }]), 20.1), null, 'a sub-second part has no whole second to place a cue in: omitted, never the previous part (04:56)');
 // Chapter sources beyond AI moments: Rundown topics, Task AA broadcast events, and their merge.
-const { mergeChapters, streamEventTitle, rundownChaptersOf, eventChaptersOf, clipChaptersOf, clipWindowOf, parseChaptersText } = require('../server/video/pages');
+const { mergeChapters, streamEventTitle, rundownChaptersOf, eventChaptersOf, clipChaptersOf, clipWindowOf, parseChaptersText, chatMessageRows } = require('../server/video/pages');
+// Replay across a sub-second join (04:56): a message in the 10.4-10.6s sliver cannot
+// be placed at whole-second precision without rounding back into the previous part.
+{
+    const jvod = { id: 101, stream_started_at: '2026-01-01T00:00:00Z', recording: { joined: true, vod_id: 101, parts: [
+        { stream_offset_sec: 0, start_sec: 0, duration_sec: 10.4 },
+        { stream_offset_sec: 20, start_sec: 10.4, duration_sec: 0.2 },
+        { stream_offset_sec: 30, start_sec: 10.6, duration_sec: 100 },
+    ] } };
+    const msg = (atSec, text) => ({ message_type: 'chat', timestamp: new Date(Date.parse('2026-01-01T00:00:00Z') + atSec * 1000).toISOString(), message: text, username: 'u1', display_name: 'U1' });
+    const rows = chatMessageRows(jvod, [msg(5, 'early'), msg(20.1, 'sliver'), msg(35, 'later')], 10);
+    assert.deepStrictEqual(rows.rows.map((r) => [r.offset, r.text]), [[5, 'early'], [15, 'later']], 'the sliver message is omitted, never rounded back across the join');
+}
 assert.deepStrictEqual(rundownChaptersOf({ chapters: [{ sec: '', title: 'Blank' }, { sec: 100, title: 'Real topic' }] }, joinedVod([{ stream_offset_sec: 28, start_sec: 0, duration_sec: 678 }])), [{ offset_seconds: 72, description: 'Real topic' }], 'a blank Rundown timestamp drops instead of becoming a chapter at zero');
 // The creator editor's line format (M38): "m:ss Title", plain seconds, and its refusals.
 assert.deepStrictEqual(parseChaptersText('0:00 Cold open\n1:30 The good part\n90 Duplicate second', 300).chapters,
