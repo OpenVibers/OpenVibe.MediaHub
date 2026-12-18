@@ -2642,9 +2642,8 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
         const momentsStillPublic = async (snapshot, urls) => {
             const checks = snapshot && snapshot.momentChecks;
             if (!checks || !checks.size) return urls;
-            // A stale snapshot serves as pinned (its rebuild rechecks at build time); the serve-time
-            // recheck binds fresh snapshots, where a revocation must land at once.
-            if (Date.now() - snapshot.at >= SITEMAP_TTL_MS) return urls;
+            // Even an expired snapshot is checked (21:44): past its TTL it would otherwise
+            // republish a revoked moment until the rebuild behind it lands.
             const byItem = new Map();
             for (const u of urls) {
                 const c = checks.get(u.loc);
@@ -2656,6 +2655,7 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
             if (!byItem.size) return urls;
             const ok = new Set();
             const items = [...byItem.values()];
+            const runChecks = (async () => {
             for (let i = 0; i < items.length; i += 8) {
                 await Promise.all(items.slice(i, i + 8).map(async (c) => {
                     try {
@@ -2666,12 +2666,22 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
                             const cd = await live.currentClip(c.id).catch(() => null);
                             const clip = cd && cd.clip;
                             if (!clip || clip.visibility !== 'public') return;
-                            const sd = await live.currentVod(clip.vod_id).catch(() => null);
+                            // Bound to the source the moment was built from (21:44): the clip must
+                            // still point at that recording, and that recording must still be public.
+                            const srcId = Number(c.sourceId);
+                            if (!Number.isSafeInteger(srcId) || srcId <= 0 || Number(clip.vod_id) !== srcId) return;
+                            const sd = await live.currentVod(srcId).catch(() => null);
                             if (sd && sd.vod && sd.vod.visibility === 'public') ok.add(`clip:${c.id}`);
                         }
                     } catch { /* fail closed: unconfirmed moments drop */ }
                 }));
             }
+            })();
+            // The checks answer within a small deadline (21:44): a stalled read must not hold the
+            // sitemap, and a row it could not verify by then drops from this serve (fail closed).
+            let timer;
+            await Promise.race([runChecks, new Promise((r) => { timer = setTimeout(r, 1500); })]);
+            clearTimeout(timer);
             return urls.filter((u) => { const c = checks.get(u.loc); return !c || ok.has(`${c.kind}:${c.id}`); });
         };
         if (!sitemapCache) await rebuildSitemap();
@@ -2792,7 +2802,7 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
                         return { loc, lastmod: day(vod.updated_at || vod.created_at), ...(thumb ? { images: [thumb] } : {}) };
                     });
                 }
-                const { rows: foundRows, thumbnail_url } = await clipMomentRows(live, job.id, deadline);
+                const { rows: foundRows, thumbnail_url, vod_id: sourceVodId } = await clipMomentRows(live, job.id, deadline);
                 const rows = foundRows.slice(0, 200);
                 const at = job.it.watch_id ? `/watch?v=${job.it.watch_id}` : `/c/${job.id}`;
                 const cut = at.includes('?') ? '&' : '?';
@@ -2802,7 +2812,7 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
                 // entry keeps the one accurate video entry; the moment carries the fresh thumbnail.
                 return rows.map((row) => {
                     const loc = `${base}${at}${cut}t=${row.offset_seconds}`;
-                    momentChecks.set(loc, { kind: 'clip', id: job.id, sourceId: Number(job.it.vod_id) });
+                    momentChecks.set(loc, { kind: 'clip', id: job.id, sourceId: Number(sourceVodId) });
                     return { loc, lastmod: day(job.it.updated_at || job.it.created_at), ...(thumb ? { images: [thumb] } : {}) };
                 });
             };

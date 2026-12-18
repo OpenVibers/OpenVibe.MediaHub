@@ -124,7 +124,7 @@ function startLive() {
     // Live's answer since T4 step 5: playback_url is the playlist, file_url the file.
     const hlsFirstVod = { ...secondVod, id: 105, title: 'Playlist first', playback_url: 'https://openvibe.media/o/med_105/master.m3u8',
         hls_url: 'https://openvibe.media/o/med_105/master.m3u8', file_url: 'https://openvibe.media/v/105' };
-    const state = { down: false, chatDown: false, commentPosts: [], detailSlowMs: 0, clip201Thumb: null, clipFeedThumb: null };
+    const state = { down: false, chatDown: false, commentPosts: [], detailSlowMs: 0, clip201Thumb: null, clipFeedThumb: null, clip201VodId: 0 };
     const feedClip = () => (state.clipFeedThumb ? { ...clipListItem, thumbnail_url: state.clipFeedThumb } : clipListItem);
     const server = http.createServer(async (req, res) => {
         const url = new URL(req.url, 'http://x');
@@ -253,7 +253,7 @@ function startLive() {
         }
         const clipDetail = /^\/api\/clips\/(\d+)$/.exec(p);
         if (clipDetail) {
-            if (clipDetail[1] === '201') return json(200, { clip: state.clip201Thumb ? { ...publicClip, thumbnail_url: state.clip201Thumb } : publicClip });
+            if (clipDetail[1] === '201') return json(200, { clip: { ...publicClip, ...(state.clip201VodId ? { vod_id: state.clip201VodId } : {}), ...(state.clip201Thumb ? { thumbnail_url: state.clip201Thumb } : {}) } });
             if (clipDetail[1] === '206') return json(200, { clip: { ...publicClip, id: 206, vod_id: 102, title: 'A clip from an unlisted recording' } });
             if (clipDetail[1] === '207') return json(200, { clip: { ...publicClip, id: 207, start_time: 3600, end_time: 3610, duration_seconds: 10, title: 'A late clip' } });
             if (clipDetail[1] === '208') return json(200, { clip: { ...publicClip, id: 208, start_time: 5, end_time: 13, duration_seconds: 100, title: 'A clip whose duration lies' } });
@@ -301,6 +301,7 @@ function startLive() {
             setDetailSlowMs: (v) => { state.detailSlowMs = v; },
             setWithRevokedClip: (v) => { state.withRevokedClip = v; },
             setClip201Thumb: (v) => { state.clip201Thumb = v; },
+            setClip201VodId: (v) => { state.clip201VodId = v; },
             setClipFeedThumb: (v) => { state.clipFeedThumb = v; },
             setChatDown: (v) => { state.chatDown = v; },
             commentPosts: state.commentPosts,
@@ -736,8 +737,35 @@ function countOccurrences(haystack, needle) {
         assert.ok(map.includes('<loc>https://openvibe.video/c/201?t=5</loc>'), 'the public clip\'s rebased moment is in the sitemap');
         assert.ok(!map.includes('/v/102?t='), 'no moment from the unlisted recording, chapters or not');
         assert.ok(!map.includes('/c/203?t='), 'no moment from the private clip');
-        assert.ok(!map.includes('/c/206?t='), 'no moment from a public clip whose source is not public');
+        assert.ok(!map.includes('/c/206?t='), 'no moment from a public clip whose source is not public');        // Bound to the original source (21:44): clip 201 re-pointed at another public recording
+        // keeps its watch entry, but its cached moment was built from vod 101 and no longer verifies.
+        live.setClip201VodId(104);
+        try {
+            const repointed = (await getVideo('/sitemap.xml')).text.replace(/&amp;/g, '&');
+            assert.ok(!repointed.includes('/c/201?t=5'), 'a clip moment whose clip now points at a different source leaves the serve');
+            assert.ok(repointed.includes('/v/101?t=10'), 'the recording moment of the original source stands');
+        } finally { live.setClip201VodId(0); }
+        assert.ok((await getVideo('/sitemap.xml')).text.replace(/&amp;/g, '&').includes('/c/201?t=5'), 'pointed back at its source, the moment serves again');
+        // Deadline (21:44): detail reads that stall past the serve deadline drop their moments
+        // instead of holding the sitemap open.
+        live.setDetailSlowMs(3000);
+        try {
+            const started = Date.now();
+            const slowText = (await getVideo('/sitemap.xml')).text.replace(/&amp;/g, '&');
+            assert.ok(Date.now() - started < 2500, 'the sitemap answers at the deadline, not when stalled reads finish');
+            assert.ok(!slowText.includes('/c/201?t=5') && !slowText.includes('/v/101?t=10'), 'rows unverified by the deadline drop from this serve');
+        } finally { live.setDetailSlowMs(0); }
+        // Expired snapshot (21:44): past the TTL the warmed moments are still rechecked, so a
+        // revoked source leaves the very next serve even before the rebuild behind it lands.
+        live.setVod101Private(true);
+        const nowReal2 = Date.now;
+        Date.now = () => nowReal2() + 11 * 60 * 1000;
+        try {
+            const expiredMap = (await getVideo('/sitemap.xml')).text.replace(/&amp;/g, '&');
+            assert.ok(!expiredMap.includes('/c/201?t=5') && !expiredMap.includes('/v/101?t=10'), 'an expired snapshot does not republish revoked moments');
+        } finally { Date.now = nowReal2; live.setVod101Private(false); }
     });
+
 
     await check('wall-clock and relative ?t= redirect to the numeric offset (M51)', async () => {
         const wall = await getVideo('/v/101?t=2026-10-12T09%3A30%3A10Z');

@@ -272,17 +272,17 @@ async function clipMomentRows(live, clipId, deadline = 0) {
         const clipData = await live.currentClip(clipId);
         const clip = clipData && clipData.clip;
         const vodId = clip && Number(clip.vod_id);
-        if (!clip || clip.visibility !== 'public' || clip.auto_generated || !Number.isSafeInteger(vodId) || vodId <= 0) return { rows: [], thumbnail_url: null, preview_url: null, username: null };
-        if (stale()) return { rows: [], thumbnail_url: null, preview_url: null, username: null };
+        if (!clip || clip.visibility !== 'public' || clip.auto_generated || !Number.isSafeInteger(vodId) || vodId <= 0) return { rows: [], thumbnail_url: null, preview_url: null, username: null, vod_id: null };
+        if (stale()) return { rows: [], thumbnail_url: null, preview_url: null, username: null, vod_id: null };
         const sourceData = await live.currentVod(vodId);
         const sourceVod = sourceData && sourceData.vod;
-        if (!sourceVod || sourceVod.visibility !== 'public') return { rows: [], thumbnail_url: null, preview_url: null, username: null };
-        if (stale()) return { rows: [], thumbnail_url: null, preview_url: null, username: null };
+        if (!sourceVod || sourceVod.visibility !== 'public') return { rows: [], thumbnail_url: null, preview_url: null, username: null, vod_id: null };
+        if (stale()) return { rows: [], thumbnail_url: null, preview_url: null, username: null, vod_id: null };
         const resolved = await resolveChapters({ id: String(vodId), vod: sourceVod, live, chat: { streamEvents: async () => [] }, own: false, asPerson: null, stored: null }).catch(() => null);
         // Thumbnail, preview and uploader ride along from this fresh read (re-check): a caller must
         // never fall back to the cached catalog copy of the clip, which can be minutes stale.
-        return { rows: clipChaptersOf(resolved && resolved.chapters, clip), thumbnail_url: clip.thumbnail_url || null, preview_url: clip.preview_url || null, username: clip.username || null };
-    } catch { return { rows: [], thumbnail_url: null, preview_url: null, username: null }; }
+        return { rows: clipChaptersOf(resolved && resolved.chapters, clip), thumbnail_url: clip.thumbnail_url || null, preview_url: clip.preview_url || null, username: clip.username || null, vod_id: vodId };
+    } catch { return { rows: [], thumbnail_url: null, preview_url: null, username: null, vod_id: null }; }
 }
 
 /**
