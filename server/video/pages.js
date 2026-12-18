@@ -2868,7 +2868,7 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
                     const vod = data && data.vod;
                     if (!vod || vod.visibility !== 'public' || vod.is_recording || thinRecording(vod, transcriptSegments(vod).length)) return [];
                     if (Date.now() > deadline) return [];
-                    const resolved = await resolveChapters({ id: String(job.id), vod, live, chat, own: false, asPerson: null, stored: null }).catch(() => null);
+                    const resolved = await resolveChapters({ id: String(job.id), vod, live, chat, own: false, asPerson: null, stored: await storedChaptersOf(job.id) }).catch(() => null);
                     const at = vod.watch_id ? `/watch?v=${vod.watch_id}` : `/v/${job.id}`;
                     const cut = at.includes('?') ? '&' : '?';
                     // A moment entry carries no <video:video> of its own (20:14): pairing a chapter's

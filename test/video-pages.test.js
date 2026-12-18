@@ -814,6 +814,7 @@ function countOccurrences(haystack, needle) {
                 else await new Promise((r) => setTimeout(r, 300));
             }
             assert.ok(goneMap, 'no automatic chapters and none saved: the clip moments are gone after the cold rebuild');
+            assert.ok(!goneMap.includes('/v/101?t='), 'and the recording moments are gone too when no chapter source exists (01:39)');
             const saverCold = t.network.addUser('bossCold', { role: 'admin' });
             const coldHeaders = { Cookie: t.signIn(saverCold), Origin: 'https://openvibe.video', 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/x-www-form-urlencoded' };
             const savedCold = await request(t.base, '/v/101/chapters', 'openvibe.video', { method: 'POST', headers: coldHeaders, body: new URLSearchParams({ chapters_text: '0:00 Saved opener\n0:12 Saved twelve' }).toString() });
