@@ -9,6 +9,15 @@ const assert = require('assert');
 const { boot, check, done } = require('./helpers/boot');
 const { SAME, bytes, upload, share } = require('./helpers/drive');
 
+// Verify the actual script tags and defer order, independent of any other Shared script a route needs.
+const transferSrc = /<script src="\/shared\/ov-transfer\.js\?v=[^"]+" defer>/;
+const uploadSrc = /<script src="\/js\/upload\.js\?v=[^"]+" defer>/;
+function assertTransferFirst(text, message) {
+    const transfer = text.search(transferSrc);
+    const upload = text.search(uploadSrc);
+    assert.ok(transfer !== -1 && upload > transfer, message);
+}
+
 (async () => {
     const t = await boot();
     const kim = t.network.addUser('kim');
@@ -51,7 +60,7 @@ const { SAME, bytes, upload, share } = require('./helpers/drive');
         assert.ok(r.text.includes('action="/files/upload"'), 'the upload form');
         assert.ok(r.text.includes('enctype="multipart/form-data"'), 'which is a plain file form');
         assert.ok(r.text.includes('data-upload'), 'that the script upgrades');
-        assert.ok(r.text.includes('/js/upload.js?v='), 'and the script itself');
+        assertTransferFirst(r.text, 'the drive list loads the transfer engine before its upload script');
         // After an upload the list is redrawn from div[data-main]: boost.js's <script data-main> comes first in the page, and
         // a bare [data-main] redrew the script instead, so new files showed only after a reload (12-09).
         assert.ok(/<script[^>]*data-main/.test(r.text.split('class="dr-main"')[0] || ''), 'a script with data-main comes before the list');
@@ -84,6 +93,7 @@ const { SAME, bytes, upload, share } = require('./helpers/drive');
             const privatePage = await t.get(`/files/${mine.id}`, { as: owner });
             assert.strictEqual(privatePage.status, 200);
             assert.doesNotMatch(privatePage.text, /data-ov-page-open=|data-ov-views-real=/);
+            assertTransferFirst(privatePage.text, 'the private owner file page loads transfer before upload');
             for (const as of [undefined, sam, owner]) {
                 t.media.reset();
                 const publicPage = await t.get(`/files/${publicFile.id}`, { as });
@@ -92,7 +102,9 @@ const { SAME, bytes, upload, share } = require('./helpers/drive');
                 assert.ok(!publicPage.text.includes(impression), 'opens are not also impressions');
                 assert.match(publicPage.text, />47 views</);
                 assert.match(publicPage.text, /ov-views\.js/);
-                assert.match(publicPage.text, /js\/upload\.js/);
+                assert.match(publicPage.text, uploadSrc, 'the file page loads the deferred open hook');
+                if (as === owner) assertTransferFirst(publicPage.text, 'the public owner file page still loads transfer before upload');
+                else assert.doesNotMatch(publicPage.text, transferSrc, 'public visitors do not need the upload engine');
                 assert.strictEqual(publicPage.text.includes('data-ov-views-real='), as === owner);
                 assert.strictEqual(t.media.requests.some((r) => r.path === '/api/v1/views/counts' && new URLSearchParams(r.query).has('real')), as === owner);
             }
@@ -254,6 +266,7 @@ const { SAME, bytes, upload, share } = require('./helpers/drive');
         const bin = await t.get('/files/bin', { as: kim });
         assert.strictEqual(bin.status, 200);
         assert.ok(bin.text.includes('bin-page.txt'), 'the bin lists it');
+        assertTransferFirst(bin.text, 'the bin loads the transfer engine before the Drive page script');
         assert.doesNotMatch(bin.text, /data-ov-(?:page-open|view|views-real)=/, 'nothing in the bin emits a view ref');
         assert.ok(bin.text.includes(`action="/files/${file.id}/restore"`) && bin.text.includes(`action="/files/${file.id}/purge"`), 'with Restore and Delete forever');
         assert.ok(bin.text.includes('action="/files/bin/empty"'), 'and a way to empty it');
