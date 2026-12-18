@@ -210,12 +210,13 @@ function companion({ kind, id, watchId = null, chat, chapters, transcript, long,
                 const end = s.end != null ? Number(s.end) : i + 1 < transcript.length ? Number(transcript[i + 1].start) : null;
                 // The endpoint's own limits (cut.js trim): a real range of at least a second, no more than the
                 // viewer's cap, ending inside the video — plus the LINE_CLIP_MAX bound above.
-                const fits = lineClip && end != null && Number.isFinite(end) && Number.isFinite(Number(s.start)) && Number(s.start) >= 0
-                    && end > s.start && end - s.start >= 1 && end - s.start <= lineClip.cap
+                const stRaw = s.start != null && String(s.start).trim() !== '' ? Number(s.start) : NaN;
+                const fits = lineClip && end != null && Number.isFinite(end) && Number.isFinite(stRaw) && stRaw >= 0
+                    && end > stRaw && end - stRaw >= 1 && end - stRaw <= lineClip.cap
                     && (lineClip.duration == null || end <= lineClip.duration + 0.05);
                 if (!fits || clips >= LINE_CLIP_MAX) return line;
                 clips += 1;
-                const form = html`<form class="ovv-line-clip" method="post" action="${lineClip.action}"><input type="hidden" name="start" value="${secsOf(s.start)}"><input type="hidden" name="end" value="${secsOf(end)}"><button type="submit" class="ovv-mini-btn" title="Clip this line" aria-label="Clip this line"><i class="ovg-fill" data-ov-icon="scissors" aria-hidden="true"></i></button></form>`;
+                const form = html`<form class="ovv-line-clip" method="post" action="${lineClip.action}"><input type="hidden" name="start" value="${secsOf(stRaw)}"><input type="hidden" name="end" value="${secsOf(end)}"><button type="submit" class="ovv-mini-btn" title="Clip this line" aria-label="Clip this line"><i class="ovg-fill" data-ov-icon="scissors" aria-hidden="true"></i></button></form>`;
                 return html`<div class="ovv-line-row">${line}${form}</div>`;
             })}<p class="ovv-tp-empty" hidden data-ovv-search-empty>No line has that.</p></div>`,
         });

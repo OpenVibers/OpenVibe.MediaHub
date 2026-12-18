@@ -258,6 +258,22 @@ const VERSE = 'Got some ashwagandha. Got me some magnesium. Got me some daba. Go
         assert.ok(!over.text.includes('ovv-line-clip'), 'no line clip controls on an oversized source');
         await db.query('UPDATE video_uploads SET duration_seconds = 900 WHERE id = $1', [kimOther]);
         assert.ok((await vreq(t.base, otherPath, { cookie: samCookie })).text.includes('ovv-line-clip'), 'back inside the limit, the controls return');
+        // Malformed bounds (23:21): a cue with a blank start is skipped whole -- never timed
+        // at zero with a form -- while its well-formed neighbours keep theirs.
+        await db.query('UPDATE video_upload_ai SET segments = $2 WHERE upload_id = $1',
+            [kimOther, JSON.stringify([
+                { start: '', end: 4.8, text: 'Hello stairs world.' },
+                { start: 20, end: 24, text: 'The cat descends.' },
+                { start: 'abc', end: 30, text: 'Garbled timing line.' },
+            ])]);
+        const malformed = lineForms((await vreq(t.base, otherPath, { cookie: samCookie })).text);
+        assert.deepStrictEqual(malformed.map((m) => [m[2], m[3]]), [['20', '24']], 'blank and non-numeric starts get no clip form, never a zero start');
+        // Unknown duration (23:21): an upload whose length is not (yet) known exposes no
+        // line buttons at all -- the trim handler would refuse every one.
+        await db.query('UPDATE video_uploads SET duration_seconds = 0 WHERE id = $1', [kimOther]);
+        const noDur = await vreq(t.base, otherPath, { cookie: samCookie });
+        assert.ok(!noDur.text.includes('ovv-line-clip'), 'no line clip controls while the duration is unknown');
+        await db.query('UPDATE video_uploads SET duration_seconds = 900 WHERE id = $1', [kimOther]);
         await db.query('UPDATE video_uploads SET duration_seconds = 300 WHERE id = $1', [kimOther]);
     });
 

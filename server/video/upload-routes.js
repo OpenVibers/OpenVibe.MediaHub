@@ -60,7 +60,11 @@ function transcriptLines(segments) {
     for (const g of Array.isArray(segments) ? segments : []) {
         const text = String((g && g.text) || '').replace(/\s+/g, ' ').trim();
         if (!text) continue;
-        const start = Math.max(0, Number(g.start) || 0);
+        // Strict bounds (23:21): a blank or non-numeric start is not zero -- the cue is
+        // malformed and skipped whole rather than timed at 0 and offered a clip form.
+        const rawStart = g.start != null && String(g.start).trim() !== '' ? Number(g.start) : NaN;
+        if (!Number.isFinite(rawStart) || rawStart < 0) continue;
+        const start = rawStart;
         // A known end rides along on the line (M44): without it a cue spoken 0-5s before a gap to 20s would
         // clip as 0-20s. Split lines get their proportional end too; no known end, no end carried.
         const knownEnd = Number(g.end) > start ? Number(g.end) : null;
@@ -631,7 +635,7 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
         const lines = aiDone ? transcriptLines(ai.segments) : [];
         const side = ready ? companion({ kind: 'upload', id: row.id, watchId: row.watch_id || null, chat: null, chapters: chapterList.length > 1 ? chapterList : [],
             transcript: lines, long: Number(row.duration_seconds) >= 3600, downloads: false,
-            lineClip: viewerClip && signedIn(req) && ctx.videoCuts.sourceEligible(row) ? { action: `/u/${row.id}/clip`, cap: clipCap, duration: Number(row.duration_seconds) || null } : null,
+            lineClip: viewerClip && signedIn(req) && ctx.videoCuts.sourceEligible(row) && Number.isFinite(Number(row.duration_seconds)) && Number(row.duration_seconds) > 0 ? { action: `/u/${row.id}/clip`, cap: clipCap, duration: Number(row.duration_seconds) || null } : null,
             notes: { chapters: 'Made by AI from the video', transcript: 'Written by AI from the audio — it can be wrong' } }) : null;
         const channelRows = ready && channel ? await up.channel(channel, 49).catch(() => []) : [];
         const channelCount = channelRows.length + (channelRows.some((x) => x.id === row.id) || !listed ? 0 : 1);
