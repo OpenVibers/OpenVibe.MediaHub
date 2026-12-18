@@ -29,8 +29,12 @@ const usernameOf = (auth) => {
 
 const JPEG = Buffer.from('ffd8ffe000104a46494600010100000100010000ffd9', 'hex');
 const realFetch = globalThis.fetch;
+let thumbHold = null;   // (07:07) when set, the cover fetch waits here -- revocation-during-assembly
 globalThis.fetch = async (url, opts) => {
-    if (String(url).startsWith('https://media.test/t/')) return new Response(JPEG, { status: 200, headers: { 'content-type': 'image/jpeg' } });
+    if (String(url).startsWith('https://media.test/t/')) {
+        if (thumbHold) { thumbHold.entered(); await thumbHold.wait; }
+        return new Response(JPEG, { status: 200, headers: { 'content-type': 'image/jpeg' } });
+    }
     return realFetch(url, opts);
 };
 
@@ -294,6 +298,21 @@ function unzip(buf) {
         assert.ok(rname && rfiles[rname].toString().includes('Private moment'), 'the renamed owner\'s ZIP carries the private chapters');
         const squatter = t.network.addUser('Maticus');
         assert.strictEqual((await t.get('/v/6030/download/chapters.txt', { as: squatter })).status, 404, 'the username squatter finds no private download');
+    });
+
+    await check('a share revoked during ZIP assembly receives no archive (07:07)', async () => {
+        let release;
+        let enteredResolve;
+        thumbHold = { wait: new Promise((r) => { release = r; }), entered: () => enteredResolve && enteredResolve() };
+        const entered = new Promise((r) => { enteredResolve = r; });
+        const pending = t.get('/v/6026/download/all.zip');
+        await entered;   // assembly is under way (cover fetch in flight)
+        live.vods[6026].visibility = 'private';   // revoked mid-assembly
+        release();
+        thumbHold = null;
+        const res = await pending;
+        assert.strictEqual(res.status, 404, 'the completed archive is not sent after revocation');
+        live.vods[6026].visibility = 'public';
     });
 
     await check('an unlisted recording: files and ZIP download with the link, never shared-cached (re-check)', async () => {

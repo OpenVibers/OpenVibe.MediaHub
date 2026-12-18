@@ -612,7 +612,11 @@ function mountDownloads(r, deps) {
             const t = await thumbnail(item);
             const inZip = [{ name: `${name}/${name}.info.json`, data: info }, ...texts.map((f) => ({ name: `${name}/${f.name}`, data: f.data }))];
             if (t) inZip.push({ name: `${name}/${name}.${t.ext}`, data: t.body });
-            return sendText(res, priv, `${name}.zip`, 'zip', zip(inZip));
+            // Rechecked immediately before sending (07:07): assembly awaited translations, chat
+            // and chapters -- a share revoked during that wait must not receive the archive.
+            const again = await load(req, res, kind, id);
+            if (!again) return notFound(req, res);
+            return sendText(res, again.priv, `${name}.zip`, 'zip', zip(inZip));
         };
     }
 
