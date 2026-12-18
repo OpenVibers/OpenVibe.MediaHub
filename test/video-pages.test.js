@@ -640,6 +640,8 @@ function countOccurrences(haystack, needle) {
         live.setClip209Private(true);
         try {
             assert.strictEqual((await getVideo('/c/209/captions.vtt')).status, 404, 'a clip just made private yields no captions to a guest');
+            const guestPage = await getVideo('/c/209');
+            assert.ok(guestPage.status === 404 || !guestPage.text.includes('kind="captions"'), 'a guest page does not advertise the captions track once the clip itself is revoked (20:53)');
             const clipper = t.network.addUser('clipper');
             const ownPage = await request(t.base, '/c/209', 'openvibe.video', { headers: { Cookie: t.signIn(clipper) } });
             assert.strictEqual(ownPage.status, 200, 'the clip owner still sees their private clip page');
