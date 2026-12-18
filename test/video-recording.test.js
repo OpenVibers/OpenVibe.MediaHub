@@ -88,6 +88,12 @@ function vreq(base, path, { method = 'GET', cookie, form } = {}) {
         assert.strictEqual(r.headers.location, '/v/6025?t=678');
         r = await vreq(t.base, '/v/6026?t=10&list=pl_1');
         assert.strictEqual(r.headers.location, '/v/6025?t=688&list=pl_1', '?t into the part is carried over');
+        r = await vreq(t.base, '/v/6026?t=2026-10-26T21%3A06%3A59Z');
+        assert.strictEqual(r.headers.location, '/v/6025?t=769', 'a wall-clock inside part 2 (stream second 800) lands at its whole-video second (M57)');
+        r = await vreq(t.base, '/v/6026?t=2026-10-26T20%3A55%3A19Z');
+        assert.strictEqual(r.headers.location, '/v/6025?t=678', 'a wall-clock before this part clamps to the part\'s first whole-video second');
+        r = await vreq(t.base, '/v/6026?t=-5s&list=pl_1');
+        assert.strictEqual(r.headers.location, '/v/6025?t=1894&list=pl_1', 'a relative seek counts from the whole video\'s end, list carried over');
     });
 
     await check('the whole video plays the joined playlist, with no "Part 1 · Part 2"', async () => {
