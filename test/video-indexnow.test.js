@@ -216,6 +216,39 @@ function request(base, path, host) {
         assert.ok(!indexnow.pinged.includes('https://openvibe.video/watch?v=w501&t=5'), 'no stale eligibility-window offset is submitted');
     });
 
+    await check('chapters AND window both moving during the wait submit current offsets (00:23)', async () => {
+        const feeds = { vods: [], clips: [] };
+        const live = fakeLive(feeds);
+        const backing = { clip: { id: 601, vod_id: 101, start_time: 5, end_time: 15, duration_seconds: 10, visibility: 'public' } };
+        let clipReads = 0;
+        live.currentClip = async (id) => {
+            clipReads++;
+            // The send-time read (the second) sees the trim; eligibility saw the old window.
+            if (clipReads === 2) backing.clip = { ...backing.clip, start_time: 10, end_time: 20 };
+            return { clip: { ...backing.clip } };
+        };
+        live.currentVod = async (id) => ({ vod: { id: Number(id), duration_seconds: 45, visibility: 'public' } });
+        let memCalls = 0;
+        live.vodMemories = async () => {
+            memCalls++;
+            // Eligibility resolves the OLD chapters (10s); the send-time re-resolve must
+            // read the CURRENT list (13s), not reuse the eligibility copy.
+            return { memories: memCalls === 1
+                ? [{ offset_seconds: 0, description: 'Cold open' }, { offset_seconds: 10, description: 'Intro setup' }, { offset_seconds: 30, description: 'Later' }]
+                : [{ offset_seconds: 0, description: 'Cold open' }, { offset_seconds: 13, description: 'Intro setup' }, { offset_seconds: 30, description: 'Later' }] };
+        };
+        live.agentSteps = async () => null;
+        live.isId = (x) => /^\d+$/.test(String(x || ''));
+        const indexnow = fakeIndexNow();
+        const v = createVideoIndexNow({ config, live, indexnow, log: quiet, recheckDelayMs: 50 });
+        assert.deepStrictEqual(await v.sweep(), { pinged: 0 }, 'prime');
+        feeds.clips.unshift({ kind: 'clip', id: 601, watch_id: 'w601', title: 'clip 601', channel: { username: 'clipper' } });
+        assert.deepStrictEqual(await v.sweep(), { pinged: 1 }, 'the moved clip still announces');
+        assert.ok(indexnow.pinged.includes('https://openvibe.video/watch?v=w601&t=3'), 'current chapters through the final window: 13-10=3');
+        assert.ok(!indexnow.pinged.includes('https://openvibe.video/watch?v=w601&t=5'), 'not the eligibility offsets (10-5)');
+        assert.ok(!indexnow.pinged.includes('https://openvibe.video/watch?v=w601&t=8'), 'not a mix of new chapters with the old window (13-5)');
+    });
+
     await check('without a key nothing is read and nothing starts', async () => {
         const live = fakeLive({ vods: [], clips: [] });
         const v = createVideoIndexNow({ config, live, indexnow: fakeIndexNow(false), log: quiet });

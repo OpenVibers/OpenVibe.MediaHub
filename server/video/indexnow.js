@@ -66,7 +66,6 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
                 let eligible = false;
                 let vodId = 0;
                 let momentRows = [];
-                let sourceChapters = null;
                 try {
                     if (it.kind === 'clip') {
                         const clipData = live.currentClip ? await live.currentClip(id).catch(() => null) : null;
@@ -78,8 +77,7 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
                             if (sourceVod && sourceVod.visibility === 'public') {
                                 eligible = true;
                                 const resolved = await resolveChapters({ id: String(vodId), vod: sourceVod, live, chat: { streamEvents: async () => [] }, own: false, asPerson: null, stored: await storedChaptersOf(vodId) }).catch(() => null);
-                                sourceChapters = (resolved && resolved.chapters) || null;
-                                momentRows = clipChaptersOf(sourceChapters, clip).slice(0, 200);
+                                momentRows = clipChaptersOf(resolved && resolved.chapters, clip).slice(0, 200);
                             }
                         }
                     } else if (live.currentVod) {
@@ -102,7 +100,7 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
                 }
                 const u = it.channel && it.channel.username;
                 if (u && USERNAME_RE.test(u)) itemUrls.push(`${base}/@${u}`);
-                pending.push({ path, itemUrls, kind: it.kind, id, vodId, sourceChapters, hadMoments: momentRows.length > 0, channelUrl: u && USERNAME_RE.test(u) ? `${base}/@${u}` : null });
+                pending.push({ path, itemUrls, kind: it.kind, id, vodId, hadMoments: momentRows.length > 0, channelUrl: u && USERNAME_RE.test(u) ? `${base}/@${u}` : null });
             }
             // Authoritative re-read before submitting (21:38): the eligibility reads above are fresh to
             // MediaHub but Live may answer them from its ten-second shared cache, so a source revoked
@@ -120,16 +118,19 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
                         // (23:21): the clip must still point at the recording eligibility read
                         // (a re-pointed clip's moments belong to another source), its playback
                         // window must still resolve, and that source must still be public.
-                        // The moment URLs are REBUILT from that final window (23:42): a
-                        // same-source trim during the wait shifts every clip-relative offset,
-                        // and eligibility-time offsets would point at the wrong moments. An
-                        // empty recompute skips this send unremembered; the next sweep retries.
+                        // The moment URLs are REBUILT from that final window AND the final
+                        // source chapters together (00:23): a same-source trim and a chapter
+                        // edit during the wait both move the offsets, and mixing either half
+                        // from eligibility time points at the wrong moments. An empty
+                        // recompute skips this send unremembered; the next sweep retries.
                         if (clip && clip.visibility === 'public' && !clip.auto_generated && live.currentVod
                             && Number(clip.vod_id) === cand.vodId && clipWindowOf(clip)) {
                             const sourceData = await live.currentVod(Number(clip.vod_id)).catch(() => null);
                             const sourceVod = sourceData && sourceData.vod;
                             if (sourceVod && sourceVod.visibility === 'public') {
-                                const rowsNow = clipChaptersOf(cand.sourceChapters, clip).slice(0, 200);
+                                const liveNow = live.vodMemoriesFresh ? { ...live, vodMemories: (vid) => live.vodMemoriesFresh(vid) } : live;
+                                const resolvedNow = await resolveChapters({ id: String(Number(clip.vod_id)), vod: sourceVod, live: liveNow, chat: { streamEvents: async () => [] }, own: false, asPerson: null, stored: await storedChaptersOf(Number(clip.vod_id)) }).catch(() => null);
+                                const rowsNow = clipChaptersOf(resolvedNow && resolvedNow.chapters, clip).slice(0, 200);
                                 if (rowsNow.length) {
                                     ok = true;
                                     cand.itemUrls = [`${base}${cand.path}`,
