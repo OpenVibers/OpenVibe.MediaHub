@@ -248,6 +248,10 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
         vod(id) {
             return getJson(`/api/vods/${id}`);
         },
+        /** One detail read at serve time: fresh from Live, never the stale-revalidate cache (20:53). */
+        currentVod(id) {
+            return getJson(`/api/vods/${id}`, { fresh: true });
+        },
         vodMemories(id) {
             return getJson(`/api/vods/${id}/memories`);
         },

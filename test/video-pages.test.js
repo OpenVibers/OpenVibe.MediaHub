@@ -115,7 +115,7 @@ function startLive() {
     // Live's answer since T4 step 5: playback_url is the playlist, file_url the file.
     const hlsFirstVod = { ...secondVod, id: 105, title: 'Playlist first', playback_url: 'https://openvibe.media/o/med_105/master.m3u8',
         hls_url: 'https://openvibe.media/o/med_105/master.m3u8', file_url: 'https://openvibe.media/v/105' };
-    const state = { down: false, chatDown: false, commentPosts: [] };
+    const state = { down: false, chatDown: false, commentPosts: [], vod101Private: false };
     const server = http.createServer((req, res) => {
         const url = new URL(req.url, 'http://x');
         const json = (status, body) => {
@@ -216,7 +216,7 @@ function startLive() {
         const vodDetail = /^\/api\/vods\/(\d+)$/.exec(p);
         if (vodDetail) {
             if (vodDetail[1] === '103') return json(404, { error: 'not found' });
-            if (vodDetail[1] === '101') return json(200, { vod: publicVod, clips: [clipListItem] });
+            if (vodDetail[1] === '101') return json(200, { vod: state.vod101Private ? { ...publicVod, visibility: 'private' } : publicVod, clips: [clipListItem] });
             if (vodDetail[1] === '102') return json(200, { vod: unlistedVod, clips: [] });
             if (vodDetail[1] === '104') return json(200, { vod: secondVod, clips: [] });
             if (vodDetail[1] === '106') return json(200, { vod: thinVod, clips: [] });
@@ -260,6 +260,7 @@ function startLive() {
         server.listen(0, '127.0.0.1', () => resolve({
             url: `http://127.0.0.1:${server.address().port}`,
             setDown: (v) => { state.down = v; },
+            setVod101Private: (v) => { state.vod101Private = v; },
             setChatDown: (v) => { state.chatDown = v; },
             commentPosts: state.commentPosts,
             close: () => new Promise((r) => server.close(r)),
@@ -917,6 +918,20 @@ function countOccurrences(haystack, needle) {
             const en = await getVideo('/v/101/captions.vtt?lang=en');
             assert.strictEqual(en.status, 200);
             assert.ok(en.text.includes('Hi &amp; bye'), 'the source language serves the Live transcript');
+            assert.ok(String(es.headers['cache-control']).includes('max-age=300') && !String(es.headers['cache-control']).includes('private'), 'an anonymous public translation is shared-cacheable');
+            assert.strictEqual((await getVideo('/v/101/captions.vtt?lang=../../etc')).status, 404, 'an invalid language tag 404s instead of returning source text (20:53)');
+            // Revoked after warm-up (20:53): the fresh read stops every track for guests at once;
+            // the owner keeps theirs, never shared-cached.
+            live.setVod101Private(true);
+            try {
+                assert.strictEqual((await getVideo('/v/101/captions.vtt?lang=es')).status, 404, 'revoked: the translation track stops serving');
+                assert.strictEqual((await getVideo('/v/101/captions.vtt')).status, 404, 'revoked: the source track stops serving');
+                assert.strictEqual((await getVideo('/v/101/chapters.vtt')).status, 404, 'revoked: chapters stop serving');
+                const owner = t.network.addUser('streamer');
+                const own = await request(t.base, '/v/101/captions.vtt?lang=es', 'openvibe.video', { headers: { Cookie: t.signIn(owner) } });
+                assert.strictEqual(own.status, 200, 'the owner still reads the translation of their private recording');
+                assert.ok(String(own.headers['cache-control']).includes('private') && String(own.headers['cache-control']).includes('no-store'), 'a privileged track is never shared-cached');
+            } finally { live.setVod101Private(false); }
         } finally {
             t.ctx.videoAi.objectCaptionLangs = realLangs;
         }
