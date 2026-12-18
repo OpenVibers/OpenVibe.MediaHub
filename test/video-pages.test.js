@@ -446,7 +446,7 @@ function countOccurrences(haystack, needle) {
         assert.strictEqual(ld.name, 'A public recording');
         assert.strictEqual(ld.uploadDate, '2026-10-12T10:00:00.000Z');
         assert.strictEqual(ld.duration, 'PT45S');
-        assert.deepStrictEqual(ld.thumbnailUrl, ['https://openvibe.media/t/101.jpg']);
+        assert.deepStrictEqual(ld.thumbnailUrl, ['https://openvibe.media/t/101.jpg?w=640&fmt=webp'], 'the JSON-LD thumbnail is at card weight, like every other thumbnail surface (M68)');
         assert.strictEqual(ld.contentUrl, 'https://openvibe.media/v/101?raw=1', 'Media answers bots a page without ?raw=1');
         assert.deepStrictEqual(ld.author, { '@type': 'Person', name: 'Streamer', url: 'https://openvibe.video/@streamer' });
         assert.deepStrictEqual(ld.creator, ld.author);

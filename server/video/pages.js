@@ -356,7 +356,7 @@ function videoLd({ base, path, item, title, description, chapterList, partOf }) 
     const pageUrl = `${base}${path}`;
     // A watch page's path already carries ?v=<id>, so a moment is a further parameter, not a second '?'.
     const cut = pageUrl.includes('?') ? '&' : '?';
-    const thumb = httpsUrl(item.thumbnail_url);
+    const thumb = thumbVariant(item.thumbnail_url);
     const channel = item.display_name || item.username;
     const parts = (chapterList || []).map((m, i, all) => ({
         '@type': 'Clip',
