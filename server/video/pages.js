@@ -1046,17 +1046,26 @@ function createVideoRoutes(ctx) {
             .filter(Boolean)
             .sort((a, b) => a.start - b.start);
     }
-    /** Wall-clock segments for Copy link at time (M71/20:41): "mediaFromMs:wallBaseMs,..." in the page's
-     * media time. Joined playback maps through the verified parts (a flat stream start is wrong across
-     * gaps); anything else is one flat segment. Null when no stream start is known (plain-seconds links). */
+    /** Wall-clock segments for Copy link at time (M71/20:41, bounded 20:53): "mediaFromMs:mediaToMs:wallBaseMs"
+     * triples in the page's media time (mediaToMs -1 = unbounded). Joined playback maps through BOUNDED
+     * verified part ranges -- even one verified part keeps its known stream offset, and positions outside
+     * every verified range fall back to elapsed-seconds links rather than extrapolating. Anything else is
+     * one flat unbounded segment. Null when no stream start is known (plain-seconds links). */
     function copyTimeMap(sourceVod, offsetSec = 0, stopSec = Infinity) {
         const startSec = utcSeconds(sourceVod && sourceVod.stream_started_at);
         if (!Number.isFinite(startSec)) return null;
         const parts = verifiedPartsOf(sourceVod);
-        const segs = parts.length >= 2
-            ? parts.filter((pt) => pt.start - offsetSec < stopSec).map((pt) => `${Math.round((pt.start - offsetSec) * 1000)}:${Math.round((startSec + pt.streamOffset) * 1000)}`)
-            : [`${Math.round(-offsetSec * 1000)}:${Math.round(startSec * 1000)}`];
-        return segs.length ? segs.join(',') : null;
+        if (parts.length >= 1) {
+            const segs = [];
+            for (const pt of parts) {
+                const fromSrc = Math.max(pt.start, offsetSec);
+                const toSrc = Math.min(pt.start + pt.duration, stopSec);
+                if (!(toSrc > fromSrc)) continue;
+                segs.push(`${Math.round((fromSrc - offsetSec) * 1000)}:${Math.round((toSrc - offsetSec) * 1000)}:${Math.round((startSec + pt.streamOffset + (fromSrc - pt.start)) * 1000)}`);
+            }
+            return segs.length ? segs.join(',') : null;
+        }
+        return `${Math.round(-offsetSec * 1000)}:-1:${Math.round(startSec * 1000)}`;
     }
     // The public count under the player: Media's public views (Live's read carries counts from Media when it has
     // them), with Live's old view_count only as the fallback. The owner's own "N watched" asks Media real=1 with the

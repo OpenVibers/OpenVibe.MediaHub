@@ -185,6 +185,23 @@ function localVideoAsset(port, url, method = 'GET', body = null, headers = {}) {
         await page.waitForFunction(() => window.__copiedLink);
         const plainLink = await page.evaluate(() => window.__copiedLink || '');
         assert.ok(plainLink.includes('t=65') && !plainLink.includes('1970'), 'without a wall-clock map the copied link is elapsed seconds');
+        // Bounded verified ranges (20:53): outside the range copies elapsed seconds; inside, wall-clock.
+        await page.evaluate(() => {
+            const b = document.querySelector('[data-ovv-copy-time]');
+            window.__copiedLink = null;
+            b.setAttribute('data-ovv-copy-time-map', `0:60000:${Date.UTC(2026, 9, 12, 9, 30, 0)}`);
+            b.click();
+        });
+        await page.waitForFunction(() => window.__copiedLink);
+        assert.ok((await page.evaluate(() => window.__copiedLink || '')).includes('t=65'), 'outside the bounded range the copied link is elapsed seconds');
+        await page.evaluate(() => {
+            const b = document.querySelector('[data-ovv-copy-time]');
+            window.__copiedLink = null;
+            b.setAttribute('data-ovv-copy-time-map', `0:120000:${Date.UTC(2026, 9, 12, 9, 30, 0)}`);
+            b.click();
+        });
+        await page.waitForFunction(() => window.__copiedLink);
+        assert.ok((await page.evaluate(() => window.__copiedLink || '')).includes('t=2026-10-12T09%3A31%3A05.500Z'), 'inside the bounded range the copied link is wall-clock');
         process.stdout.write('clip-form-chrome: typed ISO dates submit in Chrome and land on the made clip\n');
         await ctx.close();
     } finally {

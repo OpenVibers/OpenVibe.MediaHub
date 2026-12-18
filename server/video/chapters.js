@@ -307,7 +307,7 @@ function seekOffset(t, startedAt, durationSeconds, baseOffset = 0, parts = null)
     const from = utcSeconds(startedAt);
     if (!Number.isFinite(when) || !Number.isFinite(from)) return null;
     let off = (when - from) - (Number(baseOffset) || 0);
-    if (Array.isArray(parts) && parts.length >= 2) {
+    if (Array.isArray(parts) && parts.length >= 1) {
         // Joined playback (20:41): wall-clock maps through the verified parts, not a flat stream
         // start -- a flat start is wrong by the accumulated gaps and part offsets. A wall time
         // inside a gap has no video position: plain page.

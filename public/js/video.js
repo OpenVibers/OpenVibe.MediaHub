@@ -312,9 +312,10 @@
                 // without one (uploads, unknown stream start) it stays plain elapsed seconds -- a missing
                 // map must never become a 1970 timestamp.
                 const mapRaw = button.getAttribute('data-ovv-copy-time-map');
-                const segs = mapRaw ? mapRaw.split(',').map((seg) => seg.split(':').map(Number)).filter((pr) => pr.length === 2 && Number.isFinite(pr[0]) && Number.isFinite(pr[1])) : [];
-                const seg = segs.length ? segs.sort((a, b) => a[0] - b[0]).filter((pr) => pr[0] <= now * 1000).pop() : null;
-                if (now > 0 && seg) url.searchParams.set('t', new Date(seg[1] + (now * 1000 - seg[0])).toISOString());
+                const segs = mapRaw ? mapRaw.split(',').map((seg) => seg.split(':').map(Number)).filter((pr) => pr.length === 3 && Number.isFinite(pr[0]) && Number.isFinite(pr[1]) && Number.isFinite(pr[2])) : [];
+                const nowMs = now * 1000;
+                const seg = segs.find((pr) => pr[0] <= nowMs && (pr[1] < 0 || nowMs < pr[1])) || null;
+                if (now > 0 && seg) url.searchParams.set('t', new Date(seg[2] + (nowMs - seg[0])).toISOString());
                 else if (now > 0) url.searchParams.set('t', String(Math.floor(now)));
                 try {
                     await navigator.clipboard.writeText(url.href);
