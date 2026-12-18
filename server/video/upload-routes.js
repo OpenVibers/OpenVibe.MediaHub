@@ -697,26 +697,37 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
         }
         return true;
     }
+    /** Upload-track authority re-read AFTER the AI read/fetch (21:53): a revocation that
+     *  lands while forUpload/translationsFor are in flight must not ship guest bytes on the
+     *  entry-time allow -- the fresh row and a fresh maySeeUpload decide at send time. */
+    async function trackStillAllowed(req, row) {
+        const fresh = row && row.id ? await up.byId(row.id).catch(() => null) : null;
+        return Boolean(fresh && await maySeeUpload(req, fresh));
+    }
     r.get('/u/:id/captions.vtt', async (req, res) => {
         const x = await aiOf(req);
         if (!x || !x.ai.segments.length) return notFoundVtt(req, res);
         const lang = cleanLang(req.query && req.query.lang);
         const sourceBase = langBase(x.ai.language || 'en');
-        const cacheable = await vttCacheable(req, x.row);
-        if (!lang || langBase(lang) === sourceBase) return sendVtt(res, renderCaptionsVtt(x.ai.segments), cacheable);
+        if (!lang || langBase(lang) === sourceBase) {
+            if (!await trackStillAllowed(req, x.row)) return notFoundVtt(req, res);
+            return sendVtt(res, renderCaptionsVtt(x.ai.segments), await vttCacheable(req, x.row));
+        }
         // A GET never spends AI budget synchronously (Reviews 7-8): only an explicit,
         // OWNER-authorized ask (the upload's owner or staff) ENQUEUES the cold translation —
         // the ai-edit sweep rechecks authority + revision before spending; until then this
         // language answers a plain 404. Other signed-in viewers never queue spend.
         const mayQueue = signedIn(req) && (x.row.owner === ownerOf(req) || isStaff(req));
         const segs = ctx.videoAi && ctx.videoAi.translationsFor ? await ctx.videoAi.translationsFor(x.row, x.ai, lang, { mayQueue }).catch(() => null) : null;
-        return segs && segs.length ? sendVtt(res, renderCaptionsVtt(segs), cacheable) : notFoundVtt(req, res);
+        if (!segs || !segs.length) return notFoundVtt(req, res);
+        if (!await trackStillAllowed(req, x.row)) return notFoundVtt(req, res);
+        return sendVtt(res, renderCaptionsVtt(segs), await vttCacheable(req, x.row));
     });
     r.get('/u/:id/chapters.vtt', async (req, res) => {
         const x = await aiOf(req);
-        if (!x) return notFoundVtt(req, res);
-        const cacheable = await vttCacheable(req, x.row);
-        return x.ai.chapters.length ? sendVtt(res, renderChaptersVtt(x.ai.chapters.map((c) => ({ offset_seconds: c.start, description: c.title })), x.row.duration_seconds), cacheable) : notFoundVtt(req, res);
+        if (!x || !x.ai.chapters.length) return notFoundVtt(req, res);
+        if (!await trackStillAllowed(req, x.row)) return notFoundVtt(req, res);
+        return sendVtt(res, renderChaptersVtt(x.ai.chapters.map((c) => ({ offset_seconds: c.start, description: c.title })), x.row.duration_seconds), await vttCacheable(req, x.row));
     });
 
     const commentFailure = (req, res, row, err) => page(req, res, { title: 'Comment not sent',

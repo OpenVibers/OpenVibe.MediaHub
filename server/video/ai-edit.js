@@ -249,9 +249,12 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
     /** Drain up to 2 pending caption translations (bounded AI spend per sweep tick).
      *  Before spending, authority is RECHECKED (Review 8): the upload must still be ready
      *  and not removed and its AI row still done — a removed upload's queue row is dropped.
-     *  A pending row whose transcript revision moved on (reanalysis) is dropped stale, and
-     *  completion/deletion are conditional on the SAME revision the spend was for.
-     *  A failed translation stays pending for the next tick. Returns how many landed. */
+     *  The prerequisites are filtered in the SELECT itself (21:53): rows whose upload is not
+     *  ready or whose AI row is not done yet never occupy the bounded selection, so they
+     *  cannot starve the rows behind them tick after tick; they are picked up once their
+     *  prerequisites hold. A pending row whose transcript revision moved on (reanalysis) is
+     *  dropped stale, and completion/deletion are conditional on the SAME revision the spend
+     *  was for. A failed translation stays pending for the next tick. Returns how many landed. */
     // Bounded retries per pending row (20:53), in-process: two always-failing translations must
     // not starve every row behind them tick after tick. Keyed by upload|lang|rev; process restart
     // resets the count, which only ever grants a few extra tries, never unbounded spend per tick.
@@ -264,7 +267,7 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
                 FROM video_upload_captions c
                 JOIN video_upload_ai a ON a.upload_id = c.upload_id
                 JOIN video_uploads u ON u.id = c.upload_id
-                WHERE c.state = 'pending' ORDER BY c.created_at ASC LIMIT 2`) || [];
+                WHERE c.state = 'pending' AND u.state <> 'removed' AND u.status = 'ready' AND a.status = 'done' ORDER BY c.created_at ASC LIMIT 2`) || [];
         } catch { return 0; }
         const dropPending = (r) => s.db.query("DELETE FROM video_upload_captions WHERE upload_id = $1 AND lang = $2 AND rev = $3 AND state = 'pending'", [r.upload_id, r.lang, r.rev]).catch(() => {});
         let done = 0;

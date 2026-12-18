@@ -40,6 +40,7 @@ const { createAiEdit } = require('../server/video/ai-edit');
         },
         many: async (sql, params = []) => {
             if (/JOIN video_upload_ai/.test(sql)) {
+                const doneOnly = /a\.status = 'done'/.test(sql);
                 return [...cache.entries()]
                     .filter(([, v]) => v.state === 'pending')
                     .map(([k, v]) => {
@@ -48,7 +49,7 @@ const { createAiEdit } = require('../server/video/ai-edit');
                         const up = uploadStates.get(id) || {};
                         return { upload_id: id, lang: k.split('|')[1], rev: v.rev, ai_segments: JSON.stringify(ai.segments), language: ai.language,
                             upload_status: up.status || 'ready', upload_state: up.state || 'active', ai_status: up.ai || 'done' };
-                    });
+                    }).filter((r) => !doneOnly || r.ai_status === 'done');
             }
             const [id, rev] = params;
             return [...cache.entries()]
@@ -158,6 +159,22 @@ const { createAiEdit } = require('../server/video/ai-edit');
     for (let tick = 0; tick < 6; tick++) await aiEdit.drainTranslations();
     assert.ok(!cache.has('vup_1|xx') && !cache.has('vup_1|yy'), 'bad translations drop after bounded retries');
     assert.strictEqual(cache.get('vup_1|fr').state, 'done', 'a good translation behind the bad ones still lands');
+
+    // Prerequisites never occupy the bounded selection (21:53): pending rows whose AI row is
+    // not done yet are selected around, land once their AI row finishes, and the good row
+    // behind them lands first.
+    ais.set('vup_2', ai2);
+    uploadStates.set('vup_2', { ai: 'running' });
+    cache.set('vup_2|aa', { segments: '[]', rev: rev2, state: 'pending' });
+    cache.set('vup_2|bb', { segments: '[]', rev: rev2, state: 'pending' });
+    assert.strictEqual(await aiEdit.translationsFor(row, ai2, 'cc', { mayQueue: true }), null, 'a ready row queues behind the not-ready ones');
+    assert.strictEqual(await aiEdit.drainTranslations(), 1, 'the drain lands the ready row, around the not-ready prerequisites');
+    assert.strictEqual(cache.get('vup_1|cc').state, 'done', 'the good row behind the blockers landed');
+    assert.strictEqual(cache.get('vup_2|aa').state, 'pending', 'not-ready rows wait, unspent');
+    uploadStates.delete('vup_2');
+    assert.strictEqual(await aiEdit.drainTranslations(), 2, 'once their AI row is done, the waiting rows land');
+    assert.strictEqual(cache.get('vup_2|aa').state, 'done');
+    assert.strictEqual(cache.get('vup_2|bb').state, 'done');
 
     console.log('video-captions-translate: canonical tags, revision versioning, GET queues never spends, bounded drain, warm serve, disabled');
 })().catch((e) => { console.error(e); process.exit(1); });

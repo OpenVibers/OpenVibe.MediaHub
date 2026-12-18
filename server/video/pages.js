@@ -751,7 +751,7 @@ function createVideoRoutes(ctx) {
     // public item may be shared-cacheable; every person-authorized or restricted read is
     // private, no-store, so a later tightening can never ride a warm public entry. Omitted
     // fails safe to private.
-    const sendVtt = (res, body, cacheable) => res.set('Content-Type', 'text/vtt; charset=utf-8').set('Cache-Control', cacheable ? cache.htmlHeaders({ maxAge: 300 }) : 'private, no-store').send(body);
+    const sendVtt = (res, body, cacheable) => res.set('Content-Type', 'text/vtt; charset=utf-8').set('Cache-Control', cacheable ? cache.htmlHeaders({ maxAge: 0, swr: 0 }) : 'private, no-store').send(body);
 
     const signedIn = (req) => Boolean(req.viewer && req.viewer.kind === 'user' && req.viewer.subject);
     const ownerOf = (req) => `user:${req.viewer.subject}`;

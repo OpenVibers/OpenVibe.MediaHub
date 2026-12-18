@@ -227,6 +227,17 @@ const VERSE = 'Got some ashwagandha. Got me some magnesium. Got me some daba. Go
         assert.strictEqual((await vreq(t.base, path)).status, 404, 'and the watch page too');
         t.ctx.sharing.shareOf = realShareOf;
         assert.strictEqual((await vreq(t.base, `/u/${main}/captions.vtt?lang=es`)).status, 200, 'the restored lookup serves again');
+        // Revoked during the AI read (21:53): the entry gate allowed, the audience drops
+        // while forUpload is in flight -- final authority refuses guest bytes at send time.
+        const realForUpload = t.ctx.videoAi.forUpload;
+        t.ctx.videoAi.forUpload = async (row) => { await db.query("UPDATE shares SET audience = 'private' WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [main]); return realForUpload(row); };
+        try {
+            assert.strictEqual((await vreq(t.base, `/u/${main}/captions.vtt?lang=es`)).status, 404, 'revoked during the AI read: no guest captions');
+            assert.strictEqual((await vreq(t.base, `/u/${main}/captions.vtt`, { cookie: kimCookie })).status, 200, 'the owner still reads after the mid-read revocation');
+        } finally {
+            t.ctx.videoAi.forUpload = realForUpload;
+            await db.query("UPDATE shares SET audience = 'public' WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [main]);
+        }
         await db.query("UPDATE video_uploads SET visibility = 'unlisted' WHERE id = $1", [main]);
         if (origShare) await db.query("UPDATE shares SET audience = $2 WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [main, origShare.audience]);
     });
