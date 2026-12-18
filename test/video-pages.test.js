@@ -647,10 +647,8 @@ function countOccurrences(haystack, needle) {
         assert.ok(following.text.includes('href="https://openvibe.live/channels">Browse channels</a>'));
     });
 
-    await check('the sitemap carries fresh recordings\' and clips\' chapter moments, none from unlisted or private items (M50)', async () => {
-        // Cold-build budget (re-check): with every Live detail call slow, the first build must stay
-        // within its deadline instead of serialising up to 200 lookups.
-        live.setDetailSlowMs(400);
+    await check('a detail lookup slower than the enrichment budget does not hold the cold sitemap (re-check 16:22)', async () => {
+        live.setDetailSlowMs(4000);
         live.setWithRevokedClip(true);
         let map;
         let elapsed;
@@ -661,7 +659,35 @@ function countOccurrences(haystack, needle) {
         } finally {
             live.setDetailSlowMs(0);
         }
-        assert.ok(elapsed < 3500, `the cold sitemap stayed within its enrichment budget (${elapsed}ms)`);
+        assert.ok(elapsed < 3000, `the cold sitemap answered at the deadline, not after the slow lookup (${elapsed}ms)`);
+        assert.ok(map.includes('<loc>https://openvibe.video/v/101</loc>'), 'the watch pages are in the sitemap regardless');
+        assert.ok(!map.includes('/v/101?t='), 'the moment whose lookup outlasted the budget is left out of this build');
+    });
+
+    await check('the sitemap carries fresh recordings\' and clips\' chapter moments, none from unlisted or private items (M50)', async () => {
+        // Cold-build budget (re-check): with every Live detail call slow, the first build must stay
+        // within its deadline instead of serialising up to 200 lookups.
+        live.setDetailSlowMs(400);
+        live.setWithRevokedClip(true);
+        let map;
+        let elapsed;
+        const nowReal = Date.now;
+        try {
+            Date.now = () => nowReal() + 11 * 60 * 1000;   // expire the built sitemap: the next ask serves it stale while the rebuild runs behind
+            const t0 = Date.now();
+            await getVideo('/sitemap.xml');
+            elapsed = Date.now() - t0;
+        } finally {
+            Date.now = nowReal;
+        }
+        for (let i = 0; i < 50 && !map; i++) {
+            const text = (await getVideo('/sitemap.xml')).text.replace(/&amp;/g, '&');
+            if (text.includes('/v/101?t=10')) map = text;
+            else await new Promise((r) => setTimeout(r, 300));
+        }
+        live.setDetailSlowMs(0);
+        assert.ok(map, 'the rebuilt sitemap carries the moments once the lookups answer');
+        assert.ok(elapsed < 3500, `the stale answer stayed within its enrichment budget (${elapsed}ms)`);
         assert.ok(map.includes('<loc>https://openvibe.video/v/101?t=10</loc>'), 'the public recording\'s chapter moment is in the sitemap');
         assert.ok(map.includes('<loc>https://openvibe.video/c/201?t=5</loc>'), 'the public clip\'s rebased moment is in the sitemap');
         assert.ok(!map.includes('/v/102?t='), 'no moment from the unlisted recording, chapters or not');

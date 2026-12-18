@@ -2550,13 +2550,19 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
             const deadline = Date.now() + 1500;
             const found = new Array(jobs.length);
             let next = 0;
-            await Promise.all(Array.from({ length: Math.min(8, jobs.length) }, async () => {
+            const workers = Promise.all(Array.from({ length: Math.min(8, jobs.length) }, async () => {
                 while (next < jobs.length) {
                     const i = next++;
                     if (Date.now() > deadline) return;
                     found[i] = await momentRows(jobs[i]).catch(() => []);
                 }
             }));
+            // The deadline binds the response (re-check 16:22): whatever finished by then is
+            // published; a lookup still in flight is ignored — its late write lands in `found`,
+            // which has already been read, never in this build.
+            let timer;
+            await Promise.race([workers, new Promise((resolve) => { timer = setTimeout(resolve, Math.max(0, deadline - Date.now())); })]);
+            clearTimeout(timer);
             for (const rows of found) if (rows) urls.push(...rows);
         } catch { /* moments are best-effort discovery; the watch pages above stand */ }
         sitemapCache = { at: Date.now(), xml: seo.sitemapXml(urls) };
