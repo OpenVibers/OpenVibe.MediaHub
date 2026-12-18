@@ -1402,21 +1402,22 @@ function countOccurrences(haystack, needle) {
         } finally { live.setClip201Unlisted(false); }
     });
 
-    await check('JSON-LD parts ride the fresh pair, not the entry reads (10:21)', async () => {
-        // The source turns private only after the entry fresh read: chapters resolve
-        // from the public entry source, but the fresh source recheck keeps them out of
-        // structured data.
-        live.setVod101PrivateAfterFresh(1);
+    await check('JSON-LD parts ride the fresh pair, not the entry reads (10:21, 10:29)', async () => {
+        // The source turns private while the chapter read is in flight (after the entry
+        // and fresh-pair reads have both seen it public): the post-enrichment recheck
+        // withholds the rows everywhere -- companion, track and structured data.
+        live.setVod101PrivateAfterFresh(2);
         try {
             const page = await getVideo('/c/201');
             assert.strictEqual(page.status, 200);
-            assert.ok(page.text.includes('<track kind="chapters"'), 'entry-resolved chapters still render for the viewer');
+            assert.ok(!page.text.includes('<track kind="chapters"'), 'no chapter track once the source turns private during the chapter read');
+            assert.ok(!page.text.includes('Intro'), 'no borrowed chapter names anywhere on the page');
             const ld = graphOf(page.text).find((x) => x['@type'] === 'VideoObject');
             assert.ok(!ld || !ld.hasPart || !ld.hasPart.length, 'no Clip parts once the fresh source read is private');
         } finally { live.setVod101PrivateAfterFresh(-1); }
-        // The clip re-points only on the fresh read: its window must not bound the old
-        // source's chapters in structured data.
-        live.setClip210VodIdAfterFresh(1, 9999);
+        // The clip re-points only on the post-enrichment read: its window must not bound
+        // the old source's chapters in structured data.
+        live.setClip210VodIdAfterFresh(2, 9999);
         try {
             const page = await getVideo('/c/210');
             assert.strictEqual(page.status, 200);

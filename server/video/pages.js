@@ -2296,21 +2296,41 @@ ${more || ''}
             clipChapterRows = await resolveChapters({ id: String(clip.vod_id), vod: currentSource, live, chat, own: signedIn(req), asPerson: signedIn(req) ? (fn) => asPerson(req, res, fn) : null, stored: await storedChaptersOf(clip.vod_id) }).then((r) => r.chapters).catch(() => []);
         }
 
-        // Fresh clip read (21:38): chapter bounds and the publication gate ride the CURRENT
-        // clip -- the catalog copy can outlive a window edit (a 30s endpoint where the
-        // current clip allows 7s) or a revocation, and structured data must not.
-        const clipPublicNow = Boolean(freshClip && freshClip.visibility === 'public');
-        // Chapter parts ride the exact pair they were read from (10:21): the fresh clip must
-        // still be public, still bound to the source those chapters came from, still the
-        // same window, and that source -- re-read fresh -- still public. A re-point or a
-        // source gone private during rendering must not reach structured data.
-        const windowMatch = JSON.stringify(freshClip ? clipWindowOf(freshClip) : null) === JSON.stringify(clipWindowOf(clip));
-        const chaptersFreshOk = Boolean(clipPublicNow && windowMatch
-            && (!clip.vod_id || (sameSource && freshSourceVod && freshSourceVod.visibility === 'public')));
+        const likes = await likesOf(req, 'clip', id);
+        // Authoritative pair recheck AFTER enrichment and likes (10:29): the fresh reads
+        // above predate resolveChapters, so a re-point, trim or revocation during those
+        // awaits could still publish the old chapter names. Re-read clip + bound source
+        // now, freshness proof required for structured data, and demand the same source
+        // and exact window the chapter read used (the entry clip + its vod).
+        const finalPairData = live.currentClip ? await live.currentClip(id).catch(() => null) : null;
+        const finalClip = finalPairData && finalPairData.clip;
+        const finalSourceData = clip.vod_id && finalClip && String(finalClip.vod_id || '') === String(clip.vod_id) && live.isId(String(clip.vod_id))
+            ? await live.currentVod(Number(clip.vod_id)).catch(() => null) : null;
+        const finalSourceVod = finalSourceData && finalSourceData.vod;
+        const pairProven = Boolean(finalPairData && finalPairData._freshProof === true && finalClip && finalClip.visibility === 'public'
+            && JSON.stringify(clipWindowOf(finalClip)) === JSON.stringify(clipWindowOf(clip))
+            && (!clip.vod_id || (finalSourceData && finalSourceData._freshProof === true && finalSourceVod && finalSourceVod.visibility === 'public')));
+        // Withhold on mismatch everywhere (10:29 point 2): the as-viewer pair for a
+        // signed-in reader (the owner keeps their authorized chapters), the fresh pair
+        // for everyone else, must still be the pair the rows were read from. Cleared rows
+        // feed nothing -- companion, chapter track/badge, downloads menu -- below.
+        let rowsPairOk = false;
+        if (signedIn(req)) {
+            const viewerClip = await currentItem(req, res, 'clip', id).catch(() => null);
+            const viewerSource = clip.vod_id && viewerClip && String(viewerClip.vod_id || '') === String(clip.vod_id)
+                ? await currentItem(req, res, 'vod', String(clip.vod_id)).catch(() => null) : null;
+            rowsPairOk = Boolean(viewerClip && String(viewerClip.vod_id || '') === String(clip.vod_id)
+                && JSON.stringify(clipWindowOf(viewerClip)) === JSON.stringify(clipWindowOf(clip))
+                && (!clip.vod_id || viewerSource));
+        } else {
+            rowsPairOk = Boolean(finalClip && String(finalClip.vod_id || '') === String(clip.vod_id)
+                && JSON.stringify(clipWindowOf(finalClip)) === JSON.stringify(clipWindowOf(clip))
+                && (!clip.vod_id || finalSourceVod));
+        }
+        if (!rowsPairOk) clipChapterRows = [];
         const clipForChapters = freshClip || clip;
         const clipChapters = clipChaptersOf(clipChapterRows, clipForChapters);
         const side = companion({ kind: 'clip', id, watchId: clip.watch_id || null, chat: null, chapters: clipChapters, transcript: segs, long: false, downloads: !cutting && downloadsOk });
-        const likes = await likesOf(req, 'clip', id);
 
         const clipWin = clipWindowOf(clip);
         // No mappable window (re-check 16:50): both seek forms stay on the plain page -- a wall-clock
@@ -2327,9 +2347,10 @@ ${more || ''}
             canonical: `${base}${watchPath}`,
             ...(ownOnly || aiClip ? {} : {
                 // The clip's chapters ride its VideoObject as Clip parts (M47), bounded by the
-                // fresh clip window (videoLd's itemWin over the fresh item) -- only while clip
-                // and borrowed source are themselves currently public (fresh verdicts above).
-                jsonLd: videoLd({ base, path: watchPath, item: clipForChapters, title: clip.title || 'Clip', description: clip.ai_overview || factualDescription('clip', clip) || attribution, chapterList: chaptersFreshOk ? clipChapters : [], partOf: sourceHref }),
+                // fresh clip window (videoLd's itemWin over the fresh item); clipChapters is
+                // already empty unless the post-enrichment recheck proved the same
+                // source+window still public (10:29 above).
+                jsonLd: videoLd({ base, path: watchPath, item: clipForChapters, title: clip.title || 'Clip', description: clip.ai_overview || factualDescription('clip', clip) || attribution, chapterList: pairProven ? clipChapters : [], partOf: sourceHref }),
                 image: thumbVariant(clip.thumbnail_url) || undefined, ogType: 'video.other',
             }),
             sharedScripts: ['ov-views.js', 'ov-thread.js', ...PREFS_SHARED, ...TIMELINE_SHARED],
