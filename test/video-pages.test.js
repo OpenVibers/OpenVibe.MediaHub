@@ -137,12 +137,14 @@ function startLive() {
         if (state.down) return json(503, { error: 'Live is down' });
 
         const p = url.pathname;
-        // A warm HTTP cache between MediaHub and Live (23:30): detail answers are served from
-        // the warmed copy unless the caller revalidates (Cache-Control: no-cache).
+        // Live's shared-read cache (23:30, 00:23): detail answers are kept ten seconds and
+        // shared by path; only an authority read (?fresh=1) bypasses it -- a separate plain
+        // lookup can warm it just before any other revalidation. Authority reads do not
+        // populate the shared cache either.
         if (state.warmCache && req.method === 'GET' && /^\/api\/(vods|clips)\/\d+$/.test(p)) {
-            captureKey = p;
-            const cc = String(req.headers['cache-control'] || '').toLowerCase();
-            if (state.warm.has(p) && !cc.includes('no-cache')) {
+            const authority = String(url.searchParams.get('fresh') || '') === '1';
+            captureKey = authority ? null : p;
+            if (state.warm.has(p) && !authority) {
                 const hit = state.warm.get(p);
                 res.writeHead(hit.status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(hit.text) });
                 res.end(hit.text);

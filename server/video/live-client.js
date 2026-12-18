@@ -86,7 +86,11 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
 
     const refreshing = new Map();   // url → the load that refreshes it
     async function getJson(path, { fresh = false } = {}) {
-        const url = `${config.video.liveUrl}${path}`;
+        // A fresh read is an authority read: ?fresh=1 asks Live to bypass its shared-read
+        // cache and record no view (Live PR for the serve-time rechecks), so a warmed public
+        // answer cannot outlive a revocation. The query is also part of the URL here, so this
+        // client's own cache never answers it.
+        const url = `${config.video.liveUrl}${path}${fresh ? `${path.includes('?') ? '&' : '?'}fresh=1` : ''}`;
         const cached = fresh ? undefined : hit(url);
         if (cached !== undefined) return cached;
         const entry = cache.get(url);
@@ -102,10 +106,7 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
         try {
             res = await fetchImpl(url, {
                 method: 'GET',
-                // A fresh authority read (currentVod/currentClip) must not be answered from an
-                // HTTP cache between here and Live (Live's public answers carry a max-age): the
-                // revalidation request makes the origin answer for itself (23:30).
-                headers: { Accept: 'application/json', ...(fresh ? { 'Cache-Control': 'no-cache' } : {}) },
+                headers: { Accept: 'application/json' },
                 credentials: 'omit',
                 cache: 'no-store',
                 signal: AbortSignal.timeout(TIMEOUT_MS),
@@ -251,9 +252,9 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
         vod(id) {
             return getJson(`/api/vods/${id}`);
         },
-        /** One detail read at serve time (re-check 10:57): fresh from Live, never the stale-revalidate cache,
-         *  and revalidated past any HTTP cache on the way (23:30), so a warmed public answer cannot outlive
-         *  the item going private. Null when Live says 404. */
+        /** One detail read at serve time (re-check 10:57): an authority read (?fresh=1 -- bypasses Live's
+         *  shared-read cache and records no view), never this client's stale-revalidate cache, so a warmed
+         *  public answer cannot outlive the item going private. Null when Live says 404. */
         currentVod(id) {
             return getJson(`/api/vods/${id}`, { fresh: true });
         },
