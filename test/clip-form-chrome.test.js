@@ -44,7 +44,7 @@ const madeClip = {
     created_at: '2026-10-12T10:00:00.000Z', thumbnail_url: null, playback_url: 'https://openvibe.media/v/501',
     file_url: 'https://openvibe.media/v/501', visibility: 'public', username: 'samclip', display_name: 'Sam',
 };
-const jsonResponse = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+const jsonResponse = (body, status = 200, extra = {}) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...extra } });
 
 /** The page's own assets, fetched from the local test server by Host, carrying method/body/cookie (as in video-chapters-chrome, extended for posts). */
 function localVideoAsset(port, url, method = 'GET', body = null, headers = {}) {
@@ -71,8 +71,11 @@ function localVideoAsset(port, url, method = 'GET', body = null, headers = {}) {
         const u = new URL(String(url));
         if (u.hostname === 'live.test' || u.hostname === 'chat.test') {
             const p = u.pathname;
-            if (p === '/api/vods/501') return jsonResponse({ vod, clips: [] });
-            if (p === '/api/clips/701') return jsonResponse({ clip: madeClip });
+            // Real Live answers a fresh authority read with the proof header (00:58);
+            // the wall-clock copy map gates on it, exactly as in production.
+            const freshHdr = u.searchParams.get('fresh') === '1' ? { 'x-ov-fresh-read': '1' } : {};
+            if (p === '/api/vods/501') return jsonResponse({ vod, clips: [] }, 200, freshHdr);
+            if (p === '/api/clips/701') return jsonResponse({ clip: madeClip }, 200, freshHdr);
             if (p === '/api/vods/clips' && (opts.method || 'GET') === 'POST') {
                 captured.push(JSON.parse(opts.body));
                 return jsonResponse({ clip: madeClip });
