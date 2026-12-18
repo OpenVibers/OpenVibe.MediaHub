@@ -2061,7 +2061,8 @@ ${more || ''}
         const side = companion({ kind: 'clip', id, watchId: clip.watch_id || null, chat: null, chapters: clipChapters, transcript: segs, long: false });
         const likes = await likesOf(req, 'clip', id);
 
-        if (seekRedirect(req, res, watchPath, seekOffset(req.query.t, sourceVod && sourceVod.stream_started_at, clip.duration_seconds, Number(clip.start_time) || 0))) return;
+        const clipWin = clipWindowOf(clip);
+        if (seekRedirect(req, res, watchPath, seekOffset(req.query.t, sourceVod && sourceVod.stream_started_at, clipWin ? clipWin.stop - clipWin.start : clip.duration_seconds, clipWin ? clipWin.start : Number(clip.start_time) || 0))) return;
         return page(req, res, {
             index: !unlisted && !ownOnly && !aiClip,
             noindex: unlisted || ownOnly || aiClip,
