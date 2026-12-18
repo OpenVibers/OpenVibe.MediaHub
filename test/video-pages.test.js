@@ -767,6 +767,12 @@ function countOccurrences(haystack, needle) {
         const linkAt = (await watchOf(linkId)) ? `/watch?v=${await watchOf(linkId)}` : `/u/${linkId}`;
         const sep = (at) => (at.includes('?') ? '&' : '?');
         assert.ok(map.includes(`<loc>https://openvibe.video${pubAt}${sep(pubAt)}t=30</loc>`), 'the public upload\'s chapter moment is in the sitemap');
+        // The channel entry only exists from a build that saw the upload: expire the warm
+        // snapshot and poll for the rebuilt one carrying it.
+        { const realNow = Date.now; Date.now = () => realNow() + 11 * 60 * 1000; try { await getVideo('/sitemap.xml'); } finally { Date.now = realNow; } }
+        let channelMap = '';
+        for (let i = 0; i < 60 && !channelMap.includes('<loc>https://openvibe.video/@kim</loc>'); i++) { channelMap = (await getVideo('/sitemap.xml')).text.replace(/&amp;/g, '&'); if (!channelMap.includes('<loc>https://openvibe.video/@kim</loc>')) await new Promise((r) => setTimeout(r, 250)); }
+        assert.ok(channelMap.includes('<loc>https://openvibe.video/@kim</loc>'), 'the upload-only channel entry is in the sitemap while its upload is public');
         assert.ok(!map.includes(`${linkAt}${sep(linkAt)}t=`), 'a link-audience upload contributes no moments, legacy bit notwithstanding');
         // Immediate revoke-serve (20:53): the cached XML was just built with the moment in it;
         // demoting the share takes it out of the very next serve, no rebuild waited for.
@@ -776,6 +782,7 @@ function countOccurrences(haystack, needle) {
         const revokedMap = revokedRes.text.replace(/&amp;/g, '&');
         assert.ok(!revokedMap.includes(`${pubAt}${sep(pubAt)}t=`), 'a moment revoked after the build leaves the next serve at once');
         assert.ok(!revokedMap.includes(`<loc>https://openvibe.video${pubAt}</loc>`), 'warm revocation takes the watch URL out too, not only its moments');
+        assert.ok(!revokedMap.includes('<loc>https://openvibe.video/@kim</loc>'), 'and the upload-only channel leaves in the same answer (one visibility snapshot for watch, channel and moments, 11:20)');
         assert.ok(/max-age=0/.test(revokedRes.headers['cache-control'] || '') && !/max-age=[1-9]/.test(revokedRes.headers['cache-control'] || ''), `the sitemap serves with zero cache lifetime, never an hour (got ${revokedRes.headers['cache-control']})`);
         await db.query("DELETE FROM shares WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [pubId]);
         const restoredMap = (await getVideo('/sitemap.xml')).text.replace(/&amp;/g, '&');

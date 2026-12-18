@@ -2778,9 +2778,6 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
         }
         return out;
     }
-    async function uploadsStillPublic(rows) {
-        return (await publicVerdicts(rows)).every(Boolean);
-    }
     let sitemapCache = null;     // { at, xml, uploads: the published upload rows }
     let sitemapBuilding = null;
     function rebuildSitemap() {
@@ -2790,39 +2787,82 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
         }
         return sitemapBuilding;
     }
-    // Upload chapter moments are decided at serve time (20:53, re-checks 21:34): the cached XML
-    // keeps whatever the build saw, so the moment set is re-derived from the CURRENT audience on
-    // every serve -- a revocation takes its moments out of the very next serve, a restore puts
-    // them back, and a failed read drops them (fail closed). The cache stays untouched; watch
-    // entries ride main's uploadsStillPublic gate above. The SQL mirrors the build's moment read.
+    // One chapter-time validation for upload moments at build and serve (11:20 follow-up): the
+    // watch page's rule -- finite, non-negative offsets only -- over the stored rows, with
+    // duplicate links dropped. Callers pass their lastmod policy (build: the upload's day;
+    // serve: the cached entry's day).
+    function uploadMomentEntries(row, lastmodOf) {
+        let chapters = row.chapters_json;
+        if (typeof chapters === 'string') { try { chapters = JSON.parse(chapters); } catch { return []; } }
+        const at = row.watch_id ? `/watch?v=${row.watch_id}` : `/u/${row.id}`;
+        const cut = at.includes('?') ? '&' : '?';
+        const seen = new Set();
+        const out = [];
+        for (const c of (Array.isArray(chapters) ? chapters : []).slice(0, 200)) {
+            const off = Number(c && (c.offset_seconds != null ? c.offset_seconds : c.start));
+            if (!Number.isFinite(off) || off < 0) continue;
+            const loc = `${base}${at}${cut}t=${off}`;
+            if (seen.has(loc)) continue;
+            seen.add(loc);
+            out.push({ loc, lastmod: lastmodOf(loc), upload: String(row.id) });
+        }
+        return out;
+    }
+    // The serve-time sitemap answer (20:53, re-checks 21:34, 11:20): ONE visibility snapshot --
+    // taken here, over the published watch rows and the chapter-moment rows together, under the
+    // same effectivePublic rule the build used -- decides every upload-backed entry in the
+    // answer: watch entries, upload-only channels and chapter moments. A turn-private between
+    // two reads therefore cannot drop the moments while keeping the cached watch URL, title,
+    // thumbnail and file. A published upload failing the snapshot returns null and the caller
+    // rebuilds (fail-closing if the rebuild still cannot verify); every other unverified
+    // upload-backed entry is simply omitted. Moments are re-derived from the snapshot's rows,
+    // so a revocation leaves at the very next serve and a restore returns likewise; a failed
+    // read verdicts everything false (fail closed). The cache stays untouched.
     async function serveableSitemapXml(entry) {
         if (!entry || !Array.isArray(entry.urls)) return entry && entry.xml;
-        const cachedMoments = entry.momentUploadByLoc;
-        const kept = cachedMoments && cachedMoments.size ? entry.urls.filter((u) => !cachedMoments.has(u.loc)) : entry.urls;
-        const cachedDays = new Map(entry.urls.filter((u) => u.lastmod).map((u) => [u.loc, u.lastmod]));
-        const derived = [];
+        let rows = [];
+        let readFailed = false;
         try {
-            const rows = await ctx.s.db.many(`SELECT u.id, u.watch_id, u.visibility, u.updated_at, a.chapters AS chapters_json, s.audience AS share_audience
+            rows = await ctx.s.db.many(`SELECT u.id, u.watch_id, u.visibility, u.updated_at, a.chapters AS chapters_json, s.audience AS share_audience
                 FROM video_uploads u
                 JOIN video_upload_ai a ON a.upload_id = u.id AND a.status = 'done'
                 LEFT JOIN shares s ON s.service = 'mediahub' AND s.kind = 'video' AND s.resource_id = u.id
                 WHERE u.status = 'ready' AND u.state = 'active' AND a.chapters IS NOT NULL
-                ORDER BY u.updated_at DESC LIMIT 500`);
-            for (const row of rows || []) {
-                const pub = row.share_audience != null ? row.share_audience === 'public' : row.visibility === 'public';
-                if (!pub) continue;
-                let chapters = row.chapters_json;
-                if (typeof chapters === 'string') { try { chapters = JSON.parse(chapters); } catch { continue; } }
-                const at = row.watch_id ? `/watch?v=${row.watch_id}` : `/u/${row.id}`;
-                const cut = at.includes('?') ? '&' : '?';
-                for (const c of (Array.isArray(chapters) ? chapters : []).slice(0, 200)) {
-                    const off = Number(c && (c.offset_seconds != null ? c.offset_seconds : c.start));
-                    if (!Number.isFinite(off) || off < 0) continue;
-                    const loc = `${base}${at}${cut}t=${off}`;
-                    derived.push({ loc, lastmod: cachedDays.get(loc), upload: String(row.id) });
-                }
+                ORDER BY u.updated_at DESC LIMIT 500`) || [];
+        } catch { readFailed = true; }
+        const rowById = new Map();
+        for (const u of entry.uploads || []) rowById.set(String(u.id), u);
+        for (const r of rows) if (!rowById.has(String(r.id))) rowById.set(String(r.id), r);
+        const ids = [...rowById.keys()];
+        const verdicts = new Map();
+        if (readFailed) {
+            for (const id of ids) verdicts.set(id, false);
+        } else if (ids.length) {
+            const pub = await publicVerdicts(ids.map((id) => rowById.get(id)));
+            ids.forEach((id, i) => verdicts.set(id, pub[i]));
+        }
+        if ((entry.uploads || []).some((u) => verdicts.get(String(u.id)) !== true)) return null;
+        const cachedMoments = entry.momentUploadByLoc;
+        const userLive = new Set();
+        for (const u of entry.uploads || []) if (verdicts.get(String(u.id)) === true && u.owner_username) userLive.add(u.owner_username);
+        const kept = [];
+        const keptLocs = new Set();
+        for (const u of entry.urls) {
+            if (cachedMoments && cachedMoments.has(u.loc)) continue;                    // moments re-derived below
+            if (u.upload != null && verdicts.get(String(u.upload)) !== true) continue;  // watch entries
+            if (u.uploadOnly && !userLive.has(u.uploadOnly)) continue;                  // upload-only channels
+            kept.push(u); keptLocs.add(u.loc);
+        }
+        const cachedDays = new Map(entry.urls.filter((u) => u.lastmod).map((u) => [u.loc, u.lastmod]));
+        const derived = [];
+        for (const row of rows) {
+            if (verdicts.get(String(row.id)) !== true) continue;
+            for (const e of uploadMomentEntries(row, (loc) => cachedDays.get(loc))) {
+                if (keptLocs.has(e.loc)) continue;   // deduplicate links
+                keptLocs.add(e.loc);
+                derived.push(e);
             }
-        } catch { /* fail closed: unconfirmed moments keep nothing (kept only) */ }
+        }
         return seo.sitemapXml([...kept, ...derived]);
     }
     r.get('/sitemap.xml', async (req, res) => {
@@ -2838,14 +2878,21 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
         const sendXml = (xml) => res.type('application/xml').set('Cache-Control', cache.htmlHeaders({ maxAge: 0, swr: 0 })).send(xml);
         if (!sitemapCache) await rebuildSitemap();
         const served = sitemapCache;
-        if (served.uploads.length && !await uploadsStillPublic(served.uploads)) {
+        // One serve-time snapshot decides the whole answer (11:20): serveableSitemapXml returns
+        // null only when a published upload failed that snapshot, and this request then rebuilds
+        // past it (a rebuild joined mid-flight may predate the revocation, so it re-verifies up
+        // to twice) before fail-closing to Live items only.
+        let xml = await serveableSitemapXml(served);
+        if (xml === null) {
             await rebuildSitemap();
             let fresh = sitemapCache;
-            for (let attempt = 0; attempt < 2 && fresh.uploads.length && !await uploadsStillPublic(fresh.uploads); attempt++) {
+            xml = await serveableSitemapXml(fresh);
+            for (let attempt = 0; attempt < 2 && xml === null; attempt++) {
                 await rebuildSitemap();
                 fresh = sitemapCache;
+                xml = await serveableSitemapXml(fresh);
             }
-            if (fresh.uploads.length && !await uploadsStillPublic(fresh.uploads)) {
+            if (xml === null) {
                 // Fail-closed fallback (re-check 18:11): uploads and upload-only channels go, and a
                 // mixed channel's lastmod is rebuilt from Live items only -- this snapshot may carry
                 // a revoked upload's newer day, which no verified read has confirmed.
@@ -2855,10 +2902,10 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
                 });
                 return sendXml(seo.sitemapXml(kept));
             }
-            return sendXml(await serveableSitemapXml(fresh));
+            return sendXml(xml);
         }
         if (Date.now() - served.at >= SITEMAP_TTL_MS) rebuildSitemap();
-        return sendXml(await serveableSitemapXml(served));
+        return sendXml(xml);
     });
     async function buildSitemap() {
         const [{ vods, clips }, uploaded, shelf] = await Promise.all([catalog(), ctx.videoUploads.latest(500), shelves.shelves()]);
@@ -2936,16 +2983,9 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
             for (const row of rows) {
                 const pub = row.share_audience != null ? row.share_audience === 'public' : row.visibility === 'public';
                 if (!pub) continue;
-                let chapters = row.chapters_json;
-                if (typeof chapters === 'string') { try { chapters = JSON.parse(chapters); } catch { continue; } }
-                const at = row.watch_id ? `/watch?v=${row.watch_id}` : `/u/${row.id}`;
-                const cut = at.includes('?') ? '&' : '?';
-                for (const c of (Array.isArray(chapters) ? chapters : []).slice(0, 200)) {
-                    const off = Number(c && (c.offset_seconds != null ? c.offset_seconds : c.start));
-                    if (!Number.isFinite(off) || off < 0) continue;
-                    const loc = `${base}${at}${cut}t=${off}`;
-                    urls.push({ loc, lastmod: day(row.updated_at), upload: String(row.id) });
-                    momentUploadByLoc.set(loc, String(row.id));
+                for (const e of uploadMomentEntries(row, () => day(row.updated_at))) {
+                    urls.push(e);
+                    momentUploadByLoc.set(e.loc, String(row.id));
                 }
             }
         } catch { /* moments are best-effort discovery; the watch pages above stand */ }
