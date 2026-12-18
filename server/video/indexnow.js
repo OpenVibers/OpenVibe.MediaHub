@@ -40,8 +40,15 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
                 // The page's watch address (YouTube's shape); a feed item without an id yet keeps its numbered page.
                 const path = it.watch_id ? `/watch?v=${it.watch_id}` : `${it.kind === 'clip' ? '/c/' : '/v/'}${id}`;
                 if (seen.has(path)) continue;
+                if (!primed) { seen.add(path); continue; }
+                // Rechecked fresh before either URL (20:53): feed rows are a cached read, and a
+                // recording revoked since the feed was cached (or mid-sweep) announces nothing --
+                // and is not remembered, so a later re-publication still announces.
+                const freshData = it.kind === 'clip' && live.currentClip ? await live.currentClip(id).catch(() => null)
+                    : it.kind === 'vod' && live.currentVod ? await live.currentVod(id).catch(() => null) : null;
+                const freshItem = freshData && (it.kind === 'clip' ? freshData.clip : freshData.vod);
+                if (!freshItem || freshItem.visibility !== 'public') continue;
                 seen.add(path);
-                if (!primed) continue;
                 fresh++;
                 urls.push(`${base}${path}`);
                 if (it.kind === 'vod' && live.vodMemories) {

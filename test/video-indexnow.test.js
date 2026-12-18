@@ -13,12 +13,14 @@ const config = { video: { url: 'https://openvibe.video' } };
 const item = (kind, id, username) => ({ kind, id, title: `${kind} ${id}`, channel: { username } });
 
 function fakeLive(feeds) {
-    const live = { calls: 0, down: false };
+    const live = { calls: 0, down: false, privateIds: new Set() };
     live.feed = async ({ type }) => {
         live.calls++;
         if (live.down) throw new Error('Live did not answer');
         return { items: feeds[type].slice(), next: null };
     };
+    live.currentVod = async (id) => ({ vod: { id, visibility: live.privateIds.has(`v${id}`) ? 'private' : 'public' } });
+    live.currentClip = async (id) => ({ clip: { id, visibility: live.privateIds.has(`c${id}`) ? 'private' : 'public' } });
     return live;
 }
 function fakeIndexNow(enabled = true) {
@@ -61,6 +63,21 @@ function request(base, path, host) {
         indexnow.pinged.length = 0;
         assert.deepStrictEqual(await v.sweep(), { pinged: 0 });
         assert.deepStrictEqual(indexnow.pinged, [], 'a page is announced once');
+    });
+
+    await check('a recording revoked since the feed was cached announces nothing until it is public again (20:53)', async () => {
+        const feeds = { vods: [item('vod', 101, 'streamer')], clips: [] };
+        const live = fakeLive(feeds);
+        const indexnow = fakeIndexNow();
+        const v = createVideoIndexNow({ config, live, indexnow, log: quiet });
+        assert.deepStrictEqual(await v.sweep(), { pinged: 0 }, 'prime');
+        feeds.vods.unshift(item('vod', 103, 'streamer'));
+        live.privateIds.add('v103');
+        assert.deepStrictEqual(await v.sweep(), { pinged: 0 }, 'the fresh read says private: no watch, channel or moment URL');
+        assert.deepStrictEqual(indexnow.pinged, [], 'nothing pinged for the revoked recording');
+        live.privateIds.delete('v103');
+        assert.deepStrictEqual(await v.sweep(), { pinged: 1 }, 'not remembered while private: re-publication still announces');
+        assert.deepStrictEqual(indexnow.pinged, ['https://openvibe.video/v/103', 'https://openvibe.video/@streamer', 'https://openvibe.video/sitemap.xml']);
     });
 
     await check('a feed Live cannot serve pings nothing and primes nothing', async () => {

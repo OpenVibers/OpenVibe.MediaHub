@@ -119,6 +119,11 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
     async function announce(upload, chapters) {
         if (!indexnow || !indexnow.pingSoon || !upload) return;
         try {
+            // Refreshed after the save (20:53): the row work() read at run start is minutes old --
+            // an upload made private during its analysis announces nothing.
+            const freshUpload = await s.db.maybe('SELECT * FROM video_uploads WHERE id = $1', [upload.id]);
+            if (!freshUpload) return;
+            upload = freshUpload;
             if (upload.state !== 'active' || upload.status !== 'ready') return;
             let pub;
             if (sharing && sharing.shareOf) {

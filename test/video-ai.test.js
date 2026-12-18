@@ -14,8 +14,8 @@ function startStub(handler) {
     const server = http.createServer((req, res) => {
         let raw = '';
         req.on('data', (c) => { raw += c; });
-        req.on('end', () => {
-            const out = handler(req, raw ? JSON.parse(raw) : null);
+        req.on('end', async () => {
+            const out = await handler(req, raw ? JSON.parse(raw) : null);
             res.writeHead(out.status || 200, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify(out.body || {}));
         });
@@ -67,12 +67,19 @@ const OUTPUT = {
 
     const runs = [];
     let mode = 'running';
-    const ai = await startStub((req, body) => {
+    const ai = await startStub(async (req, body) => {
         runs.push({ method: req.method, path: req.url, body, auth: req.headers.authorization });
         if (mode === 'fail') return { status: 503, body: { code: 'ai.unavailable' } };
         if (mode === 'running') return { status: 202, body: { run: { id: 'run_1', status: 'running' } } };
         // An OpenVibe.AI from before media.analyze could see: it refuses the vision input as Contracts does.
         if (mode === 'old' && req.method === 'POST' && body && body.input && body.input.vision) return { status: 422, body: { code: 'input.invalid', detail: 'input: must NOT have additional properties (vision)' } };
+        if (mode === 'done-flip-private' && req.method === 'POST') {
+            const m = /analyze:([^:]+):/.exec(String((body && body.idempotency_key) || ''));
+            if (m) {
+                await t.ctx.s.db.query("UPDATE video_uploads SET visibility = 'private' WHERE id = $1", [m[1]]);
+                await t.ctx.s.db.query("DELETE FROM shares WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [m[1]]);
+            }
+        }
         return { status: req.method === 'GET' ? 200 : 201, body: { run: { id: 'run_1', status: 'succeeded', output: OUTPUT } } };
     });
     const live = await startStub(() => ({ body: { vods: [], clips: [], items: [], hasMore: false } }));
@@ -125,6 +132,21 @@ const OUTPUT = {
         const at = up.watch_id ? `/watch?v=${up.watch_id}` : `/u/${pubId}`;
         const cut = at.includes('?') ? '&' : '?';
         assert.deepStrictEqual(pinged, [`https://openvibe.video${at}`, ...chaptersOf(OUTPUT.highlights).map((c) => `https://openvibe.video${at}${cut}t=${c.start}`)], 'the watch page and each chapter moment, once');
+    });
+
+    await check('IndexNow (20:53): an upload made private during its analysis announces nothing on save', async () => {
+        pinged.length = 0;
+        mode = 'done-flip-private';
+        const start2 = await vreq(t.base, '/api/v1/videos', { method: 'POST', json: { title: 'Flip coast', size: 10, content_type: 'video/mp4', name: 'd.mp4', visibility: 'public' }, cookie: kimCookie });
+        const flipId = start2.json().upload.id;
+        await vreq(t.base, `/api/v1/videos/${flipId}/parts/1`, { method: 'PUT', body: Buffer.alloc(10, 1), cookie: kimCookie });
+        await vreq(t.base, `/api/v1/videos/${flipId}/complete`, { method: 'POST', cookie: kimCookie });
+        for (let i = 0; i < 20 && !(await vreq(t.base, `/u/${flipId}`, { cookie: kimCookie })).text.includes('data-ovv-video'); i++) await new Promise((r) => setTimeout(r, 50));
+        await t.ctx.videoAi.sweep();
+        assert.strictEqual((await t.ctx.videoAi.forUpload({ id: flipId })).status, 'done', 'the edit still lands');
+        assert.strictEqual((await t.ctx.videoUploads.byId(flipId)).visibility, 'private', 'the mid-analysis privatization landed');
+        assert.deepStrictEqual(pinged, [], 'made private mid-analysis: the save announces nothing');
+        mode = 'done';
     });
 
     await check('the page: captions and chapters tracks, the transcript, the chapters, the summary and the owner\'s button', async () => {
