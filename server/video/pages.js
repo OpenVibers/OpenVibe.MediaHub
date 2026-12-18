@@ -2109,11 +2109,17 @@ ${more || ''}
                     : html`<p class="ovv-source">Cut from <a href="${fullRecording}">${sourceTitle || 'the recording it came from'}</a>${clipAt ? html` at ${clipAt}` : ''}${sourceWho ? html` · <span${markAttr({ username: clip.source_streamer_username })}>${sourceWho}</span>'s stream` : ''}</p>`;
         const facts = watchFacts(publicViewsOf(clip), clip.created_at, clip.duration_seconds != null ? clip.duration_seconds : clip.duration, clip.visibility, ownerWatched);
         // The source parts this clip spans (M69): a clip cut across a join of a joined recording names
-        // the verified parts its window overlaps, linked to the source at each part's start.
-        const clipStart = Number(clip.start_time);
-        const clipEnd = Number(clip.end_time);
-        const spannedParts = sourceVod && sourceVod !== 'down' && Number.isFinite(clipStart)
-            ? verifiedPartsOf(sourceVod).map((p, i) => ({ p, n: i + 1 })).filter(({ p }) => p.start + p.duration > clipStart && (!Number.isFinite(clipEnd) || p.start < clipEnd))
+        // the verified parts its window overlaps, linked to the source at each part's start. The source
+        // is read FRESH and must be public right now (20:14): the catalog copy above can outlive a
+        // revocation and would keep exposing part timings. The window is clipWindowOf's, the one
+        // playback window: end_time and duration disagreeing takes the earlier stop, and an
+        // unmappable window lists nothing.
+        const freshSourceVod = clip.vod_id && live.isId(String(clip.vod_id))
+            ? await live.currentVod(Number(clip.vod_id)).then((d) => (d && d.vod) || null).catch(() => null)
+            : null;
+        const partsWin = clipWindowOf(clip);
+        const spannedParts = freshSourceVod && freshSourceVod.visibility === 'public' && partsWin
+            ? verifiedPartsOf(freshSourceVod).map((p, i) => ({ p, n: i + 1 })).filter(({ p }) => p.start + p.duration > partsWin.start && p.start < partsWin.stop)
             : [];
         const sourcePartsList = spannedParts.length && sourceHref ? html`<div class="ovv-about-parts"><h3>Source parts</h3>${spannedParts.map(({ p, n }) => html`<a href="${sourceHref}${sourceHref.includes('?') ? '&' : '?'}t=${Math.round(p.start * 1000) / 1000}">Part ${n} · ${clock(p.start)} · ${durationWords(p.duration)}</a>`)}</div>` : '';
 

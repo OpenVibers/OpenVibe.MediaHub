@@ -234,7 +234,7 @@ function startLive() {
         const vodDetail = /^\/api\/vods\/(\d+)$/.exec(p);
         if (vodDetail) {
             if (vodDetail[1] === '103') return json(404, { error: 'not found' });
-            if (vodDetail[1] === '6025') return json(200, { vod: { id: 6025, title: 'BIRD DRAMA', description: '', duration_seconds: 1899, created_at: '2026-10-26T20:54:07.000Z', thumbnail_url: null, playback_url: 'https://openvibe.media/v/6025', file_url: 'https://openvibe.media/v/6025', visibility: 'public', username: 'Maticus', display_name: 'Maticus', stream_started_at: '2026-10-26 20:53:39', recording: { id: 'med_REC', vod_id: 6025, joined: true, duration_seconds: 1899, start_sec: 0, parts: [{ vod_id: 6025, start_sec: 0, duration_sec: 678, stream_offset_sec: 28 }, { vod_id: 6026, start_sec: 678, duration_sec: 1221, stream_offset_sec: 709 }] } }, clips: [] });
+            if (vodDetail[1] === '6025') return json(200, { vod: { id: 6025, title: 'BIRD DRAMA', description: '', duration_seconds: 1899, created_at: '2026-10-26T20:54:07.000Z', thumbnail_url: null, playback_url: 'https://openvibe.media/v/6025', file_url: 'https://openvibe.media/v/6025', visibility: state.vod6025Private ? 'private' : 'public', username: 'Maticus', display_name: 'Maticus', stream_started_at: '2026-10-26 20:53:39', recording: { id: 'med_REC', vod_id: 6025, joined: true, duration_seconds: 1899, start_sec: 0, parts: [{ vod_id: 6025, start_sec: 0, duration_sec: 678, stream_offset_sec: 28 }, { vod_id: 6026, start_sec: 678, duration_sec: 1221, stream_offset_sec: 709 }] } }, clips: [] });
             if (vodDetail[1] === '101') {
                 if (state.vod101Private) {
                     let who = null;
@@ -255,6 +255,7 @@ function startLive() {
         if (clipDetail) {
             if (clipDetail[1] === '201') return json(200, { clip: publicClip });
             if (clipDetail[1] === '210') return json(200, { clip: { ...publicClip, id: 210, vod_id: 6025, title: 'Across the join', start_time: 600, end_time: 750, duration_seconds: 150 } });
+            if (clipDetail[1] === '211') return json(200, { clip: { ...publicClip, id: 211, vod_id: 6025, title: 'Disagreeing window', start_time: 600, end_time: 5000, duration_seconds: 50 } });
             if (clipDetail[1] === '206') return json(200, { clip: { ...publicClip, id: 206, vod_id: 102, title: 'A clip from an unlisted recording' } });
             if (clipDetail[1] === '207') return json(200, { clip: { ...publicClip, id: 207, start_time: 3600, end_time: 3610, duration_seconds: 10, title: 'A late clip' } });
             if (clipDetail[1] === '208') return json(200, { clip: { ...publicClip, id: 208, start_time: 5, end_time: 13, duration_seconds: 100, title: 'A clip whose duration lies' } });
@@ -299,6 +300,7 @@ function startLive() {
             url: `http://127.0.0.1:${server.address().port}`,
             setDown: (v) => { state.down = v; },
             setVod101Private: (v) => { state.vod101Private = v; },
+            setVod6025Private: (v) => { state.vod6025Private = v; },
             setDetailSlowMs: (v) => { state.detailSlowMs = v; },
             setWithRevokedClip: (v) => { state.withRevokedClip = v; },
             setChatDown: (v) => { state.chatDown = v; },
@@ -1237,6 +1239,18 @@ function countOccurrences(haystack, needle) {
         assert.ok(page.includes('href="/v/6025?t=678"'), 'part 2 links to the source at its start');
         const plain = (await getVideo('/c/201')).text;
         assert.ok(!plain.includes('ovv-about-parts'), 'a clip from an unjoined recording lists no parts');
+        // Disagreeing fields (20:14): end_time says 5000, duration says the clip stops at 650 --
+        // clipWindowOf takes the earlier stop, so part 2 (starts 678) is not listed.
+        const disagreePage = (await getVideo('/c/211')).text;
+        assert.ok(disagreePage.includes('ovv-about-parts') && disagreePage.includes('Part 1'), 'the disagreeing clip still spans part 1');
+        assert.ok(!disagreePage.includes('Part 2'), 'an end_time past the duration bound lists no parts the clip never reaches');
+        // Revoked source (20:14): the catalog copy was warmed public by the reads above; the parts
+        // list reads fresh, so a newly private source exposes no part timings.
+        live.setVod6025Private(true);
+        try {
+            const revoked = (await getVideo('/c/210')).text;
+            assert.ok(!revoked.includes('ovv-about-parts'), 'a revoked source exposes no part timings (fresh read, fail closed)');
+        } finally { live.setVod6025Private(false); }
     });
 
     await t.close();
