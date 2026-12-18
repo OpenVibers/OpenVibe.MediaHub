@@ -40,6 +40,16 @@ function startLive() {
             recording: { id: 'med_REC6', vod_id: 6025, joined: true, duration_seconds: 1899, start_sec: 678, parts: [
                 { vod_id: 6032, start_sec: 678, stream_offset_sec: 709 },
             ] } },
+        6033: { id: 6033, stream_id: 2795, title: 'BIRD DRAMA (part with blank offset)', duration_seconds: 1221, created_at: '2026-10-26T21:05:28.000Z',
+            playback_url: 'https://openvibe.media/v/6033', file_url: 'https://openvibe.media/v/6033', visibility: 'public', username: 'Maticus', display_name: 'Maticus',
+            recording: { id: 'med_REC7', vod_id: 6025, joined: true, duration_seconds: 1899, start_sec: 678, parts: [
+                { vod_id: 6033, start_sec: 678, duration_sec: 1221, stream_offset_sec: '' },
+            ] } },
+        6034: { id: 6034, stream_id: 2795, title: 'BIRD DRAMA (part with negative offset)', duration_seconds: 1221, created_at: '2026-10-26T21:05:28.000Z',
+            playback_url: 'https://openvibe.media/v/6034', file_url: 'https://openvibe.media/v/6034', visibility: 'public', username: 'Maticus', display_name: 'Maticus',
+            recording: { id: 'med_REC8', vod_id: 6025, joined: true, duration_seconds: 1899, start_sec: 678, parts: [
+                { vod_id: 6034, start_sec: 678, duration_sec: 1221, stream_offset_sec: -5 },
+            ] } },
     };
     const at = (sec) => new Date(Date.parse('2026-10-26T20:53:39Z') + sec * 1000).toISOString();
     const messages = [
@@ -108,6 +118,10 @@ function vreq(base, path, { method = 'GET', cookie, form } = {}) {
         assert.strictEqual(r.headers.location, '/v/6025?t=678', 'a part with no verified stream offset lands at its known start, never a guessed translation (re-check 17:06)');
         r = await vreq(t.base, '/v/6032?t=2026-10-26T21%3A06%3A59Z');
         assert.strictEqual(r.headers.location, '/v/6025?t=678', 'a part with unknown duration is likewise untranslated');
+        r = await vreq(t.base, '/v/6033?t=2026-10-26T21%3A06%3A59Z');
+        assert.strictEqual(r.headers.location, '/v/6025?t=678', 'a blank stream offset is unverified timing, not zero (re-check 17:19)');
+        r = await vreq(t.base, '/v/6034?t=2026-10-26T21%3A06%3A59Z');
+        assert.strictEqual(r.headers.location, '/v/6025?t=678', 'a negative stream offset is likewise unverified');
     });
 
     await check('the whole video plays the joined playlist, with no "Part 1 · Part 2"', async () => {

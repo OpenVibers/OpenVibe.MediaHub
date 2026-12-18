@@ -1817,14 +1817,14 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
                     const selfPart = Array.isArray(rec.parts) ? rec.parts.find((x) => x && String(x.vod_id) === id) : null;
                     const offRaw = vod.stream_offset_sec != null ? vod.stream_offset_sec : (selfPart && selfPart.stream_offset_sec);
                     const durRaw = vod.duration_seconds != null ? vod.duration_seconds : (selfPart && selfPart.duration_sec);
-                    const partOff = offRaw == null ? NaN : Number(offRaw);
+                    const partOff = offRaw == null || String(offRaw).trim() === '' ? NaN : Number(offRaw);
                     const partDur = durRaw == null ? NaN : Number(durRaw);
                     let streamStart = utcSeconds(vod.stream_started_at);
                     if (!Number.isFinite(streamStart)) {
                         const wholeVod = await live.vod(rec.vod_id).catch(() => null);
                         streamStart = utcSeconds(wholeVod && wholeVod.vod && wholeVod.vod.stream_started_at);
                     }
-                    if (Number.isFinite(streamStart) && Number.isFinite(partOff) && Number.isFinite(partDur) && partDur > 0) {
+                    if (Number.isFinite(streamStart) && Number.isFinite(partOff) && partOff >= 0 && Number.isFinite(partDur) && partDur > 0) {
                         const inPart = when - streamStart - partOff;
                         t = startSec + Math.min(Math.max(inPart, 0), partDur);
                     }
