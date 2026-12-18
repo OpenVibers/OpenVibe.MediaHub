@@ -443,6 +443,48 @@ const VERSE = 'Got some ashwagandha. Got me some magnesium. Got me some daba. Go
             await db.query("DELETE FROM shares WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [kimOther]);
         }
     });
+    await check('the final share snapshot decides body and listing together; removed rows never ride the manage shortcut (10:40)', async () => {
+        const setupPublic2 = async () => {
+            await db.query("DELETE FROM shares WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [kimOther]);
+            await t.ctx.sharing.register(`user:${kim.subject}`, 'video', kimOther, 'public');
+            await db.query("UPDATE video_uploads SET visibility = 'public', state = 'active' WHERE id = $1", [kimOther]);
+        };
+        await setupPublic2();
+        const realShareOf2 = t.ctx.sharing.shareOf;
+        // The flip lands BEFORE the final (third) share read delegates: that one snapshot
+        // must deny the body and the listing together.
+        let shareCalls = 0;
+        t.ctx.sharing.shareOf = async (...a) => {
+            shareCalls++;
+            if (shareCalls === 3) {
+                await db.query("UPDATE video_uploads SET visibility = 'private' WHERE id = $1", [kimOther]);
+                await db.query("UPDATE shares SET audience = 'private' WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [kimOther]);
+            }
+            return realShareOf2(...a);
+        };
+        try {
+            const page = await vreq(t.base, `/u/${kimOther}?t=30`);
+            assert.strictEqual(page.status, 404, 'the final share snapshot denies the body, not only the listing');
+            assert.ok(!page.text.includes('<track kind="captions"'), 'no player tracks under a denied final snapshot');
+        } finally { t.ctx.sharing.shareOf = realShareOf2; }
+        // Removal mid-render: 404 even for the owner -- no removed row rides the manage shortcut.
+        await setupPublic2();
+        let shareCalls2 = 0;
+        t.ctx.sharing.shareOf = async (...a) => {
+            const r = await realShareOf2(...a);
+            shareCalls2++;
+            if (shareCalls2 === 2) await db.query("UPDATE video_uploads SET state = 'removed' WHERE id = $1", [kimOther]);
+            return r;
+        };
+        try {
+            const page = await vreq(t.base, `/u/${kimOther}?t=30`, { cookie: kimCookie });
+            assert.strictEqual(page.status, 404, 'a removed row answers 404 even to its owner mid-render');
+        } finally {
+            t.ctx.sharing.shareOf = realShareOf2;
+            await db.query("UPDATE video_uploads SET state = 'active', visibility = 'public' WHERE id = $1", [kimOther]);
+            await db.query("DELETE FROM shares WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [kimOther]);
+        }
+    });
     await check('downloads for an upload (M42): file, transcript, chapters, details and ZIP, gated like the page', async () => {
         await db.query('UPDATE video_uploads SET duration_seconds = 300 WHERE id = $1', [kimOther]);
         await db.query(`INSERT INTO video_upload_ai (upload_id, status, attempts, overview, chapters, segments, highlights, language, updated_at)

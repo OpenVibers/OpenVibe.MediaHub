@@ -686,25 +686,31 @@ ${aiDone && ai.segments && ai.segments.length ? html`<form class="ovv-owner-form
 ${studio ? html`<p class="ovv-owner-studio">${studio}</p>` : ''}
 ${cutsOn ? cutPanel(row, cuts, cutBusy, reel) : ''}
 </details>` : '';
-        // One final decision for access, moment, index and cache (10:06, 10:16): re-read the
-        // upload and re-run the entry gate (maySeeUpload -- the authoritative Sharing
-        // decision: shareOf + canView, the legacy column only when no share row exists,
-        // lookup errors fail closed) on the fresh row right before sending. An upload that
-        // went public -> private/unlisted, or was removed, during the lookups above must
-        // not ship the entry-time body (player, caption/chapter tracks, transcript) to a
-        // viewer who no longer passes; owner/staff keep their page, no-store below because
-        // finalListed is false. Listed requires the fresh share read to say public -- never
-        // a legacy-visibility fallback while sharing exists.
+        // One final decision for access, moment, index and cache (10:06, 10:16, 10:40):
+        // re-read the upload, then take ONE authoritative share snapshot that decides
+        // both the body and the listing together -- a later lookup denying the viewer
+        // must never leave the earlier player/transcript body standing under a denied
+        // listing (or the reverse). Gone or removed rows answer 404 for EVERYONE, the
+        // manage shortcut included. The snapshot decides: public/link pass, people
+        // rechecks membership, private (or a failed lookup) denies; with no share row
+        // the legacy column decides as at entry; no sharing wired at all keeps the
+        // entry gate's legacy fallback. Owner/staff keep their page, no-store below.
         const freshRow = await up.byId(row.id).catch(() => null);
-        if (!manage && !await maySeeUpload(req, freshRow).catch(() => false)) { notFound(req, res); return undefined; }
-        const freshListed = Boolean(freshRow && freshRow.state === 'active' && freshRow.status === 'ready' && freshRow.visibility === 'public');
-        let freshEffPublic = false;
-        if (freshListed) {
-            if (ctx.sharing && ctx.sharing.shareOf) {
-                const share = await ctx.sharing.shareOf('video', row.id).catch(() => undefined);
-                freshEffPublic = share === undefined ? false : share ? share.audience === 'public' : true;
-            } else freshEffPublic = true;
+        if (!freshRow || freshRow.state === 'removed') { notFound(req, res); return undefined; }
+        const freshListed = Boolean(freshRow.state === 'active' && freshRow.status === 'ready' && freshRow.visibility === 'public');
+        const sharingWired = Boolean(ctx.sharing && ctx.sharing.shareOf);
+        const finalShare = sharingWired ? await ctx.sharing.shareOf('video', row.id).catch(() => undefined) : null;
+        let accessOk = manage;
+        if (!accessOk) {
+            if (!sharingWired) accessOk = up.canSee(freshRow, whoOf(req));
+            else if (finalShare === undefined) accessOk = false;
+            else if (!finalShare) accessOk = up.canSee(freshRow, whoOf(req));
+            else if (finalShare.audience === 'public' || finalShare.audience === 'link') accessOk = true;
+            else if (finalShare.audience === 'people') accessOk = signedIn(req) ? await ctx.sharing.canView(req.viewer, 'video', row.id).catch(() => false) : false;
+            else accessOk = false;
         }
+        if (!accessOk) { notFound(req, res); return undefined; }
+        const freshEffPublic = freshListed && (sharingWired ? finalShare !== undefined && (!finalShare || finalShare.audience === 'public') : true);
         const finalListed = freshListed && freshEffPublic;
         const moment = finalListed ? momentAt(chapterList, req.query.t, lines) : null;
         return page(req, res, {
