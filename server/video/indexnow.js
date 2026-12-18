@@ -18,7 +18,7 @@
  * Off without a key (INDEXNOW_KEY): start() does nothing and sweep() reads nothing.
  */
 const { USERNAME_RE } = require('./live-client');
-const { clipChaptersOf, resolveChapters } = require('./chapters');
+const { clipChaptersOf, resolveChapters, clipWindowOf } = require('./chapters');
 
 function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs = 10 * 60_000, limit = 50, maxRemembered = 5000, s = null, recheckDelayMs = 10_500 }) {
     const base = config.video.url.replace(/\/$/, '');
@@ -114,8 +114,13 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
                     if (cand.kind === 'clip') {
                         const clipData = live.currentClip ? await live.currentClip(cand.id).catch(() => null) : null;
                         const clip = clipData && clipData.clip;
-                        if (clip && clip.visibility === 'public' && !clip.auto_generated && live.currentVod) {
-                            const sourceData = await live.currentVod(cand.vodId).catch(() => null);
+                        // The send-time validation reads the CURRENT clip, source and window
+                        // (23:21): the clip must still point at the recording eligibility read
+                        // (a re-pointed clip's moments belong to another source), its playback
+                        // window must still resolve, and that source must still be public.
+                        if (clip && clip.visibility === 'public' && !clip.auto_generated && live.currentVod
+                            && Number(clip.vod_id) === cand.vodId && clipWindowOf(clip)) {
+                            const sourceData = await live.currentVod(Number(clip.vod_id)).catch(() => null);
                             ok = Boolean(sourceData && sourceData.vod && sourceData.vod.visibility === 'public');
                         }
                     } else if (live.currentVod) {

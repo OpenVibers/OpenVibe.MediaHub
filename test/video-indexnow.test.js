@@ -169,6 +169,29 @@ function request(base, path, host) {
         assert.deepStrictEqual(await v.sweep(), { pinged: 1 }, 'not remembered while revoked: re-publication announces');
     });
 
+    await check('a clip re-pointed or window-broken during the wait is not submitted (23:21)', async () => {
+        const feeds = { vods: [], clips: [] };
+        const live = fakeLive(feeds);
+        const backing = { clip: { id: 401, vod_id: 101, start_time: 5, end_time: 15, duration_seconds: 10, visibility: 'public' } };
+        live.currentClip = async (id) => ({ clip: { ...backing.clip } });
+        live.currentVod = async (id) => ({ vod: { id: Number(id), duration_seconds: 600, visibility: 'public' } });
+        let flipped = false;
+        live.vodMemories = async () => {
+            if (!flipped) { flipped = true; backing.clip = { ...backing.clip, vod_id: 999 }; }
+            return { memories: [] };
+        };
+        const indexnow = fakeIndexNow();
+        const v = createVideoIndexNow({ config, live, indexnow, log: quiet, recheckDelayMs: 50 });
+        assert.deepStrictEqual(await v.sweep(), { pinged: 0 }, 'prime');
+        feeds.clips.unshift({ kind: 'clip', id: 401, watch_id: 'w401', title: 'clip 401', channel: { username: 'clipper' } });
+        assert.deepStrictEqual(await v.sweep(), { pinged: 0 }, 're-pointed at another public recording during the wait: the send-time binding refuses');
+        assert.deepStrictEqual(indexnow.pinged, []);
+        backing.clip = { id: 401, vod_id: 101, start_time: 15, end_time: 15, duration_seconds: 0, visibility: 'public' };
+        assert.deepStrictEqual(await v.sweep(), { pinged: 0 }, 'window no longer resolves at send time: refused');
+        backing.clip = { id: 401, vod_id: 101, start_time: 5, end_time: 15, duration_seconds: 10, visibility: 'public' };
+        assert.deepStrictEqual(await v.sweep(), { pinged: 1 }, 'restored clip and source: announces');
+    });
+
     await check('without a key nothing is read and nothing starts', async () => {
         const live = fakeLive({ vods: [], clips: [] });
         const v = createVideoIndexNow({ config, live, indexnow: fakeIndexNow(false), log: quiet });
