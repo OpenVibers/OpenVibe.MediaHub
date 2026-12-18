@@ -794,14 +794,13 @@ function countOccurrences(haystack, needle) {
         await db.query("UPDATE shares SET audience = 'people' WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [String(id)]);
         const still = await db.maybe('SELECT visibility FROM video_uploads WHERE id = $1', [id]);
         assert.strictEqual(still.visibility, 'public', 'the legacy column still says public after the Sharing revocation');
-        await expire();
-        let gone = null;
-        for (let i = 0; i < 60 && !gone; i++) {
-            const text = (await getVideo('/sitemap.xml')).text.replace(/&amp;/g, '&');
-            if (!text.includes(titleLoc) && !text.includes(`/u/${id}</loc>`) && !(row.watch_id && text.includes(`/watch?v=${row.watch_id}</loc>`))) gone = text;
-            else await new Promise((r) => setTimeout(r, 250));
-        }
-        assert.ok(gone, 'the revoked upload (title, thumbnail and entry) is gone from the rebuilt sitemap');
+        // The very next request (no clock advance, no expiry) already excludes it: the warmed
+        // sitemap revalidates its uploads against the current Sharing audience before serving,
+        // and the answer itself revalidates at every cache (re-check 16:50).
+        const immediate = await getVideo('/sitemap.xml');
+        const immediateText = immediate.text.replace(/&amp;/g, '&');
+        assert.ok(!immediateText.includes(titleLoc) && !immediateText.includes(`/u/${id}</loc>`) && !(row.watch_id && immediateText.includes(`/watch?v=${row.watch_id}</loc>`)), 'the revoked upload (title, thumbnail and entry) is gone on the very next request');
+        assert.ok(/max-age=0/.test(immediate.headers['cache-control'] || ''), 'the sitemap answer revalidates instead of advertising an hour at the edge');
     });
 
     await check('a category page lists its recordings from Search, with the thumbnails Live has', async () => {

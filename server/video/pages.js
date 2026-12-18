@@ -2568,7 +2568,18 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
     // Live's feed is walked page by page (about 5 s for 1,400 items), so the answer is kept ten minutes, and an old one is
     // served at once while the next is built behind it (11-20: crawlers come every ~15 minutes, so nearly every one
     // waited for the walk: p95 8.4 s). Only the first ask after a restart waits.
-    let sitemapCache = null;     // { at, xml }
+    /** The current-audience verdicts for upload rows, fail closed, in bounded batches of local reads. */
+    async function publicVerdicts(rows) {
+        const out = [];
+        for (let off = 0; off < rows.length; off += 16) {
+            out.push(...await Promise.all(rows.slice(off, off + 16).map(async (x) => Boolean(ctx.videoCuts && await ctx.videoCuts.effectivePublic(x).catch(() => false)))));
+        }
+        return out;
+    }
+    async function uploadsStillPublic(rows) {
+        return (await publicVerdicts(rows)).every(Boolean);
+    }
+    let sitemapCache = null;     // { at, xml, uploads: the published upload rows }
     let sitemapBuilding = null;
     function rebuildSitemap() {
         if (!sitemapBuilding) {
@@ -2578,11 +2589,14 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
         return sitemapBuilding;
     }
     r.get('/sitemap.xml', async (req, res) => {
-        if (!sitemapCache || Date.now() - sitemapCache.at >= SITEMAP_TTL_MS) {
-            const next = rebuildSitemap();
-            if (!sitemapCache) await next;
-        }
-        return res.type('application/xml').set('Cache-Control', cache.htmlHeaders({ maxAge: 3600 })).send(sitemapCache.xml);
+        // A warmed sitemap revalidates its uploads against the current Sharing audience before it is
+        // served (re-check 16:50): a Sharing-only revocation must not leave a title, thumbnail or file
+        // URL in the cached answer. The answer revalidates at every cache (max-age=0) so no edge can
+        // hold the revoked metadata either. Age alone still serves stale behind a rebuild, as before.
+        if (!sitemapCache) await rebuildSitemap();
+        else if (sitemapCache.uploads.length && !await uploadsStillPublic(sitemapCache.uploads)) await rebuildSitemap();
+        else if (Date.now() - sitemapCache.at >= SITEMAP_TTL_MS) rebuildSitemap();
+        return res.type('application/xml').set('Cache-Control', cache.htmlHeaders({ maxAge: 0, swr: 0 })).send(sitemapCache.xml);
     });
     async function buildSitemap() {
         const [{ vods, clips }, uploaded, shelf] = await Promise.all([catalog(), ctx.videoUploads.latest(500), shelves.shelves()]);
@@ -2624,11 +2638,13 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
         // (videoCuts.effectivePublic, the same check the clip form uses), and a failed lookup
         // publishes nothing (fail closed) — a revoked upload must not leave its title, thumbnail
         // or Media file URL here. Bounded batches of local reads.
+        const published = [];
         for (let off = 0; off < uploaded.length; off += 16) {
             const batch = uploaded.slice(off, off + 16);
-            const verdicts = await Promise.all(batch.map(async (x) => Boolean(ctx.videoCuts && await ctx.videoCuts.effectivePublic(x).catch(() => false))));
+            const verdicts = await publicVerdicts(batch);
             batch.forEach((x, i) => {
                 if (!verdicts[i]) return;
+                published.push(x);
                 const thumb = httpsUrl(x.thumbnail_url);
                 const mediaId = Number(x.media_vod_id);
                 const file = Number.isSafeInteger(mediaId) && mediaId > 0 ? crawlFile(`https://openvibe.media/v/${mediaId}`) : null;
@@ -2682,7 +2698,7 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
             clearTimeout(timer);
             for (const rows of found) if (rows) urls.push(...rows);
         } catch { /* moments are best-effort discovery; the watch pages above stand */ }
-        sitemapCache = { at: Date.now(), xml: seo.sitemapXml(urls) };
+        sitemapCache = { at: Date.now(), xml: seo.sitemapXml(urls), uploads: published };
         return sitemapCache;
     }
 
