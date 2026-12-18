@@ -30,6 +30,11 @@ function clockOf(seconds, long = false) {
     return h || long ? `${h}:${String(m).padStart(2, '0')}:${s}` : `${m}:${s}`;
 }
 
+/** Exact seconds for a form value: 4.8 stays 4.8, float noise goes (0.30000000000000004 -> 0.3). */
+function secsOf(n) {
+    return String(Math.round((Number(n) || 0) * 1000) / 1000);
+}
+
 /** 31 → "31 seconds", 754 → "13 minutes", 7500 → "2 hours 5 minutes". */
 function lengthWords(s) {
     const n = Math.max(0, Math.round(Number(s) || 0));
@@ -163,10 +168,18 @@ function downloadsFor(kind, id, what) {
 
 /**
  * Chat replay, chapters and transcript in one panel. `chat` = { rows, leftOut } (rows: { offset, name, text }) or
- * null; `chapters` = [{ offset_seconds, description }]; `transcript` = [{ start, text }]; `long` = the video is an
- * hour or longer. Null when there is none of the three.
+ * null; `chapters` = [{ offset_seconds, description }]; `transcript` = [{ start, text }] (an `end` too, where the
+ * caller has one; else a line ends where the next begins); `long` = the video is an hour or longer. Null when there
+ * is none of the three. `lineClip` = { action, cap, duration } (a public upload a signed-in viewer may clip): a
+ * line inside the same limits the clip endpoint enforces (at least a second, at most the cap, ending inside the
+ * video) gets a one-tap clip form posting its exact range there (M44) — at most LINE_CLIP_MAX of them, so a
+ * 5,000-line transcript does not add 5,000 tab stops; the clip panel above covers the rest. A line whose end is
+ * not known ends where the next line begins; the last such line gets none.
  */
-function companion({ kind, id, watchId = null, chat, chapters, transcript, long, downloads = true, notes = {} }) {
+
+/** The most per-line clip forms one transcript gets (M44, re-check). */
+const LINE_CLIP_MAX = 200;
+function companion({ kind, id, watchId = null, chat, chapters, transcript, long, downloads = true, notes = {}, lineClip = null }) {
     // A chapter is a moment on the item's watch page: /watch?v=<watch id>&t=<seconds>, or the numbered page until it has
     // an id (which redirects). The downloads below stay the numeric routes the files are served on.
     const at = watchId ? `/watch?v=${watchId}` : `/${kind === 'clip' ? 'c' : kind === 'upload' ? 'u' : 'v'}/${id}`;
@@ -187,11 +200,25 @@ function companion({ kind, id, watchId = null, chat, chapters, transcript, long,
         });
     }
     if (transcript && transcript.length) {
+        let clips = 0;
         tabs.push({
             key: 'transcript', tab: 'Transcript', title: 'Transcript', count: transcript.length,
             note: notes.transcript || 'Written by AI from the audio — it can be wrong',
             search: true,
-            body: html`<div class="ovv-tp-body ovv-transcript-body" data-ovv-transcript>${transcript.map((s) => html`<button type="button" class="ovv-line" data-ovv-at="${Math.floor(s.start)}" data-ovv-seek="${s.start}" title="Play from here"><span class="ovv-time">${clockOf(s.start, long)}</span><span>${s.text}</span></button>`)}<p class="ovv-tp-empty" hidden data-ovv-search-empty>No line has that.</p></div>`,
+            body: html`<div class="ovv-tp-body ovv-transcript-body" data-ovv-transcript>${transcript.map((s, i) => {
+                const line = html`<button type="button" class="ovv-line" data-ovv-at="${Math.floor(s.start)}" data-ovv-seek="${s.start}" title="Play from here"><span class="ovv-time">${clockOf(s.start, long)}</span><span>${s.text}</span></button>`;
+                const end = s.end != null ? Number(s.end) : i + 1 < transcript.length ? Number(transcript[i + 1].start) : null;
+                // The endpoint's own limits (cut.js trim): a real range of at least a second, no more than the
+                // viewer's cap, ending inside the video — plus the LINE_CLIP_MAX bound above.
+                const stRaw = s.start != null && String(s.start).trim() !== '' ? Number(s.start) : NaN;
+                const fits = lineClip && end != null && Number.isFinite(end) && Number.isFinite(stRaw) && stRaw >= 0
+                    && end > stRaw && end - stRaw >= 1 && end - stRaw <= lineClip.cap
+                    && (lineClip.duration == null || end <= lineClip.duration + 0.05);
+                if (!fits || clips >= LINE_CLIP_MAX) return line;
+                clips += 1;
+                const form = html`<form class="ovv-line-clip" method="post" action="${lineClip.action}"><input type="hidden" name="start" value="${secsOf(stRaw)}"><input type="hidden" name="end" value="${secsOf(end)}"><button type="submit" class="ovv-mini-btn" title="Clip this line" aria-label="Clip this line"><i class="ovg-fill" data-ov-icon="scissors" aria-hidden="true"></i></button></form>`;
+                return html`<div class="ovv-line-row">${line}${form}</div>`;
+            })}<p class="ovv-tp-empty" hidden data-ovv-search-empty>No line has that.</p></div>`,
         });
     }
     if (!tabs.length) return null;
@@ -206,4 +233,32 @@ ${t.body}
 </section>`;
 }
 
-module.exports = { clockOf, lengthWords, dayLabel, streamDate, whatItIs, shareButton, actionMenu, deleteAction, menuLinks, cornerMenu, downloadsFor, companion };
+/**
+ * The chapter a watch page's `?t=` lands on, as a moment page's identity (M45, plan-media-brain §2.8): the
+ * companion's chapter links (and the VideoObject's Clip parts) carry the chapter's exact offset, so only an
+ * exact match counts. `end` is the next chapter's start (null for the last); `excerpt` is what was said
+ * inside the chapter, from the transcript lines the page already has.
+ */
+function momentAt(chapters, t, lines) {
+    if (t == null || String(t).trim() === '') return null;   // a blank t= is no moment, not chapter zero (re-check)
+    const at = Number(t);
+    if (!Array.isArray(chapters) || !Number.isFinite(at)) return null;
+    const i = chapters.findIndex((m) => m && Number(m.offset_seconds) === at);
+    if (i < 0) return null;
+    const next = i + 1 < chapters.length ? Number(chapters[i + 1].offset_seconds) : null;
+    const end = next != null && Number.isFinite(next) ? next : null;
+    const excerpt = (Array.isArray(lines) ? lines : [])
+        .filter((l) => l && Number(l.start) >= at && (end == null || Number(l.start) < end))
+        .slice(0, 3).map((l) => String(l.text || '')).join(' ')
+        .replace(/\s+/g, ' ').trim().slice(0, 200);
+    return { title: String(chapters[i].description || `Chapter ${i + 1}`), start: at, end, excerpt };
+}
+
+/** The moment strip under a watch page's title: the chapter, its range, and what was said in it. */
+function momentStrip(m) {
+    if (!m) return '';
+    const range = m.end != null ? `${clockOf(m.start)}–${clockOf(m.end)}` : clockOf(m.start);
+    return html`<p class="ovv-moment"><span class="ovv-moment-title">${m.title}</span> <span class="ovv-moment-at">${range}</span>${m.excerpt ? html` <span class="ovv-moment-excerpt">“${m.excerpt}”</span>` : ''}</p>`;
+}
+
+module.exports = { clockOf, lengthWords, dayLabel, streamDate, whatItIs, shareButton, actionMenu, deleteAction, menuLinks, cornerMenu, downloadsFor, companion, momentAt, momentStrip };

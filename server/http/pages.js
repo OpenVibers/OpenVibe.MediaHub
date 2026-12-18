@@ -881,7 +881,7 @@ ${agentGrants.length ? html`<h3 class="fv-h3">Agent grants for this file</h3><ul
             page(req, res, {
                 title: 'Not shared with you',
                 crumbs: [{ label: 'Home', href: '/' }, { label: 'Share link' }],
-                body: html`<h1>This link is not for you</h1><p class="muted">It was shared with particular OpenVibe accounts. You are signed in as <strong${markAttr({ subject: req.viewer.subject, username: req.viewer.username })}>${req.viewer.username || 'you'}</strong>. <a href="/files">Your files</a>.</p>`,
+                body: html`<h1>This link is not for you</h1><p class="muted">It was shared with particular OpenVibe accounts. You are signed in as <strong${markAttr({ subject: req.viewer.subject, username: req.viewer.username })}>${req.viewer.displayName || req.viewer.username || 'you'}</strong>. <a href="/files">Your files</a>.</p>`,
             }, 403);
             return null;
         }

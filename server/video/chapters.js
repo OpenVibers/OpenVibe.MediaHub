@@ -1,0 +1,374 @@
+'use strict';
+
+/**
+ * One chapter resolver for a recording, shared by the watch page, /v/:id/chapters.vtt and the chapter downloads so
+ * all three always list the same chapters. Sources that already exist: AI moments (or an agent recording's started
+ * steps) from Live, the stream's Rundown topic chapters, and Task AA's broadcast timeline events from Chat. A
+ * missing or failing source is skipped. No new chapter engine: picking boundaries and writing titles stays with the
+ * AI desk and the future chapter engine.
+ */
+
+/** A UTC timestamp: chat uses 'YYYY-MM-DD HH:MM:SS'; Live's stream times may be ISO. Returns seconds or NaN. */
+function utcSeconds(v) {
+    if (v == null) return NaN;
+    const s = String(v).trim();
+    if (!s) return NaN;
+    const iso = /[TtZz]/.test(s) ? s : `${s.replace(' ', 'T')}Z`;
+    const t = Date.parse(iso);
+    return Number.isFinite(t) ? t / 1000 : NaN;
+}
+
+function moments(list) {
+    if (!Array.isArray(list)) return [];
+    return list.map((m) => {
+        if (!m || typeof m !== 'object') return null;
+        const offset = Number(m.offset_seconds);
+        return Number.isFinite(offset) ? { offset_seconds: offset, description: String(m.description == null ? '' : m.description) } : null;
+    }).filter(Boolean).sort((a, b) => a.offset_seconds - b.offset_seconds);
+}
+
+const MAX_CHAPTERS = 12;
+/** A moment's chapter title: what was seen (Live appends ' — heard: "…"', which the transcript already has). */
+function chapterTitle(description) {
+    const seen = String(description || '').split(/\s+[—–-]\s+heard:/)[0].trim().replace(/[.\s]+$/, '');
+    if (seen.length <= 90) return seen;
+    const cut = seen.slice(0, 90);
+    return `${cut.slice(0, Math.max(cut.lastIndexOf(' '), 50))}…`;
+}
+
+/**
+ * The AI moments as chapters: the first one, then one at least a twelfth of the stream later, at most twelve. A moment
+ * with nothing seen to title it (only what was heard), or past the video's end (a stream's moments read for one part of
+ * it, before Live kept parts), is no chapter: VOD 6026 listed "0:16" with no title and 41:16 in a 32-minute video.
+ */
+function chapters(mems, durationSeconds) {
+    const length = Math.max(0, Number(durationSeconds) || 0);
+    const gap = length / MAX_CHAPTERS;
+    const out = [];
+    for (const m of mems) {
+        if (out.length >= MAX_CHAPTERS) break;
+        if (length && m.offset_seconds >= length) break;
+        const title = chapterTitle(m.description);
+        if (!title) continue;
+        if (out.length && m.offset_seconds - out[out.length - 1].offset_seconds < gap) continue;
+        out.push({ offset_seconds: m.offset_seconds, description: title });
+    }
+    return out;
+}
+
+/** The short title of a Task AA broadcast event (Chat's GET /api/chat/:streamId/events). */
+const EVENT_DEVICES = { desktop: 'desktop', phone: 'phone', tablet: 'tablet' };
+const EVENT_ORIENTATIONS = { portrait: 'portrait', landscape: 'landscape' };
+const EVENT_SOURCES = { camera: 'Camera', screen: 'screen share', audio: 'Audio', app: 'App' };
+function streamEventTitle(ev) {
+    if (!ev || typeof ev !== 'object') return null;
+    const pick = (map, v) => (typeof v === 'string' && map[v]) || null;
+    if (ev.kind === 'device') {
+        const to = pick(EVENT_DEVICES, ev.device);
+        if (!to) return null;
+        const from = pick(EVENT_DEVICES, ev.from_device);
+        const ori = pick(EVENT_ORIENTATIONS, ev.orientation);
+        return `${from ? `Switched ${from} → ${to}` : `Switched to ${to}`}${ori ? ` · ${ori}` : ''}`;
+    }
+    if (ev.kind === 'orientation') {
+        const ori = pick(EVENT_ORIENTATIONS, ev.orientation);
+        return ori ? `Turned ${ori}` : null;
+    }
+    if (ev.kind === 'source') {
+        const from = pick(EVENT_SOURCES, ev.from_source);
+        const to = pick(EVENT_SOURCES, ev.to_source);
+        return from && to ? `${from} → ${to}` : null;
+    }
+    if (ev.kind === 'reconnect') {
+        const gap = Number(ev.gap_s);
+        return Number.isFinite(gap) && gap > 0 ? `Back after ${Math.round(gap)} s` : null;
+    }
+    return null;
+}
+
+/** A joined recording's parts (Live's recording.parts, the same whole-recording check the chat
+ * replay maps through): each part's stream offset, its length and where it starts in the video,
+ * the gaps between parts left out. Null for a single-part recording; a joined recording yields
+ * only its verified parts (possibly none), so a second in an unverified part has no video moment
+ * and never falls back to single-part math (re-check 16:23). */
+// The one strict numeric validator (03:59): only a finite number or a nonblank numeric
+// string counts -- false, [] and blank would otherwise coerce to a fake zero timing.
+function strictNum(v) {
+    if (typeof v === 'number') return Number.isFinite(v) ? v : NaN;
+    if (typeof v === 'string') {
+        const t = v.trim();
+        if (!t) return NaN;
+        const n = +t;
+        return Number.isFinite(n) ? n : NaN;
+    }
+    return NaN;
+}
+
+function joinedPartsOf(vod) {
+    const rec = vod && vod.recording;
+    if (!rec || !rec.joined || String(rec.vod_id) !== String(vod.id)) return null;
+    // Known joined (re-check 16:50): a missing or non-array parts list is zero verified parts,
+    // never a single-part fallback. The one validator chapters and the chat replay both map through.
+    const raw = Array.isArray(rec.parts) ? rec.parts : [];
+    // The shared strict validator (20:53): blank reads as NaN, never 0; negative timings are not
+    // verified parts. Chapters and the chat replay both map through this one harness.
+    return raw
+        .filter((p) => p && Number.isFinite(strictNum(p.stream_offset_sec)) && strictNum(p.stream_offset_sec) >= 0 && Number.isFinite(strictNum(p.start_sec)) && strictNum(p.start_sec) >= 0 && Number.isFinite(strictNum(p.duration_sec)) && strictNum(p.duration_sec) > 0)
+        .map((p) => ({ streamOffset: strictNum(p.stream_offset_sec), startSec: strictNum(p.start_sec), duration: strictNum(p.duration_sec) }))
+        .sort((a, b) => a.streamOffset - b.streamOffset);
+}
+
+/** A stream-time second as this recording's own time (part 2 of a stream starts later in its stream).
+ * On a joined recording the second is placed through its part, so a boundary after a gap lands at
+ * its video moment and one inside a gap has no moment (null). */
+function streamToVodSeconds(vod, sec) {
+    const n = strictNum(sec);
+    if (!Number.isFinite(n)) return null;
+    const parts = joinedPartsOf(vod);
+    if (parts) {
+        const hit = parts.find((p) => n >= p.streamOffset && n < p.streamOffset + p.duration);
+        if (!hit) return null;
+        // Keep the mapped offset INSIDE the verified part (04:07): rounding 301.8 in a
+        // part ending at 302 must not land on the exclusive end itself.
+        const endExcl = hit.startSec + hit.duration;
+        // Fractional offset carried exactly (05:26): a marker inside a sub-second
+        // part (10.4-10.6s) keeps its true place through merge and VTT -- display
+        // rounds, placement never does. The float-equality edge still never lands
+        // on the exclusive end itself.
+        const v = hit.startSec + n - hit.streamOffset;
+        return v >= endExcl ? endExcl - 0.001 : v;
+    }
+    const off = Number(vod && vod.stream_offset_sec);
+    return Math.round(n - (Number.isFinite(off) && off > 0 ? off : 0));
+}
+
+/** A stream's Rundown chapters (topic changes from the desk) in this recording's time. */
+function rundownChaptersOf(episode, vod) {
+    const ep = episode && episode.episode && typeof episode.episode === 'object' ? episode.episode : episode;
+    const list = ep && Array.isArray(ep.chapters) ? ep.chapters : [];
+    return list.map((c) => {
+        if (!c || typeof c !== 'object') return null;
+        const window = Number(vod && vod.duration_seconds);
+        const offset = streamToVodSeconds(vod, c.sec);
+        const title = String(c.title == null ? '' : c.title).replace(/\s+/g, ' ').trim().slice(0, 120);
+        if (offset == null || offset < 0 || !title) return null;
+        if (Number.isFinite(window) && window > 0 && offset >= window) return null;
+        return { offset_seconds: offset, description: title };
+    }).filter(Boolean);
+}
+
+/** Task AA broadcast timeline events (Chat's /events) as chapter rows in this recording's time. */
+function eventChaptersOf(events, vod) {
+    if (!Array.isArray(events)) return [];
+    const start = utcSeconds(vod && vod.stream_started_at);
+    if (!Number.isFinite(start)) return [];
+    const duration = Number(vod && vod.duration_seconds);
+    const out = [];
+    for (const ev of events) {
+        const title = streamEventTitle(ev);
+        if (!title) continue;
+        const at = utcSeconds(ev.timestamp);
+        if (!Number.isFinite(at)) continue;
+        const offset = streamToVodSeconds(vod, at - start);
+        if (offset == null || offset < 0) continue;
+        if (Number.isFinite(duration) && duration > 0 && offset >= duration) continue;
+        out.push({ offset_seconds: offset, description: title });
+    }
+    return out.sort((a, b) => a.offset_seconds - b.offset_seconds);
+}
+
+const CHAPTER_SOURCE_GAP = 10;
+const MAX_MERGED_CHAPTERS = 24;
+/**
+ * Read chapters from the sources the stream already has: AI moments (or agent steps), the Rundown's topic chapters
+ * and Task AA's broadcast events. A moment within ten seconds of a chapter already kept (AI first, then Rundown,
+ * then events) is the same chapter; at most 24 are shown, spread across a long stream.
+ */
+function mergeChapters({ ai = [], rundown = [], events = [], durationSeconds = 0 } = {}) {
+    const length = Math.max(0, Number(durationSeconds) || 0);
+    const normalize = (list, priority) => (Array.isArray(list) ? list : []).map((c) => {
+        if (!c || typeof c !== 'object') return null;
+        const offset = Number(c.offset_seconds);
+        const title = String(c.description == null ? '' : c.description).replace(/\s+/g, ' ').trim().slice(0, 120);
+        if (!Number.isFinite(offset) || offset < 0 || !title) return null;
+        if (length > 0 && offset >= length) return null;
+        return { offset_seconds: offset, description: title, priority };
+    }).filter(Boolean);
+    const candidates = [...normalize(ai, 0), ...normalize(rundown, 1), ...normalize(events, 2)];
+    const picked = [];
+    for (const c of candidates) {
+        if (picked.some((p) => Math.abs(p.offset_seconds - c.offset_seconds) < CHAPTER_SOURCE_GAP)) continue;
+        picked.push(c);
+    }
+    picked.sort((a, b) => a.offset_seconds - b.offset_seconds || a.priority - b.priority);
+    const capped = picked.length > MAX_MERGED_CHAPTERS
+        ? Array.from({ length: MAX_MERGED_CHAPTERS }, (_, i) => picked[Math.round(i * (picked.length - 1) / (MAX_MERGED_CHAPTERS - 1))])
+        : picked;
+    return capped.map(({ offset_seconds, description }) => ({ offset_seconds, description }));
+}
+
+function chapterSourceNote({ ai = 0, rundown = 0, events = 0, own = 0 } = {}) {
+    if (own) return 'From your chapters';
+    const parts = [];
+    if (ai) parts.push('AI moments');
+    if (rundown) parts.push('Rundown topics');
+    if (events) parts.push('stream events');
+    return parts.length ? `From ${parts.join(', ')}` : '';
+}
+
+/**
+ * Resolve a recording's chapters once for the watch page, chapters.vtt and the downloads.
+ * `own` reads a private recording's AI state as the signed-in owner through `asPerson` (the caller's SSO wrapper);
+ * a public recording reads Live signed out. Every source fails soft to [].
+ */
+async function resolveChapters({ id, vod, live, chat, own = false, asPerson = null, stored = null }) {
+    // The creator's own chapters (M38) replace the automatic merge everywhere this resolver
+    // is used (watch page, seek bar, chapters.vtt, downloads); re-normalized defensively.
+    const mine = normalizeStored(stored, vod && vod.duration_seconds);
+    if (mine) return { chapters: mine, counts: { own: mine.length } };
+    const vid = String(id != null ? id : (vod && vod.id));
+    const run = (pub, priv) => {
+        const call = own && asPerson
+            ? Promise.resolve().then(() => asPerson((token) => priv(token)))
+            : Promise.resolve().then(pub);
+        return call.catch(() => null);
+    };
+    const sid = vod && vod.stream_id;
+    const [m, agent, rundown, events] = await Promise.all([
+        run(() => live.vodMemories(vid), (token) => live.vodMemoriesAs(token, vid)),
+        run(() => live.agentSteps(vid), (token) => live.agentStepsAs(token, vid)),
+        (live.isId(sid) ? Promise.resolve().then(() => live.rundownEpisode(sid)) : Promise.resolve(null)).catch(() => null),
+        Promise.resolve().then(() => chat.streamEvents(sid)).catch(() => null),
+    ]);
+    let ai = [];
+    if (agent && Array.isArray(agent.steps)) {
+        ai = agent.steps.filter((s) => s && s.status === 'started' && Number.isFinite(Number(s.offset_seconds)))
+            .map((s) => ({ offset_seconds: Number(s.offset_seconds), description: String(s.title || '').slice(0, 120) }));
+    } else {
+        try { ai = chapters(moments(m && m.memories), vod && vod.duration_seconds); } catch { ai = []; }
+    }
+    const rundownRows = rundownChaptersOf(rundown, vod);
+    const eventRows = eventChaptersOf(events && events.events, vod);
+    const merged = mergeChapters({ ai, rundown: rundownRows, events: eventRows, durationSeconds: vod && vod.duration_seconds });
+    return { chapters: merged, counts: { ai: ai.length, rundown: rundownRows.length, events: eventRows.length } };
+}
+
+/** A creator's stored chapters, re-checked ({ offset_seconds, description }[]) or null (M38). */
+function normalizeStored(rows, durationSeconds) {
+    if (!Array.isArray(rows)) return null;
+    const length = Math.max(0, Number(durationSeconds) || 0);
+    const out = rows.map((c) => ({
+        offset_seconds: Math.round(Number(c && c.offset_seconds)),
+        description: String((c && c.description) || '').replace(/\s+/g, ' ').trim().slice(0, 120),
+    })).filter((c) => Number.isFinite(c.offset_seconds) && c.offset_seconds >= 0 && c.description && (length === 0 || c.offset_seconds < length));
+    out.sort((a, b) => a.offset_seconds - b.offset_seconds);
+    return out.length ? out : null;
+}
+
+/** The one playback window of a clip (re-check 10:57): [start, stop) in the source recording's time.
+ *  end_time and the duration are both candidates and the earlier stop wins when they disagree, so chapter
+ *  selection and the VTT renderer bound cues by the same window (the last cue keeps a positive length
+ *  inside the clip even when duration is missing or fields disagree). Null when unmappable. */
+function clipWindowOf(clip) {
+    if (!clip || clip.start_time == null || clip.start_time === '') return null;
+    const start = Number(clip.start_time);
+    if (!Number.isFinite(start) || start < 0) return null;
+    const stops = [];
+    const end = Number(clip.end_time);
+    if (Number.isFinite(end) && end > start) stops.push(end);
+    const dur = Number(clip.duration_seconds != null ? clip.duration_seconds : clip.duration);
+    if (Number.isFinite(dur) && dur > 0) stops.push(start + dur);
+    if (!stops.length) return null;
+    const stop = Math.min(...stops);
+    return stop > start ? { start, stop } : null;
+}
+
+/** A recording's chapters inside one clip's window, rebased to clip time (M39): the chapter covering
+ *  the clip's start opens it at 0; chapters starting inside the window follow. [] when unmappable. */
+function clipChaptersOf(list, clip) {
+    if (!Array.isArray(list) || !clip) return [];
+    const win = clipWindowOf(clip);
+    if (!win) return [];
+    const { start, stop } = win;
+    const rows = list.map((c) => ({ offset_seconds: Number(c && c.offset_seconds), description: String((c && c.description) || '') }))
+        .filter((c) => Number.isFinite(c.offset_seconds) && c.description)
+        .sort((a, b) => a.offset_seconds - b.offset_seconds);
+    const covering = [...rows].reverse().find((c) => c.offset_seconds <= start);
+    const out = [];
+    if (covering) out.push({ offset_seconds: 0, description: covering.description });
+    for (const c of rows) {
+        // Fractional offsets stay fractional (M39 fix): rounding collided cues and could reach past
+        // the clip end; the VTT renderer formats milliseconds exactly.
+        if (c.offset_seconds > start && c.offset_seconds < stop) out.push({ offset_seconds: c.offset_seconds - start, description: c.description });
+    }
+    return out;
+}
+
+/**
+ * A clip's chapter moments, resolved fresh (M50): the clip and its source must both be listed-public
+ * right now (fail closed), then the shared resolver's rows rebased into the clip window — the same
+ * rows its watch page lists. Used where only an id is at hand (the sitemap; the sweep's own copy
+ * lands with its branch). Returns [] on any doubt.
+ */
+async function clipMomentRows(live, clipId, deadline = 0) {
+    // Between-step deadline checks (re-check): a caller on a clock (the sitemap's cold build) passes
+    // one; work already in flight stops at the next step instead of running its whole chain out.
+    const stale = () => deadline && Date.now() > deadline;
+    try {
+        const clipData = await live.currentClip(clipId);
+        const clip = clipData && clipData.clip;
+        const vodId = clip && Number(clip.vod_id);
+        if (!clip || clip.visibility !== 'public' || clip.auto_generated || !Number.isSafeInteger(vodId) || vodId <= 0) return [];
+        if (stale()) return [];
+        const sourceData = await live.currentVod(vodId);
+        const sourceVod = sourceData && sourceData.vod;
+        if (!sourceVod || sourceVod.visibility !== 'public') return [];
+        if (stale()) return [];
+        const resolved = await resolveChapters({ id: String(vodId), vod: sourceVod, live, chat: { streamEvents: async () => [] }, own: false, asPerson: null, stored: null }).catch(() => null);
+        return clipChaptersOf(resolved && resolved.chapters, clip);
+    } catch { return []; }
+}
+
+/**
+ * A watch page's ?t= in wall-clock or relative form (plan-dvr §1) as a media offset in seconds, or null
+ * when it is plain seconds already (today's path, untouched) or cannot be converted here: -90s counts
+ * back from the item's duration; an ISO time counts from the stream's start (plus baseOffset, a clip's
+ * start inside its source). Anything unparseable or out of range is null — the plain page, never an error.
+ */
+function seekOffset(t, startedAt, durationSeconds, baseOffset = 0) {
+    if (t == null || String(t).trim() === '') return null;
+    const raw = String(t).trim();
+    if (/^\d+(?:\.\d+)?$/.test(raw)) return null;
+    const rel = /^-((?:\d+(?:\.\d+)?))s$/.exec(raw);
+    if (rel) {
+        // The duration is already item-relative (a clip's duration counts from the clip's own start),
+        // so baseOffset plays no part here: -5s is five seconds before this item's end, wherever in
+        // its source the item begins.
+        const d = Number(durationSeconds);
+        if (!Number.isFinite(d) || d <= 0) return null;
+        return Math.min(d, Math.max(0, Math.round((d - Number(rel[1])) * 1000) / 1000));
+    }
+    if (!startedAt) return null;
+    const when = utcSeconds(raw);
+    const from = utcSeconds(startedAt);
+    if (!Number.isFinite(when) || !Number.isFinite(from)) return null;
+    const off = (when - from) - (Number(baseOffset) || 0);
+    const d = Number(durationSeconds);
+    if (off < 0 || (Number.isFinite(d) && d > 0 && off > d)) return null;   // outside the playable window: plain page, no redirect
+    return Math.round(off * 1000) / 1000;
+}
+
+/** Redirect a convertible wall-clock/relative ?t= to its numeric offset (other params preserved). */
+function seekRedirect(req, res, path, offset) {
+    if (offset == null) return false;
+    const q = new URLSearchParams(req.query);
+    q.set('t', String(offset));
+    res.redirect(302, `${path}${path.includes('?') ? '&' : '?'}${q.toString()}`);
+    return true;
+}
+
+module.exports = {
+    moments, chapterTitle, chapters, streamEventTitle, rundownChaptersOf, eventChaptersOf,
+    mergeChapters, chapterSourceNote, resolveChapters, normalizeStored, clipChaptersOf, clipWindowOf, clipMomentRows,
+    utcSeconds, seekOffset, seekRedirect, joinedPartsOf, streamToVodSeconds,
+};

@@ -34,11 +34,12 @@ function startLive() {
             if (item.visibility === 'private' && !(who && who === item.username)) return json(404, { error: 'not found' });
             return json(200, m[1] === 'vods' ? { vod: item, clips: [] } : { clip: item });
         }
+        if (url.pathname === '/api/vods/101/memories') return json(200, { memories: [{ offset_seconds: 10, description: 'Intro setup' }, { offset_seconds: 30, description: 'The middle part' }] });
         if (url.pathname === '/api/vods') return json(200, { vods: Object.values(vods).filter((v) => v.visibility === 'public'), hasMore: false });
         if (url.pathname === '/api/clips') return json(200, { clips: Object.values(clips).filter((c) => c.visibility === 'public') });
         return json(404, { error: 'not found' });
     });
-    return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({ url: `http://127.0.0.1:${server.address().port}`, close: () => new Promise((r) => server.close(r)) })));
+    return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({ url: `http://127.0.0.1:${server.address().port}`, close: () => new Promise((r) => server.close(r)), setVisibility: (id, v) => { if (vods[id]) vods[id].visibility = v; } })));
 }
 
 function vreq(base, path, { method = 'GET', cookie, host = 'openvibe.video', accept } = {}) {
@@ -112,6 +113,19 @@ function vreq(base, path, { method = 'GET', cookie, host = 'openvibe.video', acc
         assert.ok(/<link rel="describedby" href="\/llms\.txt">/.test(r.text), 'and llms.txt');
         assert.ok(r.headers.link.includes('<https://openvibe.video/v/101.md>; rel="alternate"; type="text/markdown"'), 'the Link header too');
         assert.ok(!(await vreq(t.base, '/search')).headers.link, 'a page with no twin claims none');
+    });
+
+    await check('a moment twin (M45): the chapter strip rides in the Markdown, only while the recording is listed-public', async () => {
+        const at = await vreq(t.base, '/v/101.md?t=10');
+        assert.strictEqual(at.status, 200);
+        assert.ok(/^text\/markdown/.test(at.headers['content-type']), 'markdown');
+        assert.ok(at.text.includes('title: "Intro setup — Kim stream') && at.text.includes('canonical: "https://openvibe.video/v/101?t=10"'), 'the moment titles the twin and canonicals to the moment');
+        const between = await vreq(t.base, '/v/101.md?t=11');
+        assert.ok(!between.text.includes('Intro setup — Kim stream'), 'between chapters the twin is the plain page');
+        live.setVisibility(101, 'unlisted');
+        const unlistedText = (await vreq(t.base, '/v/101.md?t=10')).text;
+        live.setVisibility(101, 'public');
+        assert.ok(!unlistedText.includes('Intro setup — Kim stream'), 'unlisted: no moment in the twin either');
     });
 
     await check('a preference for markdown gets the twin from the page path', async () => {

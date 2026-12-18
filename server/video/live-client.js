@@ -48,6 +48,7 @@ class LiveUnavailableError extends Error {
 
 function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console } = {}) {
     const cache = new Map();   // url → { at, value }
+    // (freshness proof rides on each fresh response itself, below -- never a shared marker)
 
     function hit(key) {
         const entry = cache.get(key);
@@ -90,7 +91,7 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
     function sharedLoad(url) {
         const current = inFlight.get(url);
         if (current) return current;
-        const request = load(url, () => inFlight.get(url) === request).finally(() => {
+        const request = load(url, { isCurrent: () => inFlight.get(url) === request }).finally(() => {
             if (inFlight.get(url) === request) inFlight.delete(url);
         });
         inFlight.set(url, request);
@@ -103,8 +104,10 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
     }
 
     async function getJson(path, { fresh = false } = {}) {
-        const url = `${config.video.liveUrl}${path}`;
-        if (fresh) return load(url);
+        // Authority reads use an exact fresh request and carry only its proof. Never
+        // consult the public result cache / in-flight map, even on a cold burst.
+        const url = `${config.video.liveUrl}${path}${fresh ? `${path.includes('?') ? '&' : '?'}fresh=1` : ''}`;
+        if (fresh) return load(url, { fresh: true });
         const cached = hit(url);
         if (cached !== undefined) return cached;
         const entry = cache.get(url);
@@ -115,8 +118,7 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
         return sharedLoad(url);
     }
 
-    async function load(url, isCurrent = null) {
-        const fresh = !isCurrent;
+    async function load(url, { fresh = false, isCurrent = null } = {}) {
         let res;
         try {
             res = await fetchImpl(url, {
@@ -131,9 +133,11 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
             return unavailable(url, err && err.name);
         }
 
+        const freshProof = fresh && res.headers && typeof res.headers.get === 'function'
+            ? String(res.headers.get('x-ov-fresh-read') || '') === '1' : false;
         if (res.status === 404) {
             // A definitive miss is not an outage. Stop serving the old value; never cache a negative answer.
-            if (isCurrent && isCurrent()) cache.delete(url);
+            if (!fresh && isCurrent?.()) cache.delete(url);
             return null;
         }
         if (!res.ok) {
@@ -148,7 +152,12 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
             if (fresh) throw new LiveUnavailableError('OpenVibe.Live did not answer with JSON.');
             return unavailable(url, 'not JSON');
         }
-        return isCurrent && isCurrent() ? remember(url, body) : body;
+        if (fresh && body && typeof body === 'object') {
+            // Explicit per-response freshness proof (00:58): this exact response came down
+            // the authority path. Non-enumerable: the body is otherwise untouched.
+            Object.defineProperty(body, '_freshProof', { value: freshProof === true, enumerable: false });
+        }
+        return !fresh && isCurrent?.() ? remember(url, body) : body;
     }
 
     /**
@@ -176,7 +185,12 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
             log.warn('[OpenVibe.Video] Live did not answer an owner call', err && err.name);
             throw new LiveUnavailableError('OpenVibe.Live did not answer; try again in a minute.');
         }
+        const freshProofP = path.includes('fresh=1') && res.headers && typeof res.headers.get === 'function'
+            ? String(res.headers.get('x-ov-fresh-read') || '') === '1' : false;
         const data = await res.json().catch(() => null);
+        if (path.includes('fresh=1') && data && typeof data === 'object') {
+            Object.defineProperty(data, '_freshProof', { value: freshProofP === true, enumerable: false });
+        }
         if (res.ok) return data || {};
         if (res.status >= 400 && res.status < 500) {
             throw new LiveRefusedError(res.status, (data && typeof data.error === 'string' && data.error.slice(0, 200)) || 'OpenVibe.Live refused that.');
@@ -203,10 +217,12 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
         forgetItem,
         /** The person's own view of one item (a private one they own or may moderate included); null when Live says 404. */
         async vodAs(token, id) {
-            try { return await asPerson(token, 'GET', `/api/vods/${id}`); } catch (err) { if (err.status === 404) return null; throw err; }
+            // Authenticated authority read (00:46): ?fresh=1 as the person -- Live bypasses
+            // its shared-read cache, records no view, and still applies the person's access.
+            try { return await asPerson(token, 'GET', `/api/vods/${id}?fresh=1`); } catch (err) { if (err.status === 404) return null; throw err; }
         },
         async clipAs(token, id) {
-            try { return await asPerson(token, 'GET', `/api/clips/${id}`); } catch (err) { if (err.status === 404) return null; throw err; }
+            try { return await asPerson(token, 'GET', `/api/clips/${id}?fresh=1`); } catch (err) { if (err.status === 404) return null; throw err; }
         },
         /** A private recording's moments, as its owner (the public read answers 404 for it). */
         async vodMemoriesAs(token, id) {
@@ -271,8 +287,26 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
         vod(id) {
             return getJson(`/api/vods/${id}`);
         },
+        /** One detail read at serve time (re-check 10:57): an authority read (?fresh=1 -- bypasses Live's
+         *  shared-read cache and records no view), never this client's stale-revalidate cache, so a warmed
+         *  public answer cannot outlive the item going private. Null when Live says 404. */
+        currentVod(id) {
+            return getJson(`/api/vods/${id}`, { fresh: true });
+        },
+        currentClip(id) {
+            return getJson(`/api/clips/${id}`, { fresh: true });
+        },
         vodMemories(id) {
             return getJson(`/api/vods/${id}/memories`);
+        },
+        /** Authority read of a recording's moments (?fresh=1): bypasses the shared-read cache, so
+         *  two reads around an edit actually differ (IndexNow's send-time approval, 10:17). */
+        vodMemoriesFresh(id) {
+            return getJson(`/api/vods/${id}/memories`, { fresh: true });
+        },
+        /** A stream's Rundown episode (its chapters come from topic shifts), or null when there is none. */
+        rundownEpisode(streamId) {
+            return isId(streamId) ? getJson(`/api/rundown/e/${streamId}`) : Promise.resolve(null);
         },
         agentSteps(id) {
             return getJson(`/api/vods/${id}/agent-steps`);

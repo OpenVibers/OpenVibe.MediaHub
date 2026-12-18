@@ -9,7 +9,7 @@ function fixture() {
     const fetchImpl = (url, opts) => new Promise((resolve) => {
         requests.push({
             url, opts,
-            answer: (body, status = 200) => resolve({ status, ok: status >= 200 && status < 300, json: async () => body }),
+            answer: (body, status = 200, headers = {}) => resolve({ status, ok: status >= 200 && status < 300, headers: new Headers(headers), json: async () => body }),
         });
     });
     const client = createLiveClient({ config: { video: { liveUrl: 'https://live.test' } }, fetchImpl, log: { warn() {} } });
@@ -35,6 +35,35 @@ function fixture() {
         assert.equal(requests.length, 4, 'fresh comment threads and authenticated calls never share');
         requests.forEach((r, i) => r.answer({ i }));
         assert.deepEqual((await Promise.all(reads)).map((a) => a.i), [0, 1, 2, 3]);
+    }
+    {
+        const { client, requests } = fixture();
+        const publicOne = client.vod(42), publicTwo = client.vod(42);
+        const freshOne = client.currentVod(42), freshTwo = client.currentVod(42);
+        const ownerOne = client.vodAs('owner-one', 42), ownerTwo = client.vodAs('owner-two', 42);
+        assert.equal(requests.length, 5, 'only the two ordinary public lookups collapse');
+        assert.deepEqual(requests.map(({ url, opts }) => [new URL(url).search, opts.headers.Authorization || null]),
+            [['', null], ['?fresh=1', null], ['?fresh=1', null], ['?fresh=1', 'Bearer owner-one'], ['?fresh=1', 'Bearer owner-two']]);
+        const proof = { 'X-OV-Fresh-Read': '1' };
+        requests[1].answer({ vod: { title: 'fresh response' } }, 200, proof);
+        requests[2].answer({ vod: { title: 'unproven response' } });
+        requests[3].answer({ vod: { title: 'owner one' } }, 200, proof);
+        requests[4].answer({ vod: { title: 'owner two' } });
+        requests[0].answer({ vod: { title: 'ordinary public' } }, 200, proof);
+        const [old, same, proved, unproved, a, b] = await Promise.all([publicOne, publicTwo, freshOne, freshTwo, ownerOne, ownerTwo]);
+        assert.equal(old, same);
+        assert.equal(old._freshProof, undefined, 'ordinary response cannot acquire authority even with a proof-looking header');
+        assert.deepEqual([proved._freshProof, unproved._freshProof, a._freshProof, b._freshProof], [true, false, true, false]);
+        assert.equal(Object.keys(proved).includes('_freshProof'), false, 'the exact per-response proof stays internal');
+        assert.deepEqual([a.vod.title, b.vod.title], ['owner one', 'owner two']);
+        const missing = client.currentVod(42);
+        requests[5].answer({}, 404);
+        assert.equal(await missing, null, 'fresh denial never uses the warm ordinary value');
+        const outage = client.currentVod(42);
+        requests[6].answer({}, 503);
+        await assert.rejects(outage, LiveUnavailableError, 'fresh failure does not use warm fallback');
+        assert.equal((await client.vod(42)).vod.title, 'ordinary public', 'authority responses never replace the public cache');
+        assert.equal(requests.length, 7);
     }
     {
         const { client, requests } = fixture();

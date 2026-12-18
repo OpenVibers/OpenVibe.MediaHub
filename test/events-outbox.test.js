@@ -62,7 +62,10 @@ function picsClient(t) {
             await ins(A, 'private');
             let row = await up.update(await up.byId(A), { title: 'A walk on the coast' });
             assert.strictEqual((await rows('mediahub.video.published')).length, 0, 'private: not published');
-            row = await up.update(row, { visibility: 'public' });
+            // A legacy row first registers its sharing, then stops for a fresh edit
+            // (the stop-after-initialization rule): the retry takes the registered path.
+            await assert.rejects(() => up.update(row, { visibility: 'public' }), (e) => e.status === 412 && e.code === 'share.changed');
+            row = await up.update(await up.byId(A), { visibility: 'public' });
             let ev = await rows('mediahub.video.published');
             assert.strictEqual(ev.length, 1);
             assert.ok(row.published_at);

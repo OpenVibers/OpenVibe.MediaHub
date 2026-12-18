@@ -344,3 +344,6 @@ html[data-ov-motion=off] .ovp-gallery-card:hover .ovp-gc-pic img{transform: none
     .ovp-gallery-tabs a::after { content: ""; position: absolute; inset: -3px -1px; border-radius: inherit; }
     .ovp-report summary { display: inline-flex; align-items: center; min-height: 44px; }
 }
+
+/* Task 90 (12-16): at 320 px the album selector and Create button stack without overlap (#761). */
+@media (max-width: 400px) { .ovp-album-new { grid-template-columns: 1fr; } .ovp-album-new > label:not([for]), .ovp-album-new > button { grid-column: 1 / -1; width: 100%; } }

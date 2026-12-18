@@ -87,22 +87,27 @@ async function createApp(opts = {}) {
     // Uploads written before their watch ids (migration 0024): fill them a batch at a time in the background, so a card
     // and a page can name /watch?v=<id> without asking Media for every row. A Media refusal only leaves them for later.
     if (media.enabled) videoUploads.backfillWatchIds({ limit: 200, log }).catch((err) => log.warn('[MediaHub] watch id backfill:', err.message));
-    const videoAi = opts.videoAi || require('./video/ai-edit').createAiEdit({ s, media, config, fetchImpl, log });
-    const videoCuts = require('./video/cut').createCuts({ s, media, uploads: videoUploads, videoAi, config, log, spawnImpl: opts.spawnImpl });
-    const videoStudio = require('./video/studio').createStudio({ s, media, uploads: videoUploads, videoCuts, config, log, fetchImpl });
-    const syncKeys = createSyncKeys({ s, config });
-    const drops = createDrops({ s, media, config, uploads, log });
-    const videoSearch = require('./video/search-index').createVideoSearchIndex({ s, config, videoAi, fetchImpl, log });
-    if (sharing.onChanged) sharing.onChanged((ref) => { if (ref.kind === 'video' && videoSearch) videoSearch.kick(); });
-    const ctx = { config, s, store, keys, sso, principal, media, identity, drive, uploads, account, playlists, pics, picsDescribe, picsFindLater, eventsOutbox, videoUploads, videoAi, videoCuts, videoStudio, syncKeys, drops, videoSearch, fetchImpl, log, sharing };
     // IndexNow for openvibe.video: off without a key; a malformed key warns and stays off rather than stopping the site.
-    ctx.indexnow = opts.indexnow || (() => {
+    // Created before the AI edit so a finished public upload can announce its page and moments (M46).
+    const indexnow = opts.indexnow || (() => {
         const warn = (...a) => (log.warn || console.warn)(...a);
-        try { return createIndexNow({ host: config.video.url, key: config.video.indexnowKey, fetch: fetchImpl, log: warn }); } catch (err) {
+        // retries: 0 -- the senders that govern eligibility (the IndexNow sweep and the AI-edit
+        // announce) recheck before every attempt themselves; a blind transport retry inside the
+        // client would re-POST a revoked page after the recheck already passed.
+        try { return createIndexNow({ host: config.video.url, key: config.video.indexnowKey, fetch: fetchImpl, log: warn, retries: 0 }); } catch (err) {
             warn(`[MediaHub] ${err.message} — IndexNow is off until INDEXNOW_KEY is fixed`);
             return createIndexNow({ host: config.video.url, key: '', fetch: fetchImpl, log: warn });
         }
     })();
+    const videoAi = opts.videoAi || require('./video/ai-edit').createAiEdit({ s, media, config, fetchImpl, log, indexnow });
+    const videoCuts = require('./video/cut').createCuts({ s, media, uploads: videoUploads, videoAi, sharing, config, log, spawnImpl: opts.spawnImpl });
+    const videoStudio = require('./video/studio').createStudio({ s, media, uploads: videoUploads, videoCuts, config, log, fetchImpl });
+    const syncKeys = createSyncKeys({ s, config });
+    const drops = createDrops({ s, media, config, uploads, log });
+    const videoSearch = require('./video/search-index').createVideoSearchIndex({ s, config, videoAi, videoCuts, fetchImpl, log });
+    if (sharing.onChanged) sharing.onChanged((ref) => { if (ref.kind === 'video' && videoSearch) videoSearch.kick(); });
+    const ctx = { config, s, store, keys, sso, principal, media, identity, drive, uploads, account, playlists, pics, picsDescribe, picsFindLater, eventsOutbox, videoUploads, videoAi, videoCuts, videoStudio, syncKeys, drops, videoSearch, fetchImpl, log, sharing };
+    ctx.indexnow = indexnow;
 
     const app = express();
     app.disable('x-powered-by');
@@ -180,24 +185,28 @@ async function createApp(opts = {}) {
     // origin's /release.json, and so does the host's browser watch.
     release.mount(app, { registry: metrics.registry });
 
-    // GET /openapi.json: the public OpenAPI 3.1 document (server/http/openapi.js), one per request host. Mounted
-    // before host routing so openvibe.video and openvibe.pics serve it too.
+    const videoHost = (() => { try { return new URL(config.video.url).hostname; } catch { return null; } })();
+    const driveHost = (() => { try { return new URL(config.baseUrl).hostname; } catch { return null; } })();
+    // Video advertises its own public reads, not the drive API. The drive and Pics keep the
+    // existing OpenAPI endpoint and /api/v1/openapi.json keeps its same-host redirect.
+    require('./video/openapi').mount(app, { videoHost, videoUrl: config.video.url });
     openapi.mount(app, { hosts: [config.baseUrl, config.video.url, config.pics.url] });
 
+    // The MediaHub drive host also syndicates the newest public videos: /feed.xml and /feed.atom answer on
+    // every host (UI note #2402), not only on openvibe.video.
+    app.use((req, res, next) => {
+        if (req.method === 'GET' && (req.path === '/feed.xml' || req.path === '/feed.atom') && req.hostname === driveHost) return videoRoutes(req, res, next);
+        next();
+    });
     // ── Host routing: openvibe.video is OpenVibe.Video, openvibe.pics is OpenVibe.Pics; every other host
     // (openvibe.download) stays the drive. On those hosts the drive's pages, API and legal pages never answer.
-    const videoHost = (() => { try { return new URL(config.video.url).hostname; } catch { return null; } })();
     const picsHost = (() => { try { return new URL(config.pics.url).hostname; } catch { return null; } })();
     const videoRoutes = createVideoRoutes(ctx);
     const picsRoutes = createPicsRoutes(ctx);
     // GET /<key>.txt on the video host: IndexNow's key file, only when a key is configured.
     if (ctx.indexnow.enabled) app.use((req, res, next) => (videoHost && req.hostname === videoHost ? ctx.indexnow.keyFile(req, res, next) : next()));
-    // The agent layer (openvibe-shared/agent-layer) on the video host: /.well-known/agent.json and the Markdown
-    // twins of the public watch pages. Before the video routes, so a twin is the page's own render and never a
-    // route of its own; on the video host only, so the drive never answers with the video's manifest.
-    // A twin request and the manifest only: the layer renders every page as a signed-out visitor, and a watch page
-    // is not one page (the owner's Manage panel, a signed-in person's playlist form). Anything else is the app's
-    // own page, which names its twin in the head and the Link header itself (server/video/layout.js).
+    // On Video only: the agent manifest, Network MCP discovery card, and signed-out Markdown twins. Ordinary
+    // browser pages still render their own session state (the owner panel and signed-in playlist forms).
     if (videoHost) {
         const agentRouter = express.Router();
         require('openvibe-shared/agent-layer').mount(agentRouter, {
@@ -209,7 +218,8 @@ async function createApp(opts = {}) {
             || req.accepts(['html', 'text/markdown']) === 'text/markdown';
         app.use((req, res, next) => {
             if (req.hostname !== videoHost) return next();
-            if (req.path === '/.well-known/agent.json' || wantsTwin(req)) return agentRouter(req, res, next);
+            if (req.path === '/.well-known/agent.json' || req.path === '/.well-known/mcp.json' || req.path === '/.well-known/mcp'
+                || wantsTwin(req)) return agentRouter(req, res, next);
             return next();
         });
     }

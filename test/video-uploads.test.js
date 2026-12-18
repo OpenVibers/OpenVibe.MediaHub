@@ -176,8 +176,12 @@ function vreq(base, path, { method = 'GET', cookie, form, json, body, same = tru
     });
 
     await check('the owner edits (Media follows) and makes it private: gone for everyone else, still the owner\'s', async () => {
-        const r = await vreq(t.base, `/u/${id}/manage`, { method: 'POST', cookie: kimCookie, form: { title: 'Coast trip', description: 'x', visibility: 'private' } });
+        // Every audience change carries a FRESH revision off the current form (03:10):
+        // a missing/stale aud_rev is a stale save and the audience must not move.
+        const formToken = async () => /name="aud_rev" value="([^"]+)"/.exec((await vreq(t.base, `/u/${id}`, { cookie: kimCookie })).text)?.[1];
+        const r = await vreq(t.base, `/u/${id}/manage`, { method: 'POST', cookie: kimCookie, form: { title: 'Coast trip', description: 'x', visibility: 'private', aud_rev: await formToken() } });
         assert.strictEqual(r.status, 303);
+        assert.ok(!String(r.headers.location).includes('aud=stale'), 'a fresh revision saves the audience change');
         assert.strictEqual([...t.media.vods.values()][0].title, 'Coast trip');
         assert.strictEqual((await vreq(t.base, `/u/${id}`)).status, 404);
         assert.strictEqual((await vreq(t.base, `/u/${id}`, { cookie: samCookie })).status, 404);
@@ -185,7 +189,7 @@ function vreq(base, path, { method = 'GET', cookie, form, json, body, same = tru
         assert.ok(own.text.includes('Private: only you') && own.text.includes('noindex'));
         assert.ok(!(await vreq(t.base, '/')).text.includes(`/u/${id}`), 'off the home page');
         assert.strictEqual((await vreq(t.base, `/u/${id}/manage`, { method: 'POST', cookie: samCookie, form: { title: 'Mine now' } })).status, 404);
-        await vreq(t.base, `/u/${id}/manage`, { method: 'POST', cookie: kimCookie, form: { title: 'Coast trip', visibility: 'public' } });
+        await vreq(t.base, `/u/${id}/manage`, { method: 'POST', cookie: kimCookie, form: { title: 'Coast trip', visibility: 'public', aud_rev: await formToken() } });
     });
 
     await check('a short description is kept, and the meta description says what the video is (SEO audit 11-03)', async () => {

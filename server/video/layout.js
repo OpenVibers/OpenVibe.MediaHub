@@ -45,7 +45,7 @@ const CAM_KIT_URL = 'https://openvibe.cam/embed/cam-kit.js?v=kl3F2X7Nsbid';
 const TWIN_PATH_RE = /^\/(?:v|c)\/\d+$/;
 function hasTwin(path) {
     const p = String(path || '/').split('?')[0].replace(/\/+$/, '') || '/';
-    return p === '/' || TWIN_PATH_RE.test(p);
+    return p === '/' || p === '/docs' || TWIN_PATH_RE.test(p);
 }
 
 /** o: title, description, body (html), config, path, index, noindex, viewer, private, crumbs [{label, href}], scripts [rel],
@@ -67,8 +67,13 @@ function renderPage(o) {
     const crumbs = (o.crumbs || []).length
         ? html`<nav class="crumbs" aria-label="Breadcrumbs">${o.crumbs.map((c, i) => html`${i ? ' / ' : ''}${c.href ? html`<a href="${c.href}">${c.label}</a>` : c.label}`)}</nav>`
         : '';
+    const feedLinks = [
+        seo.feedLinkTags({ rss: '/feed.xml', title: `${SITE_NAME}: newest videos (RSS)` }),
+        seo.feedLinkTags({ atom: '/feed.atom', title: `${SITE_NAME}: newest videos (Atom)` }),
+    ].join('\n');
     const head = `<meta name="referrer" content="strict-origin-when-cross-origin">
 ${appIcon.headTags({ site: 'media-hub' })}
+${feedLinks}
 <link rel="stylesheet" href="${asset('css/app.css')}">
 <link rel="stylesheet" href="${asset('css/video.css')}">
 ${(o.styles || []).map((name) => `<link rel="stylesheet" href="${ovServe.url(name)}">`).join('\n')}
@@ -119,7 +124,7 @@ ${render(o.body)}
         },
         // The full footer (the network's sites, its legal links), as every browse page has (owner, 2026-10-27: "where are
         // all those cool SEO links that … interconnect all our platforms"); the quiet line only where someone is mid-task.
-        footer: { service: 'media-hub', variant: /^\/(upload|record)(\/|$)/.test(String(o.path || '')) ? 'compact' : 'full', brandName: SITE_NAME, updates: '/updates' },
+        footer: { service: 'media-hub', variant: /^\/(upload|record)(\/|$)/.test(String(o.path || '')) ? 'compact' : 'full', brandName: SITE_NAME, updates: '/updates', links: [{ heading: 'OpenVibe.Video', items: [{ name: 'Video API docs', url: '/docs' }, { name: 'OpenAPI', url: '/openapi.json' }, { name: 'llms.txt', url: '/llms.txt' }] }] },
         head,
         body,
     });
