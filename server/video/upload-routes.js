@@ -864,7 +864,6 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
         if (!row || row.state === 'removed' || !(await maySeeUpload(req, row))) return notFound(req, res);
         const file = String(req.params.file || '');
         const share = ctx.sharing ? await ctx.sharing.shareOf('video', row.id).catch(() => undefined) : null;
-        const effPublic = share === undefined ? false : share ? share.audience === 'public' : row.visibility === 'public';
         // The final read decides the bytes, not only the cache header (21:44): if the audience
         // dropped to people-only (or the lookup failed) after the entry gate allowed this
         // request, a guest gets no file, transcript or ZIP -- however `priv` labels the answer.
@@ -879,20 +878,11 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
             }
             if (!allowed) return notFound(req, res);
         }
-        const priv = signedIn(req) || !effPublic;
-        // The last word at the moment of sending (21:44): re-read the share at each send
-        // point below -- an audience flipped while the AI/ZIP work ran must not ship bytes
-        // the entry reads allowed while it was still public.
-        const decideBytes = async () => {
-            const who = whoOf(req);
-            if (Boolean(who.requester && row.owner === who.requester) || who.staff) return true;
-            if (!ctx.sharing) return up.canSee(row, who);
-            const fresh = await ctx.sharing.shareOf('video', row.id).catch(() => undefined);
-            if (fresh === undefined) return false;
-            return fresh ? (fresh.audience === 'public' || fresh.audience === 'link'
-                || Boolean(req.viewer && await ctx.sharing.canView(req.viewer, 'video', row.id).catch(() => false)))
-                : up.canSee(row, who);
-        };
+        // The last word at the moment of sending (09:46): each send point re-decides from
+        // the FRESH upload row + share via trackDecision -- a removal during assembly, a
+        // legacy upload switched private, or a public->link flip must refuse the bytes or
+        // drop the public cache label, never ride the entry reads.
+        const freshDecision = () => trackDecision(req, row);
         const ready = row.status === 'ready' && row.state === 'active';
         const name = fileBase({ ...row, username: row.owner_username }, 'upload');
         const watchPath = row.watch_id ? `/watch?v=${row.watch_id}` : `/u/${row.id}`;
@@ -913,7 +903,7 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
                 upstream = await (ctx.fetchImpl || globalThis.fetch)(url, { headers: req.headers.range ? { Range: String(req.headers.range) } : {}, redirect: 'follow' });
             } catch { return badLink(); }
             if (!upstream.ok && upstream.status !== 206) { try { await upstream.body?.cancel(); } catch { /* gone */ } return badLink(); }
-            if (!(await decideBytes())) { try { await upstream.body?.cancel(); } catch { /* gone */ } return notFound(req, res); }
+            if (!(await freshDecision()).serve) { try { await upstream.body?.cancel(); } catch { /* gone */ } return notFound(req, res); }
             res.set({ 'Content-Disposition': disposition(`${name}.${UPLOAD_EXT[row.content_type] || 'mp4'}`), 'Content-Type': upstream.headers.get('content-type') || row.content_type || 'video/mp4', 'Cache-Control': 'private, no-store', 'X-Robots-Tag': 'noindex', 'X-Content-Type-Options': 'nosniff' });
             for (const h of ['content-length', 'content-range', 'accept-ranges']) { const v = upstream.headers.get(h); if (v) res.set(h, v); }
             res.status(upstream.status === 206 ? 206 : 200);
@@ -939,28 +929,31 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
             const segs = loadSegs();
             if (!segs.length) return missing();
             const ext = tr[1];
-            if (!(await decideBytes())) return notFound(req, res);
-            return sendText(res, priv, `${name}.transcript.${ext}`, ext, ext === 'vtt' ? renderCaptionsVtt(segs) : transcriptFormats[ext](meta, segs));
+            const decided = await freshDecision();
+            if (!decided.serve) return notFound(req, res);
+            return sendText(res, !decided.cacheable, `${name}.transcript.${ext}`, ext, ext === 'vtt' ? renderCaptionsVtt(segs) : transcriptFormats[ext](meta, segs));
         }
         const ch = /^chapters\.(txt|vtt|json)$/.exec(file);
         if (ch) {
             const chs = loadChs();
             if (!chs.length) return missing();
             const ext = ch[1];
-            if (!(await decideBytes())) return notFound(req, res);
-            return sendText(res, priv, `${name}.chapters.${ext}`, ext, ext === 'vtt' ? renderChaptersVtt(chs, seconds) : chapterFormats[ext](meta, chs));
+            const decided = await freshDecision();
+            if (!decided.serve) return notFound(req, res);
+            return sendText(res, !decided.cacheable, `${name}.chapters.${ext}`, ext, ext === 'vtt' ? renderChaptersVtt(chs, seconds) : chapterFormats[ext](meta, chs));
         }
         if (file === 'info.json' || file === 'all.zip') {
             if (!ready) return missing();
             const texts = textFiles();
             const listing = Object.fromEntries(texts.map((f) => [f.name.slice(name.length + 1), f.name]));
             const info = infoJson(meta, infoItem, 'upload', { video: `${meta.url}/download/video`, ...listing });
-            if (!(await decideBytes())) return notFound(req, res);
-            if (file === 'info.json') return sendText(res, priv, `${name}.info.json`, 'json', info);
+            const decided = await freshDecision();
+            if (!decided.serve) return notFound(req, res);
+            if (file === 'info.json') return sendText(res, !decided.cacheable, `${name}.info.json`, 'json', info);
             texts.push({ name: `${name}.info.json`, data: info });
             const zipMaxBytes = Number(ctx.config && ctx.config.uploadZipMaxBytes) || 8 * 1024 * 1024;
             if (texts.reduce((n, t) => n + Buffer.byteLength(t.data), 0) > zipMaxBytes) return res.status(413).set({ 'Content-Type': 'text/plain; charset=utf-8', 'X-Robots-Tag': 'noindex' }).send('Too large');
-            return sendText(res, priv, `${name}.zip`, 'zip', zip(texts.map((t) => ({ name: `${name}/${t.name}`, data: t.data }))));
+            return sendText(res, !decided.cacheable, `${name}.zip`, 'zip', zip(texts.map((t) => ({ name: `${name}/${t.name}`, data: t.data }))));
         }
         return missing();
     });

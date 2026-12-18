@@ -426,6 +426,61 @@ const VERSE = 'Got some ashwagandha. Got me some magnesium. Got me some daba. Go
             await db.query("DELETE FROM shares WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [kimOther]);
         }
     });
+    await check('send-time decision uses the fresh upload and cache label (09:46)', async () => {
+        const realShareOf3 = t.ctx.sharing.shareOf;
+        // (a) Removal during assembly: entry reads public; the row is removed before send.
+        await t.ctx.sharing.register(`user:${kim.subject}`, 'video', kimOther, 'public');
+        let callsA = 0;
+        t.ctx.sharing.shareOf = async (...a) => {
+            callsA++;
+            if (callsA === 2) await db.query("UPDATE video_uploads SET state = 'removed' WHERE id = $1", [kimOther]);
+            return realShareOf3(...a).catch(() => undefined);
+        };
+        try {
+            const guest = await vreq(t.base, `/u/${kimOther}/download/transcript.txt`);
+            assert.strictEqual(guest.status, 404, 'a removal during assembly refuses the transcript');
+            assert.ok(!guest.text.includes('uploaded words'), 'no bytes after removal');
+        } finally {
+            t.ctx.sharing.shareOf = realShareOf3;
+            await db.query("UPDATE video_uploads SET state = 'active' WHERE id = $1", [kimOther]);
+        }
+        // (b) Legacy upload (no share row) switched private in its column during assembly.
+        await db.query("DELETE FROM shares WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [kimOther]);
+        await db.query("UPDATE video_uploads SET visibility = 'public' WHERE id = $1", [kimOther]);
+        let callsB = 0;
+        t.ctx.sharing.shareOf = async (...a) => {
+            callsB++;
+            if (callsB === 2) await db.query("UPDATE video_uploads SET visibility = 'private' WHERE id = $1", [kimOther]);
+            return realShareOf3(...a).catch(() => undefined);
+        };
+        try {
+            const guest = await vreq(t.base, `/u/${kimOther}/download/transcript.txt`);
+            assert.strictEqual(guest.status, 404, 'a legacy private switch during assembly refuses the transcript');
+            assert.ok(!guest.text.includes('uploaded words'), 'no bytes under the switched-private column');
+        } finally {
+            t.ctx.sharing.shareOf = realShareOf3;
+            await db.query("UPDATE video_uploads SET visibility = 'public' WHERE id = $1", [kimOther]);
+        }
+        // (c) Public -> link at send time: bytes serve, but never under the entry's public cache label.
+        await t.ctx.sharing.register(`user:${kim.subject}`, 'video', kimOther, 'public');
+        let callsC = 0;
+        t.ctx.sharing.shareOf = async (...a) => {
+            callsC++;
+            if (callsC === 3) await db.query("UPDATE shares SET audience = 'link' WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [kimOther]);
+            return realShareOf3(...a).catch(() => undefined);
+        };
+        try {
+            const guest = await vreq(t.base, `/u/${kimOther}/download/transcript.txt`);
+            assert.strictEqual(guest.status, 200, 'a link audience still serves the bytes');
+            const cc = guest.headers['cache-control'] || '';
+            assert.ok(/no-store/.test(cc) && !/public/.test(cc), `link serves are never publicly cached (got ${cc})`);
+        } finally {
+            t.ctx.sharing.shareOf = realShareOf3;
+            await db.query("DELETE FROM shares WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [kimOther]);
+            await db.query("UPDATE video_uploads SET visibility = 'public', state = 'active' WHERE id = $1", [kimOther]);
+        }
+    });
+
     await check('clip the best moment (M41): the top-scored highlight as a one-tap clip for a signed-in viewer', async () => {
         await db.query('UPDATE video_uploads SET duration_seconds = 300 WHERE id = $1', [kimOther]);
         await db.query(`INSERT INTO video_upload_ai (upload_id, status, attempts, overview, chapters, segments, highlights, language, updated_at)
