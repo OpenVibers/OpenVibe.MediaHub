@@ -30,6 +30,24 @@ function startLive() {
         6026: { id: 6026, stream_id: 2795, title: 'BIRD DRAMA (Part 2)', duration_seconds: 1221, created_at: '2026-10-26T21:05:28.000Z', part: 2,
             playback_url: 'https://openvibe.media/v/6026', file_url: 'https://openvibe.media/v/6026', visibility: 'public', username: 'Maticus', display_name: 'Maticus',
             recording: { ...recording, start_sec: 678 } },
+        6027: { id: 6027, stream_id: 2795, title: 'BIRD DRAMA (broken join)', duration_seconds: 1899, created_at: '2026-10-26T20:54:07.000Z',
+            stream_started_at: '2026-10-26 20:53:39', stream_ended_at: '2026-10-26 21:26:00', stream_offset_sec: 28,
+            playback_url: 'https://openvibe.media/v/6027', file_url: 'https://openvibe.media/v/6027', file_path: 'vod_6027.mp4',
+            visibility: 'public', username: 'Maticus', display_name: 'Maticus',
+            recording: { id: 'med_REC2', vod_id: 6027, joined: true, duration_seconds: 1899, start_sec: 0, parts: [
+                { vod_id: 6027, start_sec: 0, duration_sec: 678, stream_offset_sec: 28 },
+                { vod_id: 6028, start_sec: 678, duration_sec: 1221 },
+            ] } },
+        6029: { id: 6029, stream_id: 2795, title: 'BIRD DRAMA (no parts list)', duration_seconds: 1899, created_at: '2026-10-26T20:54:07.000Z',
+            stream_started_at: '2026-10-26 20:53:39', stream_ended_at: '2026-10-26 21:26:00', stream_offset_sec: 28,
+            playback_url: 'https://openvibe.media/v/6029', file_url: 'https://openvibe.media/v/6029', file_path: 'vod_6029.mp4',
+            visibility: 'public', username: 'Maticus', display_name: 'Maticus',
+            recording: { id: 'med_REC3', vod_id: 6029, joined: true, duration_seconds: 1899, start_sec: 0 } },
+        6042: { id: 6042, stream_id: 2795, title: 'BIRD DRAMA (parts not a list)', duration_seconds: 1899, created_at: '2026-10-26T20:54:07.000Z',
+            stream_started_at: '2026-10-26 20:53:39', stream_ended_at: '2026-10-26 21:26:00', stream_offset_sec: 28,
+            playback_url: 'https://openvibe.media/v/6042', file_url: 'https://openvibe.media/v/6042', file_path: 'vod_6042.mp4',
+            visibility: 'public', username: 'Maticus', display_name: 'Maticus',
+            recording: { id: 'med_REC4', vod_id: 6042, joined: true, duration_seconds: 1899, start_sec: 0, parts: 'nope' } },
         6031: { id: 6031, stream_id: 2795, title: 'BIRD DRAMA (part with no offset)', duration_seconds: 1221, created_at: '2026-10-26T21:05:28.000Z',
             playback_url: 'https://openvibe.media/v/6031', file_url: 'https://openvibe.media/v/6031', visibility: 'public', username: 'Maticus', display_name: 'Maticus',
             recording: { id: 'med_REC5', vod_id: 6025, joined: true, duration_seconds: 1899, start_sec: 678, parts: [
@@ -98,11 +116,25 @@ function startLive() {
                 { vod_id: 6038, start_sec: 678.5, duration_sec: 1221, stream_offset_sec: 709 },
                 { vod_id: 6039, start_sec: 1899, duration_sec: 100, stream_offset_sec: '' },
             ] } },
+        6041: { id: 6041, stream_id: 2795, title: 'BIRD DRAMA (joined, no verified parts)', duration_seconds: 1899, created_at: '2026-10-26T20:54:07.000Z',
+            stream_started_at: '2026-10-26 20:53:39', stream_ended_at: '2026-10-26 21:26:00', stream_offset_sec: 28,
+            playback_url: 'https://openvibe.media/v/6041', file_url: 'https://openvibe.media/v/6041', file_path: 'vod_6041.mp4',
+            visibility: 'public', username: 'Maticus', display_name: 'Maticus',
+            recording: { id: 'med_REC41', vod_id: 6041, joined: true, duration_seconds: 1899, start_sec: 0, parts: [
+                { vod_id: 6041, start_sec: 0, duration_sec: 678 },
+                { vod_id: 6042, start_sec: 678, duration_sec: 1221, stream_offset_sec: '' },
+            ] } },
+        6043: { id: 6043, stream_id: 2795, title: 'BIRD DRAMA (split part page)', duration_seconds: 1221, created_at: '2026-10-26T21:05:28.000Z',
+            stream_started_at: '2026-10-26 20:53:39', stream_ended_at: '2026-10-26 21:26:00', stream_offset_sec: 709,
+            playback_url: 'https://openvibe.media/v/6043', file_url: 'https://openvibe.media/v/6043', file_path: 'vod_6043.mp4',
+            visibility: 'public', username: 'Maticus', display_name: 'Maticus',
+            recording: { id: 'med_REC43', vod_id: 6043, joined: false, duration_seconds: 1221, start_sec: 0, parts: [] } },
     };
     const at = (sec) => new Date(Date.parse('2026-10-26T20:53:39Z') + sec * 1000).toISOString();
     const messages = [
         { message_type: 'chat', timestamp: at(100), username: 'a', display_name: 'A', message: 'in part one' },
         { message_type: 'chat', timestamp: at(707.5), username: 'b', display_name: 'B', message: 'in the gap' },
+        { message_type: 'chat', timestamp: at(706.5), username: 'b2', display_name: 'B2', message: 'just inside the gap' },
         { message_type: 'chat', timestamp: at(720), username: 'c', display_name: 'C', message: 'in part two' },
     ];
     const calls = [];
@@ -114,8 +146,16 @@ function startLive() {
         req.on('end', () => {
             calls.push({ method: req.method, path: url.pathname + url.search, who: usernameOf(req.headers.authorization), body: raw ? JSON.parse(raw) : null });
             const v = /^\/api\/vods\/(\d+)$/.exec(url.pathname);
-            if (v && req.method === 'GET') return vods[v[1]] ? json(200, { vod: vods[v[1]], clips: [] }) : json(404, { error: 'not found' });
+            if (v && req.method === 'GET') {
+                const vod = vods[v[1]];
+                if (!vod) return json(404, { error: 'not found' });
+                // Live stamps its fresh authority read; chapter VTT deliberately refuses an unstamped detail.
+                if (url.searchParams.get('fresh') === '1') res.setHeader('x-ov-fresh-read', '1');
+                return json(200, { vod, clips: [] });
+            }
             if (url.pathname === '/api/chat/2795/replay') return json(200, { messages });
+            if (url.pathname === '/api/rundown/e/2795') return json(200, { episode: { chapters: [{ sec: 100, title: 'Part one topic' }, { sec: 707.5, title: 'In the gap' }, { sec: 800, title: 'Part two topic' }] } });
+            if (url.pathname === '/api/chat/2795/events') return json(200, { events: [{ kind: 'device', device: 'phone', timestamp: at(900) }, { kind: 'device', device: 'tablet', timestamp: at(707.5) }] });
             const d = /^\/api\/vods\/(\d+)\/download-url$/.exec(url.pathname);
             if (d) return json(200, { url: `https://openvibe.media/v/${d[1]}?download=1&name=${encodeURIComponent(url.searchParams.get('name') || '')}` });
             if (req.method === 'POST' && url.pathname === '/api/vods/clips') return json(201, { clip: { id: 701, vod_id: 6025, status: 'ready' } });
@@ -207,6 +247,35 @@ function vreq(base, path, { method = 'GET', cookie, form } = {}) {
         assert.deepStrictEqual(call.body, { vod_id: 6025, start_time: 670, end_time: 690, recording_time: 1 });
     });
 
+    await check('chapters on the joined recording are placed through their part, and a boundary in the gap is dropped (M53)', async () => {
+        const r = await vreq(t.base, '/v/6025/chapters.vtt');
+        assert.strictEqual(r.status, 200, r.text.slice(0, 200));
+        // Part 1 runs stream seconds 28-706 as video 0-678; part 2 runs 709-1930 as video 678-1899.
+        assert.ok(r.text.includes('00:01:12.000') && r.text.includes('Part one topic'), 'the part-one topic at its video moment (100 - 28)');
+        assert.ok(r.text.includes('00:12:49.000') && r.text.includes('Part two topic'), 'the part-two topic remapped past the gap (678 + 800 - 709), not at stream-offset math');
+        assert.ok(!r.text.includes('In the gap') && !r.text.includes('Switched to tablet'), 'boundaries inside the gap are dropped, never placed');
+        assert.ok(r.text.includes('00:14:29.000') && r.text.includes('Switched to phone'), 'the part-two device event at its video moment (678 + 900 - 709)');
+    });
+
+    await check('a joined recording with one unverified part maps only the verified part (re-check 16:23)', async () => {
+        const vtt = await vreq(t.base, '/v/6027/chapters.vtt');
+        assert.strictEqual(vtt.status, 200, vtt.text.slice(0, 200));
+        assert.ok(vtt.text.includes('00:01:12.000') && vtt.text.includes('Part one topic'), 'the verified part-one topic lands at its video moment');
+        assert.ok(!vtt.text.includes('Part two topic') && !vtt.text.includes('Switched to phone'), 'boundaries in the unverified part are dropped, not placed by single-part math');
+        const page = (await vreq(t.base, '/v/6027')).text;
+        assert.ok(page.includes('in part one'), 'chat replay keeps the verified part');
+        assert.ok(!page.includes('in part two'), 'and drops messages from the unverified part');
+    });
+
+    await check('a joined recording with missing or non-array parts maps nothing: zero verified parts (re-check 16:50)', async () => {
+        for (const id of [6029, 6042]) {
+            const vtt = await vreq(t.base, `/v/${id}/chapters.vtt`);
+            assert.strictEqual(vtt.status, 404, `vod ${id}: no chapter is placed without verified parts`);
+            const page = (await vreq(t.base, `/v/${id}`)).text;
+            assert.ok(!page.includes('in part one') && !page.includes('in part two'), `vod ${id}: chat replay maps no message without verified parts`);
+        }
+    });
+
     await check('the clip form accepts wall-clock dates, and refuses them with recording time on a joined recording (M58)', async () => {
         const clipCalls = () => live.calls.filter((c) => c.method === 'POST' && c.path === '/api/vods/clips').length;
         const before = clipCalls();
@@ -253,6 +322,37 @@ function vreq(base, path, { method = 'GET', cookie, form } = {}) {
         assert.ok(page.includes('ovv-about-parts'), 'the parts list renders for the joined recording');
         assert.ok(page.includes('Part 1') && page.includes('Part 2'), 'both verified parts are listed');
         assert.ok(page.includes('href="/v/6025?t=678"'), 'part 2 links to its video-time start');
+        const copyMap = (/<button[^>]*data-ovv-copy-time="[^"]*"[^>]*data-ovv-copy-time-map="([^"]+)"/.exec(page) || [])[1];
+        assert.strictEqual(copyMap, `0:678000:${Date.UTC(2026, 9, 26, 20, 53, 39) + 28000},678000:1899000:${Date.UTC(2026, 9, 26, 20, 53, 39) + 709000}`, 'the copy-time map segments through bounded verified part ranges, not a flat stream start (20:41/20:53)');
+        const wall = await vreq(t.base, '/v/6025?t=2026-10-26T21%3A07%3A08.000Z');
+        assert.strictEqual(wall.status, 302, 'a wall-clock link into part 2 redirects to its video offset');
+        assert.strictEqual(wall.headers.location, '/v/6025?t=778', 'mapped through the verified parts: 100 s into part 2');
+        const gapWall = await vreq(t.base, '/v/6025?t=2026-10-26T21%3A05%3A26.000Z');
+        assert.strictEqual(gapWall.status, 200, 'a wall-clock time inside the gap has no video position: plain page');
+        const onePart = (await vreq(t.base, '/v/6028')).text;
+        const oneMap = (/<button[^>]*data-ovv-copy-time="[^"]*"[^>]*data-ovv-copy-time-map="([^"]+)"/.exec(onePart) || [])[1];
+        assert.strictEqual(oneMap, `0:678000:${Date.UTC(2026, 9, 26, 20, 53, 39) + 28000}`, 'one verified part still maps through its known 28s offset, bounded to that part (20:53)');
+        const oneWall = await vreq(t.base, '/v/6028?t=2026-10-26T20%3A55%3A47.000Z');
+        assert.strictEqual(oneWall.status, 302, 'copying at 100s and reopening lands back at 100s');
+        assert.strictEqual(oneWall.headers.location, '/v/6028?t=100', 'the known 28s offset is kept, not dropped by a flat clock');
+        const uncovered = await vreq(t.base, '/v/6028?t=2026-10-26T21%3A06%3A39.000Z');
+        assert.strictEqual(uncovered.status, 200, 'a wall time in the unverified part has no verified mapping: plain page');
+        const noParts = (await vreq(t.base, '/v/6041')).text;
+        assert.ok(!/data-ovv-copy-time-map=/.test(noParts), 'a joined recording with zero verified parts copies elapsed seconds only, never an invented wall clock (ring)');
+        const noPartsWall = await vreq(t.base, '/v/6041?t=2026-10-26T21%3A07%3A08.000Z');
+        assert.strictEqual(noPartsWall.status, 200, 'a wall-clock link on a joined recording with zero verified parts stays on the plain page, no flat conversion invented');
+        const elapsedTrip = await vreq(t.base, '/v/6041?t=100');
+        assert.strictEqual(elapsedTrip.status, 200, 'the elapsed-seconds copy link still opens the plain page at its offset (round trip)');
+        // Ordinary split recording (re-check): a part page maps wall clock through its own
+        // verified stream offset, bounded to the part -- copy and reopen agree.
+        const splitPage = (await vreq(t.base, '/v/6043')).text;
+        const splitMap = (/<button[^>]*data-ovv-copy-time="[^"]*"[^>]*data-ovv-copy-time-map="([^"]+)"/.exec(splitPage) || [])[1];
+        assert.strictEqual(splitMap, `0:1221000:${Date.UTC(2026, 9, 26, 20, 53, 39) + 709000}`, 'a split part page copies through its verified 709s stream offset, bounded to the part');
+        const splitWall = await vreq(t.base, '/v/6043?t=2026-10-26T21%3A07%3A08.000Z');
+        assert.strictEqual(splitWall.status, 302, 'copying at part-local 100s and reopening the wall link lands back');
+        assert.strictEqual(splitWall.headers.location, '/v/6043?t=100', 'the reopened offset is the copied one, not off by the part offset');
+        const splitOutside = await vreq(t.base, '/v/6043?t=2026-10-26T21%3A26%3A39.000Z');
+        assert.strictEqual(splitOutside.status, 200, 'a wall time past the part has no mapping: plain page');
         assert.ok(page.includes('ovv-about-part-gap') && page.includes('Gap · 3 seconds'), 'the 3-second stream gap between the parts is listed (M72)');
         assert.ok(!page.includes('Gap · 3 seconds · restart'), 'no reason is claimed without a producer reason');
         const restarted = (await vreq(t.base, '/v/6030')).text;

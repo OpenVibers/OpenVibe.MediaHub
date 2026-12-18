@@ -40,6 +40,7 @@ const { assetVersion, send } = require('./render/layout');
 const { html, raw } = require('./render/html');
 const store = require('./drive/store');
 const { createMediaClient } = require('./media/client');
+const { createMediaViews } = require('./views/media-views');
 const { createIdentity } = require('./network/identity');
 const { createService } = require('./drive/service');
 const { createUploads } = require('./drive/upload');
@@ -67,6 +68,7 @@ async function createApp(opts = {}) {
     const principal = createPrincipal({ config, keys });
     // The product: bytes in OpenVibe.Media, the drive's own rules, and the two upload flows.
     const media = createMediaClient({ config, fetchImpl, log });
+    const mediaViews = createMediaViews({ config, fetchImpl });
     const identity = createIdentity({ config, fetchImpl, log });
     const membership = require('./billing/membership').createMembership({ config, fetchImpl, log });
     const drive = createService({ s, media, identity, config, membership, log });
@@ -87,16 +89,9 @@ async function createApp(opts = {}) {
     // Uploads written before their watch ids (migration 0024): fill them a batch at a time in the background, so a card
     // and a page can name /watch?v=<id> without asking Media for every row. A Media refusal only leaves them for later.
     if (media.enabled) videoUploads.backfillWatchIds({ limit: 200, log }).catch((err) => log.warn('[MediaHub] watch id backfill:', err.message));
-    const videoAi = opts.videoAi || require('./video/ai-edit').createAiEdit({ s, media, config, fetchImpl, log });
-    const videoCuts = require('./video/cut').createCuts({ s, media, uploads: videoUploads, videoAi, sharing, config, log, spawnImpl: opts.spawnImpl });
-    const videoStudio = require('./video/studio').createStudio({ s, media, uploads: videoUploads, videoCuts, config, log, fetchImpl });
-    const syncKeys = createSyncKeys({ s, config });
-    const drops = createDrops({ s, media, config, uploads, log });
-    const videoSearch = require('./video/search-index').createVideoSearchIndex({ s, config, videoAi, videoCuts, fetchImpl, log });
-    if (sharing.onChanged) sharing.onChanged((ref) => { if (ref.kind === 'video' && videoSearch) videoSearch.kick(); });
-    const ctx = { config, s, store, keys, sso, principal, media, identity, drive, uploads, account, playlists, pics, picsDescribe, picsFindLater, eventsOutbox, videoUploads, videoAi, videoCuts, videoStudio, syncKeys, drops, videoSearch, fetchImpl, log, sharing };
     // IndexNow for openvibe.video: off without a key; a malformed key warns and stays off rather than stopping the site.
-    ctx.indexnow = opts.indexnow || (() => {
+    // Created before the AI edit so a finished public upload can announce its page and moments (M46).
+    const indexnow = opts.indexnow || (() => {
         const warn = (...a) => (log.warn || console.warn)(...a);
         // retries: 0 -- the senders that govern eligibility (the IndexNow sweep and the AI-edit
         // announce) recheck before every attempt themselves; a blind transport retry inside the
@@ -106,6 +101,15 @@ async function createApp(opts = {}) {
             return createIndexNow({ host: config.video.url, key: '', fetch: fetchImpl, log: warn });
         }
     })();
+    const videoAi = opts.videoAi || require('./video/ai-edit').createAiEdit({ s, media, config, fetchImpl, log, indexnow });
+    const videoCuts = require('./video/cut').createCuts({ s, media, uploads: videoUploads, videoAi, sharing, config, log, spawnImpl: opts.spawnImpl });
+    const videoStudio = require('./video/studio').createStudio({ s, media, uploads: videoUploads, videoCuts, config, log, fetchImpl });
+    const syncKeys = createSyncKeys({ s, config });
+    const drops = createDrops({ s, media, config, uploads, log });
+    const videoSearch = require('./video/search-index').createVideoSearchIndex({ s, config, videoAi, videoCuts, fetchImpl, log });
+    if (sharing.onChanged) sharing.onChanged((ref) => { if (ref.kind === 'video' && videoSearch) videoSearch.kick(); });
+    const ctx = { config, s, store, keys, sso, principal, media, identity, drive, uploads, account, playlists, pics, picsDescribe, picsFindLater, eventsOutbox, videoUploads, videoAi, videoCuts, videoStudio, syncKeys, drops, videoSearch, mediaViews, fetchImpl, log, sharing };
+    ctx.indexnow = indexnow;
 
     const app = express();
     app.disable('x-powered-by');

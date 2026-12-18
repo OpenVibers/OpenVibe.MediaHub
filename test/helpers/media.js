@@ -64,7 +64,7 @@ async function startMedia({ maxSingle = 256 * 1024 * 1024 } = {}) {
     });
 
     const publicObject = (o) => ({
-        id: o.id, kind: 'file', visibility: o.visibility, lifecycle_status: o.lifecycle_status,
+        id: o.id, app_id: o.app_id, kind: 'file', visibility: o.visibility, lifecycle_status: o.lifecycle_status,
         mime_type: o.mime_type, size_bytes: o.size_bytes, content_hash: o.content_hash,
         owner: { subject: o.owner_subject }, metadata: { filename: o.filename },
         created_at: o.created_at, updated_at: o.created_at, deleted_at: o.deleted_at || null,
@@ -96,6 +96,12 @@ async function startMedia({ maxSingle = 256 * 1024 * 1024 } = {}) {
         const entry = { method: req.method, path, query: url.search, authorization: req.headers.authorization || null, subject: req.headers['x-ov-subject'] || null, bytes: raw.length };
         requests.push(entry);
         if (state.down) return problem(res, 503, 'media.down', 'Media is restarting');
+        if (path === '/api/v1/views/counts' && req.method === 'GET' && state.viewCounts) {
+            const real = url.searchParams.get('real') === '1';
+            if (real && entry.authorization !== `Bearer ${SERVICE_TOKEN}`) return problem(res, 401, 'auth.required', 'Authentication required');
+            const refs = JSON.parse(url.searchParams.get('refs') || '[]');
+            return json(res, 200, { counts: await state.viewCounts(refs, real) });
+        }
         // ── Stored caption tracks (/v/:id/captions.vtt, /c/:id/captions.vtt?lang=, the M37 upstream) ──
         const capMatch = /^\/(v|c)\/(\d+)\/captions\.vtt$/.exec(path);
         if (capMatch && req.method === 'GET') {
@@ -261,7 +267,7 @@ async function startMedia({ maxSingle = 256 * 1024 * 1024 } = {}) {
             if (!wantParts && size > maxSingle) return problem(res, 413, 'media.object.too_large', 'Single-part uploads are limited; send multipart: true');
             seq += 1;
             const obj = {
-                id: ids.newId('media', 1_700_000_000_000 + seq), visibility: body.visibility || 'private',
+                id: ids.newId('media', 1_700_000_000_000 + seq), app_id: rest[0], visibility: body.visibility || 'private',
                 lifecycle_status: 'uploading', mime_type: body.mime_type || null, size_bytes: size,
                 content_hash: null, owner_subject: subject, filename: body.filename || null, bytes: null, x: true, init: body,
                 created_at: new Date().toISOString(),

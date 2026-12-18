@@ -65,7 +65,7 @@ function createMediaClient({ config, fetchImpl = globalThis.fetch, log = console
     }
 
     /** One JSON call. Never throws for a Media refusal; throws only when Media cannot be reached at all. */
-    async function call(path, { method = 'GET', body, json, headers = {}, raw = false, root = null, timeoutMs = null } = {}) {
+    async function call(path, { method = 'GET', body, json, headers = {}, raw = false, root = null, timeoutMs = null, redirect = null } = {}) {
         if (!enabled && !headers.Authorization) return { ok: false, status: 503, code: 'media.not_configured', detail: 'OV_OAUTH_CLIENT_SECRET is not set' };
         let token = null;
         if (!headers.Authorization) {
@@ -82,7 +82,7 @@ function createMediaClient({ config, fetchImpl = globalThis.fetch, log = console
         if (json !== undefined) { payload = JSON.stringify(json); h['Content-Type'] = 'application/json'; }
         let res;
         try {
-            res = await fetchImpl(`${root || base()}${path}`, { method, headers: h, body: payload, signal: AbortSignal.timeout(timeoutMs || media.timeoutMs) });
+            res = await fetchImpl(`${root || base()}${path}`, { method, headers: h, body: payload, signal: AbortSignal.timeout(timeoutMs || media.timeoutMs), ...(redirect ? { redirect } : {}) });
         } catch (err) {
             log.warn('[MediaHub] Media did not answer:', (err && err.name) || '', (err && err.message) || '');
             return { ok: false, status: 502, code: 'media.unreachable', detail: 'OpenVibe.Media did not answer' };
@@ -250,7 +250,9 @@ function createMediaClient({ config, fetchImpl = globalThis.fetch, log = console
 
         abortMultipart: (objectId, uploadId) => call(`/${encodeURIComponent(objectId)}/multipart/${encodeURIComponent(uploadId)}`, { method: 'DELETE' }),
 
-        get: (objectId) => call(`/${encodeURIComponent(objectId)}`),
+        // A fresh ownership read goes straight to the configured authenticated tenant route, not a cached object or redirect.
+        get: (objectId, { fresh = false } = {}) => call(`/${encodeURIComponent(objectId)}`, fresh
+            ? { headers: { 'Cache-Control': 'no-cache, no-store' }, timeoutMs: 1500, redirect: 'error' } : undefined),
 
         /** Turn a stored picture a quarter (or half) clockwise, as the person who owns it. */
         rotate: (objectId, { subject, degrees = 90 } = {}) => call(`/${encodeURIComponent(objectId)}/rotate`, {

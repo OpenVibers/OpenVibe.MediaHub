@@ -86,10 +86,58 @@ function streamEventTitle(ev) {
     return null;
 }
 
-/** A stream-time second as this recording's own time (part 2 of a stream starts later in its stream). */
+/** A joined recording's parts (Live's recording.parts, the same whole-recording check the chat
+ * replay maps through): each part's stream offset, its length and where it starts in the video,
+ * the gaps between parts left out. Null for a single-part recording; a joined recording yields
+ * only its verified parts (possibly none), so a second in an unverified part has no video moment
+ * and never falls back to single-part math (re-check 16:23). */
+// The one strict numeric validator (03:59): only a finite number or a nonblank numeric
+// string counts -- false, [] and blank would otherwise coerce to a fake zero timing.
+function strictNum(v) {
+    if (typeof v === 'number') return Number.isFinite(v) ? v : NaN;
+    if (typeof v === 'string') {
+        const t = v.trim();
+        if (!t) return NaN;
+        const n = +t;
+        return Number.isFinite(n) ? n : NaN;
+    }
+    return NaN;
+}
+
+function joinedPartsOf(vod) {
+    const rec = vod && vod.recording;
+    if (!rec || !rec.joined || String(rec.vod_id) !== String(vod.id)) return null;
+    // Known joined (re-check 16:50): a missing or non-array parts list is zero verified parts,
+    // never a single-part fallback. The one validator chapters and the chat replay both map through.
+    const raw = Array.isArray(rec.parts) ? rec.parts : [];
+    // The shared strict validator (20:53): blank reads as NaN, never 0; negative timings are not
+    // verified parts. Chapters and the chat replay both map through this one harness.
+    return raw
+        .filter((p) => p && Number.isFinite(strictNum(p.stream_offset_sec)) && strictNum(p.stream_offset_sec) >= 0 && Number.isFinite(strictNum(p.start_sec)) && strictNum(p.start_sec) >= 0 && Number.isFinite(strictNum(p.duration_sec)) && strictNum(p.duration_sec) > 0)
+        .map((p) => ({ streamOffset: strictNum(p.stream_offset_sec), startSec: strictNum(p.start_sec), duration: strictNum(p.duration_sec) }))
+        .sort((a, b) => a.streamOffset - b.streamOffset);
+}
+
+/** A stream-time second as this recording's own time (part 2 of a stream starts later in its stream).
+ * On a joined recording the second is placed through its part, so a boundary after a gap lands at
+ * its video moment and one inside a gap has no moment (null). */
 function streamToVodSeconds(vod, sec) {
-    const n = Number(sec);
+    const n = strictNum(sec);
     if (!Number.isFinite(n)) return null;
+    const parts = joinedPartsOf(vod);
+    if (parts) {
+        const hit = parts.find((p) => n >= p.streamOffset && n < p.streamOffset + p.duration);
+        if (!hit) return null;
+        // Keep the mapped offset INSIDE the verified part (04:07): rounding 301.8 in a
+        // part ending at 302 must not land on the exclusive end itself.
+        const endExcl = hit.startSec + hit.duration;
+        // Fractional offset carried exactly (05:26): a marker inside a sub-second
+        // part (10.4-10.6s) keeps its true place through merge and VTT -- display
+        // rounds, placement never does. The float-equality edge still never lands
+        // on the exclusive end itself.
+        const v = hit.startSec + n - hit.streamOffset;
+        return v >= endExcl ? endExcl - 0.001 : v;
+    }
     const off = Number(vod && vod.stream_offset_sec);
     return Math.round(n - (Number.isFinite(off) && off > 0 ? off : 0));
 }
@@ -114,8 +162,6 @@ function eventChaptersOf(events, vod) {
     if (!Array.isArray(events)) return [];
     const start = utcSeconds(vod && vod.stream_started_at);
     if (!Number.isFinite(start)) return [];
-    const off = Number(vod && vod.stream_offset_sec);
-    const offsetSec = Number.isFinite(off) && off > 0 ? off : 0;
     const duration = Number(vod && vod.duration_seconds);
     const out = [];
     for (const ev of events) {
@@ -123,8 +169,8 @@ function eventChaptersOf(events, vod) {
         if (!title) continue;
         const at = utcSeconds(ev.timestamp);
         if (!Number.isFinite(at)) continue;
-        const offset = Math.round(at - start - offsetSec);
-        if (offset < 0) continue;
+        const offset = streamToVodSeconds(vod, at - start);
+        if (offset == null || offset < 0) continue;
         if (Number.isFinite(duration) && duration > 0 && offset >= duration) continue;
         out.push({ offset_seconds: offset, description: title });
     }
@@ -146,7 +192,7 @@ function mergeChapters({ ai = [], rundown = [], events = [], durationSeconds = 0
         const title = String(c.description == null ? '' : c.description).replace(/\s+/g, ' ').trim().slice(0, 120);
         if (!Number.isFinite(offset) || offset < 0 || !title) return null;
         if (length > 0 && offset >= length) return null;
-        return { offset_seconds: Math.round(offset), description: title, priority };
+        return { offset_seconds: offset, description: title, priority };
     }).filter(Boolean);
     const candidates = [...normalize(ai, 0), ...normalize(rundown, 1), ...normalize(events, 2)];
     const picked = [];
@@ -305,23 +351,32 @@ function clipChaptersOf(list, clip) {
  * rows its watch page lists. Used where only an id is at hand (the sitemap; the sweep's own copy
  * lands with its branch). Returns [] on any doubt.
  */
-async function clipMomentRows(live, clipId, deadline = 0) {
+async function clipMomentRows(live, clipId, deadline = 0, storedOf = null) {
     // Between-step deadline checks (re-check): a caller on a clock (the sitemap's cold build) passes
     // one; work already in flight stops at the next step instead of running its whole chain out.
-    const stale = () => deadline && Date.now() > deadline;
+    const stale = () => deadline && Date.now() >= deadline;
+    const noMoment = { rows: [], thumbnail_url: null, preview_url: null, username: null, vod_id: null };
     try {
         const clipData = await live.currentClip(clipId);
         const clip = clipData && clipData.clip;
         const vodId = clip && Number(clip.vod_id);
-        if (!clip || clip.visibility !== 'public' || clip.auto_generated || !Number.isSafeInteger(vodId) || vodId <= 0) return [];
-        if (stale()) return [];
+        if (!clip || clip.visibility !== 'public' || clip.auto_generated || !Number.isSafeInteger(vodId) || vodId <= 0) return noMoment;
+        if (stale()) return noMoment;
         const sourceData = await live.currentVod(vodId);
         const sourceVod = sourceData && sourceData.vod;
-        if (!sourceVod || sourceVod.visibility !== 'public') return [];
-        if (stale()) return [];
-        const resolved = await resolveChapters({ id: String(vodId), vod: sourceVod, live, chat: { streamEvents: async () => [] }, own: false, asPerson: null, stored: null }).catch(() => null);
-        return clipChaptersOf(resolved && resolved.chapters, clip);
-    } catch { return []; }
+        if (!sourceVod || sourceVod.visibility !== 'public') return noMoment;
+        if (stale()) return noMoment;
+        // Creator-saved chapters are the current chapter source too (00:58): a clip whose
+        // source carries ONLY creator chapters must still seed bounded moment candidates
+        // at build, or serve-time rebuilds have no check entry to rebuild from.
+        const stored = storedOf ? await storedOf(vodId).catch(() => null) : null;
+        if (stale()) return noMoment;
+        const resolved = await resolveChapters({ id: String(vodId), vod: sourceVod, live, chat: { streamEvents: async () => [] }, own: false, asPerson: null, stored }).catch(() => null);
+        if (stale()) return noMoment;
+        // Thumbnail, preview and uploader ride along from this fresh read (re-check): a caller must
+        // never fall back to the cached catalog copy of the clip, which can be minutes stale.
+        return { rows: clipChaptersOf(resolved && resolved.chapters, clip), thumbnail_url: clip.thumbnail_url || null, preview_url: clip.preview_url || null, username: clip.username || null, vod_id: vodId, window: clipWindowOf(clip) };
+    } catch { return noMoment; }
 }
 
 /**
@@ -330,7 +385,7 @@ async function clipMomentRows(live, clipId, deadline = 0) {
  * back from the item's duration; an ISO time counts from the stream's start (plus baseOffset, a clip's
  * start inside its source). Anything unparseable or out of range is null — the plain page, never an error.
  */
-function seekOffset(t, startedAt, durationSeconds, baseOffset = 0) {
+function seekOffset(t, startedAt, durationSeconds, baseOffset = 0, parts = null) {
     if (t == null || String(t).trim() === '') return null;
     const raw = String(t).trim();
     if (/^\d+(?:\.\d+)?$/.test(raw)) return null;
@@ -347,7 +402,17 @@ function seekOffset(t, startedAt, durationSeconds, baseOffset = 0) {
     const when = utcSeconds(raw);
     const from = utcSeconds(startedAt);
     if (!Number.isFinite(when) || !Number.isFinite(from)) return null;
-    const off = (when - from) - (Number(baseOffset) || 0);
+    let off = (when - from) - (Number(baseOffset) || 0);
+    if (Array.isArray(parts) && !parts.length) return null;   // joined, zero verified parts: no honest wall-clock map
+    if (Array.isArray(parts)) {
+        // Joined playback (20:41): wall-clock maps through the verified parts, not a flat stream
+        // start -- a flat start is wrong by the accumulated gaps and part offsets. A wall time
+        // inside a gap has no video position: plain page.
+        const streamSec = when - from;
+        const part = parts.find((pt) => streamSec >= pt.streamOffset && streamSec < pt.streamOffset + pt.duration);
+        if (!part) return null;
+        off = part.start + (streamSec - part.streamOffset) - (Number(baseOffset) || 0);
+    }
     const d = Number(durationSeconds);
     if (off < 0 || (Number.isFinite(d) && d > 0 && off > d)) return null;   // outside the playable window: plain page, no redirect
     return Math.round(off * 1000) / 1000;
@@ -357,6 +422,10 @@ function seekOffset(t, startedAt, durationSeconds, baseOffset = 0) {
 function seekRedirect(req, res, path, offset) {
     if (offset == null) return false;
     const q = new URLSearchParams(req.query);
+    // The path may already carry a parameter (a canonical /watch?v=<id> page): it stays once,
+    // from the path, never duplicated out of req.query (a doubled v reads as one bad id).
+    const qi = path.indexOf('?');
+    if (qi >= 0) for (const k of new URLSearchParams(path.slice(qi + 1)).keys()) q.delete(k);
     q.set('t', String(offset));
     res.redirect(302, `${path}${path.includes('?') ? '&' : '?'}${q.toString()}`);
     return true;
@@ -365,5 +434,5 @@ function seekRedirect(req, res, path, offset) {
 module.exports = {
     moments, chapterTitle, chapters, streamEventTitle, rundownChaptersOf, eventChaptersOf,
     mergeChapters, chapterSourceNote, resolveChapters, normalizeStored, clipChaptersOf, clipWindowOf, clipMomentRows,
-    utcSeconds, seekOffset, seekRedirect,
+    utcSeconds, seekOffset, seekRedirect, joinedPartsOf, streamToVodSeconds,
 };

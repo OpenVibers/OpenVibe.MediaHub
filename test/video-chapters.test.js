@@ -24,8 +24,36 @@ assert.strictEqual(chapterTitle('A streamer waves.'), 'A streamer waves');
 const long = chapterTitle('word '.repeat(40));
 assert.ok(long.length <= 91 && long.endsWith('…'), long);
 
+// The shared parts harness is strict (20:53): blank/negative/non-finite timings are not verified
+// parts, for the chapters VTT and the chat replay alike.
+const { joinedPartsOf, streamToVodSeconds } = require('../server/video/chapters');
+const joinedVod = (parts) => ({ id: 101, recording: { joined: true, vod_id: 101, parts } });
+assert.deepStrictEqual(joinedPartsOf(joinedVod([{ stream_offset_sec: '', start_sec: 0, duration_sec: 678 }, { stream_offset_sec: 709, start_sec: 678, duration_sec: 1221 }])), [{ streamOffset: 709, startSec: 678, duration: 1221 }], 'a blank stream offset is not a verified part, never 0');
+assert.deepStrictEqual(joinedPartsOf(joinedVod([{ stream_offset_sec: -5, start_sec: 0, duration_sec: 678 }, { stream_offset_sec: 709, start_sec: -1, duration_sec: 1221 }, { stream_offset_sec: '  ', start_sec: 0, duration_sec: 10 }, { stream_offset_sec: 28, start_sec: 0, duration_sec: 678 }])), [{ streamOffset: 28, startSec: 0, duration: 678 }], 'negative and blank timings are not verified parts');
+assert.strictEqual(streamToVodSeconds(joinedVod([{ stream_offset_sec: '', start_sec: 0, duration_sec: 678 }, { stream_offset_sec: 709, start_sec: 678, duration_sec: 1221 }]), 800), 769, 'chat replay maps through the verified part only');
+assert.strictEqual(streamToVodSeconds(joinedVod([{ stream_offset_sec: '', start_sec: 0, duration_sec: 678 }]), 100), null, 'a joined recording with no verified part has no video moment, never a flat fallback');
+assert.deepStrictEqual(joinedPartsOf(joinedVod([{ stream_offset_sec: 28, start_sec: 0, duration_sec: Infinity }, { stream_offset_sec: 709, start_sec: 678, duration_sec: 1221 }])), [{ streamOffset: 709, startSec: 678, duration: 1221 }], 'an infinite duration is not a verified part (21:38)');
+assert.strictEqual(streamToVodSeconds(joinedVod([{ stream_offset_sec: 28, start_sec: 0, duration_sec: Infinity }]), 100), null, 'a moment inside an unverified (infinite-duration) part has no video moment');
+assert.strictEqual(streamToVodSeconds(joinedVod([{ stream_offset_sec: 28, start_sec: 0, duration_sec: 678 }, { stream_offset_sec: 709, start_sec: 678, duration_sec: 1221 }]), 707), null, 'a gap timestamp (706-709) maps to no video moment');
+assert.deepStrictEqual(joinedPartsOf(joinedVod([{ stream_offset_sec: false, start_sec: 0, duration_sec: 678 }])), [], 'a false offset is not a verified part (03:59)');
+assert.deepStrictEqual(joinedPartsOf(joinedVod([{ stream_offset_sec: 28, start_sec: 0, duration_sec: [] }])), [], 'an array duration is not a verified part');
+assert.deepStrictEqual(joinedPartsOf(joinedVod([{ stream_offset_sec: 28, start_sec: [], duration_sec: 678 }])), [], 'an array start is not a verified part');
+assert.deepStrictEqual(joinedPartsOf(joinedVod([{ stream_offset_sec: 0, start_sec: 0, duration_sec: 678 }])), [{ streamOffset: 0, startSec: 0, duration: 678 }], 'explicit zeros stay verified');
+assert.strictEqual(streamToVodSeconds(joinedVod([{ stream_offset_sec: 28, start_sec: 0, duration_sec: 678 }]), ''), null, 'a blank timestamp maps nowhere, never to zero');
+assert.strictEqual(streamToVodSeconds(joinedVod([{ stream_offset_sec: 28, start_sec: 0, duration_sec: 678 }]), '  '), null, 'a whitespace timestamp maps nowhere');
+assert.strictEqual(streamToVodSeconds(joinedVod([{ stream_offset_sec: 28, start_sec: 0, duration_sec: 678 }]), false), null, 'a false timestamp maps nowhere');
+assert.strictEqual(streamToVodSeconds(joinedVod([{ stream_offset_sec: 28, start_sec: 0, duration_sec: 678 }]), 28), 0, 'the part start maps to a real zero');
+assert.strictEqual(streamToVodSeconds(joinedVod([{ stream_offset_sec: 100, start_sec: 300, duration_sec: 2 }]), 101.8), 301.8, 'the fractional place is kept, never the exclusive end (05:26)');
+assert.strictEqual(streamToVodSeconds(joinedVod([{ stream_offset_sec: 0, start_sec: 0, duration_sec: 10.4 }, { stream_offset_sec: 20, start_sec: 10.4, duration_sec: 0.2 }]), 20.1), 10.5, 'a marker in a sub-second part keeps its fractional place (05:26)');
+{
+    const { renderChaptersVtt, rundownChaptersOf: rundownOf, mergeChapters: mergeOf } = require('../server/video/pages');
+    const sliverVod = joinedVod([{ stream_offset_sec: 0, start_sec: 0, duration_sec: 10.4 }, { stream_offset_sec: 20, start_sec: 10.4, duration_sec: 0.2 }, { stream_offset_sec: 30, start_sec: 10.6, duration_sec: 100 }]);
+    const rows = rundownOf({ chapters: [{ sec: 20.1, title: 'Device change' }, { sec: 85, title: 'Later' }] }, sliverVod);
+    const merged = mergeOf({ rundown: rows, durationSeconds: 111 });
+    assert.deepStrictEqual(merged.map((c) => [Math.round(c.offset_seconds * 1000) / 1000, c.description]), [[10.5, 'Device change'], [65.6, 'Later']], 'the fractional marker survives the merge');
+    assert.ok(renderChaptersVtt(merged, 111).includes('00:00:10.500 -->'), 'and lands in the VTT at its fractional place');
+}
 // Chapter sources beyond AI moments: Rundown topics, Task AA broadcast events, and their merge.
-const { mergeChapters, streamEventTitle, rundownChaptersOf, eventChaptersOf, clipChaptersOf, clipWindowOf, parseChaptersText } = require('../server/video/pages');
 // Completeness (04:07): memories down leaves the lookup incomplete even when a
 // healthy Rundown found moments -- they publish, but the recording stays
 // retryable so recovered memories still get indexed.
@@ -88,7 +116,20 @@ const { mergeChapters, streamEventTitle, rundownChaptersOf, eventChaptersOf, cli
     const noStream = await resolveChapters({ id: 101, vod: { id: 101, duration_seconds: 600 }, live: liveRundownDown, chat });
     assert.strictEqual(noStream.complete, true, 'a recording with no stream completes without Rundown/events');
 })().catch((e) => { console.error(e); process.exit(1); });
-
+const { mergeChapters, streamEventTitle, rundownChaptersOf, eventChaptersOf, clipChaptersOf, clipWindowOf, parseChaptersText, chatMessageRows } = require('../server/video/pages');
+// Replay across a sub-second join (04:56): a message in the 10.4-10.6s sliver cannot
+// be placed at whole-second precision without rounding back into the previous part.
+{
+    const jvod = { id: 101, stream_started_at: '2026-01-01T00:00:00Z', recording: { joined: true, vod_id: 101, parts: [
+        { stream_offset_sec: 0, start_sec: 0, duration_sec: 10.4 },
+        { stream_offset_sec: 20, start_sec: 10.4, duration_sec: 0.2 },
+        { stream_offset_sec: 30, start_sec: 10.6, duration_sec: 100 },
+    ] } };
+    const msg = (atSec, text) => ({ message_type: 'chat', timestamp: new Date(Date.parse('2026-01-01T00:00:00Z') + atSec * 1000).toISOString(), message: text, username: 'u1', display_name: 'U1' });
+    const rows = chatMessageRows(jvod, [msg(5, 'early'), msg(20.1, 'sliver'), msg(35, 'later')], 10);
+    assert.deepStrictEqual(rows.rows.map((r) => [Math.round(r.offset * 1000) / 1000, r.text]), [[5, 'early'], [10.5, 'sliver'], [15.6, 'later']], 'the sliver message keeps its fractional place inside its own part (05:19)');
+}
+assert.deepStrictEqual(rundownChaptersOf({ chapters: [{ sec: '', title: 'Blank' }, { sec: 100, title: 'Real topic' }] }, joinedVod([{ stream_offset_sec: 28, start_sec: 0, duration_sec: 678 }])), [{ offset_seconds: 72, description: 'Real topic' }], 'a blank Rundown timestamp drops instead of becoming a chapter at zero');
 // The creator editor's line format (M38): "m:ss Title", plain seconds, and its refusals.
 assert.deepStrictEqual(parseChaptersText('0:00 Cold open\n1:30 The good part\n90 Duplicate second', 300).chapters,
     [{ offset_seconds: 0, description: 'Cold open' }, { offset_seconds: 90, description: 'The good part' }]);

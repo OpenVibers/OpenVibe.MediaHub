@@ -16,9 +16,9 @@ assert.doesNotThrow(() => page({ sharedScripts: ['no-such-file.js'], scripts: ['
 assert.ok(!page({ sharedScripts: ['no-such-file.js'] }).includes('no-such-file.js'), 'an unknown Shared file is left out');
 assert.match(page({ sharedScripts: ['ov-upload.js'], scripts: ['js/upload.js'] }), /\/shared\/ov-upload\.js\?v=[^"]+"[^>]*defer><\/script>[\s\S]*js\/upload\.js/, 'a known one comes, before the page script');
 
-// Every drive page asks for it.
-const pages = read('server/http/pages.js');
-assert.strictEqual((pages.match(/sharedScripts: \['ov-transfer\.js'\], scripts: /g) || []).length, 3, 'the three drive pages');
+// A page may ask for more than one Shared script; the engine still runs before the page script.
+assert.match(page({ sharedScripts: ['ov-transfer.js', 'ov-views.js'], scripts: ['js/upload.js'] }),
+    /\/shared\/ov-transfer\.js\?v=[^"]+"[^>]*defer><\/script>[\s\S]*\/shared\/ov-views\.js\?v=[^"]+"[^>]*defer><\/script>[\s\S]*\/js\/upload\.js\?v=[^"]+"[^>]*defer>/);
 
 // upload.js: the engine when it is there, the old chain otherwise; the engine's contract met.
 const js = read('public/js/upload.js');
