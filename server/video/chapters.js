@@ -283,7 +283,46 @@ async function clipMomentRows(live, clipId, deadline = 0) {
     } catch { return []; }
 }
 
+/**
+ * A watch page's ?t= in wall-clock or relative form (plan-dvr §1) as a media offset in seconds, or null
+ * when it is plain seconds already (today's path, untouched) or cannot be converted here: -90s counts
+ * back from the item's duration; an ISO time counts from the stream's start (plus baseOffset, a clip's
+ * start inside its source). Anything unparseable or out of range is null — the plain page, never an error.
+ */
+function seekOffset(t, startedAt, durationSeconds, baseOffset = 0) {
+    if (t == null || String(t).trim() === '') return null;
+    const raw = String(t).trim();
+    if (/^\d+(?:\.\d+)?$/.test(raw)) return null;
+    const rel = /^-((?:\d+(?:\.\d+)?))s$/.exec(raw);
+    if (rel) {
+        // The duration is already item-relative (a clip's duration counts from the clip's own start),
+        // so baseOffset plays no part here: -5s is five seconds before this item's end, wherever in
+        // its source the item begins.
+        const d = Number(durationSeconds);
+        if (!Number.isFinite(d) || d <= 0) return null;
+        return Math.min(d, Math.max(0, Math.round((d - Number(rel[1])) * 1000) / 1000));
+    }
+    if (!startedAt) return null;
+    const when = utcSeconds(raw);
+    const from = utcSeconds(startedAt);
+    if (!Number.isFinite(when) || !Number.isFinite(from)) return null;
+    const off = (when - from) - (Number(baseOffset) || 0);
+    const d = Number(durationSeconds);
+    if (off < 0 || (Number.isFinite(d) && d > 0 && off > d)) return null;   // outside the playable window: plain page, no redirect
+    return Math.round(off * 1000) / 1000;
+}
+
+/** Redirect a convertible wall-clock/relative ?t= to its numeric offset (other params preserved). */
+function seekRedirect(req, res, path, offset) {
+    if (offset == null) return false;
+    const q = new URLSearchParams(req.query);
+    q.set('t', String(offset));
+    res.redirect(302, `${path}${path.includes('?') ? '&' : '?'}${q.toString()}`);
+    return true;
+}
+
 module.exports = {
     moments, chapterTitle, chapters, streamEventTitle, rundownChaptersOf, eventChaptersOf,
     mergeChapters, chapterSourceNote, resolveChapters, normalizeStored, clipChaptersOf, clipWindowOf, clipMomentRows,
+    utcSeconds, seekOffset, seekRedirect,
 };

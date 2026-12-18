@@ -254,6 +254,9 @@ function startLive() {
         if (clipDetail) {
             if (clipDetail[1] === '201') return json(200, { clip: publicClip });
             if (clipDetail[1] === '206') return json(200, { clip: { ...publicClip, id: 206, vod_id: 102, title: 'A clip from an unlisted recording' } });
+            if (clipDetail[1] === '207') return json(200, { clip: { ...publicClip, id: 207, start_time: 3600, end_time: 3610, duration_seconds: 10, title: 'A late clip' } });
+            if (clipDetail[1] === '208') return json(200, { clip: { ...publicClip, id: 208, start_time: 5, end_time: 13, duration_seconds: 100, title: 'A clip whose duration lies' } });
+            if (clipDetail[1] === '209') return json(200, { clip: { ...publicClip, id: 209, start_time: null, duration_seconds: 10, title: 'A clip with no start' } });
             if (clipDetail[1] === '204') return json(200, { clip: windowClip });
             if (clipDetail[1] === '205') return json(200, { clip: disagreeClip });
             if (clipDetail[1] === '203') {
@@ -693,6 +696,50 @@ function countOccurrences(haystack, needle) {
         assert.ok(!map.includes('/v/102?t='), 'no moment from the unlisted recording, chapters or not');
         assert.ok(!map.includes('/c/203?t='), 'no moment from the private clip');
         assert.ok(!map.includes('/c/206?t='), 'no moment from a public clip whose source is not public');
+    });
+
+    await check('wall-clock and relative ?t= redirect to the numeric offset (M51)', async () => {
+        const wall = await getVideo('/v/101?t=2026-10-12T09%3A30%3A10Z');
+        assert.strictEqual(wall.status, 302, 'an ISO t= redirects instead of rendering');
+        assert.strictEqual(wall.headers.location, '/v/101?t=10', 'to the numeric offset from the stream start');
+        const rel = await getVideo('/v/101?t=-35s');
+        assert.strictEqual(rel.status, 302);
+        assert.strictEqual(rel.headers.location, '/v/101?t=10', '35 seconds before the end of the 45 second recording');
+        const numeric = await getVideo('/v/101?t=10');
+        assert.strictEqual(numeric.status, 200, 'plain seconds are never redirected');
+        const bogus = await getVideo('/v/101?t=banana');
+        assert.strictEqual(bogus.status, 200, 'an unparseable t= is the plain page, not an error');
+        assert.ok(bogus.text.includes('<link rel="canonical" href="https://openvibe.video/v/101">'), 'and keeps the plain canonical');
+        const clipRel = await getVideo('/c/201?t=-5s');
+        assert.strictEqual(clipRel.status, 302);
+        assert.strictEqual(clipRel.headers.location, '/c/201?t=5', 'relative in a clip counts from the clip\'s end');
+        const clipWall = await getVideo('/c/201?t=2026-10-12T09%3A30%3A10Z');
+        assert.strictEqual(clipWall.headers.location, '/c/201?t=5', 'wall-clock in a clip counts from the source stream start plus the clip start');
+        // Bounds (re-check): a clip-relative duration is already item-relative, so a clip starting an
+        // hour into its source still converts -5s; a wall-clock past the item's end never redirects.
+        const lateClip = await getVideo('/c/207?t=-5s');
+        assert.strictEqual(lateClip.status, 302, 'a late clip\'s relative t= still converts');
+        assert.strictEqual(lateClip.headers.location, '/c/207?t=5', 'five seconds before its own end');
+        const pastEnd = await getVideo('/v/101?t=2026-10-12T09%3A31%3A00Z');
+        assert.strictEqual(pastEnd.status, 200, 'a wall-clock past the recording\'s end does not redirect');
+        assert.ok(pastEnd.text.includes('<link rel="canonical" href="https://openvibe.video/v/101">'), 'and keeps the plain canonical');
+        const clipPastEnd = await getVideo('/c/201?t=2026-10-12T09%3A30%3A20Z');
+        assert.strictEqual(clipPastEnd.status, 200, 'a wall-clock past the clip\'s end does not redirect');
+        // Bounds come from clipWindowOf (re-check): this clip's duration field says 100s but its window
+        // ends 8s in, so -5s lands at 3 and a wall-clock at +15s in-clip is past the window's end.
+        const lying = await getVideo('/c/208?t=-5s');
+        assert.strictEqual(lying.status, 302);
+        assert.strictEqual(lying.headers.location, '/c/208?t=3', 'relative counts from the window stop, not the lying duration');
+        const lyingWall = await getVideo('/c/208?t=2026-10-12T09%3A30%3A20Z');
+        assert.strictEqual(lyingWall.status, 200, 'a wall-clock beyond the window does not redirect, whatever the duration field says');
+        // No mappable window (re-check 16:50): a clip with no valid start_time leaves both seek
+        // forms on the plain page instead of falling back to source offset 0 or an unverified end.
+        const noStartWall = await getVideo('/c/209?t=2026-10-12T09%3A30%3A05Z');
+        assert.strictEqual(noStartWall.status, 200, 'a wall-clock on an unmappable clip does not redirect');
+        assert.ok(noStartWall.text.includes('<link rel="canonical" href="https://openvibe.video/c/209">'), 'and keeps the plain canonical');
+        const noStartRel = await getVideo('/c/209?t=-5s');
+        assert.strictEqual(noStartRel.status, 200, 'a relative seek with no window does not redirect either (re-check 16:50)');
+        assert.ok(noStartRel.text.includes('<link rel="canonical" href="https://openvibe.video/c/209">'), 'and keeps the plain canonical');
     });
 
     await check('a category page lists its recordings from Search, with the thumbnails Live has', async () => {
