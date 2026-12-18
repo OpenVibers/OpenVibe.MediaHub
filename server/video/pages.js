@@ -1795,7 +1795,7 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         // What was heard rides along: "[laughter]", "[applause]", "[music]". Live down or an older Live: speech only.
         let sounds = [];
         try { const out = await live.vodSounds(id); sounds = soundCues(out && out.cues); } catch { sounds = []; }
-        return sendVtt(res, renderCaptionsVtt(withSounds(segs, sounds)), !signedIn(req) && data.vod.visibility === 'public');
+        return sendVtt(res, renderCaptionsVtt(withSounds(segs, sounds)), signedIn(req) || data.vod.visibility !== 'public');
     });
 
     /** Clip-track authority re-read AFTER the bytes were fetched (21:52): downstream reads

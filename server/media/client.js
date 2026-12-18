@@ -189,10 +189,10 @@ function createMediaClient({ config, fetchImpl = globalThis.fetch, log = console
             if (!r || !r.ok || !r.res) return null;
             return await r.res.text().catch(() => null);
         },
-        /** The track WITH its revision proof (00:49): { text, revision } -- revision is the
-         *  x-ov-caption-rev response header (the source revision the track was generated
-         *  against), else the ETag, else null. Callers gating delivery on revision must
-         *  refuse when it is missing or does not match. */
+        /** The track WITH its revision proof (00:49): { text, revision } -- revision is ONLY
+         *  the explicit x-ov-caption-rev response header (the source revision the track was
+         *  generated against); a generic ETag is not a source revision and never counts.
+         *  Callers gating delivery on revision must refuse when it is missing or stale. */
         async clipCaptionsTrack(clipId, lang, token = null) {
             const headers = { Accept: 'text/vtt' };
             if (token) headers.Authorization = `Bearer ${token}`;
@@ -202,7 +202,7 @@ function createMediaClient({ config, fetchImpl = globalThis.fetch, log = console
             if (!text) return null;
             const hdrs = r.res.headers;
             const get = (n) => (hdrs && typeof hdrs.get === 'function' ? String(hdrs.get(n) || '') : '');
-            const revision = get('x-ov-caption-rev') || get('etag').replace(/^"|"$/g, '') || null;
+            const revision = get('x-ov-caption-rev') || null;
             return { text, revision: revision || null };
         },
         vodUpdate: (vodId, patch) => call(`/${Number(vodId)}`, { root: vods(), method: 'PUT', json: patch }),

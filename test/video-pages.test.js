@@ -622,6 +622,7 @@ function countOccurrences(haystack, needle) {
 
     await check('captions.vtt is exact, escaping and collapsing cue text, with what was heard in time order', async () => {
         const r = await getVideo('/v/101/captions.vtt');
+        assert.ok(/max-age=0/.test(String(r.headers['cache-control'])) && !String(r.headers['cache-control']).includes('no-store'), 'anonymous public source captions revalidate, never private (00:59 flag fix)');
         assert.strictEqual(r.status, 200);
         assert.ok(String(r.headers['content-type']).includes('text/vtt'));
         assert.strictEqual(r.text, 'WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nHi &amp; bye &lt;tag&gt; here\n\n00:00:01.000 --> 00:00:02.500\n[laughter]\n\n00:00:02.000 --> 00:00:04.000\nSecond line done\n',
