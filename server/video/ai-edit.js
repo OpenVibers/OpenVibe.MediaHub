@@ -205,7 +205,10 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
                 const lang = canonicalTag(e && e.lang);
                 if (!lang || seen.has(lang)) continue;
                 seen.add(lang);
-                out.push({ lang, source_lang: canonicalTag(e && e.source_lang) || lang.split('-')[0] });
+                // Keep auto unknown (06:26): an unparseable declared source (auto) stays
+                // null -- falling back to the entry's own base promoted a Spanish
+                // translation (source_lang auto) over the verified French source.
+                out.push({ lang, source_lang: canonicalTag(e && e.source_lang) });
             }
             return out;
         } catch { return []; }

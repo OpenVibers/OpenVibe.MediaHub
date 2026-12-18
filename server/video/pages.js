@@ -816,11 +816,15 @@ function createVideoRoutes(ctx) {
             const objectId = vod && /^med_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(vod.object_id || '')) ? String(vod.object_id) : null;
             if (!objectId) return { entries: [], sourceBase: null, sourceLang: null };
             const entries = await ctx.videoAi.objectCaptionLangs(objectId, token);
-            const source = entries.map((e) => e.source_lang).find(Boolean);
+            // The verified source (06:26): an entry that is its own source in full
+            // canonical form wins; an 'auto' declaration canonicalizes to nothing and
+            // stays unknown, never promoted over a verified source entry.
+            const selfSourced = entries.find((e) => { const sl = cleanVodLang(e && e.source_lang); return sl && sl === cleanVodLang(e && e.lang); });
             // The FULL canonical source tag (05:45): matching on the base language
             // alone returns the source for an unstored variant ask (en-GB when only
             // en is stored) and shadows a genuinely stored variant track.
-            const sourceLang = source ? cleanVodLang(source) : null;
+            const sourceLang = selfSourced ? cleanVodLang(selfSourced.source_lang)
+                : (entries.map((e) => cleanVodLang(e && e.source_lang)).find(Boolean) || null);
             return { entries: entries || [], sourceBase: sourceLang ? sourceLang.split('-')[0].toLowerCase() : null, sourceLang };
         } catch { return { entries: [], sourceBase: null, sourceLang: null }; }
     }

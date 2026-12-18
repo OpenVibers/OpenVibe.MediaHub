@@ -1301,6 +1301,27 @@ function countOccurrences(haystack, needle) {
         }
     });
 
+    await check('source_lang auto stays unknown: the verified source wins, the auto track stays a translation (06:26)', async () => {
+        t.media.seedVodCaptions(101, 'fr', 'WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nBonjour le monde\n');
+        const realLangs = t.ctx.videoAi.objectCaptionLangs;
+        t.ctx.videoAi.objectCaptionLangs = async () => [{ lang: 'es', source_lang: 'auto' }, { lang: 'fr', source_lang: 'fr' }];
+        try {
+            const page = await getVideo('/v/101');
+            assert.strictEqual(page.status, 200);
+            assert.ok(page.text.includes('srclang="es"'), 'the auto Spanish track is advertised as a translation');
+            assert.ok(!page.text.includes('srclang="fr"'), 'the verified French source is not advertised as a translation');
+            const es = await getVideo('/v/101/captions.vtt?lang=es');
+            assert.strictEqual(es.status, 200, `the Spanish track proxies (${es.status})`);
+            assert.ok(es.text.includes('Hola a todos'), 'the stored Spanish track serves its own bytes, not the source transcript');
+            const fr = await getVideo('/v/101/captions.vtt?lang=fr');
+            assert.strictEqual(fr.status, 200);
+            assert.ok(fr.text.includes('Hi &amp; bye'), 'the verified French source serves the Live transcript');
+            assert.ok(!fr.text.includes('Bonjour le monde'), 'the source ask never proxies a stored track');
+        } finally {
+            t.ctx.videoAi.objectCaptionLangs = realLangs;
+        }
+    });
+
     await check('Clip chapters: source recording chapters rebased into the clip window (M39)', async () => {
         const page = await getVideo('/c/201');
         assert.strictEqual(page.status, 200);
