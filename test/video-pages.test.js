@@ -124,7 +124,7 @@ function startLive() {
     // Live's answer since T4 step 5: playback_url is the playlist, file_url the file.
     const hlsFirstVod = { ...secondVod, id: 105, title: 'Playlist first', playback_url: 'https://openvibe.media/o/med_105/master.m3u8',
         hls_url: 'https://openvibe.media/o/med_105/master.m3u8', file_url: 'https://openvibe.media/v/105' };
-    const state = { down: false, chatDown: false, commentPosts: [] };
+    const state = { down: false, chatDown: false, commentPosts: [], vod101Private: false, clip201Unlisted: false };
     const server = http.createServer((req, res) => {
         const url = new URL(req.url, 'http://x');
         const json = (status, body) => {
@@ -250,9 +250,10 @@ function startLive() {
         }
         const clipDetail = /^\/api\/clips\/(\d+)$/.exec(p);
         if (clipDetail) {
-            if (clipDetail[1] === '201') return json(200, { clip: publicClip });
+            if (clipDetail[1] === '201') return json(200, { clip: state.clip201Unlisted ? { ...publicClip, visibility: 'unlisted' } : publicClip });
             if (clipDetail[1] === '204') return json(200, { clip: windowClip });
             if (clipDetail[1] === '205') return json(200, { clip: disagreeClip });
+            if (clipDetail[1] === '206') return json(200, { clip: { ...publicClip, id: 206, title: 'A fractional clip', end_time: 999, duration_seconds: 10.5 } });
             if (clipDetail[1] === '203') {
                 let who = null;
                 try { who = JSON.parse(Buffer.from(String(req.headers.authorization || '').replace(/^Bearer /, '').split('.')[1] || '', 'base64url').toString('utf8')).username || null; } catch { who = null; }
@@ -291,6 +292,7 @@ function startLive() {
             url: `http://127.0.0.1:${server.address().port}`,
             setDown: (v) => { state.down = v; },
             setVod101Private: (v) => { state.vod101Private = v; },
+            setClip201Unlisted: (v) => { state.clip201Unlisted = v; },
             setChatDown: (v) => { state.chatDown = v; },
             commentPosts: state.commentPosts,
             close: () => new Promise((r) => server.close(r)),
@@ -970,6 +972,19 @@ function countOccurrences(haystack, needle) {
         assert.strictEqual(disagree.status, 200, 'a clip whose fields disagree serves chapters');
         assert.ok(!disagree.text.includes('main'), 'chapters past the duration bound are excluded');
         assert.ok(disagree.text.includes('00:00:05.000 --> 00:00:10.000'), 'the last cue stops at the duration bound, not the far end_time');
+        // Structured data bounds (20:53): the last Clip part ends at the exact verified stop.
+        const fracPage = await getVideo('/c/206');
+        const fracLd = graphOf(fracPage.text).find((x) => x['@type'] === 'VideoObject');
+        const fracParts = fracLd && Array.isArray(fracLd.hasPart) ? fracLd.hasPart : [];
+        assert.ok(fracParts.length && fracParts[fracParts.length - 1].endOffset === 10.5, `the last Clip part ends at the exact fractional window stop, not a floored duration (${fracParts.length && fracParts[fracParts.length - 1].endOffset})`);
+        // Clip revoked after warm-up (20:53): the warm catalog copy still says public, but the
+        // fresh read withholds the chapters from structured data.
+        live.setClip201Unlisted(true);
+        try {
+            const unlistedPage = await getVideo('/c/201');
+            const uld = graphOf(unlistedPage.text).find((x) => x['@type'] === 'VideoObject');
+            assert.ok(!uld || !uld.hasPart || !uld.hasPart.length, 'no Clip parts once the clip itself is unlisted (fresh read)');
+        } finally { live.setClip201Unlisted(false); }
     });
 
     await t.close();

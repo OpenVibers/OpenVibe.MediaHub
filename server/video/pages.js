@@ -342,11 +342,16 @@ function videoLd({ base, path, item, title, description, chapterList, partOf }) 
     const cut = pageUrl.includes('?') ? '&' : '?';
     const thumb = httpsUrl(item.thumbnail_url);
     const channel = item.display_name || item.username;
+    // The last part ends at the verified window stop (20:53): exact, never floored, and for a clip
+    // the earlier of end_time/duration through clipWindowOf -- an unverified duration can no longer
+    // stretch the last chapter past the clip itself.
+    const itemWin = item && item.vod_id != null ? clipWindowOf(item) : null;
+    const lastStop = itemWin ? itemWin.stop - itemWin.start : Number(item.duration_seconds);
     const parts = (chapterList || []).map((m, i, all) => ({
         '@type': 'Clip',
         name: String(m.description || `Chapter ${i + 1}`).slice(0, 110),
         startOffset: m.offset_seconds,
-        ...(all[i + 1] ? { endOffset: all[i + 1].offset_seconds } : (Number(item.duration_seconds) > m.offset_seconds ? { endOffset: Math.floor(Number(item.duration_seconds)) } : {})),
+        ...(all[i + 1] ? { endOffset: all[i + 1].offset_seconds } : (Number.isFinite(lastStop) && lastStop > m.offset_seconds ? { endOffset: lastStop } : {})),
         url: `${pageUrl}${cut}t=${m.offset_seconds}`,
     }));
     return {
@@ -2023,6 +2028,10 @@ ${more || ''}
             if (currentSource) clipChapterRows = await resolveChapters({ id: String(clip.vod_id), vod: currentSource, live, chat, own: signedIn(req), asPerson: signedIn(req) ? (fn) => asPerson(req, res, fn) : null, stored: await storedChaptersOf(clip.vod_id) }).then((r) => r.chapters).catch(() => []);
         }
         const clipChapters = clipChaptersOf(clipChapterRows, clip);
+        // The clip's own eligibility rechecked fresh (20:53): the catalog copy above can outlive a
+        // revocation and would keep publishing chapters in structured data.
+        const freshClipData = await live.currentClip(id).catch(() => null);
+        const clipPublicNow = Boolean(freshClipData && freshClipData.clip && freshClipData.clip.visibility === 'public');
         const side = companion({ kind: 'clip', id, watchId: clip.watch_id || null, chat: null, chapters: clipChapters, transcript: segs, long: false });
         const likes = await likesOf(req, 'clip', id);
 
@@ -2037,7 +2046,7 @@ ${more || ''}
             ...(ownOnly || aiClip ? {} : {
                 // The clip's chapters ride its VideoObject as Clip parts (M47), rebased like the page's
                 // own list — only while the borrowed source is itself currently public (fresh verdict above).
-                jsonLd: videoLd({ base, path: watchPath, item: clip, title: clip.title || 'Clip', description: clip.ai_overview || factualDescription('clip', clip) || attribution, chapterList: !unlisted && clip.visibility === 'public' && chapterSourcePublic ? clipChapters : [], partOf: sourceVod && sourceVod !== 'down' && sourceVod.watch_id ? `/watch?v=${sourceVod.watch_id}` : (clip.vod_id ? `/v/${clip.vod_id}` : null) }),
+                jsonLd: videoLd({ base, path: watchPath, item: clip, title: clip.title || 'Clip', description: clip.ai_overview || factualDescription('clip', clip) || attribution, chapterList: clipPublicNow && chapterSourcePublic ? clipChapters : [], partOf: sourceVod && sourceVod !== 'down' && sourceVod.watch_id ? `/watch?v=${sourceVod.watch_id}` : (clip.vod_id ? `/v/${clip.vod_id}` : null) }),
                 image: httpsUrl(clip.thumbnail_url) || undefined, ogType: 'video.other',
             }),
             sharedScripts: ['ov-views.js', 'ov-thread.js'],
