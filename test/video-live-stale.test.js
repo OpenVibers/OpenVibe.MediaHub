@@ -55,6 +55,10 @@ const { createLiveClient, LiveUnavailableError } = require('../server/video/live
         mode = 'timeout';
         await assert.rejects(client.feed({ type: 'all', limit: 24 }), LiveUnavailableError, 'an answer older than 30 minutes is not shown');
         await assert.rejects(client.feed({ type: 'video', limit: 12 }), LiveUnavailableError, 'nothing cached: the error as before');
+        // Fresh reads require Live proof header (04:08 addendum): without
+        // x-ov-fresh-read the answer is not an authority read and must not stand.
+        mode = 'ok';
+        await assert.rejects(client.currentVod(42), LiveUnavailableError, 'a fresh read without the proof header is not an authority answer');
     } finally {
         Date.now = realNow;
     }

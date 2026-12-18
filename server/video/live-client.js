@@ -121,6 +121,13 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
             if (fresh) throw new LiveUnavailableError(`OpenVibe.Live answered ${res.status}; try again in a minute.`);
             return unavailable(url, `HTTP ${res.status}`);
         }
+        // A fresh read is an authority read only with Live proof (04:08 addendum):
+        // without x-ov-fresh-read the answer may be a cached ordinary read (and may
+        // have recorded a view), so it must not stand in for a fresh sweep check.
+        if (fresh) {
+            const proof = res.headers && typeof res.headers.get === 'function' ? res.headers.get('x-ov-fresh-read') : null;
+            if (proof !== '1') throw new LiveUnavailableError('OpenVibe.Live answered a fresh read without its proof header; try again in a minute.');
+        }
 
         let body;
         try {

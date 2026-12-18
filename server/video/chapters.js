@@ -213,8 +213,13 @@ async function resolveChapters({ id, vod, live, chat, own = false, asPerson = nu
     // from this list (IndexNow) send the bare page URL either way but retry for moments
     // only while incomplete.
     const memoriesDown = typeof (live && live.vodMemories) === 'function' && m == null;
-    const agentDown = typeof (live && live.agentSteps) === 'function' && agent == null;
-    const complete = !(merged.length === 0 && (memoriesDown || agentDown));
+    const agentContributed = !!(agent && Array.isArray(agent.steps) && agent.steps.length > 0);
+    // Complete only when the AI-moments source is proven (04:07): memories down
+    // leaves the lookup incomplete even when Rundown/events found moments -- those
+    // publish now, but the recording stays retryable so recovered memories get
+    // indexed instead of the sweep remembering an outage list as final. Agent
+    // steps that actually contributed answer for the AI source on their own.
+    const complete = !(memoriesDown && !agentContributed);
     return { chapters: merged, counts: { ai: ai.length, rundown: rundownRows.length, events: eventRows.length }, complete };
 }
 

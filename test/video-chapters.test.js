@@ -26,6 +26,30 @@ assert.ok(long.length <= 91 && long.endsWith('…'), long);
 
 // Chapter sources beyond AI moments: Rundown topics, Task AA broadcast events, and their merge.
 const { mergeChapters, streamEventTitle, rundownChaptersOf, eventChaptersOf, clipChaptersOf, clipWindowOf, parseChaptersText } = require('../server/video/pages');
+// Completeness (04:07): memories down leaves the lookup incomplete even when a
+// healthy Rundown found moments -- they publish, but the recording stays
+// retryable so recovered memories still get indexed.
+(async () => {
+    const { resolveChapters } = require('../server/video/chapters');
+    const vod = { id: 101, stream_id: 55, duration_seconds: 600 };
+    const chat = { streamEvents: async () => ({ events: [] }) };
+    const liveDown = {
+        isId: (x) => /^\d+$/.test(String(x || '')),
+        vodMemories: async () => null,
+        agentSteps: async () => ({ steps: [] }),
+        rundownEpisode: async () => ({ chapters: [{ sec: 5, title: 'Topic' }] }),
+    };
+    const down = await resolveChapters({ id: 101, vod, live: liveDown, chat });
+    assert.strictEqual(down.complete, false, 'memories down: incomplete despite the Rundown moment');
+    assert.ok(down.chapters.some((c) => c.description === 'Topic'), 'the known Rundown moment still publishes');
+    const liveUp = { ...liveDown, vodMemories: async () => ({ memories: [] }) };
+    const up = await resolveChapters({ id: 101, vod, live: liveUp, chat });
+    assert.strictEqual(up.complete, true, 'memories answering completes the lookup');
+    const liveAgent = { ...liveDown, agentSteps: async () => ({ steps: [{ status: 'started', offset_seconds: 9, title: 'Step' }] }) };
+    const viaAgent = await resolveChapters({ id: 101, vod, live: liveAgent, chat });
+    assert.strictEqual(viaAgent.complete, true, 'contributed agent steps answer for the AI source');
+})().catch((e) => { console.error(e); process.exit(1); });
+
 // The creator editor's line format (M38): "m:ss Title", plain seconds, and its refusals.
 assert.deepStrictEqual(parseChaptersText('0:00 Cold open\n1:30 The good part\n90 Duplicate second', 300).chapters,
     [{ offset_seconds: 0, description: 'Cold open' }, { offset_seconds: 90, description: 'The good part' }]);
