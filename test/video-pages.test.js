@@ -281,6 +281,9 @@ function startLive() {
             if (clipDetail[1] === '210') return json(200, { clip: { ...publicClip, id: 210, vod_id: 6025, title: 'Across the join', start_time: 600, end_time: 750, duration_seconds: 150, ...(state.clip210Unlisted ? { visibility: 'unlisted' } : {}), ...(state.clip210VodId ? { vod_id: state.clip210VodId } : {}) } });
             if (clipDetail[1] === '212') return json(200, { clip: { ...publicClip, id: 212, vod_id: 6027, title: 'Across a skipped part', start_time: 50, end_time: 250, duration_seconds: 200 } });
             if (clipDetail[1] === '211') return json(200, { clip: { ...publicClip, id: 211, vod_id: 6025, title: 'Disagreeing window', start_time: 600, end_time: 5000, duration_seconds: 50 } });
+            if (clipDetail[1] === '215') return json(200, { clip: { ...publicClip, id: 215, title: 'Fractional clip', start_time: 5.5, end_time: 15.25, duration_seconds: 9.75 } });
+            if (clipDetail[1] === '216') return json(200, { clip: { ...publicClip, id: 216, title: 'Windowless clip', start_time: undefined, end_time: undefined, duration_seconds: undefined } });
+            if (clipDetail[1] === '214') return json(200, { clip: { ...publicClip, id: 214, title: 'An unlisted clip', visibility: 'unlisted' } });
             if (clipDetail[1] === '206') return json(200, { clip: { ...publicClip, id: 206, vod_id: 102, title: 'A clip from an unlisted recording' } });
             if (clipDetail[1] === '207') return json(200, { clip: { ...publicClip, id: 207, start_time: 3600, end_time: 3610, duration_seconds: 10, title: 'A late clip' } });
             if (clipDetail[1] === '208') return json(200, { clip: { ...publicClip, id: 208, start_time: 5, end_time: 13, duration_seconds: 100, title: 'A clip whose duration lies' } });
@@ -590,6 +593,29 @@ function countOccurrences(haystack, needle) {
         assert.strictEqual(cld.creator.url, 'https://openvibe.video/@clipper');
         assert.strictEqual(cld.isLiveBroadcast, undefined);
         assert.deepStrictEqual(cld.isPartOf, { '@type': 'VideoObject', url: 'https://openvibe.video/v/101' }, 'part of its recording');
+        const clipLdNode = graphOf(r.text).find((x) => x['@type'] === 'Clip');
+        assert.ok(clipLdNode && clipLdNode.url === 'https://openvibe.video/c/201', 'the clip page carries a JSON-LD Clip node beside the VideoObject (M70)');
+        assert.strictEqual(clipLdNode.startOffset, 5, 'Clip startOffset is the window start in the source');
+        assert.strictEqual(clipLdNode.endOffset, 15, 'Clip endOffset is the window stop');
+        assert.deepStrictEqual(clipLdNode.partOfVideo, { '@type': 'VideoObject', url: 'https://openvibe.video/v/101' }, 'Clip partOfVideo names its recording');
+        const fracLd = graphOf((await getVideo('/c/215')).text).find((x) => x['@type'] === 'Clip');
+        assert.ok(fracLd && fracLd.startOffset === 5.5 && fracLd.endOffset === 15.25, 'fractional Clip offsets stay exact, never floored');
+        assert.strictEqual(graphOf((await getVideo('/c/216')).text).find((x) => x['@type'] === 'Clip'), undefined, 'a clip with no mappable window carries no Clip node');
+        const unlistedPage = (await getVideo('/c/214')).text;
+        assert.ok(!unlistedPage.includes('application/ld+json'), 'an unlisted clip carries no structured data at all: no Clip node (20:41) and no VideoObject source claim');
+        live.setVod101Private(true);
+        try {
+            const revokedPage = (await getVideo('/c/201')).text;
+            assert.ok(!revokedPage.includes('application/ld+json'), 'a source that becomes private after warm-up drops the Clip node and the VideoObject source link together (fresh read)');
+        } finally { live.setVod101Private(false); }
+        // Ring re-check: warm the public clip (r above), then unlist ONLY the clip -- the
+        // final authority reads its visibility fresh, so both relationships disappear even
+        // though the catalog/entry copy was warmed public.
+        live.setClip201Visibility('unlisted');
+        try {
+            const clipUnlistedPage = (await getVideo('/c/201')).text;
+            assert.ok(!clipUnlistedPage.includes('application/ld+json'), 'a clip unlisted after warm-up drops partOfVideo and isPartOf together');
+        } finally { live.setClip201Visibility(null); }
         assert.strictEqual(cld.duration, 'PT10S');
         assert.ok(r.text.includes('src="https://openvibe.media/c/201"'), 'the clip playback url');
         assert.ok(r.text.includes('Made by <span data-ov-user="clipper">Clipper</span>'), 'attributed to the person who made it, marked');
