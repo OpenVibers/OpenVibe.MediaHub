@@ -124,7 +124,7 @@ function startLive() {
     // Live's answer since T4 step 5: playback_url is the playlist, file_url the file.
     const hlsFirstVod = { ...secondVod, id: 105, title: 'Playlist first', playback_url: 'https://openvibe.media/o/med_105/master.m3u8',
         hls_url: 'https://openvibe.media/o/med_105/master.m3u8', file_url: 'https://openvibe.media/v/105' };
-    const state = { down: false, chatDown: false, commentPosts: [] };
+    const state = { down: false, chatDown: false, commentPosts: [], clip209Private: false };
     const server = http.createServer((req, res) => {
         const url = new URL(req.url, 'http://x');
         const json = (status, body) => {
@@ -253,7 +253,7 @@ function startLive() {
             if (clipDetail[1] === '201') return json(200, { clip: publicClip });
             if (clipDetail[1] === '204') return json(200, { clip: windowClip });
             if (clipDetail[1] === '205') return json(200, { clip: disagreeClip });
-            if (clipDetail[1] === '209') return json(200, { clip: { ...publicClip, id: 209, start_time: 1, end_time: 3, duration_seconds: 2, title: 'A clip over the words' } });
+            if (clipDetail[1] === '209') return json(200, { clip: { ...publicClip, id: 209, start_time: 1, end_time: 3, duration_seconds: 2, title: 'A clip over the words', visibility: state.clip209Private ? 'private' : 'public' } });
             if (clipDetail[1] === '203') {
                 let who = null;
                 try { who = JSON.parse(Buffer.from(String(req.headers.authorization || '').replace(/^Bearer /, '').split('.')[1] || '', 'base64url').toString('utf8')).username || null; } catch { who = null; }
@@ -292,6 +292,7 @@ function startLive() {
             url: `http://127.0.0.1:${server.address().port}`,
             setDown: (v) => { state.down = v; },
             setVod101Private: (v) => { state.vod101Private = v; },
+            setClip209Private: (v) => { state.clip209Private = v; },
             setChatDown: (v) => { state.chatDown = v; },
             commentPosts: state.commentPosts,
             close: () => new Promise((r) => server.close(r)),
@@ -633,6 +634,21 @@ function countOccurrences(haystack, needle) {
             assert.ok(/private/.test(own.headers['cache-control'] || ''), 'owner-authorized bytes are private, no-store');
         } finally {
             live.setVod101Private(false);
+        }
+        // The clip itself goes private (not just its source): guests lose page and track together,
+        // the owner keeps both -- the player track follows the VTT route's access decision (re-check 17:19).
+        live.setClip209Private(true);
+        try {
+            assert.strictEqual((await getVideo('/c/209/captions.vtt')).status, 404, 'a clip just made private yields no captions to a guest');
+            const clipper = t.network.addUser('clipper');
+            const ownPage = await request(t.base, '/c/209', 'openvibe.video', { headers: { Cookie: t.signIn(clipper) } });
+            assert.strictEqual(ownPage.status, 200, 'the clip owner still sees their private clip page');
+            assert.ok(ownPage.text.includes('kind="captions"') && ownPage.text.includes('src="/c/209/captions.vtt"'), 'and the captions track, as the VTT route serves it');
+            const ownCaptions = await request(t.base, '/c/209/captions.vtt', 'openvibe.video', { headers: { Cookie: t.signIn(clipper) } });
+            assert.strictEqual(ownCaptions.status, 200, 'and reads the captions file');
+            assert.ok(/private/.test(ownCaptions.headers['cache-control'] || ''), 'owner-authorized bytes are private, no-store');
+        } finally {
+            live.setClip209Private(false);
         }
         assert.strictEqual((await getVideo('/c/209/captions.vtt')).status, 200, 'public again serves guests');
     });
