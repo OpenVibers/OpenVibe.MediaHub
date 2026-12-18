@@ -255,6 +255,7 @@ function startLive() {
             if (clipDetail[1] === '201') return json(200, { clip: publicClip });
             if (clipDetail[1] === '212') return json(200, { clip: { ...publicClip, id: 212, title: 'Fractional clip', start_time: 5.5, end_time: 15.25, duration_seconds: 9.75 } });
             if (clipDetail[1] === '213') return json(200, { clip: { ...publicClip, id: 213, title: 'Windowless clip', start_time: undefined, end_time: undefined, duration_seconds: undefined } });
+            if (clipDetail[1] === '214') return json(200, { clip: { ...publicClip, id: 214, title: 'An unlisted clip', visibility: 'unlisted' } });
             if (clipDetail[1] === '206') return json(200, { clip: { ...publicClip, id: 206, vod_id: 102, title: 'A clip from an unlisted recording' } });
             if (clipDetail[1] === '207') return json(200, { clip: { ...publicClip, id: 207, start_time: 3600, end_time: 3610, duration_seconds: 10, title: 'A late clip' } });
             if (clipDetail[1] === '208') return json(200, { clip: { ...publicClip, id: 208, start_time: 5, end_time: 13, duration_seconds: 100, title: 'A clip whose duration lies' } });
@@ -531,6 +532,14 @@ function countOccurrences(haystack, needle) {
         const fracLd = graphOf((await getVideo('/c/212')).text).find((x) => x['@type'] === 'Clip');
         assert.ok(fracLd && fracLd.startOffset === 5.5 && fracLd.endOffset === 15.25, 'fractional Clip offsets stay exact, never floored');
         assert.strictEqual(graphOf((await getVideo('/c/213')).text).find((x) => x['@type'] === 'Clip'), undefined, 'a clip with no mappable window carries no Clip node');
+        const unlistedPage = (await getVideo('/c/214')).text;
+        assert.ok(graphOf(unlistedPage).find((x) => x['@type'] === 'VideoObject'), 'an unlisted clip keeps its VideoObject node');
+        assert.strictEqual(graphOf(unlistedPage).find((x) => x['@type'] === 'Clip'), undefined, 'an unlisted clip carries no Clip node (20:41)');
+        live.setVod101Private(true);
+        try {
+            const revokedPage = (await getVideo('/c/201')).text;
+            assert.strictEqual(graphOf(revokedPage).find((x) => x['@type'] === 'Clip'), undefined, 'a source that becomes private after warm-up drops the Clip node (fresh read)');
+        } finally { live.setVod101Private(false); }
         assert.strictEqual(cld.duration, 'PT10S');
         assert.ok(r.text.includes('src="https://openvibe.media/c/201"'), 'the clip playback url');
         assert.ok(r.text.includes('Made by <span data-ov-user="clipper">Clipper</span>'), 'attributed to the person who made it, marked');

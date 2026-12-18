@@ -2151,6 +2151,15 @@ ${more || ''}
         const side = companion({ kind: 'clip', id, watchId: clip.watch_id || null, chat: null, chapters: clipChapters, transcript: segs, long: false });
         const likes = await likesOf(req, 'clip', id);
 
+        // The Clip node's partOfVideo names the source only when it is public RIGHT NOW (20:41):
+        // a fresh read, never the catalog copy (which can outlive a revocation) and never a bare
+        // vod_id guess. Unlisted clips carry no Clip node at all.
+        const freshClipSource = clip.visibility === 'public' && clip.vod_id && live.isId(String(clip.vod_id))
+            ? await live.currentVod(Number(clip.vod_id)).then((d) => (d && d.vod) || null).catch(() => null)
+            : null;
+        const clipPartOf = freshClipSource && freshClipSource.visibility === 'public'
+            ? (freshClipSource.watch_id ? `/watch?v=${freshClipSource.watch_id}` : `/v/${clip.vod_id}`)
+            : null;
         const clipWin = clipWindowOf(clip);
         // No mappable window (re-check 16:50): both seek forms stay on the plain page -- a wall-clock
         // link would fall back to source offset 0 (a plausible but wrong seek), and a relative seek
@@ -2165,7 +2174,7 @@ ${more || ''}
             description: clip.ai_overview || factualDescription('clip', clip),
             canonical: `${base}${watchPath}`,
             ...(ownOnly || aiClip ? {} : {
-                jsonLd: [videoLd({ base, path: watchPath, item: clip, title: clip.title || 'Clip', description: clip.ai_overview || factualDescription('clip', clip) || attribution, partOf: sourceVod && sourceVod !== 'down' && sourceVod.watch_id ? `/watch?v=${sourceVod.watch_id}` : (clip.vod_id ? `/v/${clip.vod_id}` : null) }), clipLd({ base, path: watchPath, item: clip, title: clip.title || 'Clip', description: clip.ai_overview || factualDescription('clip', clip) || attribution, partOf: sourceVod && sourceVod !== 'down' && sourceVod.watch_id ? `/watch?v=${sourceVod.watch_id}` : (clip.vod_id ? `/v/${clip.vod_id}` : null) })].filter(Boolean),
+                jsonLd: [videoLd({ base, path: watchPath, item: clip, title: clip.title || 'Clip', description: clip.ai_overview || factualDescription('clip', clip) || attribution, partOf: sourceVod && sourceVod !== 'down' && sourceVod.watch_id ? `/watch?v=${sourceVod.watch_id}` : (clip.vod_id ? `/v/${clip.vod_id}` : null) }), clipLd({ base, path: watchPath, item: clip, title: clip.title || 'Clip', description: clip.ai_overview || factualDescription('clip', clip) || attribution, partOf: clipPartOf })].filter(Boolean),
                 image: httpsUrl(clip.thumbnail_url) || undefined, ogType: 'video.other',
             }),
             sharedScripts: ['ov-views.js', 'ov-thread.js', ...PREFS_SHARED],
