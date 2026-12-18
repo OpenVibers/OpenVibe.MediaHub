@@ -530,6 +530,12 @@
                 const creator = video.getAttribute('data-ovv-subject');
                 if (creator && /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(creator)) ref.creator = creator;
                 viewsApi.player(video, ref);
+                // The creator's own count opens the views sheet (12-17, M12): the page carries their real
+                // numbers on the count element only when the viewer is the item's owner.
+                const countEl = document.querySelector('[data-ov-view-count]');
+                if (typeof viewsApi.countEl === 'function' && countEl) {
+                    try { viewsApi.countEl(countEl, ref, { views: Number(countEl.getAttribute('data-ov-views')) || 0, real: JSON.parse(countEl.getAttribute('data-ov-views-real') || 'null') }); } catch (e) { /* counting is optional */ }
+                }
             }
         } catch (e) { /* counting is optional */ }
         agentOverlay(video);

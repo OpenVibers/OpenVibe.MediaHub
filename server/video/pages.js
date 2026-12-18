@@ -1075,7 +1075,7 @@ function createVideoRoutes(ctx) {
             : html`<span class="ovv-ownerbar-who"><i class="ovg-fill" data-ov-icon="user" aria-hidden="true"></i> Your ${what}</span>`;
         return html`<div class="ovv-ownerbar${staff ? ' is-staff' : ''}" role="group" aria-label="${staff ? `Staff tools on this ${what}` : `Your ${what}`}">${who}${visibilityBadge(item.visibility)}<span class="ovv-ownerbar-tools">${editButton(what)}${deleteAction({ action: `/${kind === 'vod' ? 'v' : 'c'}/${id}`, what })}</span></div>`;
     };
-    const watchFacts = (views, date, duration, visibility, watched = null, resumed = null) => {
+    const watchFacts = (views, date, duration, visibility, watched = null, resumed = null, real = null) => {
         const count = Math.max(0, Number(views) || 0);
         const watchedCount = watched == null ? null : Math.max(0, Number(watched) || 0);
         const stamp = date instanceof Date ? date.getTime() : Date.parse(String(date || ''));
@@ -1085,7 +1085,7 @@ function createVideoRoutes(ctx) {
         const age = days == null ? '' : days === 0 ? 'today' : days < 7 ? `${days} ${days === 1 ? 'day' : 'days'} ago` : days < 35 ? `${weeks} ${weeks === 1 ? 'week' : 'weeks'} ago` : days < 365 ? `${months} ${months === 1 ? 'month' : 'months'} ago` : dayLabel(date);
         const seconds = Math.max(0, Math.floor(Number(duration) || 0));
         const length = seconds ? seconds < 60 ? `${seconds} s` : seconds < 3600 ? `${Math.round(seconds / 60)} min` : `${Math.floor(seconds / 3600)} h ${Math.round((seconds % 3600) / 60)} min` : '';
-        return html`<span>${count.toLocaleString('en-US')} ${count === 1 ? 'view' : 'views'}</span>${watchedCount != null ? html`<span>· ${watchedCount.toLocaleString('en-US')} watched</span>` : ''}${age ? html`<span>· ${age}</span>` : ''}${visibilityBadge(visibility)}${length ? html`<span>· ${length}</span>` : ''}${resumed ? html`<span>· ${resumed}</span>` : ''}`;
+        return html`<span${real ? html` data-ov-view-count data-ov-views="${count}" data-ov-views-real='${JSON.stringify(real)}'` : ''}>${count.toLocaleString('en-US')} ${count === 1 ? 'view' : 'views'}</span>${watchedCount != null ? html`<span>· ${watchedCount.toLocaleString('en-US')} watched</span>` : ''}${age ? html`<span>· ${age}</span>` : ''}${visibilityBadge(visibility)}${length ? html`<span>· ${length}</span>` : ''}${resumed ? html`<span>· ${resumed}</span>` : ''}`;
     };
     /** A joined recording's own account of its parts (plan-continuity): null unless Live's parts
      * list verifies at least two parts (the same checks chapters map through: nonblank, finite,
@@ -1196,9 +1196,22 @@ function createVideoRoutes(ctx) {
     // person's own Network token; anyone else's page never asks.
     const publicViewsOf = (item) => (item && item.counts && item.counts.views != null && Number.isFinite(Number(item.counts.views))
         ? Number(item.counts.views) : (item && item.view_count));
-    const ownerWatchedOf = (req, res, kind, id, item) => (signedIn(req) && req.viewer && sameName(req.viewer.username, item && item.username))
-        ? asPerson(req, res, (token) => ctx.media.viewerRealCounts(kind, id, token)).then((real) => (real && real.watched != null ? real.watched : null)).catch(() => null)
-        : Promise.resolve(null);
+    // Expanded analytics belong to the current immutable owner, not to the holder of an old handle.
+    const analyticsOwnerOf = (req, item) => signedIn(req) && item
+        && /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(item.creator_subject_id || ''))
+        && item.creator_subject_id === req.viewer.subject;
+    const sameAnalyticsObject = (a, b) => a && b && Number(a.id) === Number(b.id)
+        && String(a.object_id || '') === String(b.object_id || '');
+    function ownerRealOf(req, res, kind, id, item) {
+        if (!analyticsOwnerOf(req, item)) return Promise.resolve(null);
+        return asPerson(req, res, async (token) => {
+            const data = await (kind === 'vod' ? live.vodAs(token, id) : live.clipAs(token, id));
+            const current = data && (kind === 'vod' ? data.vod : data.clip);
+            if (!data || data._freshProof !== true || !analyticsOwnerOf(req, current) || !sameAnalyticsObject(item, current)) return null;
+            return ctx.media.viewerRealCounts(kind, id, token);
+        }).catch(() => null);
+    }
+    const watchedOf = (real) => real && real.watched != null ? real.watched : null;
     // 12-12 (plan 10r c): under the about block, the video's relatives on the other OpenVibe sites (Shared ov-related.js,
     // loaded by the navbar from 4.419.0; an empty place before that, which takes no room). Its words: the title and tags.
     const relatedPlace = (q) => (q ? html`<section class="ovv-related" data-ov-related data-q="${q}" data-site="openvibe.video" data-limit="6"></section>` : '');
@@ -2105,7 +2118,7 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         const storedChapters = await storedChaptersOf(id);
         const chapterAnswer = resolveChapters({ id, vod, live, chat, own: ownOnly, asPerson: ownOnly ? (fn) => asPerson(req, res, fn) : null, stored: storedChapters })
             .catch(() => ({ chapters: [], counts: { ai: 0, rundown: 0, events: 0, own: 0 } }));
-        const [chapterRes, cm, replay, saveForm, up, hist, more, agent, ownerWatched] = await Promise.all([
+        const [chapterRes, cm, replay, saveForm, up, hist, more, agent, ownerReal] = await Promise.all([
             chapterAnswer,
             Promise.resolve().then(() => liveThread(req, res, 'vod', id)).catch(() => fail),
             Promise.resolve().then(() => chat.chatReplay(vod.stream_id)).catch(() => fail),
@@ -2116,7 +2129,7 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
             Promise.resolve().then(() => (live.isId(vod.stream_id) ? live.streamHistory(vod.stream_id) : null)).catch(() => fail),
             moreFromChannel(vod.username, vod.display_name, 'vod', id).catch(() => ''),
             Promise.resolve().then(() => (ownOnly ? asPerson(req, res, (token) => live.agentStepsAs(token, id)) : live.agentSteps(id))).catch(() => fail),
-            ownerWatchedOf(req, res, 'vod', id, vod),
+            ownerRealOf(req, res, 'vod', id, vod),
         ]);
         const mems = chapterRes.chapters || [];
         const agentSteps = agent !== fail && agent && Array.isArray(agent.steps) ? agent.steps : null;
@@ -2136,7 +2149,7 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         const unlisted = vod.visibility === 'unlisted';
         const channelName = vod.display_name || vod.username || null;
         const liveChannel = `${livePublic}/@${vod.username}`;
-        const facts = watchFacts(publicViewsOf(vod), streamDate(vod.stream_started_at) || vod.created_at, vod.duration_seconds, vod.visibility, ownerWatched, resumedFactOf(vod));
+        const facts = watchFacts(publicViewsOf(vod), streamDate(vod.stream_started_at) || vod.created_at, vod.duration_seconds, vod.visibility, watchedOf(ownerReal), resumedFactOf(vod), ownerReal);
         const joinedParts = verifiedPartsOf(vod);
         // Between verified parts, a positive stream gap gets a quiet row of its own (M72, plan-continuity):
         // how long the broadcast was away, and why when the producer said. Display only, never a link.
@@ -2291,12 +2304,12 @@ ${more || ''}
         const pairClip = freshSupported && freshClip ? freshClip : clip;
         const pairSource = freshSupported && freshSourceVod ? freshSourceVod : currentSource;
 
-        const [cm, saveForm, up, more, ownerWatched] = await Promise.all([
+        const [cm, saveForm, up, more, ownerReal] = await Promise.all([
             Promise.resolve().then(() => liveThread(req, res, 'clip', id)).catch(() => null),
             playlistForm(req, 'clip', id),
             upNext(req, 'clip', id),
             moreFromChannel(clip.username, clip.display_name, 'clip', id).catch(() => ''),
-            ownerWatchedOf(req, res, 'clip', id, clip),
+            ownerRealOf(req, res, 'clip', id, clip),
         ]);
         let threadUrl = null;
         try { threadUrl = httpsUrl(cm && cm.thread && cm.thread.url); } catch { threadUrl = null; }
@@ -2314,7 +2327,6 @@ ${more || ''}
         const madeBy = clip.display_name || clip.username || 'an OpenVibe member';
         const attribution = clip.auto_generated ? `AI clip from ${sourceName}'s stream` : `Made by ${madeBy}`;
 
-        let facts = watchFacts(publicViewsOf(clip), clip.created_at, clip.duration_seconds != null ? clip.duration_seconds : clip.duration, clip.visibility, ownerWatched);
         // The source parts this clip spans (M69): a clip cut across a join of a joined recording names
         // the verified parts its window overlaps, linked to the source at each part's start. The source
         // is read FRESH and must be public right now (20:14): the catalog copy above can outlive a
@@ -2413,6 +2425,7 @@ ${more || ''}
         const entryFile = fileOf(clip);
         const entryHls = String(clip.hls_url || '');
         const entrySegsJson = JSON.stringify(segs);
+        const finalReal = analyticsOwnerOf(req, finalClip) && sameAnalyticsObject(clip, finalClip) ? ownerReal : null;
         clip = finalClip;
         // Wall-clock seek and the copy-time map bind to the FINAL pair (re-check): the
         // entry-time source map must not redirect or render timing after a trim,
@@ -2432,7 +2445,7 @@ ${more || ''}
             : seekOffset(req.query.t, null, relWin.stop - relWin.start, relWin.start, null))) return;
         const clipCopyMap = finalWin && finalSource ? copyTimeMap(finalSource, finalWin.start, finalWin.stop) : null;
         watchPath = clip.watch_id ? `/watch?v=${clip.watch_id}` : `/c/${id}`;
-        facts = watchFacts(publicViewsOf(clip), clip.created_at, clip.duration_seconds != null ? clip.duration_seconds : clip.duration, clip.visibility, ownerWatched);
+        const facts = watchFacts(publicViewsOf(clip), clip.created_at, clip.duration_seconds != null ? clip.duration_seconds : clip.duration, clip.visibility, watchedOf(finalReal), null, finalReal);
         if (!finalSourcePublicNow && entryVodId) downloadsOk = false;
         // Identity, not only the MP4 (10:56): a stable file can hide a changed HLS URL,
         // transcript or caption inventory. Any identity change rebuilds the derived

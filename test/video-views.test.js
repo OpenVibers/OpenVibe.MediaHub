@@ -20,8 +20,10 @@ assert.ok(pages.includes('viewRef: /^\\d{1,15}$/.test(String(v.id || \'\')) ? `m
 assert.ok(pages.includes('viewRef: /^\\d{1,15}$/.test(String(c.id || \'\')) ? `media:clip:${c.id}` : null'), 'clip cards carry media:clip');
 assert.ok(pages.includes('${viewRef}') && pages.includes('data-ov-view="${o.viewRef}"'), 'the card renders data-ov-view');
 assert.ok(pages.includes('publicViewsOf(vod)') && pages.includes('publicViewsOf(clip)'), 'the player count prefers Media public views over Live view_count');
-assert.ok(pages.includes('ownerWatchedOf(req, res, \'vod\', id, vod)') && pages.includes('ownerWatchedOf(req, res, \'clip\', id, clip)'), 'the owner watched count is fetched on the watch pages');
-assert.ok(pages.includes('sameName(req.viewer.username, item && item.username)') && pages.includes('viewerRealCounts(kind, id, token)'), 'watched is fetched only for the owner, with their own token');
+assert.ok(pages.includes('ownerRealOf(req, res, \'vod\', id, vod)') && pages.includes('ownerRealOf(req, res, \'clip\', id, clip)'), 'the owner real numbers are fetched on the watch pages');
+assert.ok(pages.includes('watchedOf(ownerReal)') && pages.includes('watchedOf(finalReal)'), 'the facts watched count is read from the owner real numbers');
+assert.ok(pages.includes('item.creator_subject_id === req.viewer.subject') && pages.includes('data._freshProof !== true') && pages.includes('viewerRealCounts(kind, id, token)'), 'real numbers are fetched only for the owner, with their own token');
+assert.ok(pages.includes('data-ov-view-count') && js.includes('viewsApi.countEl'), 'the owner count opens the views sheet (12-17, M12)');
 assert.ok(pages.includes('watchedCount.toLocaleString(\'en-US\')} watched'), 'the facts show · N watched for the owner');
 assert.ok(js.includes("ref.creator = creator") && js.includes('data-ovv-subject'), 'the creator subject is passed when present');
 assert.ok(js.includes('catch (e) { /* counting is optional */ }'), 'a missing or throwing view client changes nothing');
