@@ -233,6 +233,16 @@ const OUTPUT = {
         } finally { delete fakeIndexNow.ping; }
     });
 
+    const makeUpload = async (title, cookie = kimCookie) => {
+        const st = await vreq(t.base, '/api/v1/videos', { method: 'POST', json: { title, size: 10, content_type: 'video/mp4', name: 'e.mp4', visibility: 'public' }, cookie });
+        assert.strictEqual(st.status, 201, st.text);
+        const id = st.json().upload.id;
+        await vreq(t.base, `/api/v1/videos/${id}/parts/1`, { method: 'PUT', body: Buffer.alloc(10, 1), cookie });
+        await vreq(t.base, `/api/v1/videos/${id}/complete`, { method: 'POST', cookie });
+        for (let i = 0; i < 20 && !(await vreq(t.base, `/u/${id}`, { cookie })).text.includes('data-ovv-video'); i++) await new Promise((r) => setTimeout(r, 50));
+        return id;
+    };
+
     await check('IndexNow (02:05): a chapter edit mid-announce rebinds the stored revision -- no former offsets', async () => {
         pinged.length = 0;
         mode = 'done';
@@ -241,14 +251,6 @@ const OUTPUT = {
             const chs = typeof row.chapters === 'string' ? JSON.parse(row.chapters) : row.chapters;
             chs[1] = { ...chs[1], start: 23, offset_seconds: 23 };
             await t.ctx.s.db.query('UPDATE video_upload_ai SET chapters = $1 WHERE upload_id = $2', [JSON.stringify(chs), uploadId]);
-        };
-        const makeUpload = async (title) => {
-            const st = await vreq(t.base, '/api/v1/videos', { method: 'POST', json: { title, size: 10, content_type: 'video/mp4', name: 'e.mp4', visibility: 'public' }, cookie: kimCookie });
-            const id = st.json().upload.id;
-            await vreq(t.base, `/api/v1/videos/${id}/parts/1`, { method: 'PUT', body: Buffer.alloc(10, 1), cookie: kimCookie });
-            await vreq(t.base, `/api/v1/videos/${id}/complete`, { method: 'POST', cookie: kimCookie });
-            for (let i = 0; i < 20 && !(await vreq(t.base, `/u/${id}`, { cookie: kimCookie })).text.includes('data-ovv-video'); i++) await new Promise((r) => setTimeout(r, 50));
-            return id;
         };
         // (a) Edit lands during a FAILED first POST: the retry must re-read the stored
         // chapters and submit the new offset (23), never the former one (40).
@@ -292,6 +294,73 @@ const OUTPUT = {
             assert.ok(pinged.some((u) => u.endsWith('t=23')), 'the edited chapters are announced whole after the mid-send edit');
             assert.strictEqual((await t.ctx.videoAi.forUpload({ id: editBId })).announce_state, 'done', 'done only after the edited set lands');
         } finally { delete fakeIndexNow.ping; }
+    });
+
+    await check('IndexNow fails closed on missing or malformed proof and on audience revocation at the proof read', async () => {
+        const db = t.ctx.s.db;
+        const read = db.maybe.bind(db);
+        const ownerCookie = t.signIn(t.network.addUser('indexproof'));
+        for (const condition of ['failure', 'missing', 'malformed', 'revoked']) {
+            const uploadId = await makeUpload('IndexNow proof ' + condition, ownerCookie);
+            let proofReads = 0;
+            pinged.length = 0;
+            db.maybe = async (sql, args) => {
+                if (args?.[0] !== uploadId || !/^SELECT (?:a\.)?chapters\b/.test(sql) || ++proofReads === 1) return await read(sql, args);
+                if (condition === 'failure') throw new Error('chapter proof store unavailable');
+                if (condition === 'missing') return null;
+                if (condition === 'malformed') return { chapters: [0], watch_id: null };
+                // Keep the legacy visibility public: the authoritative share revokes it
+                // just as the chapter proof is being read.
+                await db.query("UPDATE shares SET audience = 'link' WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [uploadId]);
+                return await read(sql, args);
+            };
+            try {
+                await t.ctx.videoAi.sweep();
+                assert.ok(proofReads >= 2, 'proof attempted at dispatch: ' + condition);
+                assert.deepStrictEqual(pinged, [], 'no URL without a current public chapter proof: ' + condition);
+                assert.strictEqual((await t.ctx.videoAi.forUpload({ id: uploadId })).announce_state, 'pending');
+            } finally {
+                db.maybe = read;
+                // Other fixtures should not drain this intentionally broken announcement.
+                await db.query("UPDATE video_upload_ai SET announce_state = 'done' WHERE upload_id = $1", [uploadId]);
+            }
+        }
+    });
+
+    await check('IndexNow cannot complete a replaced canonical address after an accepted POST', async () => {
+        const uploadId = await makeUpload('IndexNow completion compare-and-set', t.signIn(t.network.addUser('indexcompletion')));
+        const db = t.ctx.s.db;
+        const read = db.maybe.bind(db);
+        const query = db.query.bind(db);
+        let swapped = false;
+        const moved = async (sql, args) => {
+            if (!swapped && args?.[0] === uploadId && /^UPDATE video_upload_ai (?:a )?SET announce_state = /.test(sql)) {
+                swapped = true;
+                await query('UPDATE video_uploads SET watch_id = $1 WHERE id = $2', ['watchnew002', uploadId]);
+            }
+        };
+        db.maybe = async (sql, args) => { await moved(sql, args); return await read(sql, args); };
+        db.query = async (sql, args) => { await moved(sql, args); return await query(sql, args); };
+        let acceptNewAddress = false;
+        const accepted = [];
+        fakeIndexNow.ping = async (urls) => {
+            if (urls[0].includes('watchnew002') && !acceptNewAddress) return { sent: 0, status: 500 };
+            accepted.push(...urls);
+            return { sent: urls.length, status: 200 };
+        };
+        try {
+            await t.ctx.videoAi.sweep();
+            assert.ok(swapped && accepted.length > 0, 'an old address was accepted before the swap');
+            assert.strictEqual((await t.ctx.videoAi.forUpload({ id: uploadId })).announce_state, 'pending', 'the old address cannot mark the new one done');
+            acceptNewAddress = true;
+            await t.ctx.videoAi.sweep();
+            assert.ok(accepted.some((u) => u.includes('watchnew002&t=40')), 'the current address and chapter set were submitted');
+            assert.strictEqual((await t.ctx.videoAi.forUpload({ id: uploadId })).announce_state, 'done');
+        } finally {
+            db.maybe = read;
+            db.query = query;
+            delete fakeIndexNow.ping;
+        }
     });
 
     await check('the page: captions and chapters tracks, the transcript, the chapters, the summary and the owner\'s button', async () => {

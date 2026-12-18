@@ -96,7 +96,7 @@ function transcriptRev(ai) {
     return createHash('sha256').update(JSON.stringify({ segments: (ai && ai.segments) || [], language: sourceLangOf(ai) })).digest('hex').slice(0, 16);
 }
 
-function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = console, sharing = null, indexnow = null }) {
+function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = console, indexnow = null }) {
     const url = String(config.ai.internalUrl || '').replace(/\/+$/, '');
     const enabled = Boolean(url && config.oauth.clientSecret && config.ai.videoAnalysis);
     const tokens = enabled ? createServiceTokenClient({
@@ -151,57 +151,51 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
         return s.db.query(`UPDATE video_upload_ai SET ${cols.map((c, i) => `${c} = $${i + 3}`).join(', ')}, updated_at = $2 WHERE upload_id = $1`, [id, s.iso(), ...cols.map((c) => patch[c])]);
     };
 
-    /** Tell IndexNow the watch page and its chapter moments now exist (M46) — only while the upload is
-     *  effectively public right now (the share row decides; a failed lookup announces nothing, as the page
-     *  itself 404s then). Answers true only when every chunk was accepted (or queued), false when
-     *  a retryable failure or a non-public moment intervened, 'permanent' on a 4xx refusal: the
-     *  caller persists that verdict in announce_state/announce_at, so lost chunks stay resumable
-     *  (01:20) and permanent ones back off instead of re-POSTing every sweep (01:44). */
-    async function announce(upload, chapters) {
-        if (!indexnow || !upload || (!indexnow.ping && !indexnow.pingSoon)) return false;
+    // Use one database snapshot for effective audience, canonical address and chapters.
+    // Sharing owns the audience when a share row exists; legacy uploads use their visibility.
+    // The same proof is checked atomically when recording that the acknowledged set is done.
+    const announceUpload = `video_uploads u LEFT JOIN shares sh
+        ON sh.service = 'mediahub' AND sh.kind = 'video' AND sh.resource_id = u.id`;
+    const announceEligible = `a.upload_id = $1 AND u.id = a.upload_id
+        AND a.status = 'done' AND a.announce_state = 'pending'
+        AND u.state = 'active' AND u.status = 'ready' AND COALESCE(sh.audience, u.visibility) = 'public'`;
+    const chapterOffset = (c) => {
+        if (!c || typeof c !== 'object' || Array.isArray(c)) return null;
+        const off = c.offset_seconds ?? c.start;
+        return typeof off === 'number' && Number.isFinite(off) && off >= 0 ? off : null;
+    };
+    async function announcementProof(id) {
+        const row = await s.db.maybe(`SELECT a.chapters, u.watch_id FROM ${announceUpload}
+            JOIN video_upload_ai a ON a.upload_id = u.id WHERE ${announceEligible}`, [id]);
+        if (!row) return null;
+        const chapters = parse(row.chapters, null);
+        if (!Array.isArray(chapters) || chapters.some((c) => chapterOffset(c) === null)) return null;
+        return { chapters, watchId: row.watch_id };
+    }
+    async function markAnnounced(id, proof) {
+        // Match the acknowledged contents, not a possibly stale timestamp. This is one
+        // statement: an intervening edit/reanalysis cannot mark its replacement done.
+        return Boolean(await s.db.maybe(`UPDATE video_upload_ai a SET announce_state = 'done', announce_at = $2, updated_at = $2
+            FROM ${announceUpload} WHERE ${announceEligible}
+              AND a.chapters = $3::jsonb AND u.watch_id IS NOT DISTINCT FROM $4 RETURNING a.upload_id`,
+        [id, s.iso(), JSON.stringify(proof.chapters), proof.watchId]));
+    }
+
+    /** Announce only the proved current public watch page and chapter URLs. Failed reads,
+     *  changed snapshots and unsent chunks stay pending; a permanent refusal backs off. */
+    async function announce(id) {
+        if (!indexnow || !indexnow.enabled || (!indexnow.ping && !indexnow.pingSoon)) return false;
         try {
-            // Eligibility re-read per actual POST (00:59): the transport sends 100 URLs per
-            // POST with gaps between, so the check governs each chunk, not the whole
-            // announcement. Refreshed after the save (20:53) and again between chunks.
-            const publicNow = async () => {
-                const freshUpload = await s.db.maybe('SELECT * FROM video_uploads WHERE id = $1', [upload.id]);
-                if (!freshUpload || freshUpload.state !== 'active' || freshUpload.status !== 'ready') return null;
-                let pub;
-                if (sharing && sharing.shareOf) {
-                    const share = await sharing.shareOf('video', upload.id).catch(() => undefined);
-                    if (share === undefined) return null;
-                    pub = share ? share.audience === 'public' : freshUpload.visibility === 'public';
-                } else pub = freshUpload.visibility === 'public';
-                return pub ? freshUpload : null;
-            };
             const base = String(config.video.url || '').replace(/\/+$/, '');
             if (!base) return false;
-            // Stored-chapter revision binding (02:05): the offsets announced must be the CURRENT
-            // stored chapters at every send -- a retry must never submit a former offset after
-            // an edit changed it, and completion is only honest for the revision still stored.
-            const loadChapters = async () => {
-                const row = await s.db.maybe('SELECT chapters FROM video_upload_ai WHERE upload_id = $1', [upload.id]).catch(() => null);
-                return row ? parse(row.chapters, null) : null;
-            };
-            const revOf = (chs) => JSON.stringify((chs || []).map((c) => {
-                const off = Number(c && (c.offset_seconds != null ? c.offset_seconds : c.start));
-                return Number.isFinite(off) ? off : null;
-            }));
-            const urlsOf = (u, chs) => {
-                const at = u.watch_id ? `/watch?v=${u.watch_id}` : `/u/${u.id}`;
+            const urlsOf = (proof) => {
+                const at = proof.watchId ? `/watch?v=${proof.watchId}` : `/u/${id}`;
                 const cut = at.includes('?') ? '&' : '?';
-                const urls = [`${base}${at}`];
-                for (const c of (chs || []).slice(0, 200)) {
-                    const off = Number(c && (c.offset_seconds != null ? c.offset_seconds : c.start));
-                    if (Number.isFinite(off) && off >= 0) urls.push(`${base}${at}${cut}t=${off}`);
-                }
-                return urls;
+                return [`${base}${at}`, ...proof.chapters.slice(0, 200).map((c) => `${base}${at}${cut}t=${chapterOffset(c)}`)];
             };
-            let current = await publicNow();
-            if (!current) return false;
-            let liveChapters = (await loadChapters()) ?? chapters;
-            let revKey = revOf(liveChapters);
-            let all = urlsOf(current, liveChapters);
+            let proof = await announcementProof(id);
+            if (!proof) return false;
+            let all = urlsOf(proof);
             let snapshotKey = all.join('\n');
             // One POST's verdict: accepted (the real client's {sent} covers it, a cooldown
             // skip already went out inside the window, a fake's count covers it, or no
@@ -231,10 +225,9 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
                     // zero on the new list (01:52) -- resuming at the old offset into a
                     // changed URL/chapter set would skip or repeat the wrong slice. The
                     // client itself never retries blind (retries: 0 in server/app.js).
-                    current = await publicNow(); if (!current) return false;
-                    const storedNow = await loadChapters();
-                    if (storedNow) { liveChapters = storedNow; revKey = revOf(storedNow); }
-                    const rebuilt = urlsOf(current, liveChapters);
+                    proof = await announcementProof(id);
+                    if (!proof) return false;
+                    const rebuilt = urlsOf(proof);
                     if (rebuilt.join('\n') !== snapshotKey) {
                         if (i > 0) {
                             if (++restarts > 2) return false;
@@ -260,12 +253,7 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
                 if (permanent) return 'permanent';
                 if (!sent) return false;
             }
-            // Bound at completion too (02:05): an edit that landed during the sends means this
-            // announce did not announce the current chapters -- answer false so the row stays
-            // pending and the next sweep announces the edited set whole.
-            const storedFinal = await loadChapters();
-            if (storedFinal && revOf(storedFinal) !== revKey) return false;
-            return true;
+            return await markAnnounced(id, proof);
         } catch { /* announcing is best-effort; the sweep resumes it from announce_state */ return false; }
     }
 
@@ -287,8 +275,8 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
                 await save(ai.upload_id, { announce_state: 'done', announce_at: s.iso() });
                 continue;
             }
-            const announced = await announce(upload, parse(ai.chapters, []));
-            if (announced === true) { await save(ai.upload_id, { announce_state: 'done', announce_at: s.iso() }); sent++; }
+            const announced = await announce(ai.upload_id);
+            if (announced === true) sent++;
             else if (announced === 'permanent') await save(ai.upload_id, { announce_state: 'pending', announce_at: later(60) });
             else await save(ai.upload_id, { announce_at: s.iso() });
         }
@@ -327,9 +315,8 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
                 seen: JSON.stringify((Array.isArray(out.seen) ? out.seen : []).filter((f) => f && Number.isFinite(Number(f.t)) && clean(f.description, 400))
                     .map((f) => ({ t: Number(f.t), description: clean(f.description, 400) })).slice(0, 8)),
             });
-            const announced = await announce(upload, chapters);
-            if (announced === true) await save(ai.upload_id, { announce_state: 'done', announce_at: s.iso() });
-            else if (announced === 'permanent') await save(ai.upload_id, { announce_state: 'pending', announce_at: later(60) });
+            const announced = await announce(ai.upload_id);
+            if (announced === 'permanent') await save(ai.upload_id, { announce_state: 'pending', announce_at: later(60) });
             return saved;
         } catch (err) {
             log.warn(`[OpenVibe.Video] AI edit of ${ai.upload_id} (attempt ${attempt}):`, err.message);

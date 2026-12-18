@@ -99,7 +99,7 @@ async function createApp(opts = {}) {
             return createIndexNow({ host: config.video.url, key: '', fetch: fetchImpl, log: warn });
         }
     })();
-    const videoAi = opts.videoAi || require('./video/ai-edit').createAiEdit({ s, media, config, fetchImpl, log, sharing, indexnow });
+    const videoAi = opts.videoAi || require('./video/ai-edit').createAiEdit({ s, media, config, fetchImpl, log, indexnow });
     const videoCuts = require('./video/cut').createCuts({ s, media, uploads: videoUploads, videoAi, sharing, config, log, spawnImpl: opts.spawnImpl });
     const videoStudio = require('./video/studio').createStudio({ s, media, uploads: videoUploads, videoCuts, config, log, fetchImpl });
     const syncKeys = createSyncKeys({ s, config });
