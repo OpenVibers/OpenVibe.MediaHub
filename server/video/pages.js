@@ -968,7 +968,7 @@ function createVideoRoutes(ctx) {
     // eight buttons scrolled sideways, cut off even at 1280 px). Download is a row of its own here on a phone, where the
     // row keeps five tiles; Watch together and Ask your agent live here at every width. The owner's Edit and Delete are
     // not here any more: they have their own bar under the title (ownerBar).
-    const watchMore = ({ path, kind, items, extras = '', download = false, wallBaseMs = null }) => actionMenu({ icon: 'more', label: 'More', cls: 'ovv-more-menu', body: html`<div class="ovv-more-actions">${download ? html`<a class="ovv-more-dl" href="#download" data-ovv-more-dl><i data-ov-icon="download" aria-hidden="true"></i> Download</a>` : ''}${extras}<button type="button" data-ovv-copy-time="${base}${path}"${wallBaseMs != null ? html` data-ovv-copy-time-base="${Math.round(wallBaseMs)}"` : ''}><i data-ov-icon="copy" aria-hidden="true"></i> Copy link at time</button><button type="button" data-ovv-pip hidden><i data-ov-icon="window-restore" aria-hidden="true"></i> Picture in picture</button><a href="mailto:report@openvibe.network?subject=${encodeURIComponent(`Report ${kind} ${base}${path}`)}"><i data-ov-icon="flag" aria-hidden="true"></i> Report</a>${menuLinks(items)}</div>` });
+    const watchMore = ({ path, kind, items, extras = '', download = false, copyMap = null }) => actionMenu({ icon: 'more', label: 'More', cls: 'ovv-more-menu', body: html`<div class="ovv-more-actions">${download ? html`<a class="ovv-more-dl" href="#download" data-ovv-more-dl><i data-ov-icon="download" aria-hidden="true"></i> Download</a>` : ''}${extras}<button type="button" data-ovv-copy-time="${base}${path}"${copyMap ? html` data-ovv-copy-time-map="${copyMap}"` : ''}><i data-ov-icon="copy" aria-hidden="true"></i> Copy link at time</button><button type="button" data-ovv-pip hidden><i data-ov-icon="window-restore" aria-hidden="true"></i> Picture in picture</button><a href="mailto:report@openvibe.network?subject=${encodeURIComponent(`Report ${kind} ${base}${path}`)}"><i data-ov-icon="flag" aria-hidden="true"></i> Report</a>${menuLinks(items)}</div>` });
     /**
      * The owner's own bar, under the title: whose it is, who can see it, Edit and Delete in plain sight (11-17, Maticus:
      * "the 'edit' button is buried … and delete button below that": both were in More, the last of eight buttons in a
@@ -1041,10 +1041,22 @@ function createVideoRoutes(ctx) {
                 const streamOffset = num(p.stream_offset_sec);
                 const start = num(p.start_sec);
                 const duration = num(p.duration_sec);
-                return streamOffset != null && streamOffset >= 0 && start != null && start >= 0 && duration != null && duration > 0 ? { start, duration } : null;
+                return streamOffset != null && streamOffset >= 0 && start != null && start >= 0 && duration != null && duration > 0 ? { start, duration, streamOffset } : null;
             })
             .filter(Boolean)
             .sort((a, b) => a.start - b.start);
+    }
+    /** Wall-clock segments for Copy link at time (M71/20:41): "mediaFromMs:wallBaseMs,..." in the page's
+     * media time. Joined playback maps through the verified parts (a flat stream start is wrong across
+     * gaps); anything else is one flat segment. Null when no stream start is known (plain-seconds links). */
+    function copyTimeMap(sourceVod, offsetSec = 0, stopSec = Infinity) {
+        const startSec = utcSeconds(sourceVod && sourceVod.stream_started_at);
+        if (!Number.isFinite(startSec)) return null;
+        const parts = verifiedPartsOf(sourceVod);
+        const segs = parts.length >= 2
+            ? parts.filter((pt) => pt.start - offsetSec < stopSec).map((pt) => `${Math.round((pt.start - offsetSec) * 1000)}:${Math.round((startSec + pt.streamOffset) * 1000)}`)
+            : [`${Math.round(-offsetSec * 1000)}:${Math.round(startSec * 1000)}`];
+        return segs.length ? segs.join(',') : null;
     }
     // The public count under the player: Media's public views (Live's read carries counts from Media when it has
     // them), with Live's old view_count only as the fallback. The owner's own "N watched" asks Media real=1 with the
@@ -1984,8 +1996,8 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         const side = companion({ kind: 'vod', id, watchId: vod.watch_id || null, chat: chatRows, chapters: mems, transcript: segs, long: Number(vod.duration_seconds) >= 3600,
             ...(chapterNote ? { notes: { chapters: chapterNote } } : {}) });
         const likes = await likesOf(req, 'vod', id);
-        if (seekRedirect(req, res, watchPath, seekOffset(req.query.t, vod.stream_started_at, vod.duration_seconds))) return;
-        const vodWallBaseMs = Number.isFinite(utcSeconds(vod.stream_started_at)) ? utcSeconds(vod.stream_started_at) * 1000 : null;
+        if (seekRedirect(req, res, watchPath, seekOffset(req.query.t, vod.stream_started_at, vod.duration_seconds, 0, verifiedPartsOf(vod)))) return;
+        const vodCopyMap = copyTimeMap(vod);
         return page(req, res, {
             index: !unlisted && !ownOnly && !thin,
             noindex: unlisted || ownOnly || thin,
@@ -2016,7 +2028,7 @@ ${partNav}
 ${manageable ? ownerBar('vod', id, vod, !owns(req, 'vod', vod)) : ''}
 <div class="ovv-head-row">
 ${channelRow(vod.username, channelName, vod.follower_count)}
-<div class="ovv-actions-shell"><div class="ovv-actions">${likeButton(likes, 'vod', id)}${raw(saveButton('vod', id, vod.title || 'Stream replay', `${base}${watchPath}`))}${raw(shareButton({ cls: 'ovv-btn', url: `${base}${watchPath}`, title: vod.title || 'Stream recording', text: about, image: httpsUrl(vod.thumbnail_url) || '', timeFrom: '.ovv-player' }))}${saveForm}${downloadMenu({ kind: 'vod', id, item: vod, has: { transcript: segs.length, chat: chatRows ? chatRows.rows.length + chatRows.leftOut : 0, chapters: mems.length } })}${ownOnly ? '' : clipAction(req, id, vod)}${watchMore({ path: watchPath, kind: 'vod', items: moreItems, wallBaseMs: vodWallBaseMs, download: true, extras: html`${partyLink(watchPath, vod.title || 'Stream recording', vod)}${raw(askAgent({ text: `About the video “${vod.title || 'Stream recording'}” on OpenVibe.Video (${base}${watchPath}): ` }))}` })}</div></div>
+<div class="ovv-actions-shell"><div class="ovv-actions">${likeButton(likes, 'vod', id)}${raw(saveButton('vod', id, vod.title || 'Stream replay', `${base}${watchPath}`))}${raw(shareButton({ cls: 'ovv-btn', url: `${base}${watchPath}`, title: vod.title || 'Stream recording', text: about, image: httpsUrl(vod.thumbnail_url) || '', timeFrom: '.ovv-player' }))}${saveForm}${downloadMenu({ kind: 'vod', id, item: vod, has: { transcript: segs.length, chat: chatRows ? chatRows.rows.length + chatRows.leftOut : 0, chapters: mems.length } })}${ownOnly ? '' : clipAction(req, id, vod)}${watchMore({ path: watchPath, kind: 'vod', items: moreItems, copyMap: vodCopyMap, download: true, extras: html`${partyLink(watchPath, vod.title || 'Stream recording', vod)}${raw(askAgent({ text: `About the video “${vod.title || 'Stream recording'}” on OpenVibe.Video (${base}${watchPath}): ` }))}` })}</div></div>
 </div>
 ${vod.is_recording ? html`<p class="ovv-recording" role="status"><i class="ovg-fill" data-ov-icon="circle" aria-hidden="true"></i> This recording is still in progress. <a href="${liveChannel}">Watch the live channel</a>.</p>` : ''}
 </div>
@@ -2134,8 +2146,8 @@ ${more || ''}
         // No mappable window (re-check 16:50): both seek forms stay on the plain page -- a wall-clock
         // link would fall back to source offset 0 (a plausible but wrong seek), and a relative seek
         // has no verified end to count back from.
-        if (clipWin && seekRedirect(req, res, watchPath, seekOffset(req.query.t, sourceVod && sourceVod.stream_started_at, clipWin.stop - clipWin.start, clipWin.start))) return;
-        const clipWallBaseMs = clipWin && sourceVod && sourceVod !== 'down' && Number.isFinite(utcSeconds(sourceVod.stream_started_at)) ? (utcSeconds(sourceVod.stream_started_at) + clipWin.start) * 1000 : null;
+        if (clipWin && seekRedirect(req, res, watchPath, seekOffset(req.query.t, sourceVod && sourceVod.stream_started_at, clipWin.stop - clipWin.start, clipWin.start, sourceVod && sourceVod !== 'down' ? verifiedPartsOf(sourceVod) : null))) return;
+        const clipCopyMap = clipWin && sourceVod && sourceVod !== 'down' ? copyTimeMap(sourceVod, clipWin.start, clipWin.stop) : null;
         return page(req, res, {
             index: !unlisted && !ownOnly && !aiClip,
             noindex: unlisted || ownOnly || aiClip,
@@ -2164,7 +2176,7 @@ ${labelsUi.chips(labelsUi.inForce(clip))}
 ${manageable ? ownerBar('clip', id, clip, !owns(req, 'clip', clip)) : ''}
 <div class="ovv-head-row">
 ${channelRow(clip.source_streamer_username || clip.username, clip.source_streamer_display_name || clip.display_name || clip.username, clip.follower_count)}
-<div class="ovv-actions-shell"><div class="ovv-actions">${likeButton(likes, 'clip', id)}${raw(saveButton('clip', id, clip.title || 'Clip', `${base}${watchPath}`))}${raw(shareButton({ cls: 'ovv-btn', url: `${base}${watchPath}`, title: clip.title || 'Clip', text: clip.ai_overview || attribution, image: httpsUrl(clip.thumbnail_url) || '', timeFrom: '.ovv-player' }))}${saveForm}${cutting ? '' : downloadMenu({ kind: 'clip', id, item: clip, has: { transcript: segs.length } })}${fullRecording ? html`<a class="ovv-btn ovv-full-rec" href="${fullRecording}" title="Watch the recording it was cut from, from this moment"><i class="ovg-fill" data-ov-icon="film" aria-hidden="true"></i> Full recording</a>` : ''}${watchMore({ path: watchPath, kind: 'clip', items: moreItems, wallBaseMs: clipWallBaseMs, download: !cutting, extras: html`${fullRecording ? html`<a class="ovv-btn ovv-more-full" href="${fullRecording}" title="Watch the recording it was cut from, from this moment"><i class="ovg-fill" data-ov-icon="film" aria-hidden="true"></i> Full recording</a>` : ''}${cutting ? '' : partyLink(watchPath, clip.title || 'Clip', clip)}${raw(askAgent({ text: `About the clip “${clip.title || 'Clip'}” on OpenVibe.Video (${base}${watchPath}): ` }))}` })}</div></div>
+<div class="ovv-actions-shell"><div class="ovv-actions">${likeButton(likes, 'clip', id)}${raw(saveButton('clip', id, clip.title || 'Clip', `${base}${watchPath}`))}${raw(shareButton({ cls: 'ovv-btn', url: `${base}${watchPath}`, title: clip.title || 'Clip', text: clip.ai_overview || attribution, image: httpsUrl(clip.thumbnail_url) || '', timeFrom: '.ovv-player' }))}${saveForm}${cutting ? '' : downloadMenu({ kind: 'clip', id, item: clip, has: { transcript: segs.length } })}${fullRecording ? html`<a class="ovv-btn ovv-full-rec" href="${fullRecording}" title="Watch the recording it was cut from, from this moment"><i class="ovg-fill" data-ov-icon="film" aria-hidden="true"></i> Full recording</a>` : ''}${watchMore({ path: watchPath, kind: 'clip', items: moreItems, copyMap: clipCopyMap, download: !cutting, extras: html`${fullRecording ? html`<a class="ovv-btn ovv-more-full" href="${fullRecording}" title="Watch the recording it was cut from, from this moment"><i class="ovg-fill" data-ov-icon="film" aria-hidden="true"></i> Full recording</a>` : ''}${cutting ? '' : partyLink(watchPath, clip.title || 'Clip', clip)}${raw(askAgent({ text: `About the clip “${clip.title || 'Clip'}” on OpenVibe.Video (${base}${watchPath}): ` }))}` })}</div></div>
 </div>
 </div>
 </div>

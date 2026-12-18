@@ -175,6 +175,16 @@ function localVideoAsset(port, url, method = 'GET', body = null, headers = {}) {
         });
         await page.waitForFunction(() => window.__copiedLink);
         assert.ok((await page.evaluate(() => window.__copiedLink || '')).includes('t=2026-10-12T09%3A32%3A45.500Z'), 'the copied link is wall-clock at the exact position');
+        // No wall-clock map (an upload's button): elapsed seconds, never a 1970 timestamp (20:41).
+        await page.evaluate(() => {
+            const b = document.querySelector('[data-ovv-copy-time]');
+            b.removeAttribute('data-ovv-copy-time-map');
+            window.__copiedLink = null;
+            b.click();
+        });
+        await page.waitForFunction(() => window.__copiedLink);
+        const plainLink = await page.evaluate(() => window.__copiedLink || '');
+        assert.ok(plainLink.includes('t=65') && !plainLink.includes('1970'), 'without a wall-clock map the copied link is elapsed seconds');
         process.stdout.write('clip-form-chrome: typed ISO dates submit in Chrome and land on the made clip\n');
         await ctx.close();
     } finally {

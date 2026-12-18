@@ -229,6 +229,13 @@ function vreq(base, path, { method = 'GET', cookie, form } = {}) {
         assert.ok(page.includes('ovv-about-parts'), 'the parts list renders for the joined recording');
         assert.ok(page.includes('Part 1') && page.includes('Part 2'), 'both verified parts are listed');
         assert.ok(page.includes('href="/v/6025?t=678"'), 'part 2 links to its video-time start');
+        const copyMap = (/<button[^>]*data-ovv-copy-time="[^"]*"[^>]*data-ovv-copy-time-map="([^"]+)"/.exec(page) || [])[1];
+        assert.strictEqual(copyMap, `0:${Date.UTC(2026, 9, 26, 20, 53, 39) + 28000},678000:${Date.UTC(2026, 9, 26, 20, 53, 39) + 709000}`, 'the copy-time map segments through the verified parts, not a flat stream start (20:41)');
+        const wall = await vreq(t.base, '/v/6025?t=2026-10-26T21%3A07%3A08.000Z');
+        assert.strictEqual(wall.status, 302, 'a wall-clock link into part 2 redirects to its video offset');
+        assert.strictEqual(wall.headers.location, '/v/6025?t=778', 'mapped through the verified parts: 100 s into part 2');
+        const gapWall = await vreq(t.base, '/v/6025?t=2026-10-26T21%3A05%3A26.000Z');
+        assert.strictEqual(gapWall.status, 200, 'a wall-clock time inside the gap has no video position: plain page');
         const partial = (await vreq(t.base, '/v/6037')).text;
         assert.ok(partial.includes('Part 2') && !partial.includes('Part 3'), 'a blank-offset part is never listed');
         assert.ok(partial.includes('href="/v/6037?t=678.5"'), 'a fractional part start is linked exactly, never floored (re-check)');
