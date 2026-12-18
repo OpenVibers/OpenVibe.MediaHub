@@ -980,20 +980,36 @@ function createVideoRoutes(ctx) {
         const length = seconds ? seconds < 60 ? `${seconds} s` : seconds < 3600 ? `${Math.round(seconds / 60)} min` : `${Math.floor(seconds / 3600)} h ${Math.round((seconds % 3600) / 60)} min` : '';
         return html`<span>${count.toLocaleString('en-US')} ${count === 1 ? 'view' : 'views'}</span>${watchedCount != null ? html`<span>· ${watchedCount.toLocaleString('en-US')} watched</span>` : ''}${age ? html`<span>· ${age}</span>` : ''}${visibilityBadge(visibility)}${length ? html`<span>· ${length}</span>` : ''}${resumed ? html`<span>· ${resumed}</span>` : ''}`;
     };
-    /** A joined recording's own account of its restarts (plan-continuity): null unless Live's parts
-     * list verifies at least two parts (the same checks chapters map through); the gap is the stream
-     * time between parts, left out of the video. Display only -- no seek is ever derived from it. */
+    /** A joined recording's own account of its parts (plan-continuity): null unless Live's parts
+     * list verifies at least two parts (the same checks chapters map through: nonblank, finite,
+     * nonnegative offsets and a finite positive duration -- a blank reads as 0 to Number(), so it
+     * must be refused explicitly); the gap is the stream time between parts, left out of the video.
+     * Wording stays neutral ("Recorded in N parts") unless the producer's own reason on every
+     * later part confirms a restart: a part boundary alone also happens on reconnects and manual
+     * joins, and proves nothing about why the recording split. Display only -- no seek from it. */
     function resumedFactOf(vod) {
         const rec = vod && vod.recording;
         if (!rec || !rec.joined || String(rec.vod_id) !== String(vod.id) || !Array.isArray(rec.parts)) return null;
+        const num = (v) => (v != null && String(v).trim() !== '' && Number.isFinite(Number(v)) ? Number(v) : null);
         const parts = rec.parts
-            .filter((p) => p && p.stream_offset_sec != null && p.start_sec != null && Number.isFinite(Number(p.stream_offset_sec)) && Number.isFinite(Number(p.start_sec)) && Number(p.duration_sec) > 0)
-            .map((p) => ({ streamOffset: Number(p.stream_offset_sec), duration: Number(p.duration_sec) }))
+            .map((p) => {
+                if (!p) return null;
+                const streamOffset = num(p.stream_offset_sec);
+                const start = num(p.start_sec);
+                const duration = num(p.duration_sec);
+                if (streamOffset == null || streamOffset < 0 || start == null || start < 0 || duration == null || duration <= 0) return null;
+                const why = String(p.why || p.reason || '').trim().toLowerCase();
+                return { streamOffset, duration, restart: p.restart === true || why === 'restart' };
+            })
+            .filter(Boolean)
             .sort((a, b) => a.streamOffset - b.streamOffset);
         if (parts.length < 2) return null;
         let gap = 0;
         for (let i = 1; i < parts.length; i++) gap += Math.max(0, parts[i].streamOffset - (parts[i - 1].streamOffset + parts[i - 1].duration));
-        return `Resumed ${parts.length - 1}× after a restart${gap > 0 ? ` · ${Math.round(gap)} s gap` : ''}`;
+        const tail = gap > 0 ? ` · ${Math.round(gap)} s gap` : '';
+        return parts.slice(1).every((p) => p.restart)
+            ? `Resumed ${parts.length - 1}× after a restart${tail}`
+            : `Recorded in ${parts.length} parts${tail}`;
     }
     // The public count under the player: Media's public views (Live's read carries counts from Media when it has
     // them), with Live's old view_count only as the fallback. The owner's own "N watched" asks Media real=1 with the
