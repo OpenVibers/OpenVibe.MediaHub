@@ -210,6 +210,22 @@ const VERSE = 'Got some ashwagandha. Got me some magnesium. Got me some daba. Go
         assert.strictEqual(own.headers['cache-control'], 'private, no-store', 'the owner\'s private download is never shared-cached');
     });
 
+    await check('Sharing failure fails closed on upload reads; the ZIP is byte-bounded (20:53)', async () => {
+        const otherPath = `/watch?v=${await watchOf(kimOther)}`;
+        const realShareOf = t.ctx.sharing.shareOf;
+        t.ctx.sharing.shareOf = async () => { throw new Error('sharing down'); };
+        try {
+            assert.strictEqual((await vreq(t.base, otherPath)).status, 404, 'anonymous: a failed share lookup is not a legacy public');
+            assert.strictEqual((await vreq(t.base, `/u/${kimOther}/download/all.zip`)).status, 404, 'anonymous download fails closed too');
+            assert.strictEqual((await vreq(t.base, otherPath, { cookie: kimCookie })).status, 200, 'the owner still sees their own page');
+        } finally { t.ctx.sharing.shareOf = realShareOf; }
+        const prevBound = t.ctx.config.uploadZipMaxBytes;
+        t.ctx.config.uploadZipMaxBytes = 64;
+        try {
+            assert.strictEqual((await vreq(t.base, `/u/${kimOther}/download/all.zip`)).status, 413, 'a ZIP over the byte bound is refused, not built unbounded');
+        } finally { t.ctx.config.uploadZipMaxBytes = prevBound; }
+    });
+
     await t.close();
     await live.close();
     done();

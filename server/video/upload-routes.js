@@ -425,7 +425,10 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
         if (own || who.staff) return true;
         if (row.state !== 'active' || row.status !== 'ready') return false;
         if (ctx.sharing) {
-            const share = await ctx.sharing.shareOf('video', row.id).catch(() => null);
+            // Failure is not absence (20:53): a lookup that throws fails closed; only a confirmed
+            // no-row falls through to the legacy column.
+            const share = await ctx.sharing.shareOf('video', row.id).catch(() => undefined);
+            if (share === undefined) return false;
             if (share) return await ctx.sharing.canView(req.viewer, 'video', row.id).catch(() => false);
         }
         return up.canSee(row, who);
@@ -551,7 +554,13 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
         // A viewer's clip of a public upload (M39): the owner keeps Studio; anyone signed in may cut
         // up to the clip cap from a public original, credited to them as a private copy of their own.
         const clipCap = (ctx.config.videoCuts && ctx.config.videoCuts.clipMaxSeconds) || 60;
-        const effPublic = ctx.videoCuts && ctx.videoCuts.effectivePublic ? await ctx.videoCuts.effectivePublic(row) : row.visibility === 'public';
+        // Resolved independently of the cuts helper and fail-closed (20:53), as in downloads.
+        const effPublic = await (async () => {
+            if (!ctx.sharing || !ctx.sharing.shareOf) return false;
+            const share = await ctx.sharing.shareOf('video', row.id).catch(() => undefined);
+            if (share === undefined) return false;
+            return share ? share.audience === 'public' : row.visibility === 'public';
+        })();
         const viewerClip = ready && row.state === 'active' && !row.edited_from && effPublic && !own && ctx.videoCuts && ctx.videoCuts.enabled;
         const clipForm = !viewerClip ? '' : signedIn(req)
             ? actionMenu({ icon: 'scissors', label: 'Clip', title: `Make a clip of up to ${clipCap} seconds`, cls: 'ovv-clipper', body: html`<p class="ovv-pop-title">Make a clip</p>
@@ -714,8 +723,8 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
         const row = await up.byId(req.params.id);
         if (!row || row.state === 'removed' || !(await maySeeUpload(req, row))) return notFound(req, res);
         const file = String(req.params.file || '');
-        const share = ctx.sharing ? await ctx.sharing.shareOf('video', row.id).catch(() => null) : null;
-        const effPublic = share ? share.audience === 'public' : row.visibility === 'public';
+        const share = ctx.sharing ? await ctx.sharing.shareOf('video', row.id).catch(() => undefined) : null;
+        const effPublic = share === undefined ? false : share ? share.audience === 'public' : row.visibility === 'public';
         const priv = signedIn(req) || !effPublic;
         const ready = row.status === 'ready' && row.state === 'active';
         const name = fileBase({ ...row, username: row.owner_username }, 'upload');
@@ -745,23 +754,28 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
         }
         const ai = ready ? await ctx.videoAi.forUpload(row) : null;
         const aiDone = Boolean(ai && (ai.status === 'done' || (Array.isArray(ai.segments) && ai.segments.length)));
-        const segs = aiDone ? transcriptLines(ai.segments) : [];
-        const chs = aiDone ? chapterRows(ai.chapters) : [];
+        // Built lazily per file (20:53): a transcript-only read never pays for chapters, and back.
+        const loadSegs = () => (aiDone ? transcriptLines(ai.segments) : []);
+        const loadChs = () => (aiDone ? chapterRows(ai.chapters) : []);
         const infoItem = { ...row, username: row.owner_username, ai_overview: aiDone ? ai.overview : null, view_count: row.views };
         const textFiles = () => {
             const out = [];
+            const segs = loadSegs();
+            const chs = loadChs();
             if (segs.length) for (const ext of ['txt', 'srt', 'vtt', 'json']) out.push({ name: `${name}.transcript.${ext}`, data: ext === 'vtt' ? renderCaptionsVtt(segs) : transcriptFormats[ext](meta, segs) });
             if (chs.length) out.push({ name: `${name}.chapters.txt`, data: chapterFormats.txt(meta, chs) }, { name: `${name}.chapters.vtt`, data: renderChaptersVtt(chs, seconds) }, { name: `${name}.chapters.json`, data: chapterFormats.json(meta, chs) });
             return out;
         };
         const tr = /^transcript\.(txt|srt|vtt|json)$/.exec(file);
         if (tr) {
+            const segs = loadSegs();
             if (!segs.length) return missing();
             const ext = tr[1];
             return sendText(res, priv, `${name}.transcript.${ext}`, ext, ext === 'vtt' ? renderCaptionsVtt(segs) : transcriptFormats[ext](meta, segs));
         }
         const ch = /^chapters\.(txt|vtt|json)$/.exec(file);
         if (ch) {
+            const chs = loadChs();
             if (!chs.length) return missing();
             const ext = ch[1];
             return sendText(res, priv, `${name}.chapters.${ext}`, ext, ext === 'vtt' ? renderChaptersVtt(chs, seconds) : chapterFormats[ext](meta, chs));
@@ -773,6 +787,8 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
             const info = infoJson(meta, infoItem, 'upload', { video: `${meta.url}/download/video`, ...listing });
             if (file === 'info.json') return sendText(res, priv, `${name}.info.json`, 'json', info);
             texts.push({ name: `${name}.info.json`, data: info });
+            const zipMaxBytes = Number(ctx.config && ctx.config.uploadZipMaxBytes) || 8 * 1024 * 1024;
+            if (texts.reduce((n, t) => n + Buffer.byteLength(t.data), 0) > zipMaxBytes) return res.status(413).set({ 'Content-Type': 'text/plain; charset=utf-8', 'X-Robots-Tag': 'noindex' }).send('Too large');
             return sendText(res, priv, `${name}.zip`, 'zip', zip(texts.map((t) => ({ name: `${name}/${t.name}`, data: t.data }))));
         }
         return missing();
