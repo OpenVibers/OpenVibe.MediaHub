@@ -256,6 +256,24 @@ const VERSE = 'Got some ashwagandha. Got me some magnesium. Got me some daba. Go
         } finally {
             t.ctx.sharing.shareOf = realShareOf;
         }
+        // Without the cuts helper the listing still resolves independently and fails closed (20:53):
+        // a link-audience, legacy-public upload gets no public JSON-LD from the legacy bit alone.
+        const realCuts = t.ctx.videoCuts;
+        t.ctx.videoCuts = { enabled: false };
+        try {
+            await dropShare();
+            await t.ctx.sharing.register(`user:${kim.subject}`, 'video', kimOther, 'link');
+            const page2 = await vreq(t.base, otherPath);
+            assert.ok(!anyLd(page2.text).some((x) => x['@type'] === 'VideoObject'), 'helper absent: link audience still unlists (no legacy fallback)');
+            await dropShare();
+            await t.ctx.sharing.register(`user:${kim.subject}`, 'video', kimOther, 'public');
+            const page3 = await vreq(t.base, otherPath);
+            assert.ok(anyLd(page3.text).some((x) => x['@type'] === 'VideoObject'), 'helper absent: a public audience still lists');
+        } finally {
+            t.ctx.videoCuts = realCuts;
+            await dropShare();
+            await db.query("UPDATE video_uploads SET visibility = 'public' WHERE id = $1", [kimOther]);
+        }
     });
 
     await t.close();

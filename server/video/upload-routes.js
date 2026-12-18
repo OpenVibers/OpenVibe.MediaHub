@@ -533,7 +533,14 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
         // Listed = ready and effectively Everyone-accessible right now (re-check): the sharing row
         // decides when there is one (fail-closed in the helper), else the legacy bit. This one
         // decision drives indexing, the page cache and the VideoObject structured data alike.
-        const effPublic = ctx.videoCuts && ctx.videoCuts.effectivePublic ? await ctx.videoCuts.effectivePublic(row) : row.visibility === 'public';
+        // Resolved independently of the cuts helper (20:53) and fail-closed: without a sharing
+        // lookup the legacy bit alone never lists an upload, helper or not.
+        const effPublic = await (async () => {
+            if (!ctx.sharing || !ctx.sharing.shareOf) return false;
+            const share = await ctx.sharing.shareOf('video', row.id).catch(() => undefined);
+            if (share === undefined) return false;
+            return share ? share.audience === 'public' : row.visibility === 'public';
+        })();
         const listed = ready && row.state === 'active' && effPublic;
         const channel = row.owner_username;
         // What this video is (the market outcomes): an upload, the day it was uploaded, how long it is, how many people
