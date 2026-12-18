@@ -54,7 +54,9 @@ function hostClient(t) {
    assert.equal((await get(`/i/${image.slug}`)).status,200);
    assert.equal((await get(`/api/v1/pictures/${image.id}`)).status,200);
    assert.equal((await get('/api/v1/gallery')).json().pictures.length,0);
-   assert.equal((await get(`/i/${image.slug}`,{as:a})).status,200);
+   const linkOnly = await get(`/i/${image.slug}`,{as:a});
+   assert.equal(linkOnly.status,200);
+   assert.ok(!linkOnly.text.includes('data-ov-page-open=') && !linkOnly.text.includes('data-ov-views-real='), 'unlisted pictures do not report opens or expose real counts');
  });
  await check('publishing requires owner, same origin and valid tags', async () => {
    // The picture is visible by its link, so a stranger is refused, not told it is missing.
@@ -68,6 +70,9 @@ function hostClient(t) {
    assert.equal((await get('/api/v1/gallery?q=unmatched')).json().pictures.length,0);
    const home = await get('/'); assert.equal(home.status,200,home.text); assert.ok(home.text.includes('Forest'));
    const page = await get(`/i/${image.slug}`); assert.ok(page.text.includes('ImageObject')); assert.ok(page.text.includes('index, follow'));
+   assert.ok(home.text.includes(`data-ov-view="media:object:${image.object_id}"`), 'the currently public gallery card emits an impression ref');
+   assert.ok(page.text.includes(`data-ov-page-open="media:object:${image.object_id}"`), 'the currently public detail emits an open ref');
+   assert.ok(!page.text.includes(`data-ov-view="media:object:${image.object_id}"`), 'an open is not also an impression');
    assert.ok((await get('/sitemap.xml')).text.includes(`/i/${image.slug}`));
  });
  await check('likes and daily views are idempotent and public-only', async () => {
@@ -80,6 +85,71 @@ function hostClient(t) {
    assert.equal((await get('/api/v1/gallery')).json().pictures.length,0);
    assert.equal((await get(`/api/v1/pictures/${image.id}`)).status,404);
    assert.equal((await get(`/i/${image.slug}/thumb.webp`)).status,404);
+   const ownerPage = await get(`/i/${image.slug}`, {as:a});
+   assert.equal(ownerPage.status,200);
+   assert.ok(!ownerPage.text.includes('data-ov-page-open=') && !ownerPage.text.includes('data-ov-views-real='), 'revocation also removes the owner page view ref');
+ });
+ await check('real picture counts require all three current owners to agree around the protected read', async () => {
+   const photo = (await t.ctx.pics.upload({ requester: `user:${a.subject}` },
+       { buffer: await sharp({create:{width:63,height:73,channels:3,background:'#725'}}).png().toBuffer(), name:'authority.png' },
+       { title:'Authority fixture', keepBoth:true })).image;
+   const pathname = `/i/${photo.slug}`;
+   const mainPath = `/api/v2/media-hub/objects/${photo.object_id}`;
+   const aView = { kind:'user', subject:a.subject };
+   const bView = { kind:'user', subject:b.subject };
+   const ownerRead = (r) => r.path === '/api/v1/views/counts' && new URLSearchParams(r.query).has('real');
+   const objectRead = (r) => r.method === 'GET' && r.path === mainPath;
+   let changeWhileReading = null;
+   t.media.state.viewCounts = async (refs, real) => {
+     if (real && changeWhileReading) await changeWhileReading();
+     return Object.fromEntries(refs.map((r) => [`${r.service}:${r.kind}:${r.id}`, {
+       views: 456, ...(real ? { real: { watched: 789 } } : {}),
+     }]));
+   };
+   const inspect = async (as, exposed, fetched = exposed) => {
+     t.media.reset();
+     const out = await get(pathname, { as });
+     assert.equal(out.status, 200);
+     assert.match(out.text, />456 views</, 'the public counter works independently');
+     assert.ok(out.text.includes(`data-ov-page-open="media:object:${photo.object_id}"`));
+     assert.equal(out.text.includes('data-ov-views-real='), exposed);
+     assert.equal(t.media.requests.some(ownerRead), fetched);
+     if (exposed) assert.match(out.headers.get('cache-control'), /private.*no-store/);
+     return t.media.requests.slice();
+   };
+   try {
+     assert.equal((await get(`/api/v1/images/${photo.slug}/publication`, { as:a, json:{listed:true}, headers:same })).status, 200);
+     const good = await inspect(a, true);
+     const i = good.findIndex(ownerRead);
+     assert.ok(good.slice(0, i).some(objectRead) && good.slice(i + 1).some(objectRead), 'the exact Media owner is read both before and after real counts');
+     await inspect(b, false);
+     await inspect(undefined, false);
+
+     // Complete an actual SDK transfer while the previous owner's analytics are in flight. The SDK moved the share,
+     // not the old picture and Media rows. The response must discard the counts; subsequent requests must not fetch them.
+     const transfer = await t.ctx.sharing.transfer(aView, 'picture', photo.id, { to:{ type:'user', id:b.subject } });
+     changeWhileReading = async () => {
+       changeWhileReading = null;
+       await t.ctx.sharing.accept(bView, 'picture', photo.id, transfer.id);
+     };
+     await inspect(a, false, true);
+     assert.deepEqual((await t.ctx.sharing.shareOf('picture', photo.id)).owner_subject, { type:'user', id:b.subject });
+     await inspect(a, false);
+     await inspect(b, false);
+
+     // Repair only the old picture row: the backing object still belongs to the old subject.
+     await t.ctx.s.db.query('UPDATE pics_images SET owner = $2 WHERE id = $1', [photo.id, `user:${b.subject}`]);
+     await inspect(b, false);
+     t.media.objectOf(photo.object_id).owner_subject = b.subject;
+     await inspect(b, true);
+     await inspect(a, false);
+     // Even if the share stays unchanged, a backing-owner change during the metrics fetch vetoes serialization.
+     changeWhileReading = () => { t.media.objectOf(photo.object_id).owner_subject = a.subject; };
+     await inspect(b, false, true);
+   } finally {
+     t.media.state.viewCounts = null;
+     await t.ctx.s.db.query('UPDATE pics_images SET listed = false WHERE id = $1', [photo.id]);
+   }
  });
  await check('moderation removes public pictures and owner can unpublish', async () => {
    assert.equal((await pub(a,{listed:true})).status,200);
