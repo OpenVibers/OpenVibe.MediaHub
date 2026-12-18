@@ -25,7 +25,7 @@ function fakeLive(feeds) {
 }
 function fakeIndexNow(enabled = true) {
     const pinged = [];
-    return { enabled, pinged, pingSoon: (urls) => { pinged.push(...urls); return urls.length; } };
+    return { enabled, pinged, pingSoon: (urls) => { pinged.push(...urls); return urls.length; }, ping: async (urls) => { pinged.push(...urls); return urls.length; } };
 }
 const quiet = { warn() {}, log() {} };
 

@@ -82,7 +82,16 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
             }
             primed = true;
             while (seen.size > maxRemembered) seen.delete(seen.values().next().value);
-            if (urls.length) indexnow.pingSoon([...urls, `${base}/sitemap.xml`]);
+            if (urls.length) {
+                // Eligibility was checked above, so it must govern the SEND, not a queue
+                // entry that can sit thirty seconds (00:36): send immediately when the
+                // client offers ping(); pingSoon remains the fallback for older clients.
+                // (The ?fresh=1 reads above need Live #1509 deployed to bypass its shared
+                // cache; against an older Live they degrade to the shared read, safely.)
+                const all = [...urls, `${base}/sitemap.xml`];
+                if (indexnow.ping) void indexnow.ping(all).catch((err) => log.warn(`[Video IndexNow] ping failed: ${(err && err.message) || err}`));
+                else indexnow.pingSoon(all);
+            }
             return { pinged: fresh };
         } finally { running = false; }
     }
