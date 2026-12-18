@@ -166,6 +166,14 @@ function fileOf(item) {
     return httpsUrl(item.file_url) || httpsUrl(item.playback_url);
 }
 
+/** Player prefs + captions ride the shared scripts only when the pinned openvibe-shared carries them
+ * (M25): ovServe.url throws for a file the pin lacks. They flip on by themselves at the pin bump. */
+const PREFS_SHARED = (() => {
+    const mine = [];
+    for (const n of ['player-prefs.js', 'ov-captions.js']) { try { ovServe.url(n); mine.push(n); } catch { /* not in the pin yet */ } }
+    return mine;
+})();
+
 /**
  * The file as a crawler should fetch it. openvibe.media's /v/<id> and /c/<id> answer search engines' bots with a page
  * (link previews), Googlebot-Video included, so structured data and the video sitemap ask with ?raw=1: always the bytes.
@@ -1970,8 +1978,8 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
             }),
             // ov-thread.js joins the comment box with the shared composer (GIFs, emoji, the + sheet, voice; the owner, 12-05:
             // "use unified"), keeping the look of the comments under videos.
-            sharedScripts: ['ov-views.js', 'ov-float.js', 'ov-thread.js'],
-            scripts: ['js/vod-pip.js', 'js/vod-stage.js', 'js/video.js', 'js/comments.js'],
+            sharedScripts: ['ov-views.js', 'ov-float.js', 'ov-thread.js', ...PREFS_SHARED],
+            scripts: ['js/vod-pip.js', 'js/vod-stage.js', 'js/video.js', 'js/video-prefs.js', 'js/comments.js'],
             localStyles: [...(manageable ? ['css/labels.css'] : [])],
             player: true,
             body: html`<div class="ovv-watch ovv-watch--vod">
@@ -2117,8 +2125,8 @@ ${more || ''}
                 jsonLd: videoLd({ base, path: watchPath, item: clip, title: clip.title || 'Clip', description: clip.ai_overview || factualDescription('clip', clip) || attribution, partOf: sourceVod && sourceVod !== 'down' && sourceVod.watch_id ? `/watch?v=${sourceVod.watch_id}` : (clip.vod_id ? `/v/${clip.vod_id}` : null) }),
                 image: httpsUrl(clip.thumbnail_url) || undefined, ogType: 'video.other',
             }),
-            sharedScripts: ['ov-views.js', 'ov-thread.js'],
-            scripts: ['js/video.js', 'js/comments.js'],
+            sharedScripts: ['ov-views.js', 'ov-thread.js', ...PREFS_SHARED],
+            scripts: ['js/video.js', 'js/video-prefs.js', 'js/comments.js'],
             localStyles: [...(manageable ? ['css/labels.css'] : [])],
             player: true,
             body: html`<div class="ovv-watch ovv-watch--clip">
