@@ -2593,25 +2593,28 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
         // served (re-check 16:50): a Sharing-only revocation must not leave a title, thumbnail or file
         // URL in the cached answer. The answer revalidates at every cache (max-age=0) so no edge can
         // hold the revoked metadata either. Age alone still serves stale behind a rebuild, as before.
-        // Only a snapshot this request verified is served (re-check 17:06): the rebuild it joins may
-        // have started before the revocation, so a still-revoked joined snapshot is rebuilt fresh past
-        // it, and uploads that still cannot be verified are omitted from this answer.
+        // Only a snapshot this request verified is served (re-checks 17:06/17:19): the snapshot is pinned
+        // before the first access check and that same snapshot is sent when it passes, so a rebuild
+        // publishing meanwhile never swaps the answer. The rebuild a revoked request joins may have
+        // started before the revocation, so a still-revoked joined snapshot is rebuilt fresh past it,
+        // and uploads that still cannot be verified are omitted from this answer.
         const sendXml = (xml) => res.type('application/xml').set('Cache-Control', cache.htmlHeaders({ maxAge: 0, swr: 0 })).send(xml);
         if (!sitemapCache) await rebuildSitemap();
-        else if (sitemapCache.uploads.length && !await uploadsStillPublic(sitemapCache.uploads)) {
+        const served = sitemapCache;
+        if (served.uploads.length && !await uploadsStillPublic(served.uploads)) {
             await rebuildSitemap();
-            let served = sitemapCache;
-            for (let attempt = 0; attempt < 2 && served.uploads.length && !await uploadsStillPublic(served.uploads); attempt++) {
+            let fresh = sitemapCache;
+            for (let attempt = 0; attempt < 2 && fresh.uploads.length && !await uploadsStillPublic(fresh.uploads); attempt++) {
                 await rebuildSitemap();
-                served = sitemapCache;
+                fresh = sitemapCache;
             }
-            if (served.uploads.length && !await uploadsStillPublic(served.uploads)) {
-                return sendXml(seo.sitemapXml(served.urls.filter((u) => !u.upload)));
+            if (fresh.uploads.length && !await uploadsStillPublic(fresh.uploads)) {
+                return sendXml(seo.sitemapXml(fresh.urls.filter((u) => !u.upload)));
             }
-            return sendXml(served.xml);
+            return sendXml(fresh.xml);
         }
-        else if (Date.now() - sitemapCache.at >= SITEMAP_TTL_MS) rebuildSitemap();
-        return sendXml(sitemapCache.xml);
+        if (Date.now() - served.at >= SITEMAP_TTL_MS) rebuildSitemap();
+        return sendXml(served.xml);
     });
     async function buildSitemap() {
         const [{ vods, clips }, uploaded, shelf] = await Promise.all([catalog(), ctx.videoUploads.latest(500), shelves.shelves()]);

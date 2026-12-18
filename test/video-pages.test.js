@@ -818,6 +818,39 @@ function countOccurrences(haystack, needle) {
         } finally {
             live.setDetailSlowMs(0);
         }
+        // A rebuild publishing DURING a passing verification must not swap the answer (re-check 17:19):
+        // the pinned snapshot is served though the newer build (with a second public upload) landed meanwhile.
+        await db.query("UPDATE shares SET audience = 'public' WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [String(id)]);
+        await expire();
+        assert.ok(await pollFor(titleLoc), 'public again for the pinned-snapshot scenario');
+        const kimB = t.network.addUser('kimSitemapB');
+        const cookieB = t.signIn(kimB);
+        const sameSiteB = { Cookie: cookieB, Origin: 'https://openvibe.video', 'Sec-Fetch-Site': 'same-origin' };
+        const startB = await request(t.base, '/api/v1/videos', 'openvibe.video', { method: 'POST', body: JSON.stringify({ title: 'Sitemap second', size: 10, content_type: 'video/mp4', name: 'v.mp4', visibility: 'public' }), headers: sameSiteB });
+        assert.strictEqual(startB.status, 201, startB.text);
+        const idB = JSON.parse(startB.text).upload.id;
+        await request(t.base, `/api/v1/videos/${idB}/parts/1`, 'openvibe.video', { method: 'PUT', body: Buffer.alloc(10, 1), headers: { ...sameSiteB, 'Content-Type': 'application/octet-stream' } });
+        await request(t.base, `/api/v1/videos/${idB}/complete`, 'openvibe.video', { method: 'POST', headers: sameSiteB });
+        for (let i = 0; i < 80; i++) { const rowB = await db.maybe('SELECT status, thumbnail_url FROM video_uploads WHERE id = $1', [idB]); if (rowB && rowB.status === 'ready' && rowB.thumbnail_url) break; await new Promise((r) => setTimeout(r, 50)); }
+        live.setDetailSlowMs(4000);
+        const cuts = t.ctx.videoCuts;
+        assert.ok(cuts && cuts.effectivePublic, 'the cuts service is reachable from the test');
+        const realEffective = cuts.effectivePublic;
+        let delayed = false;
+        try {
+            await expire();   // stale answer, background rebuild starts: verdicts fast (both uploads public), enrichment crawls
+            cuts.effectivePublic = async (row) => { delayed = true; await new Promise((r) => setTimeout(r, 2500)); return realEffective(row); };
+            const during = await getVideo('/sitemap.xml');
+            const duringText = during.text.replace(/&amp;/g, '&');
+            assert.ok(delayed, 'the verification really was slow');
+            assert.ok(duringText.includes(titleLoc), 'the pinned snapshot (with the first upload) is served');
+            assert.ok(!duringText.includes('Sitemap second'), 'though the newer build (with the second upload) published during the check');
+        } finally {
+            cuts.effectivePublic = realEffective;
+            live.setDetailSlowMs(0);
+        }
+        const afterText = (await getVideo('/sitemap.xml')).text.replace(/&amp;/g, '&');
+        assert.ok(afterText.includes('Sitemap second'), 'the next request serves the newer snapshot');
     });
 
     await check('a category page lists its recordings from Search, with the thumbnails Live has', async () => {
