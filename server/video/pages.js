@@ -63,7 +63,7 @@ const { createUploadApi, mountUploadPages } = require('./upload-routes');
 const { ACCESS_COOKIE, REFRESH_COOKIE } = require('../auth/sso');
 const { mountDownloads, downloadMenu, translationEntriesFor } = require('./downloads');
 const { actionMenu, deleteAction, menuLinks, companion, momentAt, momentStrip, whatItIs, shareButton, lengthWords, dayLabel, streamDate } = require('./watch-ui');
-const { moments, chapters, chapterTitle, resolveChapters, chapterSourceNote, mergeChapters, streamEventTitle, rundownChaptersOf, eventChaptersOf, clipChaptersOf, clipWindowOf, clipMomentRows, seekOffset, seekRedirect } = require('./chapters');
+const { moments, chapters, chapterTitle, resolveChapters, chapterSourceNote, mergeChapters, streamEventTitle, rundownChaptersOf, eventChaptersOf, clipChaptersOf, clipWindowOf, clipMomentRows, seekOffset, seekRedirect, joinedPartsOf } = require('./chapters');
 const { renderThread } = require('openvibe-shared/thread');
 // The composer under videos and pictures is the flat skin (Shared 4.364.0; the owner, 12-05: "I do like this style and
 // theme of these comment section here under videos"): a tinted well without a border, kept apart from the forum's classic.
@@ -411,6 +411,28 @@ function videoLd({ base, path, item, title, description, chapterList, partOf }) 
     };
 }
 
+/** JSON-LD Clip for a clip page (media-brain item 8, M70): the clip as a segment of its source
+ * recording -- exact window offsets from clipWindowOf (the one playback window; fractional ends
+ * stay fractional) and partOfVideo to the source page. Null without a source or a mappable
+ * window, so the VideoObject node stands alone there, as before. */
+function clipLd({ base, path, item, title, description, partOf }) {
+    const win = partOf ? clipWindowOf(item) : null;
+    if (!win) return null;
+    const thumb = httpsUrl(item.thumbnail_url);
+    return {
+        '@context': 'https://schema.org',
+        '@type': 'Clip',
+        name: String(title || item.title || 'Clip').slice(0, 110),
+        url: `${base}${path}`,
+        description: String(description || title || '').slice(0, 500) || undefined,
+        startOffset: win.start,
+        endOffset: win.stop,
+        partOfVideo: { '@type': 'VideoObject', url: `${base}${partOf}` },
+        ...(thumb ? { thumbnailUrl: [thumb] } : {}),
+        ...(item.created_at ? { uploadDate: isoTime(item.created_at) } : {}),
+    };
+}
+
 // A watch page's title: streamers reuse stream titles ("Fortnite!" titled twelve different recordings' pages on
 // 2026-10-17), so the channel and the day make each page's title its own in search results and browser tabs.
 function watchTitle(title, who, iso) {
@@ -462,20 +484,22 @@ function chatMessageRows(vod, messages, limit = 1000) {
     const streamStart = utcSeconds(vod && vod.stream_started_at);
     if (!Number.isFinite(streamStart) || !Array.isArray(messages)) return null;
     // A whole recording (its parts joined, Live's recording.parts): each message at its moment in the video, the time
-    // between parts left out.
-    const rec = vod.recording;
-    const whole = rec && rec.joined && String(rec.vod_id) === String(vod.id) && Array.isArray(rec.parts)
-        ? rec.parts.filter((p) => p && p.stream_offset_sec != null && Number(p.duration_sec) > 0) : null;
-    if (whole && whole.length > 1) {
+    // between parts left out. A known joined recording maps only through its verified parts (re-checks
+    // 16:23/16:50, the same validated list chapters use): a part with unusable metadata -- or no parts
+    // list at all -- is left out (zero verified parts), never approximated by single-part math.
+    const whole = joinedPartsOf(vod);
+    if (whole) {
         const rows = [];
         for (const m of messages) {
             if (!m || typeof m !== 'object' || m.is_deleted || m.is_filtered || m.message_type !== 'chat') continue;
             const at = utcSeconds(m.timestamp);
             if (!Number.isFinite(at)) continue;
             const s = at - streamStart;
-            const p = whole.find((x) => s >= Number(x.stream_offset_sec) && s <= Number(x.stream_offset_sec) + Number(x.duration_sec) + 1);
+            const p = whole.find((x) => s >= x.streamOffset && s < x.streamOffset + x.duration);   // the chapters bound (re-check 17:06): no second of grace into the gap
             if (!p) continue;
-            rows.push({ offset: Math.floor(Number(p.start_sec) + s - Number(p.stream_offset_sec)), name: m.display_name || m.username || '', username: m.username || '', sentAt: new Date(at * 1000).toISOString(), text: m.message == null ? '' : String(m.message) });
+            // Fractional offset preserved (05:19): a message 0.3s into a part keeps
+            // its true place -- only the display label rounds (watch-ui clockOf).
+            rows.push({ offset: p.startSec + s - p.streamOffset, name: m.display_name || m.username || '', username: m.username || '', sentAt: new Date(at * 1000).toISOString(), text: m.message == null ? '' : String(m.message) });
         }
         rows.sort((a, b) => a.offset - b.offset);
         if (!rows.length) return null;
@@ -495,7 +519,7 @@ function chatMessageRows(vod, messages, limit = 1000) {
         const offset = at - start;
         if (offset < 0) continue;
         if (Number.isFinite(end) && offset > end - start + 60) continue;
-        rows.push({ offset: Math.floor(offset), name: m.display_name || m.username || '', username: m.username || '', sentAt: new Date(at * 1000).toISOString(), text: m.message == null ? '' : String(m.message) });
+        rows.push({ offset, name: m.display_name || m.username || '', username: m.username || '', sentAt: new Date(at * 1000).toISOString(), text: m.message == null ? '' : String(m.message) });
     }
     rows.sort((a, b) => a.offset - b.offset);
     if (!rows.length) return null;
@@ -2297,6 +2321,11 @@ ${more || ''}
             if (!fresh || fresh.visibility !== 'public') moment = null;
         }
 
+        // The Clip node's partOfVideo and the VideoObject's isPartOf name the source only
+        // through the final authority below (sourceHref: the freshly read, currently public
+        // bound source) -- never a catalog copy or a bare vod_id guess, and the whole
+        // structured-data block is suppressed when the final clip is not (or no longer)
+        // public, so an unlisted clip carries neither relationship however it was warmed.
         const clipWin = clipWindowOf(clip);
         // No mappable window (re-check 16:50): both seek forms stay on the plain page -- a wall-clock
         // link would fall back to source offset 0 (a plausible but wrong seek), and a relative seek
@@ -2406,7 +2435,8 @@ ${more || ''}
             ...(ownOnly || aiClip || finalUnlisted ? {} : {
                 // The clip's chapters ride its VideoObject as Clip parts (M47), bounded by
                 // the final clip window; emitted only on the bound pair proof above (11:31).
-                jsonLd: videoLd({ base, path: watchPath, item: clip, title: clip.title || 'Clip', description: clip.ai_overview || factualDescription('clip', clip) || attribution, chapterList: partsProven ? clipChapters : [], partOf: sourceHref }),
+                // Beside it, the Clip node names the window in its source (M70).
+                jsonLd: [videoLd({ base, path: watchPath, item: clip, title: clip.title || 'Clip', description: clip.ai_overview || factualDescription('clip', clip) || attribution, chapterList: partsProven ? clipChapters : [], partOf: sourceHref }), clipLd({ base, path: watchPath, item: clip, title: clip.title || 'Clip', description: clip.ai_overview || factualDescription('clip', clip) || attribution, partOf: sourceHref })].filter(Boolean),
                 image: thumbVariant(clip.thumbnail_url) || undefined, ogType: 'video.other',
             }),
             sharedScripts: ['ov-views.js', 'ov-thread.js', ...PREFS_SHARED, ...TIMELINE_SHARED],
@@ -2857,12 +2887,12 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
     }
     /** The whole catalog, waiting for a walk when there is none yet or it is old (the sitemap). */
     function catalog() {
-        if (catalogCache && Date.now() - catalogCache.at < SITEMAP_TTL_MS) return Promise.resolve(catalogCache);
+        if (catalogCache && catalogCache.at - Date.now() <= 60_000 && Date.now() - catalogCache.at < SITEMAP_TTL_MS) return Promise.resolve(catalogCache);
         return refreshCatalog();
     }
     /** What is known now, never waiting: a stale or missing catalog starts a walk in the background. */
     async function catalogIndex() {
-        if (!catalogCache || Date.now() - catalogCache.at >= SITEMAP_TTL_MS) refreshCatalog().catch(() => {});
+        if (!catalogCache || catalogCache.at - Date.now() > 60_000 || Date.now() - catalogCache.at >= SITEMAP_TTL_MS) refreshCatalog().catch(() => {});
         return catalogCache ? catalogCache.index : new Map();
     }
 
@@ -2877,9 +2907,6 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
         }
         return out;
     }
-    async function uploadsStillPublic(rows) {
-        return (await publicVerdicts(rows)).every(Boolean);
-    }
     let sitemapCache = null;     // { at, xml, uploads: the published upload rows }
     let sitemapBuilding = null;
     function rebuildSitemap() {
@@ -2888,6 +2915,101 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
             sitemapBuilding.catch(() => {}).finally(() => { sitemapBuilding = null; });
         }
         return sitemapBuilding;
+    }
+    // One chapter-time validation for upload moments at build and serve (11:20 follow-up): the
+    // watch page's rule -- finite, non-negative offsets only -- over the stored rows, with
+    // duplicate links dropped. Callers pass their lastmod policy (build: the upload's day;
+    // serve: the cached entry's day).
+    function uploadMomentEntries(row, lastmodOf) {
+        let chapters = row.chapters_json;
+        if (typeof chapters === 'string') { try { chapters = JSON.parse(chapters); } catch { return []; } }
+        const at = row.watch_id ? `/watch?v=${row.watch_id}` : `/u/${row.id}`;
+        const cut = at.includes('?') ? '&' : '?';
+        const seen = new Set();
+        const out = [];
+        for (const c of (Array.isArray(chapters) ? chapters : []).slice(0, 200)) {
+            const off = Number(c && (c.offset_seconds != null ? c.offset_seconds : c.start));
+            if (!Number.isFinite(off) || off < 0) continue;
+            const loc = `${base}${at}${cut}t=${off}`;
+            if (seen.has(loc)) continue;
+            seen.add(loc);
+            out.push({ loc, lastmod: lastmodOf(loc), upload: String(row.id) });
+        }
+        return out;
+    }
+    // The serve-time sitemap answer (20:53, re-checks 21:34, 11:20, 11:31): ONE current snapshot --
+    // ready uploads and their shares re-read here, over the published watch rows and the
+    // chapter-moment rows together -- decides every upload-backed entry in the
+    // answer: watch entries, upload-only channels and chapter moments. A turn-private between
+    // two reads therefore cannot drop the moments while keeping the cached watch URL, title,
+    // thumbnail and file. A published upload failing the snapshot returns null and the caller
+    // rebuilds (fail-closing if the rebuild still cannot verify); every other unverified
+    // upload-backed entry is simply omitted. Moments are re-derived from the snapshot's rows,
+    // so a revocation leaves at the very next serve and a restore returns likewise; a failed
+    // read verdicts everything false (fail closed). The cache stays untouched.
+    async function serveableSitemapXml(entry) {
+        if (!entry || !Array.isArray(entry.urls)) return entry && entry.xml;
+        let rows = [];
+        let readFailed = false;
+        try {
+            rows = await ctx.s.db.many(`SELECT u.id, u.watch_id, u.visibility, u.updated_at, a.chapters AS chapters_json, s.audience AS share_audience
+                FROM video_uploads u
+                JOIN video_upload_ai a ON a.upload_id = u.id AND a.status = 'done'
+                LEFT JOIN shares s ON s.service = 'mediahub' AND s.kind = 'video' AND s.resource_id = u.id
+                WHERE u.status = 'ready' AND u.state = 'active' AND a.chapters IS NOT NULL
+                ORDER BY u.updated_at DESC LIMIT 500`) || [];
+        } catch { readFailed = true; }
+        // The verdicts come from ONE CURRENT snapshot (11:31), never the cached rows: removal
+        // flips an upload's state without touching its share, so a cached row still reads
+        // public while the upload is gone. Rows are re-read with their shares here; a missing
+        // or no-longer-ready/active row verdicts false and every entry it backs is omitted.
+        const ids = new Set();
+        for (const u of entry.uploads || []) ids.add(String(u.id));
+        if (entry.momentUploadByLoc) for (const id of entry.momentUploadByLoc.values()) ids.add(String(id));
+        for (const r of rows) ids.add(String(r.id));
+        const verdicts = new Map();
+        if (!readFailed && ids.size) {
+            try {
+                // Readiness and share audience in ONE read (12:12), for the exact candidate
+                // ids (11:40): split reads let a removal between them pair a stale active
+                // row with its unchanged public share. One row image decides -- ready+active
+                // and effectively public, or the upload (and every entry it backs) is out.
+                const current = await ctx.s.db.many(`SELECT u.id, u.status, u.state, u.visibility, s.audience AS share_audience
+                    FROM video_uploads u
+                    LEFT JOIN shares s ON s.service = 'mediahub' AND s.kind = 'video' AND s.resource_id = u.id
+                    WHERE u.id = ANY($1)`, [[...ids]]) || [];
+                const byId = new Map(current.map((r) => [String(r.id), r]));
+                for (const id of ids) {
+                    const r = byId.get(id);
+                    verdicts.set(id, Boolean(r && r.status === 'ready' && r.state === 'active'
+                        && (r.share_audience != null ? r.share_audience === 'public' : r.visibility === 'public')));
+                }
+            } catch { readFailed = true; }
+        }
+        if (readFailed) for (const id of ids) verdicts.set(id, false);
+        if ((entry.uploads || []).some((u) => verdicts.get(String(u.id)) !== true)) return null;
+        const cachedMoments = entry.momentUploadByLoc;
+        const userLive = new Set();
+        for (const u of entry.uploads || []) if (verdicts.get(String(u.id)) === true && u.owner_username) userLive.add(u.owner_username);
+        const kept = [];
+        const keptLocs = new Set();
+        for (const u of entry.urls) {
+            if (cachedMoments && cachedMoments.has(u.loc)) continue;                    // moments re-derived below
+            if (u.upload != null && verdicts.get(String(u.upload)) !== true) continue;  // watch entries
+            if (u.uploadOnly && !userLive.has(u.uploadOnly)) continue;                  // upload-only channels
+            kept.push(u); keptLocs.add(u.loc);
+        }
+        const cachedDays = new Map(entry.urls.filter((u) => u.lastmod).map((u) => [u.loc, u.lastmod]));
+        const derived = [];
+        for (const row of rows) {
+            if (verdicts.get(String(row.id)) !== true) continue;
+            for (const e of uploadMomentEntries(row, (loc) => cachedDays.get(loc))) {
+                if (keptLocs.has(e.loc)) continue;   // deduplicate links
+                keptLocs.add(e.loc);
+                derived.push(e);
+            }
+        }
+        return seo.sitemapXml([...kept, ...derived]);
     }
     r.get('/sitemap.xml', async (req, res) => {
         // A warmed sitemap revalidates its uploads against the current Sharing audience before it is
@@ -2902,14 +3024,21 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
         const sendXml = (xml) => res.type('application/xml').set('Cache-Control', cache.htmlHeaders({ maxAge: 0, swr: 0 })).send(xml);
         if (!sitemapCache) await rebuildSitemap();
         const served = sitemapCache;
-        if (served.uploads.length && !await uploadsStillPublic(served.uploads)) {
+        // One serve-time snapshot decides the whole answer (11:20): serveableSitemapXml returns
+        // null only when a published upload failed that snapshot, and this request then rebuilds
+        // past it (a rebuild joined mid-flight may predate the revocation, so it re-verifies up
+        // to twice) before fail-closing to Live items only.
+        let xml = await serveableSitemapXml(served);
+        if (xml === null) {
             await rebuildSitemap();
             let fresh = sitemapCache;
-            for (let attempt = 0; attempt < 2 && fresh.uploads.length && !await uploadsStillPublic(fresh.uploads); attempt++) {
+            xml = await serveableSitemapXml(fresh);
+            for (let attempt = 0; attempt < 2 && xml === null; attempt++) {
                 await rebuildSitemap();
                 fresh = sitemapCache;
+                xml = await serveableSitemapXml(fresh);
             }
-            if (fresh.uploads.length && !await uploadsStillPublic(fresh.uploads)) {
+            if (xml === null) {
                 // Fail-closed fallback (re-check 18:11): uploads and upload-only channels go, and a
                 // mixed channel's lastmod is rebuilt from Live items only -- this snapshot may carry
                 // a revoked upload's newer day, which no verified read has confirmed.
@@ -2919,10 +3048,12 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
                 });
                 return sendXml(seo.sitemapXml(kept));
             }
-            return sendXml(fresh.xml);
+            return sendXml(xml);
         }
-        if (Date.now() - served.at >= SITEMAP_TTL_MS) rebuildSitemap();
-        return sendXml(served.xml);
+        // Expired -- or stamped far in the future by a clock step (11:40): a snapshot whose
+        // build finished under a jumped clock would otherwise never expire again.
+        if (served.at - Date.now() > 60_000 || Date.now() - served.at >= SITEMAP_TTL_MS) rebuildSitemap();
+        return sendXml(xml);
     });
     async function buildSitemap() {
         const [{ vods, clips }, uploaded, shelf] = await Promise.all([catalog(), ctx.videoUploads.latest(500), shelves.shelves()]);
@@ -2986,6 +3117,26 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
                 entry.upload = x.id;   // internal only: lets a serve omit unverifiable uploads (sitemapXml ignores it)
                 urls.push(entry);
         });
+        // Chapter moments of listed uploads (M49): the same addresses their Clip parts and moment pages
+        // carry, so a moment published while the process was down still reaches crawlers through here.
+        // The current effective audience decides per upload (share row over the legacy bit), fail closed.
+        const momentUploadByLoc = new Map();
+        try {
+            const rows = await ctx.s.db.many(`SELECT u.id, u.watch_id, u.visibility, u.updated_at, a.chapters AS chapters_json, s.audience AS share_audience
+                FROM video_uploads u
+                JOIN video_upload_ai a ON a.upload_id = u.id AND a.status = 'done'
+                LEFT JOIN shares s ON s.service = 'mediahub' AND s.kind = 'video' AND s.resource_id = u.id
+                WHERE u.status = 'ready' AND u.state = 'active' AND a.chapters IS NOT NULL
+                ORDER BY u.updated_at DESC LIMIT 500`);
+            for (const row of rows) {
+                const pub = row.share_audience != null ? row.share_audience === 'public' : row.visibility === 'public';
+                if (!pub) continue;
+                for (const e of uploadMomentEntries(row, () => day(row.updated_at))) {
+                    urls.push(e);
+                    momentUploadByLoc.set(e.loc, String(row.id));
+                }
+            }
+        } catch { /* moments are best-effort discovery; the watch pages above stand */ }
         // Chapter moments of the newest recordings and clips (M50): fresh reads decide (listed-public
         // right now, not thin), with the shared resolver rows the pages show. The cold build must not
         // wait on up to 200 sequential lookups (re-check): enrichment runs at bounded concurrency under
@@ -3029,7 +3180,7 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
             clearTimeout(timer);
             for (const rows of found) if (rows) urls.push(...rows);
         } catch { /* moments are best-effort discovery; the watch pages above stand */ }
-        sitemapCache = { at: Date.now(), xml: seo.sitemapXml(urls), uploads: published, urls, itemDays };
+        sitemapCache = { at: Date.now(), xml: seo.sitemapXml(urls), uploads: published, urls, itemDays, momentUploadByLoc };
         return sitemapCache;
     }
 
@@ -3204,4 +3355,4 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
     return r;
 }
 
-module.exports = { createVideoRoutes, chapters, chapterTitle, mergeChapters, streamEventTitle, rundownChaptersOf, eventChaptersOf, clipChaptersOf, clipWindowOf, parseChaptersText };
+module.exports = { createVideoRoutes, chapters, chapterTitle, mergeChapters, streamEventTitle, rundownChaptersOf, eventChaptersOf, clipChaptersOf, clipWindowOf, parseChaptersText, chatMessageRows, renderChaptersVtt };
