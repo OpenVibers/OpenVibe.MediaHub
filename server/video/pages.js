@@ -448,9 +448,9 @@ function chatMessageRows(vod, messages, limit = 1000) {
             const s = at - streamStart;
             const p = whole.find((x) => s >= x.streamOffset && s < x.streamOffset + x.duration);   // the chapters bound (re-check 17:06): no second of grace into the gap
             if (!p) continue;
-            const off = Math.floor(p.startSec + s - p.streamOffset);
-            if (off < p.startSec) continue;   // rounds back across the join: cannot be placed accurately (04:56)
-            rows.push({ offset: off, name: m.display_name || m.username || '', username: m.username || '', sentAt: new Date(at * 1000).toISOString(), text: m.message == null ? '' : String(m.message) });
+            // Fractional offset preserved (05:19): a message 0.3s into a part keeps
+            // its true place -- only the display label rounds (watch-ui clockOf).
+            rows.push({ offset: p.startSec + s - p.streamOffset, name: m.display_name || m.username || '', username: m.username || '', sentAt: new Date(at * 1000).toISOString(), text: m.message == null ? '' : String(m.message) });
         }
         rows.sort((a, b) => a.offset - b.offset);
         if (!rows.length) return null;
@@ -470,7 +470,7 @@ function chatMessageRows(vod, messages, limit = 1000) {
         const offset = at - start;
         if (offset < 0) continue;
         if (Number.isFinite(end) && offset > end - start + 60) continue;
-        rows.push({ offset: Math.floor(offset), name: m.display_name || m.username || '', username: m.username || '', sentAt: new Date(at * 1000).toISOString(), text: m.message == null ? '' : String(m.message) });
+        rows.push({ offset, name: m.display_name || m.username || '', username: m.username || '', sentAt: new Date(at * 1000).toISOString(), text: m.message == null ? '' : String(m.message) });
     }
     rows.sort((a, b) => a.offset - b.offset);
     if (!rows.length) return null;

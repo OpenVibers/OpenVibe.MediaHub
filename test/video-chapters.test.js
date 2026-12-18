@@ -57,7 +57,7 @@ const { mergeChapters, streamEventTitle, rundownChaptersOf, eventChaptersOf, cli
     ] } };
     const msg = (atSec, text) => ({ message_type: 'chat', timestamp: new Date(Date.parse('2026-01-01T00:00:00Z') + atSec * 1000).toISOString(), message: text, username: 'u1', display_name: 'U1' });
     const rows = chatMessageRows(jvod, [msg(5, 'early'), msg(20.1, 'sliver'), msg(35, 'later')], 10);
-    assert.deepStrictEqual(rows.rows.map((r) => [r.offset, r.text]), [[5, 'early'], [15, 'later']], 'the sliver message is omitted, never rounded back across the join');
+    assert.deepStrictEqual(rows.rows.map((r) => [Math.round(r.offset * 1000) / 1000, r.text]), [[5, 'early'], [10.5, 'sliver'], [15.6, 'later']], 'the sliver message keeps its fractional place inside its own part (05:19)');
 }
 assert.deepStrictEqual(rundownChaptersOf({ chapters: [{ sec: '', title: 'Blank' }, { sec: 100, title: 'Real topic' }] }, joinedVod([{ stream_offset_sec: 28, start_sec: 0, duration_sec: 678 }])), [{ offset_seconds: 72, description: 'Real topic' }], 'a blank Rundown timestamp drops instead of becoming a chapter at zero');
 // The creator editor's line format (M38): "m:ss Title", plain seconds, and its refusals.
