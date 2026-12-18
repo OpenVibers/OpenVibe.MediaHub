@@ -288,13 +288,49 @@ function createUploads({ s, media, config, log = console, events = null, sharing
         if (!Object.keys(patch).length && !audience) return row;
         if (patch.title) await media.vodUpdate(row.media_vod_id, { title: patch.title });
         const registered = audience && sharing ? await sharing.shareOf('video', row.id) : null;
-        if (audience && registered) await sharing.setAudience({ subject: row.owner.slice(5) }, 'video', row.id, audience);
+        if (audience && registered) {
+            // Authoritative audience write on an atomic revision (02:47, 03:10): the SDK
+            // Sharing update re-checks the revision inside its own transaction and runs
+            // every hook (visibility column, Media, Search) -- a direct SQL write or an
+            // unconditional setAudience would skip them and the staff limits. Legacy/API
+            // callers without a client revision write against the revision read in this
+            // call; a race during the write still loses as share.changed (412).
+            const rev = input.audienceRev != null ? String(input.audienceRev).split(':')[1] : String(registered.revision);
+            // The AUTHENTICATED actor, not the owner (02:58): a staff operator's
+            // Sharing limits (narrow-only) must apply to their write.
+            await sharing.update(input.actor || { subject: row.owner.slice(5) }, 'video', row.id, { audience }, { ifMatch: `"${rev}"` });
+        }
         else if (audience) {
-            // Imports and older rows can predate share.v1. Keep their visibility change working,
-            // then give them a share row for future edits and reads.
-            patch.visibility = visibilityOf(audience);
-            await media.vodUpdate(row.media_vod_id, { visibility: patch.visibility });
-            if (sharing) await sharing.register(row.owner, 'video', row.id, audience);
+            // Imports and older rows can predate share.v1 (03:27): register at the CURRENT
+            // audience first, then take the same authoritative actor + atomic-revision
+            // write as registered uploads -- a legacy row must not change audience
+            // outside the verified staff policy (a staff widening is refused here too).
+            // Only with no Sharing configured at all does the old direct column write stand.
+            if (sharing) {
+                // Bind the transition to the audience the form actually saw (03:37): if
+                // registration raced another writer, that writer's row is NOT ours to
+                // silently adopt -- a different audience there means the form is stale
+                // and must refresh, never a fresh-revision swap under the stale intent.
+                const sawAudience = audienceOf(row.visibility);
+                // A FAILED registration is a raced one (03:48): someone else registered
+                // first -- even at the same audience, their revision is not ours to adopt
+                // under this form. Refuse stale either way; the form refreshes.
+                try { await sharing.register(row.owner, 'video', row.id, sawAudience); }
+                catch { throw new UploadError(412, 'share.changed', 'This upload\'s sharing changed while it was being prepared; refresh and try again.'); }
+                const fresh = await sharing.shareOf('video', row.id);
+                if (!fresh) throw new UploadError(502, 'upload.share_failed', 'Sharing could not be prepared for this upload; nothing changed.');
+                if (fresh.audience !== sawAudience) throw new UploadError(412, 'share.changed', 'This upload\'s sharing changed while it was being prepared; refresh and try again.');
+                // No creation receipt exists: the SDK register is idempotent, so a row
+                // another request just created at the same audience and revision 1 is
+                // indistinguishable from ours. Stop after initialization (05:44): this
+                // edit asks for a fresh one, which then takes the registered path with
+                // its atomic revision. An unchanged audience needs no write at all, so
+                // metadata saves on a legacy row still land.
+                if (audience !== sawAudience) throw new UploadError(412, 'share.changed', 'Sharing was prepared for this upload; refresh and try again.');
+            } else {
+                patch.visibility = visibilityOf(audience);
+                await media.vodUpdate(row.media_vod_id, { visibility: patch.visibility });
+            }
         }
         return await maybePublished(Object.keys(patch).length ? await patchRow(row.id, patch) : await byId(row.id));
     }

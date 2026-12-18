@@ -11,6 +11,14 @@ const assert = require('assert');
 const http = require('http');
 const { boot, check, done } = require('./helpers/boot');
 
+function graphOf(html) {
+    const scripts = [...html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)];
+    assert.strictEqual(scripts.length, 1, 'one JSON-LD script');
+    const graph = JSON.parse(scripts[0][1]);
+    assert.strictEqual(graph['@context'], 'https://schema.org');
+    return graph['@graph'];
+}
+
 function vreq(base, path, { method = 'GET', cookie, json, body, form, noFollow = false } = {}) {
     return new Promise((resolve, reject) => {
         const u = new URL(base + path);
@@ -75,6 +83,29 @@ const VERSE = 'Got some ashwagandha. Got me some magnesium. Got me some daba. Go
         assert.ok(page.text.includes(`action="/u/${main}/delete"`), 'Delete');
         assert.ok(/<details class="ovv-panel ovv-owner" id="manage"/.test(page.text) && /name="visibility" value="unlisted" checked/.test(page.text), 'Edit opens the panel, the current choice picked');
         assert.ok(!page.text.includes('class="ovv-btn ovv-follow"'), 'no Follow on your own video');
+    });
+
+    await check('the editor badge and radio follow the current audience, not the legacy column (05:56)', async () => {
+        // Diverge the share row from the column directly: the upload is public in its
+        // legacy column but Anyone-with-the-link in Sharing, right now.
+        await db.exec("UPDATE shares SET audience = 'link' WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [String(kimOther)]);
+        assert.strictEqual((await db.maybe('SELECT visibility FROM video_uploads WHERE id = $1', [kimOther])).visibility, 'public', 'the legacy column still says public');
+        const page = await vreq(t.base, `/watch?v=${await watchOf(kimOther)}`, { cookie: kimCookie });
+        assert.strictEqual(page.status, 200);
+        assert.ok(/ovv-vis-badge--unlisted/.test(page.text), 'the badge shows the current link audience');
+        assert.ok(/name="visibility" value="unlisted" checked/.test(page.text), 'the current choice is picked in the editor');
+        assert.ok(!/name="visibility" value="public" checked/.test(page.text), 'Public is not picked');
+        // A title-only save from that editor keeps the link audience: it submits the
+        // picked radio and the form's own revision token, and publishes nothing.
+        const rev = (/name="aud_rev" value="([^"]+)"/.exec(page.text) || [])[1];
+        assert.ok(rev && rev.startsWith('link:'), `the form carries the current audience token (got ${rev})`);
+        const saved = await vreq(t.base, `/u/${kimOther}/manage`, { method: 'POST', cookie: kimCookie, form: { title: 'Cat on the stairs, renamed', visibility: 'unlisted', aud_rev: rev } });
+        assert.ok(saved.status >= 200 && saved.status < 400, `the save lands (${saved.status})`);
+        assert.strictEqual((await db.maybe("SELECT audience FROM shares WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [String(kimOther)])).audience, 'link', 'a title-only save does not publish the video');
+        assert.strictEqual((await db.maybe('SELECT title FROM video_uploads WHERE id = $1', [kimOther])).title, 'Cat on the stairs, renamed', 'the title saved');
+        // Restore the shared fixture for the checks that follow.
+        await db.exec("UPDATE shares SET audience = 'public' WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [String(kimOther)]);
+        await db.exec("UPDATE video_uploads SET title = 'Cat on the stairs' WHERE id = $1", [kimOther]);
     });
 
     await check('a guest: one row of actions, the channel with its videos and Follow; no owner tools', async () => {
@@ -509,6 +540,108 @@ const VERSE = 'Got some ashwagandha. Got me some magnesium. Got me some daba. Go
         assert.ok(!(await vreq(t.base, otherPath, { cookie: samCookie })).text.includes('Clip the best moment'), 'a short highlight on an oversized source shows no clip button');
         await db.query('UPDATE video_uploads SET duration_seconds = 300 WHERE id = $1', [kimOther]);
         assert.ok((await vreq(t.base, otherPath, { cookie: samCookie })).text.includes('Clip the best moment'), 'back inside the limit, the button returns');
+    });
+
+    await check('upload VideoObject structured data (M43): listed uploads only, chapters as parts', async () => {
+        // kimOther state isolated to this check (rebase on #698): whatever earlier checks left behind
+        // (visibility, a share row, duration) is reset here, and restored at the end.
+        await db.query("UPDATE video_uploads SET visibility = 'public', duration_seconds = 300 WHERE id = $1", [kimOther]);
+        await db.query("DELETE FROM shares WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [kimOther]);
+        await db.query(`INSERT INTO video_upload_ai (upload_id, status, attempts, overview, chapters, segments, highlights, language, updated_at)
+                        VALUES ($1, 'done', 1, '', $2, '[]', '[]', 'en', '2026-01-01T00:00:00.000Z')
+                        ON CONFLICT (upload_id) DO UPDATE SET status = 'done', chapters = $2, updated_at = EXCLUDED.updated_at`,
+            [kimOther, JSON.stringify([{ start: 0, title: 'Opening' }, { start: 30, title: 'The middle' }])]);
+        const otherPath = `/watch?v=${await watchOf(kimOther)}`;
+        const ld = graphOf((await vreq(t.base, otherPath)).text).find((x) => x['@type'] === 'VideoObject');
+        assert.ok(ld, 'a VideoObject on a listed upload');
+        assert.strictEqual(ld.url, `https://openvibe.video${otherPath}`);
+        assert.strictEqual(ld.name, 'Cat on the stairs');
+        assert.ok(Array.isArray(ld.hasPart) && ld.hasPart[1].name === 'The middle' && ld.hasPart[1].startOffset === 30, 'chapters ride as Clip parts');
+        const anyLd = (html) => [...html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)].flatMap((m) => { try { return JSON.parse(m[1])['@graph'] || []; } catch { return []; } });
+        for (const [path, cookie, what] of [[`/watch?v=${await watchOf(main)}`, null, 'unlisted'], [`/u/${kimPrivate}`, kimCookie, 'private']]) {
+            const page = await vreq(t.base, path, cookie ? { cookie } : {});
+            assert.ok(!anyLd(page.text).some((x) => x['@type'] === 'VideoObject'), `no VideoObject on a ${what} upload`);
+        }
+        // Current audience overrules the legacy bit both ways (re-check): link audience unlists a
+        // legacy-public upload (no VideoObject, noindex, never shared-cached); a public share row
+        // lists one whose legacy bit went stale-private.
+        const dropShare = () => db.query("DELETE FROM shares WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [kimOther]);
+        await dropShare();   // an earlier check left a public audience here; start from the legacy bit
+        await t.ctx.sharing.register(`user:${kim.subject}`, 'video', kimOther, 'link');
+        const downgraded = await vreq(t.base, otherPath);
+        assert.ok(!anyLd(downgraded.text).some((x) => x['@type'] === 'VideoObject'), 'link audience: no VideoObject despite the legacy public bit');
+        assert.ok(downgraded.text.includes('<meta name="robots" content="noindex">'), 'link audience: the page is no longer indexed');
+        assert.strictEqual(downgraded.headers['cache-control'], 'private, no-store', 'link audience: the page is never shared-cached');
+        await dropShare();
+        await db.query("UPDATE video_uploads SET visibility = 'private' WHERE id = $1", [kimOther]);
+        await t.ctx.sharing.register(`user:${kim.subject}`, 'video', kimOther, 'public');
+        const upgraded = await vreq(t.base, otherPath);
+        assert.ok(anyLd(upgraded.text).some((x) => x['@type'] === 'VideoObject'), 'a public audience overrules a stale private bit');
+        await dropShare();
+        await db.query("UPDATE video_uploads SET visibility = 'public' WHERE id = $1", [kimOther]);
+        // A failed share lookup fails closed (re-check): a legacy-public upload does not serve its page
+        // to a stranger while sharing is down; the owner still sees their own.
+        const realShareOf = t.ctx.sharing.shareOf;
+        t.ctx.sharing.shareOf = async () => { throw new Error('sharing down'); };
+        try {
+            assert.strictEqual((await vreq(t.base, otherPath)).status, 404, 'an anonymous GET 404s while the share lookup fails');
+            assert.strictEqual((await vreq(t.base, otherPath, { cookie: kimCookie })).status, 200, 'the owner still sees their own page');
+        } finally {
+            t.ctx.sharing.shareOf = realShareOf;
+        }
+        // Without the cuts helper the listing still resolves independently and fails closed (20:53):
+        // a link-audience, legacy-public upload gets no public JSON-LD from the legacy bit alone.
+        const realCuts = t.ctx.videoCuts;
+        t.ctx.videoCuts = { enabled: false };
+        try {
+            await dropShare();
+            await t.ctx.sharing.register(`user:${kim.subject}`, 'video', kimOther, 'link');
+            const page2 = await vreq(t.base, otherPath);
+            assert.ok(!anyLd(page2.text).some((x) => x['@type'] === 'VideoObject'), 'helper absent: link audience still unlists (no legacy fallback)');
+            await dropShare();
+            await t.ctx.sharing.register(`user:${kim.subject}`, 'video', kimOther, 'public');
+            const page3 = await vreq(t.base, otherPath);
+            assert.ok(anyLd(page3.text).some((x) => x['@type'] === 'VideoObject'), 'helper absent: a public audience still lists');
+        } finally {
+            t.ctx.videoCuts = realCuts;
+            await dropShare();
+            await db.query("UPDATE video_uploads SET visibility = 'public' WHERE id = $1", [kimOther]);
+        }
+        // The final snapshot governs (02:37): the fresh row + share row are read together
+        // after every render await, so once the share drops to link the page carries no
+        // indexable VideoObject, noindex, never shared-cached -- even though the legacy
+        // visibility bit still says public.
+        try {
+            await dropShare();
+            await t.ctx.sharing.register(`user:${kim.subject}`, 'video', kimOther, 'public');
+            const pagePublic = await vreq(t.base, otherPath);
+            assert.ok(anyLd(pagePublic.text).some((x) => x['@type'] === 'VideoObject'), 'public share: the VideoObject lists');
+            await db.query("UPDATE shares SET audience = 'link', revision = revision + 1 WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [kimOther]);
+            const page4 = await vreq(t.base, otherPath);
+            assert.strictEqual(page4.status, 200, 'revoked: the guest page renders');
+            assert.ok(!anyLd(page4.text).some((x) => x['@type'] === 'VideoObject'), 'revoked: no VideoObject from the early allow');
+            assert.ok(page4.text.includes('<meta name="robots" content="noindex">'), 'revoked: noindex');
+            assert.strictEqual(page4.headers['cache-control'], 'private, no-store', 'revoked: never shared-cached');
+        } finally {
+            await dropShare();
+            await db.query("UPDATE video_uploads SET visibility = 'public' WHERE id = $1", [kimOther]);
+        }
+        // Revoked to PRIVATE before rendering (22:03): the final authorization decides the
+        // response itself -- the guest gets the plain 404, never the rendered page; the
+        // owner still sees their own page, unindexed.
+        try {
+            await dropShare();
+            await t.ctx.sharing.register(`user:${kim.subject}`, 'video', kimOther, 'public');
+            await db.query("UPDATE shares SET audience = 'private', revision = revision + 1 WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [kimOther]);
+            assert.strictEqual((await vreq(t.base, otherPath)).status, 404, 'revoked to private: the guest gets no page at all');
+            const ownerPage = await vreq(t.base, otherPath, { cookie: kimCookie });
+            assert.strictEqual(ownerPage.status, 200, 'the owner still sees their own page');
+            assert.ok(ownerPage.text.includes('<meta name="robots" content="noindex">'), 'the owner page stays unindexed');
+            assert.ok(!/[\s\S]*VideoObject/.test(ownerPage.text.split('application/ld+json').slice(1).join('')), 'no VideoObject for the owner either while unlisted');
+        } finally {
+            await dropShare();
+            await db.query("UPDATE video_uploads SET visibility = 'public' WHERE id = $1", [kimOther]);
+        }
     });
 
     await check('a transcript line can be clipped in one tap (M44)', async () => {

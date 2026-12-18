@@ -164,7 +164,7 @@ function createUploadApi({ ctx, config }) {
         if (!row) return undefined;
         try {
             const b = req.body || {};
-            const updated = await up.update(row, { title: b.title, description: b.description, visibility: b.visibility, audience: b.audience });
+            const updated = await up.update(row, { title: b.title, description: b.description, visibility: b.visibility, audience: b.audience, audienceRev: b.aud_rev, actor: { subject: who(req).requester.slice(5) } });
             return res.json({ upload: { id: updated.id, title: updated.title, visibility: updated.visibility } });
         } catch (err) { return problem(res, err); }
     });
@@ -247,7 +247,7 @@ function createUploadApi({ ctx, config }) {
 /** The pages; `h` carries the video site's helpers (page, notFound, signedIn, ownerOf, mustSignIn, sameSite, isStaff, cards). */
 function mountUploadPages(r, h) {
     const { ctx, page, notFound, signedIn, ownerOf, mustSignIn, sameSite, isStaff, visibilityOptions, visibilityLabel, durationLabel, dateLabel, httpsUrl, fileOf, hlsAttrs, grid, card, renderCaptionsVtt, renderChaptersVtt, vttTime, sendVtt, notFoundVtt, playlistForm, upNext, whatItIs, shareButton, renderVod, renderClip, parseClock,
-        titleLine, watchFacts, watchAbout, watchMore, visibilityChoices, visibilityBadge, editButton, partyLink, likeButton, likesOf } = h;
+        titleLine, watchFacts, watchAbout, watchMore, visibilityChoices, visibilityBadge, editButton, partyLink, likeButton, likesOf, videoLd } = h;
     const up = ctx.videoUploads;
     const comments = createCommentsClient({ config: ctx.config, fetchImpl: ctx.fetchImpl || globalThis.fetch });
     const commentLimit = rateLimit({ windowMs: 60_000, limit: 10, standardHeaders: true, legacyHeaders: false });
@@ -540,6 +540,15 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
         return h.renderVod(req, res, String(ref.id));
     });
 
+    /** Effective Everyone-public right now: the sharing row decides when there is one (fail-closed
+     *  on a failed lookup), else the legacy bit; without a sharing lookup nothing lists. */
+    async function effectivePublic(row) {
+        if (!ctx.sharing || !ctx.sharing.shareOf) return false;
+        const share = await ctx.sharing.shareOf('video', row.id).catch(() => undefined);
+        if (share === undefined) return false;
+        return share ? share.audience === 'public' : row.visibility === 'public';
+    }
+
     /** An upload's watch page, rendered (as /watch?v=<watch id>, or by its /u/<id> until it has an id). */
     async function renderUpload(req, res, row) {
         const who = whoOf(req);
@@ -572,7 +581,13 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
             return res.redirect(302, `${watchPath}${watchPath.includes('?') ? '&' : '?'}${q.toString()}`);
         }
         if (ready && !own) await up.view(row);
-        const listed = ready && row.state === 'active' && row.visibility === 'public';
+        // Listed = ready and effectively Everyone-accessible right now (re-check): the sharing row
+        // decides when there is one (fail-closed in the helper), else the legacy bit. This one
+        // decision drives indexing, the page cache and the VideoObject structured data alike.
+        // Resolved independently of the cuts helper (20:53) and fail-closed: without a sharing
+        // lookup the legacy bit alone never lists an upload, helper or not.
+        const effPublic = await effectivePublic(row);
+        const listed = ready && row.state === 'active' && effPublic;
         const channel = row.owner_username;
         // What this video is (the market outcomes): an upload, the day it was uploaded, how long it is, how many people
         // watched it. The channel is in the byline under the title.
@@ -594,13 +609,6 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
         // A viewer's clip of a public upload (M39): the owner keeps Studio; anyone signed in may cut
         // up to the clip cap from a public original, credited to them as a private copy of their own.
         const clipCap = (ctx.config.videoCuts && ctx.config.videoCuts.clipMaxSeconds) || 60;
-        // Resolved independently of the cuts helper and fail-closed (20:53), as in downloads.
-        const effPublic = await (async () => {
-            if (!ctx.sharing || !ctx.sharing.shareOf) return false;
-            const share = await ctx.sharing.shareOf('video', row.id).catch(() => undefined);
-            if (share === undefined) return false;
-            return share ? share.audience === 'public' : row.visibility === 'public';
-        })();
         const viewerClip = ready && row.state === 'active' && !row.edited_from && effPublic && !own && ctx.videoCuts && ctx.videoCuts.enabled;
         // Clip the best moment (M41): the top-scored AI highlight as a one-tap clip for the same
         // signed-in viewer the manual Clip form serves. The label rounds; the submitted seconds are
@@ -650,7 +658,6 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
         // box with the facts, the words and the AI summary; chapters and the transcript beside the player; More from the
         // channel and related videos down the side. Edit opens the panel under the player: title, description, who can see
         // it, the AI's edited copies and Studio.
-        const staffOnly = manage && !own;
         // Likes (11-18): an upload is liked like a recording, by its number.
         const likes = ready && likeButton && likesOf ? await likesOf(req, 'upload', row.seq).catch(() => null) : null;
         const aiSummary = aiDone && ai.overview && !isFactsOverview(ai.overview) ? String(ai.overview).trim() : '';
@@ -670,38 +677,103 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
         const livePublic = String((ctx.config.video && ctx.config.video.livePublicUrl) || 'https://openvibe.live').replace(/\/+$/, '');
         const relatedRows = ready ? await relatedTo(row, moreRows, 8).catch(() => []) : [];
         const sideCards = (id, title, rows, link) => (rows.length ? html`<section class="ovv-panel ovv-also" aria-labelledby="${id}"><header class="ovv-panel-head"><h2 id="${id}">${title}</h2>${link || ''}</header><div class="ovv-grid ovv-grid--side ovv-rail">${rows.map(uploadCard)}</div></section>` : '');
-        const ownerBar = manage ? html`<div class="ovv-ownerbar${staffOnly ? ' is-staff' : ''}" role="group" aria-label="${staffOnly ? 'Staff tools on this video' : 'Your video'}">${staffOnly
+        // Fresh row + audience right before the public metadata goes out (21:44): a revocation
+        // that landed while this page rendered (thread, channel rows, related lookups above)
+        // must not leave an indexable VideoObject, an og:image or a shared-cacheable page.
+        // Fail closed: a row that cannot be re-read lists nothing.
+        // One snapshot for the fresh row AND the share row (02:37): the radio's
+        // visibility and the form's revision token must come from the same instant,
+        // or a flip between the two reads pairs a stale Public radio with the
+        // current Private token and the save undoes the privacy change.
+        let freshRow = null;
+        let shareNow = null;
+        try {
+            const snap = await ctx.s.db.tx(async (t) => {
+                const fr = await t.maybe('SELECT * FROM video_uploads WHERE id = $1', [row.id]);
+                const sh = fr && ctx.sharing ? await t.maybe('SELECT * FROM shares WHERE service = $1 AND kind = $2 AND resource_id = $3', [ctx.sharing.SERVICE || 'mediahub', 'video', String(fr.id)]) : null;
+                return { fr, sh };
+            }, { isolation: 'repeatable read' });
+            freshRow = snap.fr;
+            shareNow = snap.sh;
+        } catch { freshRow = null; }
+        // ONE final audience decision (01:55) drives access AND every piece of metadata:
+        // the share row read once (legacy bit only when no row), fail-closed when the lookup
+        // itself fails. Two reads could disagree mid-flip -- page allowed by the second
+        // while the first's public verdict shipped indexable JSON-LD and public caching.
+        let audienceNow = null;
+        if (freshRow) {
+            audienceNow = ctx.sharing ? (shareNow ? shareNow.audience : (freshRow.visibility === 'unlisted' ? 'link' : freshRow.visibility)) : (freshRow.visibility === 'unlisted' ? 'link' : freshRow.visibility);
+        }
+        // The audience revision this form was built from (02:29): the share row's own
+        // revision (legacy rows: their visibility). The manage POST refuses an audience
+        // change carrying an older token, so a stale form can never undo a concurrent
+        // privacy change -- it saves the metadata only.
+        const audRevNow = shareNow ? `${shareNow.audience}:${shareNow.revision}` : `legacy:${freshRow ? freshRow.visibility : ''}`;
+        const listedNow = Boolean(freshRow && freshRow.state === 'active' && freshRow.status === 'ready' && audienceNow === 'public');
+        // The badge and radio show the CURRENT audience, never the legacy column
+        // (05:56): the column can diverge from the share row, and a Public radio on
+        // an unlisted video would publish it on a title-only save.
+        const visNow = audienceNow === 'link' ? 'unlisted' : audienceNow === 'public' ? 'public' : 'private';
+        // A Specific-people video keeps the audience select for EVERY manager (owner
+        // or staff, 06:06): the visibility radios have no people choice, so mapping
+        // people to the Private radio made a staff title save submit Private and
+        // revoke every invitee. The select preserves the existing audience by default.
+        // The final authorization decides the response itself (22:03): a guest whose access
+        // was revoked mid-render gets the plain 404, never this rendered page. Link
+        // audiences still watch (unlisted, unindexed above); the owner/staff keep their page.
+        // Access AND audience come from this one decision (02:06): an invited "Specific
+        // people" viewer (audience 'people', not manage) still watches — canView re-checks
+        // their membership now, failing closed — while the page stays noindex/no-store
+        // because listedNow is false for every audience but 'public'.
+        // Management is derived from the FRESH row too (02:17): the owner/staff
+        // bits above were computed from the row as first read, so an ownership
+        // change mid-render would otherwise carry the old owner's controls --
+        // and page access -- into this response.
+        const ownNow = Boolean(freshRow && who.requester && freshRow.owner === who.requester);
+        const manageNow = ownNow || who.staff;
+        const staffOnly = manageNow && !ownNow;
+        let mayWatchNow = false;
+        if (freshRow && freshRow.state !== 'removed') {
+            if (manageNow) mayWatchNow = true;
+            else if (freshRow.state === 'active' && freshRow.status === 'ready') {
+                if (audienceNow === 'public' || audienceNow === 'link') mayWatchNow = true;
+                else if (audienceNow === 'people' && ctx.sharing) mayWatchNow = await ctx.sharing.canView(req.viewer, 'video', freshRow.id).catch(() => false);
+            }
+        }
+        if (!mayWatchNow) return notFound(req, res);
+        const ownerBar = manageNow ? html`<div class="ovv-ownerbar${staffOnly ? ' is-staff' : ''}" role="group" aria-label="${staffOnly ? 'Staff tools on this video' : 'Your video'}">${staffOnly
             ? html`<span class="ovv-ownerbar-who is-staff"><i class="ovg-fill" data-ov-icon="key" aria-hidden="true"></i> As staff${channel ? html` · <span${markAttr({ username: channel })}>@${channel}</span>'s video` : ''}</span>`
-            : html`<span class="ovv-ownerbar-who"><i class="ovg-fill" data-ov-icon="user" aria-hidden="true"></i> Your video</span>`}<a class="ovv-vis-link" href="#manage" data-ovv-open="manage" title="Change who can see it">${visibilityBadge(row.visibility)}</a><span class="ovv-ownerbar-tools">${editButton('video')}${deleteAction({ action: `/u/${row.id}`, what: 'video' })}</span></div>` : '';
-        const studio = own && ready && row.state === 'active' && studioVideoEdit ? html`<a class="ovv-btn" href="${studioEditUrl(row)}"><i class="ovg-fill" data-ov-icon="scissors" aria-hidden="true"></i> Trim and cover in Studio</a>` : '';
-        const ownerPanel = manage ? html`<details class="ovv-panel ovv-owner" id="manage"${req.query.edit === '1' ? raw(' open') : ''}><summary><h2 id="h-owner"><i class="ovg-fill" data-ov-icon="pencil" aria-hidden="true"></i> Edit this video</h2><span class="ovv-fine">Title, description, who can see it</span></summary>
-<form class="ovv-owner-form" method="post" action="/u/${row.id}/manage">
+            : html`<span class="ovv-ownerbar-who"><i class="ovg-fill" data-ov-icon="user" aria-hidden="true"></i> Your video</span>`}<a class="ovv-vis-link" href="#manage" data-ovv-open="manage" title="Change who can see it">${visibilityBadge(visNow)}</a><span class="ovv-ownerbar-tools">${editButton('video')}${deleteAction({ action: `/u/${row.id}`, what: 'video' })}</span></div>` : '';
+        const studio = ownNow && ready && row.state === 'active' && studioVideoEdit ? html`<a class="ovv-btn" href="${studioEditUrl(row)}"><i class="ovg-fill" data-ov-icon="scissors" aria-hidden="true"></i> Trim and cover in Studio</a>` : '';
+        const ownerPanel = manageNow ? html`<details class="ovv-panel ovv-owner" id="manage"${req.query.edit === '1' ? raw(' open') : ''}><summary><h2 id="h-owner"><i class="ovg-fill" data-ov-icon="pencil" aria-hidden="true"></i> Edit this video</h2><span class="ovv-fine">Title, description, who can see it</span></summary>
+<form class="ovv-owner-form" method="post" action="/u/${row.id}/manage"><input type="hidden" name="aud_rev" value="${audRevNow}">
 <label class="ovv-field"><span>Title</span><input name="title" type="text" maxlength="120" value="${row.title}" required></label>
 <label class="ovv-field"><span>Description</span><textarea name="description" rows="4" maxlength="5000" placeholder="What is it about? Words people search for help them find it.">${row.description}</textarea></label>
-${own && currentAudience === 'people' ? html`<label class="ovv-field"><span>Who can see it</span><select name="audience">${audienceOptions(currentAudience)}</select></label>` : visibilityChoices(VIS.includes(row.visibility) ? row.visibility : 'public')}
+${audienceNow === 'people' ? html`<label class="ovv-field"><span>Who can see it</span><select name="audience">${audienceOptions(audienceNow)}</select></label>` : visibilityChoices(visNow)}
 <button class="ovv-btn ovv-btn--primary" type="submit">Save changes</button>
 </form>
 ${aiSummary && aiSummary !== row.description ? html`<form class="ovv-owner-ai" method="post" action="/u/${row.id}/manage"><input type="hidden" name="description" value="${aiSummary}"><p class="ovv-fine"><span class="ovv-ai-chip">AI summary</span> ${aiSummary}</p><button class="ovv-btn ovv-btn--small" type="submit">Use it as the description</button></form>` : ''}
 ${aiDone && ai.segments && ai.segments.length ? html`<form class="ovv-owner-form" method="post" action="/u/${row.id}/captions/translate"><label class="ovv-field"><span>Translate the captions</span><input name="lang" type="text" size="10" maxlength="35" placeholder="es" required></label><p class="ovv-fine">Queue a translation of this video's captions (for example <code>es</code> or <code>pt-BR</code>). It runs in the background and the translated track joins the captions menu once it is ready.</p><button class="ovv-btn ovv-btn--small" type="submit">Queue translation</button></form>` : ''}
 ${studio ? html`<p class="ovv-owner-studio">${studio}</p>` : ''}
-${cutsOn ? cutPanel(row, cuts, cutBusy, reel) : ''}
+${cutsOn && ownNow ? cutPanel(row, cuts, cutBusy, reel) : ''}
 </details>` : '';
         return page(req, res, {
-            index: listed, noindex: !listed,
-            ...(listed ? {} : { cache: cache.htmlHeaders({ private: true }) }),
+            index: listedNow, noindex: !listedNow,
+            ...(listedNow ? {} : { cache: cache.htmlHeaders({ private: true }) }),
             title: row.title,
             styles: ['kit.css', 'thread.css', 'thread-inline.css'],
             localStyles: [],
             description: about,
             canonical: `${ctx.config.video.url}${watchPath}`,
-            ...(listed && thumb ? { image: thumb, ogType: 'video.other' } : {}),
+            ...(listedNow && thumb ? { image: thumb, ogType: 'video.other' } : {}),
+            ...(listedNow ? { jsonLd: [videoLd({ base: ctx.config.video.url, path: watchPath, item: { ...row, ...(vod || {}), username: row.owner_username, display_name: channel, view_count: row.views }, title: row.title, description: about, chapterList })] } : {}),
             sharedScripts: ready ? ['ov-thread.js'] : [],
             scripts: ready ? ['js/video.js', 'js/comments.js'] : [],
             player: !!(ready && vod),
             body: html`<div class="ovv-watch ovv-watch--vod ovv-watch--upload">
 <div class="ovv-col ovv-col--main">
 <div class="ovv-stage">
-${req.query.saved === '1' ? notice('Saved.', 'ok') : ''}${req.query.reported === '1' ? notice('Thanks: the report reached OpenVibe staff.', 'ok') : ''}
+${req.query.saved === '1' ? notice('Saved.', 'ok') : ''}${req.query.aud === 'stale' ? notice('Who can see it was changed elsewhere, so that part was not saved. Your title and description were.', 'warn') : ''}${req.query.reported === '1' ? notice('Thanks: the report reached OpenVibe staff.', 'ok') : ''}
 ${row.state === 'hidden' ? notice('Hidden after reports: only you and OpenVibe staff can see it until staff decide.', 'warn') : ''}
 ${row.visibility === 'private' && ready ? notice('Private: only you (and OpenVibe staff) can see this video.', 'info') : ''}
 ${original && original.state !== 'removed' ? html`<p class="ovv-fine ovv-edited-from">An edited copy of <a href="${original.watch_id ? `/watch?v=${original.watch_id}` : `/u/${original.id}`}">${original.title}</a>, made by the AI cut.</p>` : ''}
@@ -719,8 +791,8 @@ ${ready ? html`<div class="ovv-actions-shell"><div class="ovv-actions">${likes ?
 </div>
 </div>
 ${ownerPanel}
-${watchAbout({ related: [row.title, ...(aiDone && Array.isArray(ai.tags) ? ai.tags.filter((t) => typeof t === 'string' && t).slice(0, 4) : [])].filter(Boolean).join(' '), facts: watchFacts(row.views, row.created_at, row.duration_seconds, row.visibility), description: said || aiSummary || opening || (manage ? 'No description yet: add one with Edit.' : 'No description yet.'), ai: said ? aiSummary : '', path: watchPath, chapters: [], tags: aiDone && Array.isArray(ai.tags) ? ai.tags.filter((t) => typeof t === 'string' && t).slice(0, 12) : [],
-        from: html`${!said && manage ? html`<p class="ovv-about-from"><a href="#manage" data-ovv-open="manage">Add a description</a>: the words people search for help them find it.</p>` : ''}${manage && ready && ai && (ai.status === 'queued' || ai.status === 'running') ? html`<p class="ovv-about-from">Captions, chapters and a summary are being made by OpenVibe.AI.</p>` : ''}` })}
+${watchAbout({ related: [row.title, ...(aiDone && Array.isArray(ai.tags) ? ai.tags.filter((t) => typeof t === 'string' && t).slice(0, 4) : [])].filter(Boolean).join(' '), facts: watchFacts(row.views, row.created_at, row.duration_seconds, row.visibility), description: said || aiSummary || opening || (manageNow ? 'No description yet: add one with Edit.' : 'No description yet.'), ai: said ? aiSummary : '', path: watchPath, chapters: [], tags: aiDone && Array.isArray(ai.tags) ? ai.tags.filter((t) => typeof t === 'string' && t).slice(0, 12) : [],
+        from: html`${!said && manageNow ? html`<p class="ovv-about-from"><a href="#manage" data-ovv-open="manage">Add a description</a>: the words people search for help them find it.</p>` : ''}${manageNow && ready && ai && (ai.status === 'queued' || ai.status === 'running') ? html`<p class="ovv-about-from">Captions, chapters and a summary are being made by OpenVibe.AI.</p>` : ''}` })}
 <section class="ovv-panel ovv-comments">${commentsHtml}</section>
 ${!own && ready ? html`<details class="ovv-panel ovv-report"><summary>Report this video</summary>
 <form method="post" action="/u/${row.id}/report">
@@ -1012,7 +1084,36 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
         if (!sameSite(req, res, `/u/${row.id}`)) return undefined;
         try {
             const b = req.body || {};
-            await up.update(row, { title: b.title === undefined ? undefined : b.title, description: b.description, visibility: b.visibility === undefined ? undefined : b.visibility, audience: b.audience === undefined ? undefined : b.audience });
+            // Audience revision guard (02:29): a form built before a concurrent privacy
+            // change must not undo it. Stale token -> metadata saves, audience does not.
+            let audStale = false;
+            let audienceUnchanged = false;
+            if (b.visibility !== undefined || b.audience !== undefined) {
+                if (b.aud_rev === undefined) audStale = true;   // no revision, no audience change (02:58)
+                else {
+                    const cur = ctx.sharing ? await ctx.sharing.shareOf('video', row.id).catch(() => null) : null;
+                    const curToken = cur ? `${cur.audience}:${cur.revision}` : `legacy:${row.visibility}`;
+                    audStale = String(b.aud_rev) !== curToken;
+                    // The existing audience by default (06:06): a form that submits the
+                    // audience it was built with changes nothing -- skip the write
+                    // entirely (a staff same-audience write is refused by Sharing's
+                    // editor policy, and the metadata save must not fail with it).
+                    audienceUnchanged = !audStale && cur && b.visibility === undefined && String(b.audience) === cur.audience;
+                }
+            }
+            // Separate saves (02:37): metadata first, then the audience under its
+            // revision -- a ShareError from the atomic audience write means the
+            // audience moved since the form was built; the metadata already saved.
+            await up.update(row, { title: b.title === undefined ? undefined : b.title, description: b.description });
+            if (!audStale && !audienceUnchanged && (b.visibility !== undefined || b.audience !== undefined)) {
+                try {
+                    await up.update(row, { visibility: b.visibility, audience: b.audience, audienceRev: b.aud_rev, actor: { subject: String(who.requester || '').replace(/^user:/, ''), staff: who.staff } });
+                } catch (aerr) {
+                    if (aerr instanceof ShareError && (aerr.code === 'share.audience_changed' || aerr.code === 'share.changed' || aerr.status === 412)) audStale = true;
+                    else throw aerr;
+                }
+            }
+            if (audStale) return res.redirect(303, `/u/${row.id}?saved=1&aud=stale`);
         } catch (err) {
             if (!(err instanceof UploadError || err instanceof ShareError)) throw err;
             return page(req, res, { title: 'Not saved', body: html`<h1>Not saved</h1><p>${err.detail}</p><p><a href="${row.watch_id ? `/watch?v=${row.watch_id}` : `/u/${row.id}`}">Back</a></p>` }, err.status);
