@@ -16,10 +16,22 @@
 const { USERNAME_RE } = require('./live-client');
 const { clipChaptersOf, resolveChapters } = require('./chapters');
 
-function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs = 10 * 60_000, limit = 50, maxRemembered = 5000 }) {
+function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs = 10 * 60_000, limit = 50, maxRemembered = 5000, s = null }) {
     const base = config.video.url.replace(/\/$/, '');
     const seen = new Set();
     let primed = false;
+
+    // The creator's stored chapter overrides for a recording (M38), the same rows the watch page
+    // resolves through -- announcements must not ignore them (20:53).
+    async function storedChaptersOf(vodId) {
+        if (!s || !s.db || !s.db.maybe) return null;
+        try {
+            const row = await s.db.maybe('SELECT chapters FROM video_chapters WHERE vod_id = $1', [Number(vodId)]);
+            if (!row) return null;
+            const rows = typeof row.chapters === 'string' ? JSON.parse(row.chapters) : row.chapters;
+            return Array.isArray(rows) && rows.length ? rows : null;
+        } catch { return null; }
+    }
     let running = false;
     let timer = null;
 
@@ -42,27 +54,43 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
                 // The page's watch address (YouTube's shape); a feed item without an id yet keeps its numbered page.
                 const path = it.watch_id ? `/watch?v=${it.watch_id}` : `${it.kind === 'clip' ? '/c/' : '/v/'}${id}`;
                 if (seen.has(path)) continue;
-                seen.add(path);
-                if (!primed) continue;
-                fresh++;
-                urls.push(`${base}${path}`);
-                if (it.kind === 'clip' && live.currentClip && live.currentVod && live.vodMemories) {
-                    // Live's real feed item carries no source or window: resolve the clip and its source
-                    // fresh, and announce moments only while both are listed-public right now (fail
-                    // closed) — the same resolver rows the page shows, rebased into the clip.
-                    try {
-                        const clipData = await live.currentClip(id);
+                if (!primed) { seen.add(path); continue; }
+                // Fresh eligibility BEFORE any URL is enqueued (20:53): feed rows are cached reads;
+                // a revoked clip/recording (or a missing source) announces nothing, watch page
+                // included, and is not remembered -- re-publication still announces later.
+                let eligible = false;
+                let momentRows = [];
+                try {
+                    if (it.kind === 'clip') {
+                        const clipData = live.currentClip ? await live.currentClip(id).catch(() => null) : null;
                         const clip = clipData && clipData.clip;
                         const vodId = clip && Number(clip.vod_id);
-                        if (clip && clip.visibility === 'public' && !clip.auto_generated && Number.isSafeInteger(vodId) && vodId > 0) {
-                            const sourceData = await live.currentVod(vodId);
+                        if (clip && clip.visibility === 'public' && !clip.auto_generated && Number.isSafeInteger(vodId) && vodId > 0 && live.currentVod) {
+                            const sourceData = await live.currentVod(vodId).catch(() => null);
                             const sourceVod = sourceData && sourceData.vod;
                             if (sourceVod && sourceVod.visibility === 'public') {
-                                const resolved = await resolveChapters({ id: String(vodId), vod: sourceVod, live, chat: { streamEvents: async () => [] }, own: false, asPerson: null, stored: null }).catch(() => null);
-                                for (const row of clipChaptersOf(resolved && resolved.chapters, clip).slice(0, 200)) {
-                                    urls.push(`${base}${path}${path.includes('?') ? '&' : '?'}t=${row.offset_seconds}`);
-                                }
+                                eligible = true;
+                                const resolved = await resolveChapters({ id: String(vodId), vod: sourceVod, live, chat: { streamEvents: async () => [] }, own: false, asPerson: null, stored: await storedChaptersOf(vodId) }).catch(() => null);
+                                momentRows = clipChaptersOf(resolved && resolved.chapters, clip).slice(0, 200);
                             }
+                        }
+                    } else if (live.currentVod) {
+                        const vodData = await live.currentVod(id).catch(() => null);
+                        eligible = Boolean(vodData && vodData.vod && vodData.vod.visibility === 'public');
+                    }
+                } catch { eligible = false; }
+                if (!eligible) continue;
+                seen.add(path);
+                fresh++;
+                urls.push(`${base}${path}`);
+                if (it.kind === 'clip') {
+                    for (const row of momentRows) urls.push(`${base}${path}${path.includes('?') ? '&' : '?'}t=${row.offset_seconds}`);
+                } else if (it.kind === 'vod' && live.vodMemories) {
+                    try {
+                        const mem = await live.vodMemories(id);
+                        for (const m of (mem && Array.isArray(mem.memories) ? mem.memories : []).slice(0, 200)) {
+                            const off = Number(m && m.offset_seconds);
+                            if (Number.isFinite(off) && off >= 0) urls.push(`${base}${path}${path.includes('?') ? '&' : '?'}t=${off}`);
                         }
                     } catch { /* moments are best-effort; the watch page announcement above stands */ }
                 }

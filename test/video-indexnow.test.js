@@ -19,6 +19,8 @@ function fakeLive(feeds) {
         if (live.down) throw new Error('Live did not answer');
         return { items: feeds[type].slice(), next: null };
     };
+    live.currentVod = async (id) => ({ vod: { id, visibility: 'public' } });
+    live.currentClip = async (id) => ({ clip: { id, vod_id: 101, start_time: 0, end_time: 10, duration_seconds: 10, visibility: 'public' } });
     return live;
 }
 function fakeIndexNow(enabled = true) {
@@ -99,21 +101,42 @@ function request(base, path, host) {
         feeds.clips.unshift(
             { kind: 'clip', id: 203, watch_id: 'w203', title: 'clip 203', channel: { username: 'clipper' } },
             { kind: 'clip', id: 202, watch_id: 'w202', title: 'clip 202', channel: { username: 'clipper' } });
-        assert.deepStrictEqual(await v.sweep(), { pinged: 2 });
+        assert.deepStrictEqual(await v.sweep(), { pinged: 1 });
         assert.deepStrictEqual(indexnow.pinged, [
-            'https://openvibe.video/watch?v=w203', 'https://openvibe.video/@clipper',
             'https://openvibe.video/watch?v=w202', 'https://openvibe.video/watch?v=w202&t=0', 'https://openvibe.video/watch?v=w202&t=5', 'https://openvibe.video/@clipper',
             'https://openvibe.video/sitemap.xml',
-        ], 'moments resolve from fresh details and rebase beside their watch page (covering chapter at 0, in-window at 5, later excluded); a missing source loses only the moments');
+        ], 'moments resolve from fresh details and rebase beside their watch page (covering chapter at 0, in-window at 5, later excluded); a missing source announces nothing at all (20:53)');
         // Warmed-cache revocation: the source was public for the reads above; once Live says private, a
         // fresh clip from it announces no moments, however warm the earlier reads were.
         indexnow.pinged.length = 0;
         vodDetails[101].visibility = 'private';
         feeds.clips.unshift({ kind: 'clip', id: 204, watch_id: 'w204', title: 'clip 204', channel: { username: 'clipper' } });
+        assert.deepStrictEqual(await v.sweep(), { pinged: 0 });
+        assert.deepStrictEqual(indexnow.pinged, [], 'nothing announced from a source that is no longer public, watch page included (20:53)');
+    });
+
+    await check('announcements use stored chapter overrides; a fresh-private clip enqueues nothing (20:53)', async () => {
+        const feeds = { vods: [], clips: [{ kind: 'clip', id: 201, watch_id: 'w201', title: 'clip 201', channel: { username: 'clipper' } }] };
+        const live = fakeLive(feeds);
+        const clipDetails = { 202: { id: 202, vod_id: 101, start_time: 5, end_time: 15, duration_seconds: 10, visibility: 'public' } };
+        const vodDetails = { 101: { id: 101, duration_seconds: 600, visibility: 'public' } };
+        live.currentClip = async (id) => ({ clip: clipDetails[Number(id)] || null });
+        live.currentVod = async (id) => ({ vod: vodDetails[Number(id)] || null });
+        live.vodMemories = async () => ({ memories: [] });
+        const s = { db: { maybe: async () => ({ chapters: JSON.stringify([{ offset_seconds: 12, description: 'Stored moment' }]) }) } };
+        const indexnow = fakeIndexNow();
+        const v = createVideoIndexNow({ config, live, indexnow, log: quiet, s });
+        assert.deepStrictEqual(await v.sweep(), { pinged: 0 }, 'prime');
+        feeds.clips.unshift({ kind: 'clip', id: 202, watch_id: 'w202', title: 'clip 202', channel: { username: 'clipper' } });
         assert.deepStrictEqual(await v.sweep(), { pinged: 1 });
-        assert.deepStrictEqual(indexnow.pinged, [
-            'https://openvibe.video/watch?v=w204', 'https://openvibe.video/@clipper', 'https://openvibe.video/sitemap.xml',
-        ], 'no moments from a source that is no longer public');
+        assert.ok(indexnow.pinged.includes('https://openvibe.video/watch?v=w202&t=7'), 'the stored override chapter announces at its rebased offset');
+        clipDetails[205] = { id: 205, vod_id: 101, start_time: 5, end_time: 15, duration_seconds: 10, visibility: 'private' };
+        indexnow.pinged.length = 0;
+        feeds.clips.unshift({ kind: 'clip', id: 205, watch_id: 'w205', title: 'clip 205', channel: { username: 'clipper' } });
+        assert.deepStrictEqual(await v.sweep(), { pinged: 0 }, 'a fresh-private clip announces nothing');
+        assert.deepStrictEqual(indexnow.pinged, [], 'no watch, channel or moment URL enqueued');
+        clipDetails[205].visibility = 'public';
+        assert.deepStrictEqual(await v.sweep(), { pinged: 1 }, 'not remembered while private: re-publication announces');
     });
 
     await check('without a key nothing is read and nothing starts', async () => {
