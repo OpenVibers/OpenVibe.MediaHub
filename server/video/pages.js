@@ -430,7 +430,7 @@ function chatMessageRows(vod, messages, limit = 1000) {
             const at = utcSeconds(m.timestamp);
             if (!Number.isFinite(at)) continue;
             const s = at - streamStart;
-            const p = whole.find((x) => s >= x.streamOffset && s <= x.streamOffset + x.duration + 1);
+            const p = whole.find((x) => s >= x.streamOffset && s < x.streamOffset + x.duration);   // the chapters bound (re-check 17:06): no second of grace into the gap
             if (!p) continue;
             rows.push({ offset: Math.floor(p.startSec + s - p.streamOffset), name: m.display_name || m.username || '', username: m.username || '', sentAt: new Date(at * 1000).toISOString(), text: m.message == null ? '' : String(m.message) });
         }

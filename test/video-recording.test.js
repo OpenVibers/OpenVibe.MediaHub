@@ -53,6 +53,7 @@ function startLive() {
     const messages = [
         { message_type: 'chat', timestamp: at(100), username: 'a', display_name: 'A', message: 'in part one' },
         { message_type: 'chat', timestamp: at(707.5), username: 'b', display_name: 'B', message: 'in the gap' },
+        { message_type: 'chat', timestamp: at(706.5), username: 'b2', display_name: 'B2', message: 'just inside the gap' },
         { message_type: 'chat', timestamp: at(720), username: 'c', display_name: 'C', message: 'in part two' },
     ];
     const calls = [];
