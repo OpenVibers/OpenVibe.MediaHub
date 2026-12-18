@@ -33,7 +33,8 @@ function startLive() {
         thumbnail_url: null, excerpt: 'A clip overview', ai: false,
         channel: { username: 'clipper', display_name: 'Clipper', avatar_url: null, profile_color: null },
     };
-    const publicVod = {
+    // object_id arrives via Live #1482's authorized detail projection.
+    const publicVod = { object_id: 'med_01M35V0D101ABJECT000000001',
         id: 101, title: 'A public recording', description: 'A public stream', duration_seconds: 45,
         created_at: '2026-10-12T10:00:00.000Z', thumbnail_url: 'https://openvibe.media/t/101.jpg',
         playback_url: 'https://openvibe.media/v/101', hls_url: 'https://openvibe.media/o/med_101/master.m3u8', visibility: 'public',
@@ -124,17 +125,35 @@ function startLive() {
     // Live's answer since T4 step 5: playback_url is the playlist, file_url the file.
     const hlsFirstVod = { ...secondVod, id: 105, title: 'Playlist first', playback_url: 'https://openvibe.media/o/med_105/master.m3u8',
         hls_url: 'https://openvibe.media/o/med_105/master.m3u8', file_url: 'https://openvibe.media/v/105' };
-    const state = { down: false, chatDown: false, commentPosts: [], detailSlowMs: 0 };
+    const state = { down: false, chatDown: false, commentPosts: [], detailSlowMs: 0, vod101Private: false, vod101Unlisted: false, vod101Visibility: null, clip210Unlisted: false, clip210VodId: 0, clip201Visibility: null, clip201Window: null, clip201Gone: false, clip201Title: null, clip201Detached: false, clip201AltVersion: false, clip201AltHls: false, clip201AltTranscript: false, warmCache: false, warm: new Map() };
     const server = http.createServer(async (req, res) => {
         const url = new URL(req.url, 'http://x');
+        let captureKey = null;
+        let authorityReq = false;   // ?fresh=1 against a Live that honours it (00:46)
         const json = (status, body) => {
             const text = JSON.stringify(body);
-            res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(text) });
+            res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(text), ...(authorityReq ? { 'Cache-Control': 'no-store', 'x-ov-fresh-read': '1' } : {}) });
             res.end(text);
+            if (captureKey && status >= 200 && status < 300) state.warm.set(captureKey, { status, text });
         };
         if (state.down) return json(503, { error: 'Live is down' });
 
         const p = url.pathname;
+        authorityReq = req.method === 'GET' && String(url.searchParams.get('fresh') || '') === '1' && !state.freshUnsupported;
+        // Live's shared-read cache (23:30, 00:23): detail answers are kept ten seconds and
+        // shared by path; only an authority read (?fresh=1) bypasses it -- a separate plain
+        // lookup can warm it just before any other revalidation. Authority reads do not
+        // populate the shared cache either.
+        if (state.warmCache && req.method === 'GET' && /^\/api\/(vods|clips)\/\d+$/.test(p)) {
+            const authority = authorityReq;
+            captureKey = authority ? null : p;
+            if (state.warm.has(p) && !authority) {
+                const hit = state.warm.get(p);
+                res.writeHead(hit.status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(hit.text) });
+                res.end(hit.text);
+                return;
+            }
+        }
         if (state.detailSlowMs && /^\/api\/(vods|clips)\/\d+/.test(p)) await new Promise((r) => setTimeout(r, state.detailSlowMs));
         // Who is live (Live's /api/streams): one stream to show, one marked adult (left out), one with a foreign thumbnail.
         if (p === '/api/streams') {
@@ -234,13 +253,16 @@ function startLive() {
         const vodDetail = /^\/api\/vods\/(\d+)$/.exec(p);
         if (vodDetail) {
             if (vodDetail[1] === '103') return json(404, { error: 'not found' });
+            if (vodDetail[1] === '6027') return json(200, { vod: { id: 6027, title: 'Skipped middle part', description: '', duration_seconds: 300, created_at: '2026-10-26T20:54:07.000Z', thumbnail_url: null, playback_url: 'https://openvibe.media/v/6027', file_url: 'https://openvibe.media/v/6027', visibility: 'public', username: 'Maticus', display_name: 'Maticus', stream_started_at: '2026-10-26 20:53:39', recording: { id: 'med_REC7', vod_id: 6027, joined: true, duration_seconds: 300, start_sec: 0, parts: [{ vod_id: 6027, start_sec: 0, duration_sec: 100, stream_offset_sec: 10 }, { vod_id: 6028, start_sec: 100, duration_sec: 100, stream_offset_sec: '' }, { vod_id: 6029, start_sec: 200, duration_sec: 100, stream_offset_sec: 210 }] } }, clips: [] });
+            if (vodDetail[1] === '6025') return json(200, { vod: { id: 6025, title: 'BIRD DRAMA', description: '', duration_seconds: 1899, created_at: '2026-10-26T20:54:07.000Z', thumbnail_url: null, playback_url: 'https://openvibe.media/v/6025', file_url: 'https://openvibe.media/v/6025', visibility: state.vod6025Private ? 'private' : 'public', username: 'Maticus', display_name: 'Maticus', stream_started_at: '2026-10-26 20:53:39', recording: { id: 'med_REC', vod_id: 6025, joined: true, duration_seconds: 1899, start_sec: 0, parts: [{ vod_id: 6025, start_sec: 0, duration_sec: 678, stream_offset_sec: 28 }, { vod_id: 6026, start_sec: 678, duration_sec: 1221, stream_offset_sec: 709 }] } }, clips: [] });
             if (vodDetail[1] === '101') {
+                if (state.vod101Unlisted) return json(200, { vod: { ...publicVod, visibility: 'unlisted' }, clips: [clipListItem] });
                 if (state.vod101Private) {
                     let who = null;
                     try { who = JSON.parse(Buffer.from(String(req.headers.authorization || '').split(' ')[1].split('.')[1] || '', 'base64url').toString('utf8')).username || null; } catch { who = null; }
                     if (who !== 'streamer') return json(404, { error: 'not found' });
                 }
-                return json(200, { vod: publicVod, clips: [clipListItem] });
+                return json(200, { vod: state.vod101Visibility ? { ...publicVod, visibility: state.vod101Visibility } : publicVod, clips: [clipListItem] });
             }
             if (vodDetail[1] === '102') return json(200, { vod: unlistedVod, clips: [] });
             if (vodDetail[1] === '104') return json(200, { vod: secondVod, clips: [] });
@@ -252,7 +274,13 @@ function startLive() {
         }
         const clipDetail = /^\/api\/clips\/(\d+)$/.exec(p);
         if (clipDetail) {
-            if (clipDetail[1] === '201') return json(200, { clip: publicClip });
+            if (clipDetail[1] === '201') {
+                if (state.clip201Gone) return json(404, { error: 'not found' });
+                return json(200, { clip: { ...publicClip, ...(state.clip201Visibility ? { visibility: state.clip201Visibility } : {}), ...(state.clip201Window ? { start_time: state.clip201Window[0], end_time: state.clip201Window[1] } : {}), ...(state.clip201Title ? { title: state.clip201Title } : {}), ...(state.clip201Detached ? { vod_id: null } : {}), ...(state.clip201AltVersion ? { playback_url: 'https://openvibe.media/c/201-alt', file_url: 'https://openvibe.media/c/201-alt.mp4', hls_url: 'https://openvibe.media/o/med_201alt/master.m3u8' } : {}), ...(state.clip201AltHls ? { hls_url: 'https://openvibe.media/o/med_201new/master.m3u8' } : {}), ...(state.clip201ObjectId ? { object_id: state.clip201ObjectId } : {}), ...(state.clip201AltTranscript ? { ai_transcript_json: [{ start: 4, end: 8, text: 'CURRENT-TEXT' }] } : {}) } });
+            }
+            if (clipDetail[1] === '210') return json(200, { clip: { ...publicClip, id: 210, vod_id: 6025, title: 'Across the join', start_time: 600, end_time: 750, duration_seconds: 150, ...(state.clip210Unlisted ? { visibility: 'unlisted' } : {}), ...(state.clip210VodId ? { vod_id: state.clip210VodId } : {}) } });
+            if (clipDetail[1] === '212') return json(200, { clip: { ...publicClip, id: 212, vod_id: 6027, title: 'Across a skipped part', start_time: 50, end_time: 250, duration_seconds: 200 } });
+            if (clipDetail[1] === '211') return json(200, { clip: { ...publicClip, id: 211, vod_id: 6025, title: 'Disagreeing window', start_time: 600, end_time: 5000, duration_seconds: 50 } });
             if (clipDetail[1] === '206') return json(200, { clip: { ...publicClip, id: 206, vod_id: 102, title: 'A clip from an unlisted recording' } });
             if (clipDetail[1] === '207') return json(200, { clip: { ...publicClip, id: 207, start_time: 3600, end_time: 3610, duration_seconds: 10, title: 'A late clip' } });
             if (clipDetail[1] === '208') return json(200, { clip: { ...publicClip, id: 208, start_time: 5, end_time: 13, duration_seconds: 100, title: 'A clip whose duration lies' } });
@@ -297,9 +325,26 @@ function startLive() {
             url: `http://127.0.0.1:${server.address().port}`,
             setDown: (v) => { state.down = v; },
             setVod101Private: (v) => { state.vod101Private = v; },
+            setVod101Visibility: (v) => { state.vod101Visibility = v; },
+            setVod101Unlisted: (v) => { state.vod101Unlisted = v; },
+            setVod6025Private: (v) => { state.vod6025Private = v; },
+            setClip210Unlisted: (v) => { state.clip210Unlisted = v; },
+            setClip210VodId: (v) => { state.clip210VodId = v; },
+            setClip201Visibility: (v) => { state.clip201Visibility = v; },
+            setClip201Gone: (v) => { state.clip201Gone = v; },
+            setClip201Title: (v) => { state.clip201Title = v; },
+            setClip201Detached: (v) => { state.clip201Detached = v; },
+            setClip201AltVersion: (v) => { state.clip201AltVersion = v; },
+            setClip201AltHls: (v) => { state.clip201AltHls = v; },
+            setClip201AltTranscript: (v) => { state.clip201AltTranscript = v; },
+            setClip201ObjectId: (v) => { state.clip201ObjectId = v; },
+            setClip201Window: (v) => { state.clip201Window = v; },
             setDetailSlowMs: (v) => { state.detailSlowMs = v; },
+            setWarmCache: (v) => { state.warmCache = v; if (!v) state.warm.clear(); },
+            setFreshUnsupported: (v) => { state.freshUnsupported = v; },
             setWithRevokedClip: (v) => { state.withRevokedClip = v; },
             setChatDown: (v) => { state.chatDown = v; },
+            setVod101Private: (v) => { state.vod101Private = v; },
             commentPosts: state.commentPosts,
             close: () => new Promise((r) => server.close(r)),
         }));
@@ -493,6 +538,30 @@ function countOccurrences(haystack, needle) {
         assert.strictEqual(q.get('title'), 'A public recording');
     });
 
+    await check('a chapter moment is its own page (M45): title, description, canonical, strip', async () => {
+        const r = await getVideo('/v/101?t=10');
+        assert.strictEqual(r.status, 200);
+        assert.match(r.text, /<title>Intro &amp; setup — A public recording \(@streamer, Oct 12, 2026\)/, 'the moment titles the page');
+        assert.ok(r.text.includes('<link rel="canonical" href="https://openvibe.video/v/101?t=10">'), 'the canonical is the moment address its Clip part already carried');
+        assert.ok(r.text.includes('<meta name="description" content="Intro &amp; setup"'), 'the description is the moment (the stub transcript has no lines inside this chapter)');
+        assert.ok(r.text.includes('class="ovv-moment"') && r.text.includes('Intro &amp; setup') && r.text.includes('0:10–0:30'), 'the strip names the chapter and its range');
+        const plain = await getVideo('/v/101?t=11');
+        assert.ok(!plain.text.includes('class="ovv-moment"'), 'a t= between chapters is just the video page');
+        assert.ok(plain.text.includes('<link rel="canonical" href="https://openvibe.video/v/101">'), 'and keeps the video canonical');
+        // Eligibility (re-check): unlisted means no moment page even though the chapters exist.
+        live.setVod101Visibility('unlisted');
+        const unlistedText = (await getVideo('/v/101?t=10')).text;
+        live.setVod101Visibility(null);
+        assert.ok(!unlistedText.includes('class="ovv-moment"'), 'an unlisted recording gets no moment page, chapters or not');
+        // A clip moment rides its borrowed source only while that source is currently public.
+        const clipMoment = await getVideo('/c/201?t=5');
+        assert.ok(clipMoment.text.includes('class="ovv-moment"'), 'a clip moment renders over a currently-public source');
+        live.setVod101Visibility('unlisted');
+        const clipRestrictedText = (await getVideo('/c/201?t=5')).text;
+        live.setVod101Visibility(null);
+        assert.ok(!clipRestrictedText.includes('class="ovv-moment"'), 'no clip moment from a borrowed source that is no longer public');
+    });
+
     await check('an agent recording replays its steps and takes chapters from started steps', async () => {
         const page = await getVideo('/v/104');
         assert.strictEqual(page.status, 200);
@@ -626,6 +695,16 @@ function countOccurrences(haystack, needle) {
         const r = await getVideo('/v/101/chapters.vtt');
         assert.strictEqual(r.status, 200);
         assert.strictEqual(r.text, 'WEBVTT\n\n00:00:10.000 --> 00:00:30.000\nIntro &amp; setup\n\n00:00:30.000 --> 00:00:45.000\nThe &lt;main&gt; part\n');
+    });
+
+    await check('captions and chapters stop serving the moment the recording is revoked (20:53)', async () => {
+        assert.strictEqual((await getVideo('/v/101/captions.vtt')).status, 200, 'warm: captions serve while public');
+        live.setVod101Private(true);
+        try {
+            assert.strictEqual((await getVideo('/v/101/captions.vtt')).status, 404, 'revoked: captions stop at once, no cached public copy serves');
+            assert.strictEqual((await getVideo('/v/101/chapters.vtt')).status, 404, 'revoked: chapters stop at once too');
+        } finally { live.setVod101Private(false); }
+        assert.strictEqual((await getVideo('/v/101/captions.vtt')).status, 200, 'public again: captions serve again');
     });
 
     await check('the video home is a card feed with filters and one compact signed-out line', async () => {
@@ -1184,6 +1263,113 @@ function countOccurrences(haystack, needle) {
         assert.ok(r.text.includes('href="https://openvibe.community/t/vod-102"'));
     });
 
+    await check('VOD translation tracks: page advertises stored languages, ?lang= proxies Media, unknown language 404s (M35)', async () => {
+        t.media.objects.set('med_01M35V0D101ABJECT000000001', {
+            id: 'med_01M35V0D101ABJECT000000001', legacy_ref: 'legacy:live:vod:101',
+            visibility: 'public', lifecycle_status: 'ready', mime_type: 'video/webm', size_bytes: 10,
+            content_hash: 'x', owner_subject: 'user:streamer1', filename: 'vod101.webm', created_at: '2026-10-12T10:00:00.000Z',
+        });
+        t.media.seedVodCaptions(101, 'es', 'WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nHola a todos\n');
+        t.media.seedVodCaptions(101, 'en-GB', 'WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nGday from the British track\n');
+        t.media.seedVodCaptions(101, 'zh-Hant-TW', 'WEBVTT\n\n00:00:00.000 --> 00:00:02.000\n大家好\n');
+        const realLangs = t.ctx.videoAi.objectCaptionLangs;
+        t.ctx.videoAi.objectCaptionLangs = async (objectId) => {
+            assert.strictEqual(objectId, 'med_01M35V0D101ABJECT000000001', 'the probe asks for the resolved object');
+            return [{ lang: 'en', source_lang: 'en' }, { lang: 'es', source_lang: 'en' }, { lang: 'en-GB', source_lang: 'en' }, { lang: 'zh-Hant-TW', source_lang: 'en' }];
+        };
+        try {
+            const page = await getVideo('/v/101');
+            assert.strictEqual(page.status, 200);
+            assert.ok(page.text.includes('srclang="es"') && page.text.includes('/v/101/captions.vtt?lang=es'), 'the es track is advertised');
+            assert.ok(page.text.includes('<track kind="captions" label="Transcript (AI)" src="/v/101/captions.vtt" default>'), 'the source track stays default');
+            const es = await getVideo('/v/101/captions.vtt?lang=es');
+            assert.strictEqual(es.status, 200, `the es track proxies (${es.status})`);
+            assert.ok(es.text.includes('Hola a todos'));
+            assert.strictEqual((await getVideo('/v/101/captions.vtt?lang=fr')).status, 404, 'an unstored language 404s, never relabelled');
+            // Full-tag matching (05:45): a stored en-GB track is advertised and proxies
+            // its own bytes -- never shadowed by the en source -- while an unstored
+            // en-AU variant 404s instead of returning the English source.
+            assert.ok(page.text.includes('srclang="en-GB"') && page.text.includes('/v/101/captions.vtt?lang=en-GB'), 'the stored en-GB track is advertised');
+            const gb = await getVideo('/v/101/captions.vtt?lang=en-GB');
+            assert.strictEqual(gb.status, 200, `the en-GB track proxies (${gb.status})`);
+            assert.ok(gb.text.includes('Gday from the British track'), 'the en-GB track serves its own bytes, not the source');
+            assert.strictEqual((await getVideo('/v/101/captions.vtt?lang=en-AU')).status, 404, 'an unstored en-AU variant 404s, never the English source');
+            // Script+region end to end (06:13): Media accepts the same canonical tags
+            // MediaHub advertises, so zh-Hant-TW proxies its own bytes and an unstored
+            // multi-subtag ask fails closed -- never default captions under that label.
+            assert.ok(page.text.includes('srclang="zh-Hant-TW"') && page.text.includes('/v/101/captions.vtt?lang=zh-Hant-TW'), 'the stored zh-Hant-TW track is advertised');
+            const zh = await getVideo('/v/101/captions.vtt?lang=zh-Hant-TW');
+            assert.strictEqual(zh.status, 200, `the zh-Hant-TW track proxies (${zh.status})`);
+            assert.ok(zh.text.includes('大家好'), 'the zh-Hant-TW track serves its own bytes, not the default');
+            assert.strictEqual((await getVideo('/v/101/captions.vtt?lang=zh-Hans-CN')).status, 404, 'an unstored multi-subtag language 404s');
+            const en = await getVideo('/v/101/captions.vtt?lang=en');
+            assert.strictEqual(en.status, 200);
+            assert.ok(en.text.includes('Hi &amp; bye'), 'the source language serves the Live transcript');
+            assert.ok(String(es.headers['cache-control']).includes('max-age=0') && !String(es.headers['cache-control']).includes('private') && !String(es.headers['cache-control']).includes('max-age=300'), 'an anonymous public translation revalidates on every serve (main policy), never fresh');
+            assert.strictEqual((await getVideo('/v/101/captions.vtt?lang=../../etc')).status, 404, 'an invalid language tag 404s instead of returning source text (20:53)');
+            // Revoked after warm-up (20:53): the fresh read stops every track for guests at once;
+            // the owner keeps theirs, never shared-cached.
+            live.setVod101Private(true);
+            try {
+                assert.strictEqual((await getVideo('/v/101/captions.vtt?lang=es')).status, 404, 'revoked: the translation track stops serving');
+                assert.strictEqual((await getVideo('/v/101/captions.vtt')).status, 404, 'revoked: the source track stops serving');
+                assert.strictEqual((await getVideo('/v/101/chapters.vtt')).status, 404, 'revoked: chapters stop serving');
+                const owner = t.network.addUser('streamer');
+                const own = await request(t.base, '/v/101/captions.vtt?lang=es', 'openvibe.video', { headers: { Cookie: t.signIn(owner) } });
+                assert.strictEqual(own.status, 200, 'the owner still reads the translation of their private recording');
+                assert.ok(String(own.headers['cache-control']).includes('private') && String(own.headers['cache-control']).includes('no-store'), 'a privileged track is never shared-cached');
+            } finally { live.setVod101Private(false); }
+            // Revoked during the translation fetch (21:52): the entry read saw public, the
+            // bytes arrived after the revocation -- reauthorized at send, a guest gets
+            // nothing and the owner keeps theirs, private.
+            const realVodText = t.ctx.media.vodCaptionsText;
+            t.ctx.media.vodCaptionsText = async (...a) => { live.setVod101Private(true); return realVodText(...a); };
+            try {
+                assert.strictEqual((await getVideo('/v/101/captions.vtt?lang=es')).status, 404, 'revoked during the fetch: no translated bytes for a guest');
+                const owner2 = t.network.addUser('streamer');
+                const own2 = await request(t.base, '/v/101/captions.vtt?lang=es', 'openvibe.video', { headers: { Cookie: t.signIn(owner2) } });
+                assert.strictEqual(own2.status, 200, 'the owner reauthorizes at send and keeps their track');
+                assert.ok(String(own2.headers['cache-control']).includes('private') && String(own2.headers['cache-control']).includes('no-store'), 'still never shared-cached');
+            } finally { t.ctx.media.vodCaptionsText = realVodText; live.setVod101Private(false); }
+            // Signed-out unlisted access (00:25): the entry gate is the page policy, so an
+            // anonymous reader with the link gets captions and translations -- never
+            // shared-cached, like every non-public serve.
+            live.setVod101Unlisted(true);
+            try {
+                const unlisted = await getVideo('/v/101/captions.vtt');
+                assert.strictEqual(unlisted.status, 200, 'signed-out unlisted captions serve');
+                assert.ok(unlisted.text.includes('Hi &amp; bye'), 'the unlisted source track serves its transcript');
+                assert.ok(String(unlisted.headers['cache-control']).includes('private') && String(unlisted.headers['cache-control']).includes('no-store'), 'unlisted is never shared-cached');
+                const unlistedEs = await getVideo('/v/101/captions.vtt?lang=es');
+                assert.strictEqual(unlistedEs.status, 200, 'signed-out unlisted translation serves');
+                assert.ok(String(unlistedEs.headers['cache-control']).includes('private'), 'the unlisted translation is never shared-cached either');
+            } finally { live.setVod101Unlisted(false); }
+        } finally {
+            t.ctx.videoAi.objectCaptionLangs = realLangs;
+        }
+    });
+
+    await check('source_lang auto stays unknown: the verified source wins, the auto track stays a translation (06:26)', async () => {
+        t.media.seedVodCaptions(101, 'fr', 'WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nBonjour le monde\n');
+        const realLangs = t.ctx.videoAi.objectCaptionLangs;
+        t.ctx.videoAi.objectCaptionLangs = async () => [{ lang: 'es', source_lang: 'auto' }, { lang: 'fr', source_lang: 'fr' }];
+        try {
+            const page = await getVideo('/v/101');
+            assert.strictEqual(page.status, 200);
+            assert.ok(page.text.includes('srclang="es"'), 'the auto Spanish track is advertised as a translation');
+            assert.ok(!page.text.includes('srclang="fr"'), 'the verified French source is not advertised as a translation');
+            const es = await getVideo('/v/101/captions.vtt?lang=es');
+            assert.strictEqual(es.status, 200, `the Spanish track proxies (${es.status})`);
+            assert.ok(es.text.includes('Hola a todos'), 'the stored Spanish track serves its own bytes, not the source transcript');
+            const fr = await getVideo('/v/101/captions.vtt?lang=fr');
+            assert.strictEqual(fr.status, 200);
+            assert.ok(fr.text.includes('Hi &amp; bye'), 'the verified French source serves the Live transcript');
+            assert.ok(!fr.text.includes('Bonjour le monde'), 'the source ask never proxies a stored track');
+        } finally {
+            t.ctx.videoAi.objectCaptionLangs = realLangs;
+        }
+    });
+
     await check('Clip chapters: source recording chapters rebased into the clip window (M39)', async () => {
         const page = await getVideo('/c/201');
         assert.strictEqual(page.status, 200);
@@ -1226,6 +1412,295 @@ function countOccurrences(haystack, needle) {
         assert.strictEqual(disagree.status, 200, 'a clip whose fields disagree serves chapters');
         assert.ok(!disagree.text.includes('main'), 'chapters past the duration bound are excluded');
         assert.ok(disagree.text.includes('00:00:05.000 --> 00:00:10.000'), 'the last cue stops at the duration bound, not the far end_time');
+    });
+
+    await check('a clip from a joined recording lists the source parts it spans (M69)', async () => {
+        const page = (await getVideo('/c/210')).text;
+        assert.ok(page.includes('ovv-about-parts'), 'the source parts list renders');
+        assert.ok(page.includes('Part 1') && page.includes('Part 2'), 'both spanned parts are listed (600-750 crosses the join at 678)');
+        assert.ok(page.includes('href="/v/6025?t=678"'), 'part 2 links to the source at its start');
+        const plain = (await getVideo('/c/201')).text;
+        assert.ok(!plain.includes('ovv-about-parts'), 'a clip from an unjoined recording lists no parts');
+        // Disagreeing fields (20:14): end_time says 5000, duration says the clip stops at 650 --
+        // clipWindowOf takes the earlier stop, so part 2 (starts 678) is not listed.
+        const disagreePage = (await getVideo('/c/211')).text;
+        assert.ok(disagreePage.includes('ovv-about-parts') && disagreePage.includes('Part 1'), 'the disagreeing clip still spans part 1');
+        assert.ok(!disagreePage.includes('Part 2'), 'an end_time past the duration bound lists no parts the clip never reaches');
+        // Revoked source (20:14): the catalog copy was warmed public by the reads above; the parts
+        // list reads fresh, so a newly private source exposes no part timings.
+        live.setVod6025Private(true);
+        try {
+            const revoked = (await getVideo('/c/210')).text;
+            assert.ok(!revoked.includes('ovv-about-parts'), 'a revoked source exposes no part timings (fresh read, fail closed)');
+        } finally { live.setVod6025Private(false); }
+        // The clip itself unlisted fresh (22:03): the parts list goes even though the source
+        // is still public -- both objects are checked on the fresh reads.
+        live.setClip210Unlisted(true);
+        try {
+            const unlisted = (await getVideo('/c/210')).text;
+            assert.ok(!unlisted.includes('ovv-about-parts'), 'a freshly unlisted clip lists no source parts');
+        } finally { live.setClip210Unlisted(false); }
+        // Original ordinals (22:03): the middle part is unverified and skipped, so the third
+        // part keeps its producer number instead of renumbering to Part 2.
+        const skipped = (await getVideo('/c/212')).text;
+        assert.ok(skipped.includes('Part 1') && skipped.includes('Part 3'), 'verified parts keep their original numbers');
+        assert.ok(!skipped.includes('Part 2'), 'the skipped middle part is not renumbered into Part 2');
+        // Re-pointed clip (23:20): the fresh clip names a different (public) recording than
+        // the catalog clip this page links to -- window, source and links would disagree, so
+        // the parts list is omitted rather than mixed.
+        live.setClip210VodId(6027);
+        try {
+            const repointed = (await getVideo('/c/210')).text;
+            assert.ok(!repointed.includes('ovv-about-parts'), 'a clip re-pointed at another recording lists no parts from either');
+        } finally { live.setClip210VodId(0); }
+        // Warm upstream cache (23:30): the gate's fresh reads revalidate past the warmed
+        // public copies, so a revocation the cache has not caught up with still hides parts.
+        live.setWarmCache(true);
+        try {
+            const warmed = (await getVideo('/c/210')).text;
+            assert.ok(warmed.includes('ovv-about-parts'), 'with a warm upstream cache the public parts list renders (and fills it)');
+            live.setVod6025Private(true);
+            try {
+                const revokedWarm = (await getVideo('/c/210')).text;
+                assert.ok(!revokedWarm.includes('ovv-about-parts'), 'source revoked while the upstream cache is warm: no part timings');
+            } finally { live.setVod6025Private(false); }
+            live.setClip210Unlisted(true);
+            try {
+                const unlistedWarm = (await getVideo('/c/210')).text;
+                assert.ok(!unlistedWarm.includes('ovv-about-parts'), 'clip unlisted while the upstream cache is warm: no parts');
+            } finally { live.setClip210Unlisted(false); }
+        } finally { live.setWarmCache(false); }
+        // Fresh unsupported by the deployed Live (00:46): its answers carry no no-store, so
+        // the gate cannot trust them -- part timings suppress entirely until corrected Live lands.
+        live.setFreshUnsupported(true);
+        try {
+            const unsupported = (await getVideo('/c/210')).text;
+            assert.ok(!unsupported.includes('ovv-about-parts'), 'fresh unsupported: no part timings');
+        } finally { live.setFreshUnsupported(false); }
+        assert.ok((await getVideo('/c/210')).text.includes('ovv-about-parts'), 'fresh supported again: parts return');
+    });
+
+    await check('a source revoked during rendering emits no borrowed chapters (21:39)', async () => {
+        const normal = (await getVideo('/c/201')).text;
+        assert.ok(normal.includes('<track kind="chapters"'), 'the public source lends its chapters to the clip page');
+        // Every Live detail read is slow, so the render is still in flight when the source
+        // goes private: the final recheck (fresh clip + bound source) must drop the borrowed
+        // chapters instead of emitting them on the entry-time public read.
+        live.setDetailSlowMs(400);
+        try {
+            const pending = getVideo('/c/201');
+            await new Promise((r) => setTimeout(r, 900));
+            live.setVod101Private(true);
+            const page = (await pending).text;
+            assert.ok(!page.includes('<track kind="chapters"'), 'no borrowed chapter track after a mid-render revocation');
+        } finally {
+            live.setVod101Private(false);
+            live.setDetailSlowMs(0);
+        }
+    });
+
+    await check('a clip made unlisted or re-windowed during rendering loses its moment and borrowed chapters (10:06)', async () => {
+        const normal = await getVideo('/c/201?t=5');
+        assert.ok(normal.text.includes('class="ovv-moment"'), 'baseline: the clip moment renders');
+        live.setDetailSlowMs(400);
+        try {
+            const pending = getVideo('/c/201?t=5');
+            await new Promise((r) => setTimeout(r, 900));
+            live.setClip201Visibility('unlisted');
+            const page = await pending;
+            assert.ok(!page.text.includes('class="ovv-moment"'), 'no indexable moment when the clip goes unlisted mid-render');
+            assert.ok(page.text.includes('<meta name="robots" content="noindex">'), 'noindex on the final decision');
+        } finally { live.setClip201Visibility(null); live.setDetailSlowMs(0); }
+        live.setDetailSlowMs(400);
+        try {
+            const pending = getVideo('/c/201');
+            await new Promise((r) => setTimeout(r, 900));
+            live.setClip201Window([8, 15]);
+            const page = await pending;
+            assert.ok(!page.text.includes('<track kind="chapters"'), 'borrowed chapters drop when the clip window changes mid-render');
+        } finally { live.setClip201Window(null); live.setDetailSlowMs(0); }
+    });
+
+    await check('a source revoked or a window edit during rendering also drops the clip moment metadata (10:16)', async () => {
+        const noMomentMetadata = (body) => !body.includes('class="ovv-moment"') && !/<link rel="canonical"[^>]*\?t=/.test(body);
+        const normal = await getVideo('/c/201?t=5');
+        assert.ok(normal.text.includes('class="ovv-moment"'), 'baseline: the clip moment renders');
+        // Source private mid-render: the borrowed chapters already drop (21:39); the moment
+        // title, description and canonical built from the entry reads must die with them,
+        // and no public metadata or cache may survive the revocation.
+        live.setDetailSlowMs(400);
+        try {
+            const pending = getVideo('/c/201?t=5');
+            await new Promise((r) => setTimeout(r, 900));
+            live.setVod101Private(true);
+            const page = await pending;
+            assert.ok(noMomentMetadata(page.text), 'no moment metadata after a mid-render source revocation');
+            assert.ok(page.text.includes('<meta name="robots" content="noindex">'), 'noindex on the final decision');
+            assert.ok(/private/.test((page.headers && page.headers['cache-control']) || ''), 'no public cache after revocation');
+        } finally { live.setVod101Private(false); live.setDetailSlowMs(0); }
+        // Window edit mid-render: the moment was resolved against the old window.
+        live.setDetailSlowMs(400);
+        try {
+            const pending = getVideo('/c/201?t=5');
+            await new Promise((r) => setTimeout(r, 900));
+            live.setClip201Window([8, 15]);
+            const page = await pending;
+            assert.ok(noMomentMetadata(page.text), 'no moment metadata after a mid-render window edit');
+        } finally { live.setClip201Window(null); live.setDetailSlowMs(0); }
+    });
+
+    await check('a clip removed or made private during rendering answers 404 with no player (10:40)', async () => {
+        live.setDetailSlowMs(400);
+        try {
+            const pending = getVideo('/c/201');
+            await new Promise((r) => setTimeout(r, 900));
+            live.setClip201Gone(true);
+            const page = await pending;
+            assert.strictEqual(page.status, 404, 'a clip removed mid-render answers 404');
+            assert.ok(!page.text.includes('<video'), 'no player from the entry-time clip');
+        } finally { live.setClip201Gone(false); live.setDetailSlowMs(0); }
+        live.setDetailSlowMs(400);
+        try {
+            const pending = getVideo('/c/201');
+            await new Promise((r) => setTimeout(r, 900));
+            live.setClip201Visibility('private');
+            const page = await pending;
+            assert.strictEqual(page.status, 404, 'a clip made private mid-render answers 404 to a guest');
+            assert.ok(!page.text.includes('<video'), 'no player after a mid-render privatization');
+        } finally { live.setClip201Visibility(null); live.setDetailSlowMs(0); }
+    });
+
+    await check('a revoked source or a rename during rendering leaves no old links, parts or title (10:40)', async () => {
+        const normal = await getVideo('/c/201');
+        assert.ok(normal.text.includes('ovv-full-rec'), 'baseline: the full-recording link renders');
+        live.setDetailSlowMs(400);
+        try {
+            const pending = getVideo('/c/201');
+            await new Promise((r) => setTimeout(r, 900));
+            live.setVod101Private(true);
+            const page = await pending;
+            assert.ok(!page.text.includes('ovv-full-rec'), 'no full-recording link to the revoked source');
+            assert.ok(!page.text.includes('ovv-about-parts'), 'no source parts list for the revoked source');
+        } finally { live.setVod101Private(false); live.setDetailSlowMs(0); }
+        live.setDetailSlowMs(400);
+        try {
+            const pending = getVideo('/c/201');
+            await new Promise((r) => setTimeout(r, 900));
+            live.setClip201Title('Renamed mid-render');
+            const page = await pending;
+            assert.ok(page.text.includes('Renamed mid-render'), 'the final title ships, not the entry copy');
+        } finally { live.setClip201Title(null); live.setDetailSlowMs(0); }
+    });
+
+    await check('detaching the clip mid-render clears the prior recording link, parts and credit (10:49)', async () => {
+        const normal = await getVideo('/c/201');
+        assert.ok(normal.text.includes('ovv-full-rec'), 'baseline: the full-recording link renders');
+        live.setDetailSlowMs(400);
+        try {
+            const pending = getVideo('/c/201');
+            await new Promise((r) => setTimeout(r, 900));
+            live.setClip201Detached(true);   // final read: vod_id cleared
+            const page = await pending;
+            assert.strictEqual(page.status, 200, 'the detached clip itself still renders');
+            assert.ok(!page.text.includes('ovv-full-rec'), 'no full-recording link after detach');
+            assert.ok(!page.text.includes('ovv-about-parts'), 'no source parts after detach');
+            assert.ok(!page.text.includes('href="/v/101"') && !page.text.includes('href="/watch?v='), 'no link to the prior recording');
+        } finally { live.setClip201Detached(false); live.setDetailSlowMs(0); }
+    });
+
+    await check('a version change mid-render recomputes the HLS pairing from the final clip (10:49)', async () => {
+        live.setDetailSlowMs(400);
+        try {
+            const pending = getVideo('/c/201');
+            await new Promise((r) => setTimeout(r, 900));
+            live.setClip201AltVersion(true);   // final read: a different media file + playlist
+            const page = await pending;
+            assert.ok(page.text.includes('201-alt.mp4'), 'the final MP4 ships');
+            assert.ok(page.text.includes('med_201alt/master.m3u8'), 'the HLS URL is recomputed from the final version, not the entry one');
+        } finally { live.setClip201AltVersion(false); live.setDetailSlowMs(0); }
+    });
+
+    await check('same-MP4 identity changes rebuild HLS, transcript and the moment excerpt from the final row (10:56)', async () => {
+        // HLS URL changes under a stable MP4: the shipped playlist is the final read's.
+        live.setDetailSlowMs(400);
+        try {
+            const pending = getVideo('/c/201');
+            await new Promise((r) => setTimeout(r, 900));
+            live.setClip201AltHls(true);
+            const page = await pending;
+            assert.ok(page.text.includes('med_201new/master.m3u8'), 'the final HLS URL ships under the same MP4');
+        } finally { live.setClip201AltHls(false); live.setDetailSlowMs(0); }
+        // Transcript changes under a stable MP4: the moment excerpt rebuilds from the
+        // final transcript instead of riding the entry-time copy.
+        live.setDetailSlowMs(400);
+        try {
+            const pending = getVideo('/c/201?t=5');
+            await new Promise((r) => setTimeout(r, 900));
+            live.setClip201AltTranscript(true);
+            const page = await pending;
+            assert.ok(page.text.includes('CURRENT-TEXT'), 'the final transcript text ships');
+        } finally { live.setClip201AltTranscript(false); live.setDetailSlowMs(0); }
+    });
+
+    await check('an object-only clip replacement cannot reuse the prior translation menu', async () => {
+        const first = 'med_' + 'A'.repeat(26);
+        const replacement = 'med_' + 'B'.repeat(26);
+        const originalLangs = t.ctx.videoAi.objectCaptionLangs;
+        const probes = [];
+        let swapDuringInventory = false;
+        live.setClip201ObjectId(first);
+        live.setClip201AltTranscript(true);
+        t.ctx.videoAi.objectCaptionLangs = async (objectId) => {
+            probes.push(objectId);
+            if (objectId === first && swapDuringInventory) live.setClip201ObjectId(replacement);
+            return [{ lang: 'en', source_lang: 'en' }, { lang: objectId === first ? 'es' : 'de', source_lang: 'en' }];
+        };
+        try {
+            const oldTrack = '/c/201/download/transcript.es.vtt';
+            const baseline = await getVideo('/c/201');
+            assert.ok(baseline.text.includes(oldTrack), 'baseline offers the first object’s stored translation');
+
+            swapDuringInventory = true;
+            const swapped = await getVideo('/c/201');
+            assert.strictEqual(swapped.status, 200);
+            assert.ok(swapped.text.includes('CURRENT-TEXT'), 'the unchanged source transcript stays readable');
+            assert.ok(!swapped.text.includes(oldTrack), 'no prior inventory when only the canonical object changes');
+            assert.deepStrictEqual(probes, [first, first], 'the swap happened while reading the entry object inventory');
+
+            const next = await getVideo('/c/201');
+            assert.ok(next.text.includes('/c/201/download/transcript.de.vtt'), 'a stable replacement offers its own languages');
+            assert.ok(!next.text.includes(oldTrack));
+        } finally {
+            live.setClip201ObjectId(null);
+            live.setClip201AltTranscript(false);
+            t.ctx.videoAi.objectCaptionLangs = originalLangs;
+        }
+    });
+
+    await check('a final trim re-derives the full-recording link; a denied source disables downloads (10:56)', async () => {
+        live.setDetailSlowMs(400);
+        try {
+            const pending = getVideo('/c/201');
+            await new Promise((r) => setTimeout(r, 900));
+            live.setClip201Window([8, 15]);
+            const page = await pending;
+            assert.match(page.text, /class="ovv-btn ovv-full-rec" href="\/v\/101\?t=8"/, 'the tile seeks to the final window start');
+            assert.match(page.text, /class="ovv-btn ovv-more-full" href="\/v\/101\?t=8"/, 'the More action seeks to that same start');
+            assert.match(page.text, /class="ovv-source">Cut from <a href="\/v\/101\?t=8">A public recording<\/a> at 0:08/, 'the About credit links to and displays the final start');
+            assert.ok(!page.text.includes('href="/v/101?t=5"') && !page.text.includes('</a> at 0:05'), 'no stale entry-window seek or displayed time');
+            assert.ok(!page.text.includes('ovv-about-parts'), 'no parts spanned on the entry window');
+        } finally { live.setClip201Window(null); live.setDetailSlowMs(0); }
+        const normal = await getVideo('/c/201');
+        assert.ok(normal.text.includes('class="ovv-dl"'), 'baseline: the download menu renders');
+        live.setDetailSlowMs(400);
+        try {
+            const pending = getVideo('/c/201');
+            await new Promise((r) => setTimeout(r, 900));
+            live.setVod101Private(true);
+            const page = await pending;
+            assert.ok(!page.text.includes('class="ovv-dl"'), 'denied source access disables the download menu');
+            assert.ok(!page.text.includes('ovv-more-dl'), 'and its More-menu download entry');
+        } finally { live.setVod101Private(false); live.setDetailSlowMs(0); }
     });
 
     await t.close();
