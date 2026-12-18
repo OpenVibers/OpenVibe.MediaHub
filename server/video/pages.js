@@ -2647,13 +2647,14 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
                     const at = vod.watch_id ? `/watch?v=${vod.watch_id}` : `/v/${job.id}`;
                     const cut = at.includes('?') ? '&' : '?';
                     // The item's thumbnail rides a moment entry too (M64), as on its own entry: no thumbnail, no image.
-                    const thumb = httpsUrl(vod.thumbnail_url);
+                    const thumb = thumbVariant(vod.thumbnail_url);
                     return ((resolved && resolved.chapters) || []).slice(0, 200).map((row) => ({ loc: `${base}${at}${cut}t=${row.offset_seconds}`, lastmod: day(vod.updated_at || vod.created_at), ...(thumb ? { images: [thumb] } : {}) }));
                 }
-                const rows = await clipMomentRows(live, job.id, deadline);
+                const { rows, thumbnail_url } = await clipMomentRows(live, job.id, deadline);
                 const at = job.it.watch_id ? `/watch?v=${job.it.watch_id}` : `/c/${job.id}`;
                 const cut = at.includes('?') ? '&' : '?';
-                const thumb = httpsUrl(job.it && job.it.thumbnail_url);
+                // The fresh clip's thumbnail from the resolver's own read, never the catalog's cached feed copy.
+                const thumb = thumbVariant(thumbnail_url);
                 return rows.slice(0, 200).map((row) => ({ loc: `${base}${at}${cut}t=${row.offset_seconds}`, lastmod: day(job.it.updated_at || job.it.created_at), ...(thumb ? { images: [thumb] } : {}) }));
             };
             const deadline = Date.now() + 1500;

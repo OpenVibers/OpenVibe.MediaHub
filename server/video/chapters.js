@@ -272,15 +272,17 @@ async function clipMomentRows(live, clipId, deadline = 0) {
         const clipData = await live.currentClip(clipId);
         const clip = clipData && clipData.clip;
         const vodId = clip && Number(clip.vod_id);
-        if (!clip || clip.visibility !== 'public' || clip.auto_generated || !Number.isSafeInteger(vodId) || vodId <= 0) return [];
-        if (stale()) return [];
+        if (!clip || clip.visibility !== 'public' || clip.auto_generated || !Number.isSafeInteger(vodId) || vodId <= 0) return { rows: [], thumbnail_url: null };
+        if (stale()) return { rows: [], thumbnail_url: null };
         const sourceData = await live.currentVod(vodId);
         const sourceVod = sourceData && sourceData.vod;
-        if (!sourceVod || sourceVod.visibility !== 'public') return [];
-        if (stale()) return [];
+        if (!sourceVod || sourceVod.visibility !== 'public') return { rows: [], thumbnail_url: null };
+        if (stale()) return { rows: [], thumbnail_url: null };
         const resolved = await resolveChapters({ id: String(vodId), vod: sourceVod, live, chat: { streamEvents: async () => [] }, own: false, asPerson: null, stored: null }).catch(() => null);
-        return clipChaptersOf(resolved && resolved.chapters, clip);
-    } catch { return []; }
+        // The thumbnail rides along from this fresh read (re-check): a caller must never fall back
+        // to a cached feed copy of the clip, which can be minutes stale.
+        return { rows: clipChaptersOf(resolved && resolved.chapters, clip), thumbnail_url: clip.thumbnail_url || null };
+    } catch { return { rows: [], thumbnail_url: null }; }
 }
 
 /**
