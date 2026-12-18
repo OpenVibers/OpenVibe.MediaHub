@@ -589,7 +589,7 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
         const effPublic = await effectivePublic(row);
         const listed = ready && row.state === 'active' && effPublic;
         const channel = row.owner_username;
-        const ownerSubject = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(row.owner || '')) ? row.owner : null;
+        const ownerSubject = ownerSubjectOf(row.owner);
         // What this video is (the market outcomes): an upload, the day it was uploaded, how long it is, how many people
         // watched it. The channel is in the byline under the title.
         const what = whatItIs({
@@ -1190,10 +1190,16 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
         return card({
             href: x.watch_id ? `/watch?v=${x.watch_id}` : `/u/${x.id}`, thumb: httpsUrl(x.thumbnail_url), title: x.title,
             channel: x.owner_username || null, channelHref: x.owner_username ? `/@${x.owner_username}` : null,
+            subject: ownerSubjectOf(x.owner),
             duration: x.duration_seconds ? durationLabel(x.duration_seconds) : null,
             date: dateLabel(x.ready_at || x.created_at) || null, iso: x.ready_at || x.created_at || null,
         });
     }
 }
 
-module.exports = { createUploadApi, mountUploadPages, REASON_TEXT };
+function ownerSubjectOf(owner) {
+    const s = String(owner || '').replace(/^user:/, '');
+    return /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(s) ? s : null;
+}
+
+module.exports = { createUploadApi, mountUploadPages, REASON_TEXT, ownerSubjectOf };

@@ -15,7 +15,7 @@ const uploads = read('server/video/upload-routes.js');
 assert.ok(pages.includes('/avatar/u/${subject}'), 'avatarAttr prefers the subject form');
 assert.ok(pages.includes('/avatar/u/${o.subject}'), 'card faces prefer the subject form');
 assert.ok(pages.includes('channelRow(vod.username, channelName, vod.follower_count, creatorSubject)'), 'vod byline is built with the resolved subject');
-assert.ok(pages.includes('channelRow(clip.source_streamer_username || clip.username,') && /subjectOf\(clip\.(source_streamer_username|username)/.test(pages), 'clip byline resolves the subject');
+assert.ok(pages.includes('channelRow(clip.source_streamer_username || clip.username,') && pages.includes('clip.channel_subject_id'), 'clip byline uses the record channel subject, never a handle lookup');
 assert.ok(pages.includes('channelSubject'), 'channel head carries the resolved subject');
 assert.ok(!pages.includes("/\\/@([A-Za-z0-9_]{1,32})$/.exec(String(u.loc"), 'sitemap fallback never parses a person out of loc');
 assert.ok(uploads.includes('/avatar/u/${ownerSubject}'), 'upload byline prefers the subject form');

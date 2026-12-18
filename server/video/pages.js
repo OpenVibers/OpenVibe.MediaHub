@@ -731,6 +731,9 @@ function feedCard(item, { views = false } = {}) {
         title: item.title || (item.kind === 'clip' ? 'Clip' : 'Stream recording'),
         channel: item.channel && item.channel.username ? item.channel.username : null,
         channelHref: item.channel && item.channel.username ? `/@${item.channel.username}` : null,
+        // The face is the record author's own subject (a clip's clipper, a recording's
+        // streamer): the feed channel is the source channel, kept for the byline.
+        subject: item.creator_subject_id || (item.channel && (item.channel.subject_id || item.channel.subject)) || null,
         duration: item.duration_seconds != null ? durationLabel(item.duration_seconds) : null,
         views: views ? item.views : null,
         date: dateLabel(item.created_at) || null,
@@ -745,6 +748,7 @@ function vodCard(v) {
         viewRef: /^\d{1,15}$/.test(String(v.id || '')) ? `media:vod:${v.id}` : null,
         labels: labelsUi.inForce(v),
         owner: v.username || null,
+        subject: v.creator_subject_id || null,
         thumb: httpsUrl(v.thumbnail_url),
         title: v.title || 'Stream recording',
         duration: v.duration_seconds != null ? durationLabel(v.duration_seconds) : null,
@@ -769,6 +773,7 @@ function clipCard(c) {
         badge: c.auto_generated ? 'AI clip' : null,
         labels: labelsUi.inForce(c),
         owner: c.username || null,
+        subject: c.creator_subject_id || null,
         thumb: httpsUrl(c.thumbnail_url),
         title: c.title || 'Clip',
         duration: dur != null ? durationLabel(dur) : null,
@@ -1688,6 +1693,7 @@ ${kind === 'vod' && showChapters ? html`<form class="ovv-owner-form" method="pos
         const asItem = (kind) => (x) => ({
             ...x, kind, views: x.view_count,
             channel: { username: (kind === 'clip' && (x.streamer_username || x.source_streamer_username)) || x.username, display_name: (kind === 'clip' && (x.streamer_display_name || x.source_streamer_display_name)) || x.display_name,
+                subject_id: (kind === 'clip' ? (x.channel_subject_id || x.subject_id) : (x.creator_subject_id || x.subject_id)) || (x.channel && x.channel.subject_id) || null,
                 avatar_url: (kind === 'clip' && x.streamer_avatar_url) || x.avatar_url, profile_color: x.profile_color },
             ai: kind === 'clip' ? !!x.auto_generated : false,
         });
@@ -2109,9 +2115,7 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         const viewAttr = html` data-ovv-view="${livePublic}/api/views/vod/${id}"`;
         // Views (Task 14, 12-16): the VOD player calls OpenVibeViews.player on the element itself; the creator's
         // canonical subject rides along when Network knows it, so the item's real numbers belong to its creator.
-        let creatorSubject = null;
-        try { creatorSubject = vod.username && live.isUsername(vod.username) ? await subjectOf(vod.username) : null; } catch { creatorSubject = null; }
-        if (creatorSubject && !/^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(creatorSubject))) creatorSubject = null;
+        const creatorSubject = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(vod.creator_subject_id || '')) ? vod.creator_subject_id : null;
         const viewsRefAttr = html` data-ovv-kind="vod" data-ovv-id="${id}"${creatorSubject ? html` data-ovv-subject="${creatorSubject}"` : ''}`;
         const hlsAttr = hlsAttrs(vod);
         const pips = await pipsOf(vod, live);
@@ -2292,12 +2296,10 @@ ${more || ''}
         const nextAttr = up.nextUrl ? html` data-ovv-next="${up.nextUrl}"` : '';
         const viewAttr = html` data-ovv-view="${livePublic}/api/views/clip/${id}"`;
         // The clip player's views ref (Task 14, 12-16), as on the VOD player.
-        let creatorSubject = null;
-        try { creatorSubject = clip.username && live.isUsername(clip.username) ? await subjectOf(clip.username) : null; } catch { creatorSubject = null; }
-        if (creatorSubject && !/^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(creatorSubject))) creatorSubject = null;
-        let clipChannelSubject = creatorSubject;
-        try { if (clip.source_streamer_username && clip.source_streamer_username !== clip.username) clipChannelSubject = await subjectOf(clip.source_streamer_username); } catch { clipChannelSubject = null; }
-        if (clipChannelSubject && !/^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(clipChannelSubject))) clipChannelSubject = null;
+        const creatorSubject = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(clip.creator_subject_id || '')) ? clip.creator_subject_id : null;
+        // Clipper and source streamer stay distinct, each from the record's own immutable subject.
+        const clipChannelSubject = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(clip.channel_subject_id || '')) ? clip.channel_subject_id
+            : (!clip.source_streamer_username || clip.source_streamer_username === clip.username) ? creatorSubject : null;
         const viewsRefAttr = html` data-ovv-kind="clip" data-ovv-id="${id}"${creatorSubject ? html` data-ovv-subject="${creatorSubject}"` : ''}`;
         let hlsAttr = hlsAttrs(clip);
         let segs = transcriptSegments(clip);

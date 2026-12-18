@@ -83,6 +83,7 @@ const VERSE = 'Got some ashwagandha. Got me some magnesium. Got me some daba. Go
         assert.ok(page.text.includes(`action="/u/${main}/delete"`), 'Delete');
         assert.ok(/<details class="ovv-panel ovv-owner" id="manage"/.test(page.text) && /name="visibility" value="unlisted" checked/.test(page.text), 'Edit opens the panel, the current choice picked');
         assert.ok(!page.text.includes('class="ovv-btn ovv-follow"'), 'no Follow on your own video');
+        assert.ok(page.text.includes(`/avatar/u/${kim.subject}`), 'the upload byline face is by subject (owner stored user:<subject>)');
     });
 
     await check('the editor badge and radio follow the current audience, not the legacy column (05:56)', async () => {
