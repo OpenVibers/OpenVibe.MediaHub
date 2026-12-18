@@ -41,12 +41,15 @@ function documentFor(row, { videoUrl, ai = null }) {
     // What the picture shows (12-12: media.analyze looks at a frame of each scene): its tags and frame descriptions, so a
     // silent video is found by what is in it.
     const seen = ai && ai.status === 'done' ? [Array.isArray(ai.tags) ? ai.tags.join(', ') : '', ...(Array.isArray(ai.seen) ? ai.seen.map((f) => f && f.description) : [])].filter(Boolean).join('\n') : '';
+    // The chapters' titles (M62): the AI's topic labels for the sections, so a video is found by a
+    // section's subject even when those words are never spoken verbatim in the transcript.
+    const chapters = ai && ai.status === 'done' && Array.isArray(ai.chapters) ? ai.chapters.map((c) => c && c.title).filter(Boolean).join('\n') : '';
     return {
         visibility: 'public',
         canonical_url: `${videoUrl}${row.watch_id ? `/watch?v=${row.watch_id}` : `/u/${row.id}`}`,
         title: String(row.title || 'Video').slice(0, 500),
         summary: String(row.description || overview || (channel ? `A video by @${channel} on OpenVibe.Video.` : 'A video on OpenVibe.Video.')).slice(0, 4000),
-        body: [row.title, row.description, overview, seen, transcript.slice(0, 20000)].filter(Boolean).join('\n').slice(0, 48000),
+        body: [row.title, row.description, overview, seen, chapters, transcript.slice(0, 20000)].filter(Boolean).join('\n').slice(0, 48000),
         facets: { kind: 'upload', ...(channel ? { channel } : {}), ...(row.duration_seconds ? { minutes: Math.max(1, Math.round(Number(row.duration_seconds) / 60)) } : {}), ...picture(row.thumbnail_url) },
         authorship: 'human',
         publication_state: 'published',

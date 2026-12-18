@@ -79,6 +79,11 @@ function startSearch() {
         assert.strictEqual(withPic.facets.image, 'https://openvibe.media/o/med_01KZK5GRQ088Y3CW1TMEF4Z4RN?w=320&fmt=webp');
         const elsewhere = documentFor({ owner_username: 'kim', title: 'x', thumbnail_url: 'https://evil.example/x.jpg' }, { videoUrl: 'https://openvibe.video' });
         assert.ok(!('image' in elsewhere.facets), 'another host\'s picture is not sent');
+        // 17:50 (M62): the AI's chapter titles are searchable topics, from a finished analysis only.
+        const withChapters = documentFor({ owner_username: 'kim', title: 'x', description: 'd' }, { videoUrl: 'https://openvibe.video', ai: { status: 'done', chapters: [{ start: 0, title: 'The lighthouse at dawn' }, { start: 40, title: 'Storm rolls in' }], segments: [{ start: 0, end: 1, text: 'waves' }] } });
+        assert.ok(withChapters.body.includes('The lighthouse at dawn') && withChapters.body.includes('Storm rolls in'), 'chapter titles ride the search body');
+        const queued = documentFor({ owner_username: 'kim', title: 'x' }, { videoUrl: 'https://openvibe.video', ai: { status: 'queued', chapters: [{ start: 0, title: 'Not yet' }] } });
+        assert.ok(!queued.body.includes('Not yet'), 'an unfinished analysis contributes no chapter titles');
         assert.strictEqual(doc.revision, 1);
     });
 
