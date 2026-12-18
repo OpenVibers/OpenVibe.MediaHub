@@ -315,6 +315,38 @@ function unzip(buf) {
         live.vods[6026].visibility = 'public';
     });
 
+    await check('a share revoked during assembly: no translated file and no info.json (07:20)', async () => {
+        // Both sends assemble behind the language-inventory probe (textFiles for info.json,
+        // the per-file route for a translated track): hold it, revoke, release.
+        const realLangs = t.ctx.videoAi && t.ctx.videoAi.objectCaptionLangs;
+        let releaseLangs;
+        let langsEnteredResolve;
+        t.ctx.videoAi = t.ctx.videoAi || {};
+        t.ctx.videoAi.objectCaptionLangs = async () => {
+            langsEnteredResolve && langsEnteredResolve();
+            await new Promise((r) => { releaseLangs = r; });
+            return [{ lang: 'en', source_lang: 'en' }, { lang: 'es', source_lang: 'en' }];
+        };
+        try {
+            let langsEntered = new Promise((r) => { langsEnteredResolve = r; });
+            const pendingInfo = t.get('/v/6026/download/info.json');
+            await langsEntered;
+            live.vods[6026].visibility = 'private';
+            releaseLangs();
+            assert.strictEqual((await pendingInfo).status, 404, 'info.json is not sent after revocation during assembly');
+            live.vods[6026].visibility = 'public';   // entry gate must pass; revocation lands mid-read below
+            langsEntered = new Promise((r) => { langsEnteredResolve = r; });
+            const pendingTr = t.get('/v/6026/download/transcript.es.vtt');
+            await langsEntered;
+            live.vods[6026].visibility = 'private';
+            releaseLangs();
+            assert.strictEqual((await pendingTr).status, 404, 'a translated file is not sent after revocation during its read');
+        } finally {
+            if (realLangs) t.ctx.videoAi.objectCaptionLangs = realLangs; else delete t.ctx.videoAi.objectCaptionLangs;
+            live.vods[6026].visibility = 'public';
+        }
+    });
+
     await check('an unlisted recording: files and ZIP download with the link, never shared-cached (re-check)', async () => {
         const txt = await t.get('/v/6031/download/transcript.txt');
         assert.strictEqual(txt.status, 200, `an unlisted transcript downloads (${txt.status})`);

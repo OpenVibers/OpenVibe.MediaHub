@@ -584,9 +584,13 @@ function mountDownloads(r, deps) {
                     const tsegs = await asViewer((token) => translatedSegments({ media, videoAi }, kind, id, lang, token));
                     if (!tsegs || !tsegs.length) return missing(res);
                     const tbody = trMatch[2] === 'vtt' ? renderCaptionsVtt(tsegs) : transcriptFormats[trMatch[2]](meta, tsegs);
+                    // Rechecked immediately before sending (07:20): the inventory and segment
+                    // reads above awaited -- a share revoked during them gets no track bytes.
+                    const againTr = await load(req, res, kind, id);
+                    if (!againTr) return notFound(req, res);
                     // Viewer-authorized bytes (re-check 10:57): a restricted track read with the viewer's
                     // token goes out private no-store even when Live's detail looks public.
-                    return sendText(res, priv, `${name}.transcript.${lang}.${trMatch[2]}`, trMatch[2], tbody);
+                    return sendText(res, againTr.priv, `${name}.transcript.${lang}.${trMatch[2]}`, trMatch[2], tbody);
                 }
                 const segs = transcriptSegments(item);
                 if (!segs.length) return missing(res);
@@ -607,7 +611,12 @@ function mountDownloads(r, deps) {
             const texts = await textFiles(req, res, kind, id, item, own, meta, name, source);
             const listing = Object.fromEntries(texts.map((f) => [f.name.slice(name.length + 1), f.name]));
             const info = infoJson(meta, item, kind, { video: `${meta.url}/download/video`, ...listing });
-            if (file === 'info.json') return sendText(res, priv, `${name}.info.json`, 'json', info);
+            if (file === 'info.json') {
+                // Rechecked immediately before sending (07:20): textFiles awaited above.
+                const againInfo = await load(req, res, kind, id);
+                if (!againInfo) return notFound(req, res);
+                return sendText(res, againInfo.priv, `${name}.info.json`, 'json', info);
+            }
             // all.zip: a folder named after the item, every text file, the details and the cover picture.
             const t = await thumbnail(item);
             const inZip = [{ name: `${name}/${name}.info.json`, data: info }, ...texts.map((f) => ({ name: `${name}/${f.name}`, data: f.data }))];
