@@ -193,12 +193,16 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
         // A scrub on the bar seeks the video (bindVideo both ways). Down/move/up across frames,
         // the way a finger produces them (the paint is rAF-throttled).
         await page.evaluate(() => window.__hoverFrac(0.75, false));
+        await page.evaluate(() => document.getElementById('main').pause());
+        const ctBefore = await page.evaluate(() => document.getElementById('main').currentTime);
         await page.evaluate(() => {
             const t = document.querySelector('.ovtl-track'); const r = t.getBoundingClientRect();
             const x = r.left + r.width * 0.75;
             t.dispatchEvent(new PointerEvent('pointerdown', { clientX: x, clientY: r.top + 10, pointerType: 'mouse', buttons: 1, bubbles: true }));
         });
         await wait(300);
+        const ctDown = await page.evaluate(() => document.getElementById('main').currentTime);
+        assert.ok(Math.abs(ctDown - ctBefore) < 0.1, `pointerdown alone does not seek, only the completed scrub does (${ctDown}s)`);
         await page.evaluate(() => window.__hoverFrac(0.75, false));
         await wait(300);
         await page.evaluate(() => {
@@ -207,8 +211,9 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
             t.dispatchEvent(new PointerEvent('pointerup', { clientX: x, clientY: r.top + 10, pointerType: 'mouse', bubbles: true }));
         });
         await wait(600);
+        await page.evaluate(() => new Promise((resolve) => { const v = document.getElementById('main'); if (!v.seeking) return resolve(); v.addEventListener('seeked', () => resolve(), { once: true }); setTimeout(resolve, 2000); }));
         const ct = await page.evaluate(() => document.getElementById('main').currentTime);
-        assert.ok(Math.abs(ct - duration * 0.75) < 1.2, `the bar scrub seeks the video (${ct.toFixed(2)}s of ${duration.toFixed(2)}s)`);
+        assert.ok(Math.abs(ct - duration * 0.75) < 0.1, `the bar scrub seeks the video to the clicked fraction (${ct.toFixed(2)}s of ${duration.toFixed(2)}s; a ~0.33s-off seek must fail)`);
 
         assert.deepStrictEqual(errors, [], `no page errors (${errors.join('; ')})`);
         // Batch 7: a snapshot that confirms no ranges is authoritative — the bar draws nothing
