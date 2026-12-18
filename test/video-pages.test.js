@@ -771,6 +771,39 @@ function countOccurrences(haystack, needle) {
         assert.ok(!bareEntry.includes('<video:'), 'a thumbnail-less upload stays a plain entry');
     });
 
+    await check('a revoked upload leaves the sitemap once its Sharing audience is restricted (re-check 16:23)', async () => {
+        const kim = t.network.addUser('kimRevoked');
+        const cookie = t.signIn(kim);
+        const sameSite = { Cookie: cookie, Origin: 'https://openvibe.video', 'Sec-Fetch-Site': 'same-origin' };
+        const start = await request(t.base, '/api/v1/videos', 'openvibe.video', { method: 'POST', body: JSON.stringify({ title: 'Sitemap revoked', size: 10, content_type: 'video/mp4', name: 'v.mp4', visibility: 'public' }), headers: sameSite });
+        assert.strictEqual(start.status, 201, start.text);
+        const id = JSON.parse(start.text).upload.id;
+        await request(t.base, `/api/v1/videos/${id}/parts/1`, 'openvibe.video', { method: 'PUT', body: Buffer.alloc(10, 1), headers: { ...sameSite, 'Content-Type': 'application/octet-stream' } });
+        await request(t.base, `/api/v1/videos/${id}/complete`, 'openvibe.video', { method: 'POST', headers: sameSite });
+        const db = t.ctx.s.db;
+        for (let i = 0; i < 80; i++) { const row = await db.maybe('SELECT status, thumbnail_url FROM video_uploads WHERE id = $1', [id]); if (row && row.status === 'ready' && row.thumbnail_url) break; await new Promise((r) => setTimeout(r, 50)); }
+        const row = await db.maybe('SELECT * FROM video_uploads WHERE id = $1', [id]);
+        const expire = async () => { const realNow = Date.now; Date.now = () => realNow() + 11 * 60 * 1000; try { await getVideo('/sitemap.xml'); } finally { Date.now = realNow; } };
+        const pollFor = async (needle) => { for (let i = 0; i < 60; i++) { const text = (await getVideo('/sitemap.xml')).text.replace(/&amp;/g, '&'); if (text.includes(needle)) return text; await new Promise((r) => setTimeout(r, 250)); } return null; };
+        const titleLoc = '<video:title>Sitemap revoked</video:title>';
+        await expire();
+        assert.ok(await pollFor(titleLoc), 'the upload is in the sitemap while effectively public');
+        // Revoke in Sharing only: the legacy column still says public (the state latest() cannot see).
+        const share = await db.maybe("SELECT audience FROM shares WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [String(id)]);
+        assert.ok(share, 'the upload has a share row to revoke');
+        await db.query("UPDATE shares SET audience = 'people' WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [String(id)]);
+        const still = await db.maybe('SELECT visibility FROM video_uploads WHERE id = $1', [id]);
+        assert.strictEqual(still.visibility, 'public', 'the legacy column still says public after the Sharing revocation');
+        await expire();
+        let gone = null;
+        for (let i = 0; i < 60 && !gone; i++) {
+            const text = (await getVideo('/sitemap.xml')).text.replace(/&amp;/g, '&');
+            if (!text.includes(titleLoc) && !text.includes(`/u/${id}</loc>`) && !(row.watch_id && text.includes(`/watch?v=${row.watch_id}</loc>`))) gone = text;
+            else await new Promise((r) => setTimeout(r, 250));
+        }
+        assert.ok(gone, 'the revoked upload (title, thumbnail and entry) is gone from the rebuilt sitemap');
+    });
+
     await check('a category page lists its recordings from Search, with the thumbnails Live has', async () => {
         const r = await getVideo('/category/gaming');
         assert.strictEqual(r.status, 200);
