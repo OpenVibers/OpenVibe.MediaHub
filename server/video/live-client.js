@@ -85,24 +85,40 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
         return value;
     }
 
-    const refreshing = new Map();   // url → the load that refreshes it
-    async function getJson(path, { fresh = false } = {}) {
-        // A fresh read is an authority read: ?fresh=1 asks Live to bypass its shared-read
-        // cache and record no view (Live PR for the serve-time rechecks), so a warmed public
-        // answer cannot outlive a revocation. The query is also part of the URL here, so this
-        // client's own cache never answers it.
-        const url = `${config.video.liveUrl}${path}${fresh ? `${path.includes('?') ? '&' : '?'}fresh=1` : ''}`;
-        const cached = fresh ? undefined : hit(url);
-        if (cached !== undefined) return cached;
-        const entry = cache.get(url);
-        if (!fresh && entry && Date.now() - entry.at < SERVE_STALE_MS) {
-            if (!refreshing.has(url)) refreshing.set(url, load(url).catch(() => {}).finally(() => refreshing.delete(url)));
-            return entry.value;
-        }
-        return load(url, fresh);
+    // One public read per URL, even on a cold miss. Dropping the entry detaches old readers: their
+    // response can still finish, but it must not overwrite or remove a replacement after an owner edit.
+    const inFlight = new Map();
+    function sharedLoad(url) {
+        const current = inFlight.get(url);
+        if (current) return current;
+        const request = load(url, { isCurrent: () => inFlight.get(url) === request }).finally(() => {
+            if (inFlight.get(url) === request) inFlight.delete(url);
+        });
+        inFlight.set(url, request);
+        return request;
     }
 
-    async function load(url, fresh = false) {
+    function invalidate(affected) {
+        for (const key of cache.keys()) if (affected(key)) cache.delete(key);
+        for (const key of inFlight.keys()) if (affected(key)) inFlight.delete(key);
+    }
+
+    async function getJson(path, { fresh = false } = {}) {
+        // Authority reads use an exact fresh request and carry only its proof. Never
+        // consult the public result cache / in-flight map, even on a cold burst.
+        const url = `${config.video.liveUrl}${path}${fresh ? `${path.includes('?') ? '&' : '?'}fresh=1` : ''}`;
+        if (fresh) return load(url, { fresh: true });
+        const cached = hit(url);
+        if (cached !== undefined) return cached;
+        const entry = cache.get(url);
+        if (entry && Date.now() - entry.at < SERVE_STALE_MS) {
+            if (!inFlight.has(url)) sharedLoad(url).catch(() => {});
+            return entry.value;
+        }
+        return sharedLoad(url);
+    }
+
+    async function load(url, { fresh = false, isCurrent = null } = {}) {
         let res;
         try {
             res = await fetchImpl(url, {
@@ -119,7 +135,11 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
 
         const freshProof = fresh && res.headers && typeof res.headers.get === 'function'
             ? String(res.headers.get('x-ov-fresh-read') || '') === '1' : false;
-        if (res.status === 404) return null;
+        if (res.status === 404) {
+            // A definitive miss is not an outage. Stop serving the old value; never cache a negative answer.
+            if (!fresh && isCurrent?.()) cache.delete(url);
+            return null;
+        }
         if (!res.ok) {
             if (fresh) throw new LiveUnavailableError(`OpenVibe.Live answered ${res.status}; try again in a minute.`);
             return unavailable(url, `HTTP ${res.status}`);
@@ -137,7 +157,7 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
             // the authority path. Non-enumerable: the body is otherwise untouched.
             Object.defineProperty(body, '_freshProof', { value: freshProof === true, enumerable: false });
         }
-        return fresh ? body : remember(url, body);
+        return !fresh && isCurrent?.() ? remember(url, body) : body;
     }
 
     /**
@@ -181,19 +201,19 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
     /** After an owner's change: drop the cached reads of this item and every cached list, so pages show it at once. */
     function forget(kind, id) {
         const one = `${config.video.liveUrl}/api/${kind === 'clip' ? 'clips' : 'vods'}/${id}`;
-        for (const key of [...cache.keys()]) {
-            if (key === one || key.startsWith(`${one}/`) || key.includes('/api/vods?') || key.includes('/api/clips?') || key.includes('/api/content/feed?')) cache.delete(key);
-        }
+        invalidate((key) => key === one || key.startsWith(`${one}/`) || key.includes('/api/vods?') || key.includes('/api/clips?') || key.includes('/api/content/feed?'));
     }
 
     /** Only this item's cached read (a clip still being cut is read afresh until it is ready). */
     function forgetItem(kind, id) {
-        cache.delete(`${config.video.liveUrl}/api/${kind === 'clip' ? 'clips' : 'vods'}/${id}`);
+        const one = `${config.video.liveUrl}/api/${kind === 'clip' ? 'clips' : 'vods'}/${id}`;
+        cache.delete(one);
+        inFlight.delete(one);
     }
 
     return {
         /** Every background refresh in flight has finished (tests). */
-        settled: () => Promise.all([...refreshing.values()]),
+        settled: () => Promise.allSettled([...inFlight.values()]),
         forgetItem,
         /** The person's own view of one item (a private one they own or may moderate included); null when Live says 404. */
         async vodAs(token, id) {
@@ -348,7 +368,7 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
         },
         async postCommentAs(token, kind, id, body) {
             const out = await asPerson(token, 'POST', `/api/comments/${kind}/${id}`, body);
-            for (const key of [...cache.keys()]) if (key.includes(`/api/comments/${kind}/${id}`)) cache.delete(key);
+            invalidate((key) => key.includes(`/api/comments/${kind}/${id}`));
             return out;
         },
         uploadCommentAttachmentAs(token, kind, id, buffer, name, mime) {
