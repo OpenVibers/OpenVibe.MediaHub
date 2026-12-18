@@ -40,8 +40,11 @@ function findTimelineJs() {
     try {
         const p = require.resolve('openvibe-shared/ov-timeline.js');
         if (fs.existsSync(p)) return p;
-    } catch { /* not in the pin yet */ }
-    return null;
+    } catch { /* the pin's exports map may not name the subpath (v4.466.0) */ }
+    // The pin ships the file on disk; the harness serves it byte-for-byte, so resolve
+    // the asset path directly when the exports map does not expose the subpath.
+    const onDisk = path.join(root, 'node_modules', 'openvibe-shared', 'ov-timeline.js');
+    return fs.existsSync(onDisk) ? onDisk : null;
 }
 const timelineJs = findTimelineJs();
 const timelineCss = timelineJs && path.join(path.dirname(timelineJs), 'ov-timeline.css');
