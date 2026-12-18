@@ -50,6 +50,15 @@ function startLive() {
             recording: { id: 'med_REC8', vod_id: 6025, joined: true, duration_seconds: 1899, start_sec: 678, parts: [
                 { vod_id: 6034, start_sec: 678, duration_sec: 1221, stream_offset_sec: -5 },
             ] } },
+        6040: { id: 6040, stream_id: 2795, title: 'BIRD DRAMA (verified parts around a hole)', duration_seconds: 1278, created_at: '2026-10-26T20:54:07.000Z',
+            stream_started_at: '2026-10-26 20:53:39', stream_ended_at: '2026-10-26 21:26:00', stream_offset_sec: 28,
+            playback_url: 'https://openvibe.media/v/6040', file_url: 'https://openvibe.media/v/6040', file_path: 'vod_6040.mp4',
+            visibility: 'public', username: 'Maticus', display_name: 'Maticus',
+            recording: { id: 'med_REC40', vod_id: 6040, joined: true, duration_seconds: 1278, start_sec: 0, parts: [
+                { vod_id: 6040, start_sec: 0, duration_sec: 678, stream_offset_sec: 28 },
+                { vod_id: 6041, start_sec: 678, duration_sec: 100, gap_before_sec: 3 },
+                { vod_id: 6042, start_sec: 778, duration_sec: 500, stream_offset_sec: 810 },
+            ] } },
         6028: { id: 6028, stream_id: 2795, title: 'BIRD DRAMA (one verified part)', duration_seconds: 1899, created_at: '2026-10-26T20:54:07.000Z',
             stream_started_at: '2026-10-26 20:53:39', stream_ended_at: '2026-10-26 21:26:00', stream_offset_sec: 28,
             playback_url: 'https://openvibe.media/v/6028', file_url: 'https://openvibe.media/v/6028', file_path: 'vod_6028.mp4',
@@ -229,6 +238,13 @@ function vreq(base, path, { method = 'GET', cookie, form } = {}) {
         assert.ok(page.includes('ovv-about-parts'), 'the parts list renders for the joined recording');
         assert.ok(page.includes('Part 1') && page.includes('Part 2'), 'both verified parts are listed');
         assert.ok(page.includes('href="/v/6025?t=678"'), 'part 2 links to its video-time start');
+        assert.ok(page.includes('ovv-about-part-gap') && page.includes('Gap · 3 seconds'), 'the 3-second stream gap between the parts is listed (M72)');
+        assert.ok(!page.includes('Gap · 3 seconds · restart'), 'no reason is claimed without a producer reason');
+        const restarted = (await vreq(t.base, '/v/6030')).text;
+        assert.ok(restarted.includes('Gap · 3 seconds · restart'), 'a producer-confirmed restart reason rides its gap row');
+        const holed = (await vreq(t.base, '/v/6040')).text;
+        assert.ok(holed.includes('ovv-about-parts'), 'the holed joined recording still lists its verified parts');
+        assert.ok(!holed.includes('ovv-about-part-gap'), 'a missing middle offset never becomes a false gap row (20:53)');
         const partial = (await vreq(t.base, '/v/6037')).text;
         assert.ok(partial.includes('Part 2') && !partial.includes('Part 3'), 'a blank-offset part is never listed');
         assert.ok(partial.includes('href="/v/6037?t=678.5"'), 'a fractional part start is linked exactly, never floored (re-check)');
