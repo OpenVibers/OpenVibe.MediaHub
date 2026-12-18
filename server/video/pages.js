@@ -808,6 +808,32 @@ function createVideoRoutes(ctx) {
     // shared cache can never keep serving a track after its item went private. Restricted is no-store.
     const sendVtt = (res, body, priv = false) => res.set('Content-Type', 'text/vtt; charset=utf-8').set('Cache-Control', priv ? cache.htmlHeaders({ private: true }) : cache.htmlHeaders({ maxAge: 0, swr: 0 })).send(body);
 
+    const cleanVodLang = (v) => (ctx.videoAi && ctx.videoAi.canonicalTag ? ctx.videoAi.canonicalTag(v) : (/^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$/.test(String(v || '')) ? String(v) : null));
+    const langNameOf = (tag) => { try { return new Intl.DisplayNames(['en'], { type: 'language' }).of(tag); } catch { return String(tag).split('-')[0].toUpperCase(); } };
+
+    /** Stored caption languages for a VOD (M35): resolve the Media object authoritatively by
+     *  legacy ref, then read AI's track inventory. Any failure = no translations (source only). */
+    async function vodCaptionLangs(vod, token = null) {
+        try {
+            if (!ctx.videoAi || !ctx.videoAi.objectCaptionLangs) return { entries: [], sourceBase: null, sourceLang: null };
+            // Object id from the authorized vod payload itself (never a cross-tenant lookup:
+            // MediaHub's service credential cannot resolve Live-owned objects in Media's live tenant).
+            const objectId = vod && /^med_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(vod.object_id || '')) ? String(vod.object_id) : null;
+            if (!objectId) return { entries: [], sourceBase: null, sourceLang: null };
+            const entries = await ctx.videoAi.objectCaptionLangs(objectId, token);
+            // The verified source (06:26): an entry that is its own source in full
+            // canonical form wins; an 'auto' declaration canonicalizes to nothing and
+            // stays unknown, never promoted over a verified source entry.
+            const selfSourced = entries.find((e) => { const sl = cleanVodLang(e && e.source_lang); return sl && sl === cleanVodLang(e && e.lang); });
+            // The FULL canonical source tag (05:45): matching on the base language
+            // alone returns the source for an unstored variant ask (en-GB when only
+            // en is stored) and shadows a genuinely stored variant track.
+            const sourceLang = selfSourced ? cleanVodLang(selfSourced.source_lang)
+                : (entries.map((e) => cleanVodLang(e && e.source_lang)).find(Boolean) || null);
+            return { entries: entries || [], sourceBase: sourceLang ? sourceLang.split('-')[0].toLowerCase() : null, sourceLang };
+        } catch { return { entries: [], sourceBase: null, sourceLang: null }; }
+    }
+
     /** The creator's saved chapters for a recording (M39, as M38), or null when none were saved. */
     async function storedChaptersOf(vodId) {
         try {
@@ -829,6 +855,11 @@ function createVideoRoutes(ctx) {
     }
 
     const signedIn = (req) => Boolean(req.viewer && req.viewer.kind === 'user' && req.viewer.subject);
+    /** The signed-in viewer's own token for viewer-authorized downstream reads, or null. */
+    async function viewerTokenFor(req, res) {
+        if (!signedIn(req)) return null;
+        try { return await asPerson(req, res, async (token) => token); } catch { return null; }
+    }
     const ownerOf = (req) => `user:${req.viewer.subject}`;
     async function likesOf(req, kind, id) {
         const count = await ctx.s.db.one('SELECT COUNT(*)::int AS n FROM video_likes WHERE kind = $1 AND item_id = $2', [kind, Number(id)]);
@@ -925,7 +956,13 @@ function createVideoRoutes(ctx) {
             const data = signedIn(req)
                 ? await asPerson(req, res, (token) => (kind === 'vod' ? live.vodAs(token, id) : live.clipAs(token, id)))
                 : await (kind === 'vod' ? live.currentVod(id) : live.currentClip(id));
-            const item = data && (kind === 'vod' ? data.vod : data.clip);
+            let item = data && (kind === 'vod' ? data.vod : data.clip);
+            if (!item && signedIn(req)) {
+                // The subject-verified owner view (the watch page's own gate): a renamed owner
+                // whose current name no longer matches the stored row still passes here.
+                const own = await ownView(req, res, kind, id, kind === 'vod' ? { subjectEditor: true } : undefined).catch(() => null);
+                item = own && (kind === 'vod' ? own.vod : own.clip);
+            }
             if (!item) return null;
             if (item.visibility === 'private') {
                 if (kind === 'vod' && !chapterEditorOf(req, item)) return null;
@@ -1766,17 +1803,67 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
     }));
 
     // ── WebVTT tracks ───────────────────────────────────────
+    /** Recording-track authority re-read at send time (21:52): the translation/sound fetches
+     *  take long enough for a revocation to land, and bytes in hand must not ship on the
+     *  entry-time decision. Public right now serves (revalidating for anonymous reads);
+     *  otherwise only the viewer's own authorized view of the recording serves, private. */
+    async function vodTrackDecision(req, res, id) {
+        // As the viewer first (22:03): an anonymous read 404s a private recording, which must
+        // not stop the authorized owner here -- ownView is the check that can say yes.
+        if (signedIn(req)) {
+            let own = await ownView(req, res, 'vod', id).catch(() => null);
+            if (!own || !own.vod) own = await ownView(req, res, 'vod', id, { subjectEditor: true }).catch(() => null);
+            // The owner check is the authenticated fresh read above (vodAs ?fresh=1) and
+            // must carry ITS proof on that exact response (01:09): until corrected Live
+            // #1509 is deployed the answer may still come from the warm shared cache.
+            if (own && own.vod) return { serve: own._freshProof === true, cacheable: false };
+        }
+        const again = await live.currentVod(id).catch(() => null);
+        const vod = again && again.vod;
+        if (!vod || again._freshProof !== true) return { serve: false, cacheable: false };
+        // Unlisted serves anyone with the link, like public -- but only public is ever
+        // shared-cacheable (main's restrictedBytes rule); private refuses here.
+        if (vod.visibility === 'public') return { serve: true, cacheable: !signedIn(req) };
+        if (vod.visibility === 'unlisted') return { serve: true, cacheable: false };
+        return { serve: false, cacheable: false };
+    }
+
     r.get('/v/:id/captions.vtt', async (req, res) => {
         const id = String(req.params.id || '');
         if (!live.isId(id)) return notFoundVtt(req, res);
-        const data = await live.currentVod(id);
-        if (!data || !data.vod || data.vod.visibility !== 'public') return notFoundVtt(req, res);
+        // The entry gate is the page's own access policy (currentItem): public and unlisted
+        // serve signed-out, a private recording serves only its verified owner -- an
+        // ownership-only gate here would refuse the advertised unlisted access.
+        const entryVod = await currentItem(req, res, 'vod', id);
+        if (!entryVod) return notFoundVtt(req, res);
+        const data = { vod: entryVod };
+        // A translation language proxies Media's stored track (M35); the source language
+        // (or no ask) serves Live's transcript below. Unknown languages 404 — a track is
+        // never relabelled, and an invalid tag is rejected, not answered with source text (20:53).
+        const langAsk = req.query && req.query.lang != null && String(req.query.lang) !== '';
+        const reqLang = langAsk ? cleanVodLang(req.query.lang) : null;
+        if (langAsk && !reqLang) return notFoundVtt(req, res);
+        if (reqLang) {
+            const { entries, sourceLang } = await vodCaptionLangs(data.vod, await viewerTokenFor(req, res));
+            // Full canonical tag first (05:45): only an exact source-tag ask falls
+            // through to the source transcript; a stored variant (en-GB) proxies its
+            // own track, and an unstored variant 404s instead of returning English.
+            const isSource = sourceLang && reqLang === sourceLang;
+            if (!isSource) {
+                if (!entries.some((e) => cleanVodLang(e.lang) === reqLang) || !ctx.media || !ctx.media.vodCaptionsText) return notFoundVtt(req, res);
+                const text = await ctx.media.vodCaptionsText(id, reqLang, await viewerTokenFor(req, res));
+                if (!text) return notFoundVtt(req, res);
+                const decided = await vodTrackDecision(req, res, id);
+                return decided.serve ? sendVtt(res, text, !decided.cacheable) : notFoundVtt(req, res);
+            }
+        }
         const segs = transcriptSegments(data.vod);
         if (!segs.length) return notFoundVtt(req, res);
         // What was heard rides along: "[laughter]", "[applause]", "[music]". Live down or an older Live: speech only.
         let sounds = [];
         try { const out = await live.vodSounds(id); sounds = soundCues(out && out.cues); } catch { sounds = []; }
-        return sendVtt(res, renderCaptionsVtt(withSounds(segs, sounds)), false);   // fresh public read: revocation stops serving at once
+        const decided = await vodTrackDecision(req, res, id);
+        return decided.serve ? sendVtt(res, renderCaptionsVtt(withSounds(segs, sounds)), !decided.cacheable) : notFoundVtt(req, res);
     });
 
     r.get('/c/:id/chapters.vtt', async (req, res) => {
@@ -1813,7 +1900,8 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         const viewer = signedIn(req);
         const resolved = await resolveChapters({ id, vod, live, chat, own: viewer, asPerson: viewer ? (fn) => asPerson(req, res, fn) : null, stored: await storedChaptersOf(id) });
         if (!resolved.chapters.length) return notFoundVtt(req, res);
-        return sendVtt(res, renderChaptersVtt(resolved.chapters, vod.duration_seconds), restrictedBytes(req, vod));
+        const decided = await vodTrackDecision(req, res, id);
+        return decided.serve ? sendVtt(res, renderChaptersVtt(resolved.chapters, vod.duration_seconds), !decided.cacheable) : notFoundVtt(req, res);
     });
 
     /** The recording a numbered address names: public, or the signed-in owner's own view. Null (and 404) when neither. */
@@ -1923,6 +2011,8 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         const clips = Array.isArray(data.clips) ? data.clips.filter((c) => c && c.visibility !== 'private') : [];
 
         const segs = transcriptSegments(vod);
+        const captionLangs = segs.length ? await vodCaptionLangs(vod, await viewerTokenFor(req, res)) : { entries: [], sourceBase: null, sourceLang: null };
+        const translationTracks = captionLangs.entries.filter((e) => !captionLangs.sourceLang || cleanVodLang(e.lang) !== captionLangs.sourceLang);
         // Chapters, comments, chat replay, the playlist form and up next do not depend on each other: asked together
         // (one after another, five services' answers in turn, the page's p95 was 581 ms on 2026-10-17).
         const fail = Symbol('failed');
@@ -2029,7 +2119,7 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
 <div class="ovv-col ovv-col--main">
 <div class="ovv-stage">
 ${savedNotice(req)}${req.query.chapters === 'saved' ? notice('Your chapters are saved.', 'ok') : ''}${req.query.chapters === 'cleared' ? notice('Your chapters were removed; the automatic chapters are back.', 'ok') : ''}${ownOnly ? notice('Private: only you (and OpenVibe staff) can see this recording.', 'info') : ''}
-<div class="ovv-player-wrap"${labelsUi.attrs(labelsUi.inForce(vod), { owner: vod.username, opened: true })}><video class="ovv-player" data-ov-player${miniAttr(vod.title || 'Stream recording', channelName || vod.username, watchPath, fileOf(vod))} controls preload="metadata" playsinline${posterAttr(httpsUrl(vod.thumbnail_url))}${avatarAttr(vod.username, config.networkUrl)}${shapeAttr} src="${fileOf(vod) || ''}" data-ovv-video${viewsRefAttr}${nextAttr}${viewAttr}${hlsAttr}>${segs.length ? html`<track kind="captions" label="Transcript (AI)" src="/v/${id}/captions.vtt" default>` : ''}${mems.length && !ownOnly ? html`<track kind="chapters" src="/v/${id}/chapters.vtt">` : ''}</video>${pipsTag(pips)}${stageTag(vod.stage_tape, config.video.botUrl)}${agentSteps ? html`<div class="ovv-agent-overlay" data-ovv-agent="${JSON.stringify(agentSteps.map((s) => ({ at: Number(s.offset_seconds), title: s.title, status: s.status, tests: s.tests, cost: s.cost_usd })))}"><strong>AI agent</strong><span class="ovv-agent-task">${agent.task || vod.title}</span><span class="ovv-agent-current" aria-live="polite">Waiting for the first step</span><span class="ovv-agent-ticks" aria-label="Step timeline"></span><span class="ovv-agent-meta"></span></div>` : ''}</div>
+<div class="ovv-player-wrap"${labelsUi.attrs(labelsUi.inForce(vod), { owner: vod.username, opened: true })}><video class="ovv-player" data-ov-player${miniAttr(vod.title || 'Stream recording', channelName || vod.username, watchPath, fileOf(vod))} controls preload="metadata" playsinline${posterAttr(httpsUrl(vod.thumbnail_url))}${avatarAttr(vod.username, config.networkUrl)}${shapeAttr} src="${fileOf(vod) || ''}" data-ovv-video${viewsRefAttr}${nextAttr}${viewAttr}${hlsAttr}>${segs.length ? html`<track kind="captions" label="Transcript (AI)" src="/v/${id}/captions.vtt" default>` : ''}${raw(translationTracks.map((e) => html`<track kind="captions" srclang="${e.lang}" label="Captions (${langNameOf(e.lang)})" src="/v/${id}/captions.vtt?lang=${encodeURIComponent(e.lang)}">`).join(''))}${mems.length && !ownOnly ? html`<track kind="chapters" src="/v/${id}/chapters.vtt">` : ''}</video>${pipsTag(pips)}${stageTag(vod.stage_tape, config.video.botUrl)}${agentSteps ? html`<div class="ovv-agent-overlay" data-ovv-agent="${JSON.stringify(agentSteps.map((s) => ({ at: Number(s.offset_seconds), title: s.title, status: s.status, tests: s.tests, cost: s.cost_usd })))}"><strong>AI agent</strong><span class="ovv-agent-task">${agent.task || vod.title}</span><span class="ovv-agent-current" aria-live="polite">Waiting for the first step</span><span class="ovv-agent-ticks" aria-label="Step timeline"></span><span class="ovv-agent-meta"></span></div>` : ''}</div>
 <div class="ovv-head">
 ${titleLine('Stream recording', vod.title || 'Stream recording')}
 ${labelsUi.chips(labelsUi.inForce(vod))}

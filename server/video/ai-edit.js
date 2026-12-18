@@ -70,9 +70,10 @@ function highlightsOf(highlights) {
         .slice(0, 10);
 }
 
-/** Canonical, capped language tag (Review 6): Intl's canonical form, shape-checked — junk
- *  never becomes a cache key, a track label, or AI work. */
-function canonicalLang(v) {
+/** Canonical capped language tag or null (M35): Intl canonical form, shape-checked -- one
+ *  validator end to end; junk never becomes a cache key, a track label, or AI work. The
+ *  M32 captions code calls it canonicalLang; both names are the same function. */
+function canonicalTag(v) {
     const raw = String(v || '').trim();
     if (!raw || raw.length > 35) return null;
     try {
@@ -80,6 +81,7 @@ function canonicalLang(v) {
         return c && /^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/.test(c) ? c : null;
     } catch { return null; }
 }
+const canonicalLang = canonicalTag;
 
 /** The transcript revision a translation entry is versioned by: any reanalysis that changes
  *  words, timings OR the source language sent to the translator changes it (02:18 -- a
@@ -401,9 +403,43 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
         } catch { return []; }
     }
 
+    /**
+     * Languages AI has stored captions for one Media object (M35): the read-only langs
+     * probe behind MediaHub's VOD translation tracks. Returns [{ lang, source_lang }]
+     * canonicalized; [] on any failure (AI off, unreachable, refused) — source-only page.
+     */
+    async function objectCaptionLangs(objectId, viewerToken = null) {
+        if (!enabled || !objectId) return [];
+        try {
+            const token = viewerToken || await tokens.getToken();
+            const res = await fetchImpl(`${url}/v1/audio/captions`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', Accept: 'application/json', Authorization: `Bearer ${token}` },
+                body: JSON.stringify({ object_id: objectId, lang: 'en', kind: 'captions' }),
+                signal: AbortSignal.timeout(5000),
+            });
+            if (!res.ok) return [];
+            const body = await res.json().catch(() => null);
+            const langs = body && Array.isArray(body.langs) ? body.langs : [];
+            const seen = new Set();
+            const out = [];
+            for (const e of langs) {
+                const lang = canonicalTag(e && e.lang);
+                if (!lang || seen.has(lang)) continue;
+                seen.add(lang);
+                // Keep auto unknown (06:26): an unparseable declared source (auto) stays
+                // null -- falling back to the entry's own base promoted a Spanish
+                // translation (source_lang auto) over the verified French source.
+                out.push({ lang, source_lang: canonicalTag(e && e.source_lang) });
+            }
+            return out;
+        } catch { return []; }
+    }
+
     return {
         enabled, sweep,
         translationsFor, drainTranslations, captionLangs, canonicalLang, transcriptRev,
+        objectCaptionLangs, canonicalTag,
         async forUpload(row) {
             const ai = await s.db.maybe('SELECT * FROM video_upload_ai WHERE upload_id = $1', [row.id]);
             return ai ? { ...ai, overview: ai.overview ? (String(ai.overview).trim() || null) : ai.overview, chapters: parse(ai.chapters, []), segments: parse(ai.segments, []), tags: parse(ai.tags, []), seen: parse(ai.seen, []), highlights: parse(ai.highlights, null) } : null;

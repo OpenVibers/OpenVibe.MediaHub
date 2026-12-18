@@ -39,6 +39,7 @@ async function startMedia({ maxSingle = 256 * 1024 * 1024 } = {}) {
     const requests = [];
     const deleted = [];
     const vods = new Map();        // OpenVibe.Video uploads: id → { id, title, visibility, user_id, bytes, types, status }
+    const vodCaptions = new Map(); // "vodId|lang" → WebVTT text (seeded by tests)
     const deletedVods = [];
     const vodState = { duration: 42.5, completeFails: false };
     let vodSeq = 0;
@@ -95,6 +96,15 @@ async function startMedia({ maxSingle = 256 * 1024 * 1024 } = {}) {
         requests.push(entry);
         if (state.down) return problem(res, 503, 'media.down', 'Media is restarting');
         if (!path.startsWith('/api/v2/') && !path.startsWith('/o/') && !path.startsWith('/api/v1/') && !path.startsWith('/v/')) return problem(res, 404, 'route.not_found', 'no such route');
+
+        // ── VOD captions tracks (/v/:id/captions.vtt?lang=, the M35 proxy's upstream) ──
+        const capMatch = /^\/v\/(\d+)\/captions\.vtt$/.exec(path);
+        if (capMatch && req.method === 'GET') {
+            const text = vodCaptions.get(`${capMatch[1]}|${url.searchParams.get('lang') || ''}`);
+            if (!text) return problem(res, 404, 'media.not_found', 'No captions in that language');
+            res.writeHead(200, { 'Content-Type': 'text/vtt; charset=utf-8' });
+            return res.end(text);
+        }
 
         // ── A VOD's bytes at its signed address (/v/vod-<id>.mp4?exp=&sig=stand-in, what …/signed-url hands out), with
         // Range reads, so ffmpeg can read an upload the way it reads one from Media (the AI cut, server/video/cut.js).
@@ -261,7 +271,7 @@ async function startMedia({ maxSingle = 256 * 1024 * 1024 } = {}) {
             });
         }
 
-        const obj = objects.get(tail[0]);
+        const obj = objects.get(tail[0]) || [...objects.values()].find((o) => o.legacy_ref === tail[0]) || null;
         if (!obj) return problem(res, 404, 'media.object.not_found', 'No such object in this namespace');
         const sub = tail.slice(1);
 
@@ -379,6 +389,7 @@ async function startMedia({ maxSingle = 256 * 1024 * 1024 } = {}) {
         objectOf: (id) => objects.get(id) || null,
         setDown: (v) => { state.down = v; },
         setTokenRejects: (v) => { state.tokenRejects = v; },
+        seedVodCaptions: (id, lang, text) => vodCaptions.set(`${id}|${lang}`, text),
         downloadCalls: () => state.downloadCalls,
         busyDownloads: (n = 1) => { state.downloadBusy = n; },
         reset: () => { requests.length = 0; },
