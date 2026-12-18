@@ -33,9 +33,47 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
                 log.warn(`[Video IndexNow] the feed could not be read: ${(err && err.message) || err}`);
                 return { pinged: 0, skipped: 'feed' };
             }
+            // A malformed page is a failed read in any state: diffing against half a feed would
+            // prime (or announce from) a baseline that never existed (02:05).
+            if (pages.some((p) => !p || !Array.isArray(p.items))) {
+                log.warn('[Video IndexNow] the feed answer was malformed; remembering nothing');
+                return { pinged: 0, skipped: 'feed' };
+            }
+            const pathOfItem = (it) => {
+                const id = Number(it && it.id);
+                if (!Number.isSafeInteger(id) || id <= 0) return null;
+                return it.watch_id ? `/watch?v=${it.watch_id}` : `${it.kind === 'clip' ? '/c/' : '/v/'}${id}`;
+            };
+            if (!primed) {
+                // The baseline is only ever COMPLETE (02:05): walk every cursor page of both
+                // feeds and remember the whole catalog. Any truncation -- a failed or malformed
+                // later page, a cursor that never ends -- remembers NOTHING and stays unprimed,
+                // so a later healthy sweep still primes silently instead of announcing the
+                // pre-existing catalog as new pages.
+                const all = [];
+                try {
+                    for (const type of ['vods', 'clips']) {
+                        let page = pages[type === 'vods' ? 0 : 1];
+                        for (let hops = 0; ; hops++) {
+                            if (!page || !Array.isArray(page.items)) throw new Error('malformed feed page');
+                            all.push(...page.items);
+                            const next = page.next;
+                            if (next == null || next === '') break;
+                            if (hops >= 200) throw new Error('feed walk passed 200 pages');
+                            page = await live.feed({ type, limit, cursor: next });
+                        }
+                    }
+                } catch (err) {
+                    log.warn(`[Video IndexNow] the baseline feed was incomplete, remembering nothing: ${(err && err.message) || err}`);
+                    return { pinged: 0, skipped: 'feed' };
+                }
+                for (const it of all) { const pth = pathOfItem(it); if (pth) seen.add(pth); }
+                primed = true;
+                return { pinged: 0 };
+            }
             const pending = [];
             let fresh = 0;
-            for (const it of pages.flatMap((p) => (p && Array.isArray(p.items) ? p.items : []))) {
+            for (const it of pages.flatMap((p) => p.items)) {
                 const id = Number(it && it.id);
                 if (!Number.isSafeInteger(id) || id <= 0) continue;
                 // The page's watch address (YouTube's shape); a feed item without an id yet keeps its numbered page.
@@ -43,7 +81,6 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
                 if (seen.has(path)) continue;
                 const blocked = permBlock.get(path);
                 if (blocked && Date.now() < blocked.until) continue;
-                if (!primed) { seen.add(path); continue; }
                 // Rechecked fresh before either URL (20:53): feed rows are a cached read, and a
                 // recording revoked since the feed was cached (or mid-sweep) announces nothing --
                 // and is not remembered, so a later re-publication still announces.
@@ -99,7 +136,6 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
                 const item = await freshItem(cand);
                 return Boolean(item && item.visibility === 'public' && pathOf(cand, item) === cand.path);
             };
-            primed = true;
             let sentAny = false;
             // One POST's verdict: accepted (the real client's {sent} covers it, a cooldown skip
             // already went out inside the window, a fake's count covers it, or no verdict came

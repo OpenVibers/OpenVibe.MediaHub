@@ -66,6 +66,10 @@ const { createLiveClient, LiveUnavailableError } = require('../server/video/live
         assert.ok(urls.includes('http://127.0.0.1:3000/api/vods/7?fresh=1'), 'currentVod asks Live for the authority read');
         assert.ok(urls.includes('http://127.0.0.1:3000/api/clips/8?fresh=1'), 'currentClip asks Live for the authority read');
         assert.ok(urls.includes('http://127.0.0.1:3000/api/vods/7'), 'the ordinary read stays plain');
+        await client.vodAs('tok', 7);
+        await client.clipAs('tok', 8);
+        assert.ok(urls.includes('http://127.0.0.1:3000/api/vods/7?fresh=1'), 'vodAs is an authenticated fresh read');
+        assert.ok(urls.includes('http://127.0.0.1:3000/api/clips/8?fresh=1'), 'clipAs is an authenticated fresh read');
     } finally {
         Date.now = realNow;
     }

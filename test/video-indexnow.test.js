@@ -350,6 +350,32 @@ function request(base, path, host) {
 
     // The key file, served by the app on the video host only (a computed stand-in key).
     const key = ['video', 'index', 'now'].join('') + '2468';
+    await check('an incomplete first feed never becomes the baseline (02:05)', async () => {
+        const feeds = { vods: [item('vod', 101, 'streamer')], clips: [item('clip', 201, 'clipper')] };
+        let phase = 'partial';
+        const live = fakeLive(feeds);
+        const realFeed = live.feed;
+        live.feed = async (args) => {
+            if (phase === 'partial') {
+                if (args.cursor) throw new Error('page 2 unavailable');
+                return { items: feeds[args.type].slice(), next: 'cursor-2' };
+            }
+            if (phase === 'malformed') return {};
+            return realFeed(args);
+        };
+        const indexnow = fakeIndexNow();
+        const v = createVideoIndexNow({ config, live, indexnow, log: quiet, recheckDelayMs: 0 });
+        assert.deepStrictEqual(await v.sweep(), { pinged: 0, skipped: 'feed' }, 'a truncated baseline walk remembers nothing');
+        phase = 'full';
+        assert.deepStrictEqual(await v.sweep(), { pinged: 0 }, 'the first COMPLETE read primes silently');
+        assert.deepStrictEqual(indexnow.pinged, [], 'the pre-existing catalog was never announced from a partial baseline');
+        phase = 'malformed';
+        assert.deepStrictEqual(await v.sweep(), { pinged: 0, skipped: 'feed' }, 'a malformed page after priming pings and remembers nothing');
+        phase = 'full';
+        feeds.vods.unshift(item('vod', 102, 'streamer'));
+        assert.strictEqual((await v.sweep()).pinged, 1, 'only the genuinely new page announces after a complete baseline');
+    });
+
     const t = await boot({ env: { MEDIAHUB_VIDEO_URL: 'https://openvibe.video', INDEXNOW_KEY: key } });
     try {
         await check('with a key, /<key>.txt on openvibe.video answers the key as text/plain', async () => {

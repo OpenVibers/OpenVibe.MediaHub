@@ -233,6 +233,67 @@ const OUTPUT = {
         } finally { delete fakeIndexNow.ping; }
     });
 
+    await check('IndexNow (02:05): a chapter edit mid-announce rebinds the stored revision -- no former offsets', async () => {
+        pinged.length = 0;
+        mode = 'done';
+        const flipChapter = async (uploadId) => {
+            const row = await t.ctx.s.db.maybe('SELECT chapters FROM video_upload_ai WHERE upload_id = $1', [uploadId]);
+            const chs = typeof row.chapters === 'string' ? JSON.parse(row.chapters) : row.chapters;
+            chs[1] = { ...chs[1], start: 23, offset_seconds: 23 };
+            await t.ctx.s.db.query('UPDATE video_upload_ai SET chapters = $1 WHERE upload_id = $2', [JSON.stringify(chs), uploadId]);
+        };
+        const makeUpload = async (title) => {
+            const st = await vreq(t.base, '/api/v1/videos', { method: 'POST', json: { title, size: 10, content_type: 'video/mp4', name: 'e.mp4', visibility: 'public' }, cookie: kimCookie });
+            const id = st.json().upload.id;
+            await vreq(t.base, `/api/v1/videos/${id}/parts/1`, { method: 'PUT', body: Buffer.alloc(10, 1), cookie: kimCookie });
+            await vreq(t.base, `/api/v1/videos/${id}/complete`, { method: 'POST', cookie: kimCookie });
+            for (let i = 0; i < 20 && !(await vreq(t.base, `/u/${id}`, { cookie: kimCookie })).text.includes('data-ovv-video'); i++) await new Promise((r) => setTimeout(r, 50));
+            return id;
+        };
+        // (a) Edit lands during a FAILED first POST: the retry must re-read the stored
+        // chapters and submit the new offset (23), never the former one (40).
+        let editAId = null;
+        let postsA = [];
+        let flippedA = false;
+        fakeIndexNow.ping = async (urls) => {
+            postsA.push([...urls]);
+            pinged.push(...urls);
+            if (!flippedA) {
+                flippedA = true;
+                await flipChapter(editAId);
+                return { sent: 0, status: 500 };
+            }
+            return { sent: urls.length, status: 200 };
+        };
+        try {
+            editAId = await makeUpload('Chapter edit coast');
+            await t.ctx.videoAi.sweep();
+            assert.strictEqual(postsA.length, 2, 'the failed POST, then one retry POST');
+            assert.ok(postsA[1].some((u) => u.endsWith('t=23')), 'the retry submits the edited offset 23');
+            assert.ok(!postsA[1].some((u) => u.endsWith('t=40')), 'the retry never submits the former offset 40');
+            assert.strictEqual((await t.ctx.videoAi.forUpload({ id: editAId })).announce_state, 'done', 'the rebound announcement completes');
+        } finally { delete fakeIndexNow.ping; }
+        // (b) Edit lands during a SUCCESSFUL send: completion is bound to the revision, so the
+        // row stays pending and the next sweep announces the edited set whole.
+        let editBId = null;
+        let flippedB = false;
+        pinged.length = 0;
+        fakeIndexNow.ping = async (urls) => {
+            pinged.push(...urls);
+            if (!flippedB) { flippedB = true; await flipChapter(editBId); }
+            return { sent: urls.length, status: 200 };
+        };
+        try {
+            editBId = await makeUpload('Chapter edit during send');
+            await t.ctx.videoAi.sweep();
+            // The edit landed during a SUCCESSFUL send: that announce must not complete on the
+            // old revision -- the sweep's drain re-announces the edited set whole, and only
+            // then is the row done. (Without the completion binding, no t=23 post would exist.)
+            assert.ok(pinged.some((u) => u.endsWith('t=23')), 'the edited chapters are announced whole after the mid-send edit');
+            assert.strictEqual((await t.ctx.videoAi.forUpload({ id: editBId })).announce_state, 'done', 'done only after the edited set lands');
+        } finally { delete fakeIndexNow.ping; }
+    });
+
     await check('the page: captions and chapters tracks, the transcript, the chapters, the summary and the owner\'s button', async () => {
         const page = await vreq(t.base, `/u/${id}`, { cookie: kimCookie });
         assert.ok(page.text.includes(`<track kind="captions" label="Captions (AI)" src="/u/${id}/captions.vtt" default>`));
