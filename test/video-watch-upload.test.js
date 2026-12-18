@@ -11,7 +11,7 @@ const assert = require('assert');
 const http = require('http');
 const { boot, check, done } = require('./helpers/boot');
 
-function vreq(base, path, { method = 'GET', cookie, json, body, form } = {}) {
+function vreq(base, path, { method = 'GET', cookie, json, body, form, noFollow = false } = {}) {
     return new Promise((resolve, reject) => {
         const u = new URL(base + path);
         const h = { Host: 'openvibe.video' };
@@ -26,7 +26,7 @@ function vreq(base, path, { method = 'GET', cookie, json, body, form } = {}) {
             const chunks = [];
             res.on('data', (c) => chunks.push(c));
             res.on('end', () => {
-                if (res.statusCode === 301 && method === 'GET' && res.headers.location) { vreq(base, res.headers.location, { cookie }).then(resolve, reject); return; }
+                if (!noFollow && res.statusCode === 301 && method === 'GET' && res.headers.location) { vreq(base, res.headers.location, { cookie }).then(resolve, reject); return; }
                 const text = Buffer.concat(chunks).toString('utf8');
                 resolve({ status: res.statusCode, headers: res.headers, text, json: () => JSON.parse(text) });
             });
@@ -359,6 +359,26 @@ const VERSE = 'Got some ashwagandha. Got me some magnesium. Got me some daba. Go
         } finally {
             await db.query('UPDATE video_uploads SET duration_seconds = 300, watch_id = $2, media_vod_id = $3 WHERE id = $1', [kimOther, savedWatch, savedMedia]);
         }
+    });
+
+    await check('relative ?t= survives the /u/:id 301 into the watch conversion (M66)', async () => {
+        const wid = await watchOf(kimOther);
+        const rel = await vreq(t.base, `/u/${kimOther}?t=-5s`);
+        assert.strictEqual(rel.status, 302, 'the chain ends in the conversion redirect');
+        assert.strictEqual(rel.headers.location, `/watch?v=${wid}&t=295`, 'five seconds before the end, converted once, parameters intact');
+        // The first 301 itself must preserve t: the destination page deliberately omits t from
+        // its canonical URL, so asserting only the final 200 would pass if the 301 dropped t.
+        const isoFirst = await vreq(t.base, `/u/${kimOther}?t=2026-10-12T09%3A30%3A10Z`, { noFollow: true });
+        assert.strictEqual(isoFirst.status, 301, 'the numbered ISO address 301s first');
+        assert.strictEqual(isoFirst.headers.location, `/watch?v=${wid}&t=2026-10-12T09%3A30%3A10Z`, 'the first 301 preserves the ISO t verbatim');
+        const wall = await vreq(t.base, isoFirst.headers.location);
+        assert.strictEqual(wall.status, 200, 'a wall-clock date stays plain after the chain too');
+        assert.ok(wall.text.includes(`<link rel="canonical" href="https://openvibe.video/watch?v=${wid}">`), 'the ISO chain lands on the plain watch page (canonical carries no t)');
+        const secsFirst = await vreq(t.base, `/u/${kimOther}?t=10`, { noFollow: true });
+        assert.strictEqual(secsFirst.status, 301, 'the numbered plain-seconds address 301s first');
+        assert.strictEqual(secsFirst.headers.location, `/watch?v=${wid}&t=10`, 'the first 301 preserves plain seconds too');
+        const secs = await vreq(t.base, secsFirst.headers.location);
+        assert.strictEqual(secs.status, 200, 'plain seconds land on the watch page');
     });
 
     await t.close();
