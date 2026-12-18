@@ -1794,7 +1794,43 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         // video's, at the second this part starts (owner, 2026-10-27: "a single vod … that seeks just fine").
         const rec = vod.recording;
         if (rec && rec.joined && live.isId(rec.vod_id) && String(rec.vod_id) !== id) {
-            const t = Math.max(0, Math.floor(Number(rec.start_sec || 0) + (Number(req.query.t) > 0 ? Number(req.query.t) : 0)));
+            // The moment survives the redirect in every seek form (M57): plain seconds into this part as
+            // before; a wall-clock date mapped through this part's stream offset and clamped to the part
+            // (never guessed across the gaps before/after it); a relative -Ns counted from the whole
+            // video's end, the destination item.
+            const startSec = Math.max(0, Number(rec.start_sec) || 0);
+            const rawT = String(req.query.t || '').trim();
+            let t = startSec;
+            if (/^\d+(?:\.\d+)?$/.test(rawT)) t = startSec + Math.max(0, Number(rawT));
+            else {
+                const rel = /^-((?:\d+(?:\.\d+)?))s$/.exec(rawT);
+                const wholeDur = Number(rec.duration_seconds);
+                const when = utcSeconds(rawT);
+                if (rel && Number.isFinite(wholeDur) && wholeDur > 0) t = Math.max(0, wholeDur - Number(rel[1]));
+                else if (Number.isFinite(when)) {
+                    // A part row need not carry the stream's start or its own offset: both are on the
+                    // whole recording (its row, and this part's entry in recording.parts). The seek is
+                    // translated only when this part's timing is verified -- stream start, part offset
+                    // and part duration all known (re-check 17:06); otherwise it lands at the part's
+                    // known start, never at a guessed translation (missing offset as 0, unknown
+                    // duration as unbounded).
+                    const selfPart = Array.isArray(rec.parts) ? rec.parts.find((x) => x && String(x.vod_id) === id) : null;
+                    const offRaw = vod.stream_offset_sec != null ? vod.stream_offset_sec : (selfPart && selfPart.stream_offset_sec);
+                    const durRaw = vod.duration_seconds != null ? vod.duration_seconds : (selfPart && selfPart.duration_sec);
+                    const partOff = offRaw == null || String(offRaw).trim() === '' ? NaN : Number(offRaw);
+                    const partDur = durRaw == null ? NaN : Number(durRaw);
+                    let streamStart = utcSeconds(vod.stream_started_at);
+                    if (!Number.isFinite(streamStart)) {
+                        const wholeVod = await live.vod(rec.vod_id).catch(() => null);
+                        streamStart = utcSeconds(wholeVod && wholeVod.vod && wholeVod.vod.stream_started_at);
+                    }
+                    if (Number.isFinite(streamStart) && Number.isFinite(partOff) && partOff >= 0 && Number.isFinite(partDur) && partDur > 0) {
+                        const inPart = when - streamStart - partOff;
+                        t = startSec + Math.min(Math.max(inPart, 0), partDur);
+                    }
+                }
+            }
+            t = Math.max(0, Math.floor(t));
             const q = new URLSearchParams();
             if (t) q.set('t', String(t));
             if (req.query.list) q.set('list', String(req.query.list));

@@ -30,6 +30,26 @@ function startLive() {
         6026: { id: 6026, stream_id: 2795, title: 'BIRD DRAMA (Part 2)', duration_seconds: 1221, created_at: '2026-10-26T21:05:28.000Z', part: 2,
             playback_url: 'https://openvibe.media/v/6026', file_url: 'https://openvibe.media/v/6026', visibility: 'public', username: 'Maticus', display_name: 'Maticus',
             recording: { ...recording, start_sec: 678 } },
+        6031: { id: 6031, stream_id: 2795, title: 'BIRD DRAMA (part with no offset)', duration_seconds: 1221, created_at: '2026-10-26T21:05:28.000Z',
+            playback_url: 'https://openvibe.media/v/6031', file_url: 'https://openvibe.media/v/6031', visibility: 'public', username: 'Maticus', display_name: 'Maticus',
+            recording: { id: 'med_REC5', vod_id: 6025, joined: true, duration_seconds: 1899, start_sec: 678, parts: [
+                { vod_id: 6031, start_sec: 678, duration_sec: 1221 },
+            ] } },
+        6032: { id: 6032, stream_id: 2795, title: 'BIRD DRAMA (part with no duration)', created_at: '2026-10-26T21:05:28.000Z',
+            playback_url: 'https://openvibe.media/v/6032', file_url: 'https://openvibe.media/v/6032', visibility: 'public', username: 'Maticus', display_name: 'Maticus',
+            recording: { id: 'med_REC6', vod_id: 6025, joined: true, duration_seconds: 1899, start_sec: 678, parts: [
+                { vod_id: 6032, start_sec: 678, stream_offset_sec: 709 },
+            ] } },
+        6033: { id: 6033, stream_id: 2795, title: 'BIRD DRAMA (part with blank offset)', duration_seconds: 1221, created_at: '2026-10-26T21:05:28.000Z',
+            playback_url: 'https://openvibe.media/v/6033', file_url: 'https://openvibe.media/v/6033', visibility: 'public', username: 'Maticus', display_name: 'Maticus',
+            recording: { id: 'med_REC7', vod_id: 6025, joined: true, duration_seconds: 1899, start_sec: 678, parts: [
+                { vod_id: 6033, start_sec: 678, duration_sec: 1221, stream_offset_sec: '' },
+            ] } },
+        6034: { id: 6034, stream_id: 2795, title: 'BIRD DRAMA (part with negative offset)', duration_seconds: 1221, created_at: '2026-10-26T21:05:28.000Z',
+            playback_url: 'https://openvibe.media/v/6034', file_url: 'https://openvibe.media/v/6034', visibility: 'public', username: 'Maticus', display_name: 'Maticus',
+            recording: { id: 'med_REC8', vod_id: 6025, joined: true, duration_seconds: 1899, start_sec: 678, parts: [
+                { vod_id: 6034, start_sec: 678, duration_sec: 1221, stream_offset_sec: -5 },
+            ] } },
     };
     const at = (sec) => new Date(Date.parse('2026-10-26T20:53:39Z') + sec * 1000).toISOString();
     const messages = [
@@ -88,6 +108,20 @@ function vreq(base, path, { method = 'GET', cookie, form } = {}) {
         assert.strictEqual(r.headers.location, '/v/6025?t=678');
         r = await vreq(t.base, '/v/6026?t=10&list=pl_1');
         assert.strictEqual(r.headers.location, '/v/6025?t=688&list=pl_1', '?t into the part is carried over');
+        r = await vreq(t.base, '/v/6026?t=2026-10-26T21%3A06%3A59Z');
+        assert.strictEqual(r.headers.location, '/v/6025?t=769', 'a wall-clock inside part 2 (stream second 800) lands at its whole-video second (M57)');
+        r = await vreq(t.base, '/v/6026?t=2026-10-26T20%3A55%3A19Z');
+        assert.strictEqual(r.headers.location, '/v/6025?t=678', 'a wall-clock before this part clamps to the part\'s first whole-video second');
+        r = await vreq(t.base, '/v/6026?t=-5s&list=pl_1');
+        assert.strictEqual(r.headers.location, '/v/6025?t=1894&list=pl_1', 'a relative seek counts from the whole video\'s end, list carried over');
+        r = await vreq(t.base, '/v/6031?t=2026-10-26T21%3A06%3A59Z');
+        assert.strictEqual(r.headers.location, '/v/6025?t=678', 'a part with no verified stream offset lands at its known start, never a guessed translation (re-check 17:06)');
+        r = await vreq(t.base, '/v/6032?t=2026-10-26T21%3A06%3A59Z');
+        assert.strictEqual(r.headers.location, '/v/6025?t=678', 'a part with unknown duration is likewise untranslated');
+        r = await vreq(t.base, '/v/6033?t=2026-10-26T21%3A06%3A59Z');
+        assert.strictEqual(r.headers.location, '/v/6025?t=678', 'a blank stream offset is unverified timing, not zero (re-check 17:19)');
+        r = await vreq(t.base, '/v/6034?t=2026-10-26T21%3A06%3A59Z');
+        assert.strictEqual(r.headers.location, '/v/6025?t=678', 'a negative stream offset is likewise unverified');
     });
 
     await check('the whole video plays the joined playlist, with no "Part 1 · Part 2"', async () => {
