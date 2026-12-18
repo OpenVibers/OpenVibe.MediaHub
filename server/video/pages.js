@@ -104,6 +104,14 @@ function thumbImg(url, sizes) {
     return html`<img src="${`${url}?w=480&fmt=webp`}" srcset="${srcset}" sizes="${sizes}" alt="" loading="lazy">`;
 }
 const CARD_SIZES = '(max-width: 520px) calc(100vw - 32px), (max-width: 820px) 45vw, 240px';
+/** A Media thumbnail as the sized WebP variant cards already use (Media's /t/:id?w=&fmt=): the sitemap's
+ * video:thumbnail_loc and image:loc hand crawlers the full-size JPEG today; the 640 px WebP is the same
+ * picture at card weight. Any other image is used as it is. */
+function thumbVariant(url, w = 640) {
+    const u = httpsUrl(url);
+    if (!u || !/^https:\/\/openvibe\.media\/t\/[^?#\s]+$/.test(u)) return u;
+    return `${u}?w=${w}&fmt=webp`;
+}
 // The player shows the item's picture until it plays: without a poster the page's largest paint waited for the first
 // video frame (3.8 s on a phone-speed CPU, 2026-10-17). A Media thumbnail is asked for as a 1280 px WebP, as uploads are.
 /**
@@ -2520,7 +2528,7 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
      * text or the facts), the file (Media's bytes) and who made it. Without a thumbnail there is none.
      */
     function sitemapVideo(it) {
-        const thumb = httpsUrl(it.thumbnail_url);
+        const thumb = thumbVariant(it.thumbnail_url);
         if (!thumb) return null;
         const kind = it.kind === 'clip' ? 'clip' : 'vod';
         const who = it.channel && it.channel.username;

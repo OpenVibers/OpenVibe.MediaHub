@@ -846,8 +846,8 @@ function countOccurrences(haystack, needle) {
         assert.ok(map.includes('xmlns:image="http://www.google.com/schemas/sitemap-image/1.1"'));
         assert.ok(!map.includes('<video:live>'), 'recordings and clips are not currently live');
         assert.ok(map.includes('<loc>https://openvibe.video/v/101</loc><lastmod>2026-10-12</lastmod>'
-            + '<image:image><image:loc>https://openvibe.media/t/101.jpg</image:loc></image:image>'
-            + '<video:video><video:thumbnail_loc>https://openvibe.media/t/101.jpg</video:thumbnail_loc>'
+            + '<image:image><image:loc>https://openvibe.media/t/101.jpg?w=640&amp;fmt=webp</image:loc></image:image>'
+            + '<video:video><video:thumbnail_loc>https://openvibe.media/t/101.jpg?w=640&amp;fmt=webp</video:thumbnail_loc>'
             + '<video:title>A public recording</video:title><video:description>A public stream</video:description>'
             + '<video:content_loc>https://openvibe.media/v/101?raw=1</video:content_loc><video:duration>45</video:duration><video:view_count>100</video:view_count>'
             + '<video:publication_date>2026-10-12T10:00:00.000Z</video:publication_date><video:uploader info="https://openvibe.video/@streamer">streamer</video:uploader></video:video></url>'), map);
