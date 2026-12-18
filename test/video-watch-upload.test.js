@@ -239,10 +239,10 @@ const VERSE = 'Got some ashwagandha. Got me some magnesium. Got me some daba. Go
         assert.strictEqual(made.headers.location, '/me/videos?clipped=1', 'and lands with the clips of the person who made it');
         const cut = await db.maybe('SELECT * FROM video_cuts WHERE upload_id = $1 AND owner = $2 ORDER BY created_at DESC LIMIT 1', [kimOther, `user:${sam.subject}`]);
         assert.ok(cut && cut.mode === 'trim', 'the viewer clip is queued against this upload');
-        // The stored interval is exactly what the form submitted (23:51), not just the mode.
+        // The stored interval is exactly what the form submitted (23:51), not just the mode:
+        // the exact persisted shape, no coerced leaves.
         const ranges = typeof cut.ranges === 'string' ? JSON.parse(cut.ranges) : cut.ranges;
-        const leaves = (v) => Array.isArray(v) ? v.flatMap(leaves) : (v && typeof v === 'object' ? Object.values(v).flatMap(leaves) : (Number.isFinite(Number(v)) && v !== '' && !Array.isArray(v) && typeof v !== 'boolean' ? [Number(v)] : []));
-        assert.deepStrictEqual(leaves(ranges), [0, 4.8], 'the stored clip interval matches the submitted start/end');
+        assert.deepStrictEqual(ranges, [[0, 4.8]], 'the stored clip interval is exactly the submitted start/end');
         // A guest gets no forms; the owner keeps Studio, also none. (The panel form itself is video-cut's check.)
         const asGuest = await vreq(t.base, otherPath);
         assert.ok(!asGuest.text.includes('ovv-line-clip'), 'no line clip for a guest');
