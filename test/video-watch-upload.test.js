@@ -386,6 +386,63 @@ const VERSE = 'Got some ashwagandha. Got me some magnesium. Got me some daba. Go
         }
     });
 
+    await check('an upload made private or removed during rendering serves no body to a guest; the owner keeps a no-store page (10:16)', async () => {
+        const setupPublic = async () => {
+            await db.query("DELETE FROM shares WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [kimOther]);
+            await t.ctx.sharing.register(`user:${kim.subject}`, 'video', kimOther, 'public');
+            await db.query("UPDATE video_uploads SET visibility = 'public', state = 'active' WHERE id = $1", [kimOther]);
+        };
+        await setupPublic();
+        const baseline = await vreq(t.base, `/u/${kimOther}?t=30`);
+        assert.ok(baseline.text.includes('<track kind="captions"'), 'baseline: the public page carries its tracks');
+        const realShareOf = t.ctx.sharing.shareOf;
+        const flipOnSecondShareRead = (apply) => {
+            let shareCalls = 0;
+            t.ctx.sharing.shareOf = async (...a) => {
+                const r = await realShareOf(...a);
+                shareCalls++;
+                if (shareCalls === 2) await apply();
+                return r;
+            };
+        };
+        // Public -> private mid-render: the guest gets no entry-time body at all.
+        flipOnSecondShareRead(async () => {
+            await db.query("UPDATE video_uploads SET visibility = 'private' WHERE id = $1", [kimOther]);
+            await db.query("UPDATE shares SET audience = 'private' WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [kimOther]);
+        });
+        try {
+            const page = await vreq(t.base, `/u/${kimOther}?t=30`);
+            assert.strictEqual(page.status, 404, 'a guest whose access was revoked mid-render gets no page');
+            assert.ok(!page.text.includes('<track kind="captions"'), 'no caption track in the revoked body');
+            assert.ok(!page.text.includes('class="ovv-moment"'), 'no moment in the revoked body');
+        } finally { t.ctx.sharing.shareOf = realShareOf; }
+        // The owner keeps their page, no-store, on the same transition.
+        await setupPublic();
+        flipOnSecondShareRead(async () => {
+            await db.query("UPDATE video_uploads SET visibility = 'private' WHERE id = $1", [kimOther]);
+            await db.query("UPDATE shares SET audience = 'private' WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [kimOther]);
+        });
+        try {
+            const page = await vreq(t.base, `/u/${kimOther}?t=30`, { cookie: kimCookie });
+            assert.strictEqual(page.status, 200, 'the owner keeps their page after a mid-render private flip');
+            assert.ok(page.text.includes('<meta name="robots" content="noindex">'), 'owner page is noindex on the final decision');
+            assert.ok(/private/.test(page.headers['cache-control'] || ''), 'owner page is private-cached on the final decision');
+        } finally { t.ctx.sharing.shareOf = realShareOf; }
+        // Removal mid-render: no body for a guest either.
+        await setupPublic();
+        flipOnSecondShareRead(async () => {
+            await db.query("UPDATE video_uploads SET state = 'removed' WHERE id = $1", [kimOther]);
+        });
+        try {
+            const page = await vreq(t.base, `/u/${kimOther}?t=30`);
+            assert.strictEqual(page.status, 404, 'a removed upload serves no body mid-render');
+            assert.ok(!page.text.includes('<track kind="captions"'), 'no tracks from the removed upload');
+        } finally {
+            t.ctx.sharing.shareOf = realShareOf;
+            await db.query("UPDATE video_uploads SET state = 'active', visibility = 'public' WHERE id = $1", [kimOther]);
+            await db.query("DELETE FROM shares WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [kimOther]);
+        }
+    });
     await check('downloads for an upload (M42): file, transcript, chapters, details and ZIP, gated like the page', async () => {
         await db.query('UPDATE video_uploads SET duration_seconds = 300 WHERE id = $1', [kimOther]);
         await db.query(`INSERT INTO video_upload_ai (upload_id, status, attempts, overview, chapters, segments, highlights, language, updated_at)

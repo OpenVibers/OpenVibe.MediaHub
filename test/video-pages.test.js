@@ -1511,6 +1511,34 @@ function countOccurrences(haystack, needle) {
         } finally { live.setClip201Window(null); live.setDetailSlowMs(0); }
     });
 
+    await check('a source revoked or a window edit during rendering also drops the clip moment metadata (10:16)', async () => {
+        const noMomentMetadata = (body) => !body.includes('class="ovv-moment"') && !/<link rel="canonical"[^>]*\?t=/.test(body);
+        const normal = await getVideo('/c/201?t=5');
+        assert.ok(normal.text.includes('class="ovv-moment"'), 'baseline: the clip moment renders');
+        // Source private mid-render: the borrowed chapters already drop (21:39); the moment
+        // title, description and canonical built from the entry reads must die with them,
+        // and no public metadata or cache may survive the revocation.
+        live.setDetailSlowMs(400);
+        try {
+            const pending = getVideo('/c/201?t=5');
+            await new Promise((r) => setTimeout(r, 900));
+            live.setVod101Private(true);
+            const page = await pending;
+            assert.ok(noMomentMetadata(page.text), 'no moment metadata after a mid-render source revocation');
+            assert.ok(page.text.includes('<meta name="robots" content="noindex">'), 'noindex on the final decision');
+            assert.ok(/private/.test((page.headers && page.headers['cache-control']) || ''), 'no public cache after revocation');
+        } finally { live.setVod101Private(false); live.setDetailSlowMs(0); }
+        // Window edit mid-render: the moment was resolved against the old window.
+        live.setDetailSlowMs(400);
+        try {
+            const pending = getVideo('/c/201?t=5');
+            await new Promise((r) => setTimeout(r, 900));
+            live.setClip201Window([8, 15]);
+            const page = await pending;
+            assert.ok(noMomentMetadata(page.text), 'no moment metadata after a mid-render window edit');
+        } finally { live.setClip201Window(null); live.setDetailSlowMs(0); }
+    });
+
     await t.close();
     await live.close();
     done();

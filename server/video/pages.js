@@ -2329,22 +2329,30 @@ ${more || ''}
         const repointed = Boolean(clip.vod_id) && (!finalClip || String(finalClip.vod_id || '') !== String(clip.vod_id));
         const windowChanged = !finalClip || windowKeyOf(finalClip) !== windowKeyOf(clip);
         const finalSource = clip.vod_id && finalClip && !repointed ? await currentItem(req, res, 'vod', String(clip.vod_id)).catch(() => null) : null;
-        if (!finalClip || repointed || windowChanged || (clip.vod_id && (!finalSource || finalSource.visibility !== 'public'))) {
+        // One final decision for the chapter track, the moment metadata (title,
+        // description, canonical, strip), the index/cache labels and structured data
+        // (10:16): if the final clip is not public, or re-pointed, or re-windowed, or its
+        // bound source is no longer public, the moment built from the entry-time reads
+        // dies with the borrowed chapters -- no public metadata or cache survives a
+        // revocation that landed during rendering.
+        const finalSourcePublicNow = !clip.vod_id || (!repointed && Boolean(finalSource && finalSource.visibility === 'public'));
+        if (!finalClip || repointed || windowChanged || !finalSourcePublicNow) {
             clipChapterRows = [];
+            moment = null;
         }
-        if (!finalClip || finalClip.visibility !== 'public') moment = null;
-        const finalUnlisted = unlisted || !finalClip || finalClip.visibility !== 'public';
+        if (!finalClip || finalClip.visibility !== 'public' || !finalSourcePublicNow) moment = null;
+        const finalUnlisted = unlisted || !finalClip || finalClip.visibility !== 'public' || !finalSourcePublicNow;
         clipChapters = clipChaptersOf(clipChapterRows, clip);
         const side = companion({ kind: 'clip', id, watchId: clip.watch_id || null, chat: null, chapters: clipChapters, transcript: segs, long: false, downloads: !cutting && downloadsOk });
         return page(req, res, {
             index: !finalUnlisted && !ownOnly && !aiClip,
             noindex: finalUnlisted || ownOnly || aiClip,
-            ...(ownOnly ? { cache: cache.htmlHeaders({ private: true }) } : {}),
+            ...(ownOnly || finalUnlisted ? { cache: cache.htmlHeaders({ private: true }) } : {}),
             title: moment ? `${moment.title} — ${watchTitle(clip.title || 'Clip', clip.source_streamer_username, clip.created_at)}` : watchTitle(clip.title || 'Clip', clip.source_streamer_username, clip.created_at),
             styles: ['kit.css', 'thread.css', 'thread-inline.css'],
             description: moment ? (moment.excerpt ? `${moment.title}: ${moment.excerpt}` : moment.title) : (clip.ai_overview || factualDescription('clip', clip)),
             canonical: moment ? `${base}${watchPath}${watchPath.includes('?') ? '&' : '?'}t=${moment.start}` : `${base}${watchPath}`,
-            ...(ownOnly || aiClip ? {} : {
+            ...(ownOnly || aiClip || finalUnlisted ? {} : {
                 jsonLd: videoLd({ base, path: watchPath, item: clip, title: clip.title || 'Clip', description: clip.ai_overview || factualDescription('clip', clip) || attribution, partOf: sourceHref }),
                 image: thumbVariant(clip.thumbnail_url) || undefined, ogType: 'video.other',
             }),

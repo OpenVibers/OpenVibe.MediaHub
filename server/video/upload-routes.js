@@ -686,16 +686,25 @@ ${aiDone && ai.segments && ai.segments.length ? html`<form class="ovv-owner-form
 ${studio ? html`<p class="ovv-owner-studio">${studio}</p>` : ''}
 ${cutsOn ? cutPanel(row, cuts, cutBusy, reel) : ''}
 </details>` : '';
-        // One final decision for moment, index and cache (10:06): re-read the upload and its
-        // authoritative share right before sending -- an upload that went public -> unlisted
-        // during the lookups above must not ship an indexable moment page (or a public cache
-        // label) on the entry-time reads. Listed AND currently Everyone-accessible:
-        // effectivePublic fails closed on a lookup error, so a legacy-public upload under a
-        // restricted share gets no moment page either.
+        // One final decision for access, moment, index and cache (10:06, 10:16): re-read the
+        // upload and re-run the entry gate (maySeeUpload -- the authoritative Sharing
+        // decision: shareOf + canView, the legacy column only when no share row exists,
+        // lookup errors fail closed) on the fresh row right before sending. An upload that
+        // went public -> private/unlisted, or was removed, during the lookups above must
+        // not ship the entry-time body (player, caption/chapter tracks, transcript) to a
+        // viewer who no longer passes; owner/staff keep their page, no-store below because
+        // finalListed is false. Listed requires the fresh share read to say public -- never
+        // a legacy-visibility fallback while sharing exists.
         const freshRow = await up.byId(row.id).catch(() => null);
+        if (!manage && !await maySeeUpload(req, freshRow).catch(() => false)) { notFound(req, res); return undefined; }
         const freshListed = Boolean(freshRow && freshRow.state === 'active' && freshRow.status === 'ready' && freshRow.visibility === 'public');
-        const freshEffPublic = freshListed && ctx.videoCuts && ctx.videoCuts.effectivePublic
-            ? await ctx.videoCuts.effectivePublic(freshRow).catch(() => false) : freshListed;
+        let freshEffPublic = false;
+        if (freshListed) {
+            if (ctx.sharing && ctx.sharing.shareOf) {
+                const share = await ctx.sharing.shareOf('video', row.id).catch(() => undefined);
+                freshEffPublic = share === undefined ? false : share ? share.audience === 'public' : true;
+            } else freshEffPublic = true;
+        }
         const finalListed = freshListed && freshEffPublic;
         const moment = finalListed ? momentAt(chapterList, req.query.t, lines) : null;
         return page(req, res, {
