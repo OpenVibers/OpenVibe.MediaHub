@@ -819,6 +819,10 @@ function countOccurrences(haystack, needle) {
             const coldHeaders = { Cookie: t.signIn(saverCold), Origin: 'https://openvibe.video', 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/x-www-form-urlencoded' };
             const savedCold = await request(t.base, '/v/101/chapters', 'openvibe.video', { method: 'POST', headers: coldHeaders, body: new URLSearchParams({ chapters_text: '0:00 Saved opener\n0:12 Saved twelve' }).toString() });
             assert.strictEqual(savedCold.status, 302, `creator chapters saved for the cold build (${savedCold.status})`);
+            // Saved AFTER that snapshot was built: the seeded probe picks the chapters up
+            // at serve time, inside the same snapshot's life -- no rebuild required (01:55).
+            const probedMap = await pollFor('/v/101?t=12');
+            assert.ok(probedMap, 'creator chapters saved after the snapshot appear at serve time via the seeded probe');
             await expire();
             const coldBuilt = await pollFor('/c/201?t=7');
             assert.ok(coldBuilt, 'creator-only chapters seed clip moments at cold build');
