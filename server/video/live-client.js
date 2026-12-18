@@ -47,7 +47,8 @@ class LiveUnavailableError extends Error {
 }
 
 function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console } = {}) {
-    const cache = new Map();   // url → { at, value }
+    const cache = new Map();
+    let lastFreshNoStore = null;   // did the last fresh read's response carry Cache-Control: no-store?   // url → { at, value }
 
     function hit(key) {
         const entry = cache.get(key);
@@ -116,6 +117,10 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
             return unavailable(url, err && err.name);
         }
 
+        if (fresh) {
+            const cc = res.headers && typeof res.headers.get === 'function' ? String(res.headers.get('cache-control') || '') : '';
+            lastFreshNoStore = cc.includes('no-store');
+        }
         if (res.status === 404) return null;
         if (!res.ok) {
             if (fresh) throw new LiveUnavailableError(`OpenVibe.Live answered ${res.status}; try again in a minute.`);
@@ -255,6 +260,8 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
         /** One detail read at serve time (re-check 10:57): an authority read (?fresh=1 -- bypasses Live's
          *  shared-read cache and records no view), never this client's stale-revalidate cache, so a warmed
          *  public answer cannot outlive the item going private. Null when Live says 404. */
+        /** Whether the last fresh read's answer proved Live honours ?fresh=1 (no-store). */
+        freshLastReadNoStore: () => lastFreshNoStore,
         currentVod(id) {
             return getJson(`/api/vods/${id}`, { fresh: true });
         },

@@ -128,21 +128,23 @@ function startLive() {
     const server = http.createServer(async (req, res) => {
         const url = new URL(req.url, 'http://x');
         let captureKey = null;
+        let authorityReq = false;   // ?fresh=1 against a Live that honours it (00:46)
         const json = (status, body) => {
             const text = JSON.stringify(body);
-            res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(text) });
+            res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(text), ...(authorityReq ? { 'Cache-Control': 'no-store' } : {}) });
             res.end(text);
             if (captureKey && status >= 200 && status < 300) state.warm.set(captureKey, { status, text });
         };
         if (state.down) return json(503, { error: 'Live is down' });
 
         const p = url.pathname;
+        authorityReq = req.method === 'GET' && String(url.searchParams.get('fresh') || '') === '1' && !state.freshUnsupported;
         // Live's shared-read cache (23:30, 00:23): detail answers are kept ten seconds and
         // shared by path; only an authority read (?fresh=1) bypasses it -- a separate plain
         // lookup can warm it just before any other revalidation. Authority reads do not
         // populate the shared cache either.
         if (state.warmCache && req.method === 'GET' && /^\/api\/(vods|clips)\/\d+$/.test(p)) {
-            const authority = String(url.searchParams.get('fresh') || '') === '1';
+            const authority = authorityReq;
             captureKey = authority ? null : p;
             if (state.warm.has(p) && !authority) {
                 const hit = state.warm.get(p);
@@ -323,6 +325,7 @@ function startLive() {
             setClip210VodId: (v) => { state.clip210VodId = v; },
             setDetailSlowMs: (v) => { state.detailSlowMs = v; },
             setWarmCache: (v) => { state.warmCache = v; if (!v) state.warm.clear(); },
+            setFreshUnsupported: (v) => { state.freshUnsupported = v; },
             setWithRevokedClip: (v) => { state.withRevokedClip = v; },
             setChatDown: (v) => { state.chatDown = v; },
             commentPosts: state.commentPosts,
@@ -1309,6 +1312,14 @@ function countOccurrences(haystack, needle) {
                 assert.ok(!unlistedWarm.includes('ovv-about-parts'), 'clip unlisted while the upstream cache is warm: no parts');
             } finally { live.setClip210Unlisted(false); }
         } finally { live.setWarmCache(false); }
+        // Fresh unsupported by the deployed Live (00:46): its answers carry no no-store, so
+        // the gate cannot trust them -- part timings suppress entirely until corrected Live lands.
+        live.setFreshUnsupported(true);
+        try {
+            const unsupported = (await getVideo('/c/210')).text;
+            assert.ok(!unsupported.includes('ovv-about-parts'), 'fresh unsupported: no part timings');
+        } finally { live.setFreshUnsupported(false); }
+        assert.ok((await getVideo('/c/210')).text.includes('ovv-about-parts'), 'fresh supported again: parts return');
     });
 
     await t.close();

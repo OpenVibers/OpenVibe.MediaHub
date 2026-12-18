@@ -2139,7 +2139,11 @@ ${more || ''}
             ? await live.currentVod(Number(freshClip.vod_id)).then((d) => (d && d.vod) || null).catch(() => null)
             : null;
         const partsWin = freshClip ? clipWindowOf(freshClip) : null;
-        const spannedParts = freshClip && freshClip.visibility === 'public' && freshSourceVod && freshSourceVod.visibility === 'public' && partsWin
+        // Held until corrected Live #1509 is deployed (00:46): against a Live that ignores
+        // ?fresh=1 the reads above can still answer from its warm shared cache, and their
+        // answers carry no no-store -- part timings are suppressed until they do.
+        const freshSupported = live.freshLastReadNoStore ? live.freshLastReadNoStore() === true : false;
+        const spannedParts = freshSupported && freshClip && freshClip.visibility === 'public' && freshSourceVod && freshSourceVod.visibility === 'public' && partsWin
             ? verifiedPartsOf(freshSourceVod).map((p, i) => ({ p, n: Number.isSafeInteger(p.index) ? p.index + 1 : i + 1 })).filter(({ p }) => p.start + p.duration > partsWin.start && p.start < partsWin.stop)
             : [];
         const sourcePartsList = spannedParts.length && sourceHref ? html`<div class="ovv-about-parts"><h3>Source parts</h3>${spannedParts.map(({ p, n }) => html`<a href="${sourceHref}${sourceHref.includes('?') ? '&' : '?'}t=${Math.round(p.start * 1000) / 1000}">Part ${n} · ${clock(p.start)} · ${durationWords(p.duration)}</a>`)}</div>` : '';
