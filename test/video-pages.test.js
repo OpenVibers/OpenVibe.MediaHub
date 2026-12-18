@@ -242,7 +242,7 @@ function startLive() {
                     try { who = JSON.parse(Buffer.from(String(req.headers.authorization || '').split(' ')[1].split('.')[1] || '', 'base64url').toString('utf8')).username || null; } catch { who = null; }
                     if (who !== 'streamer') return json(404, { error: 'not found' });
                 }
-                return json(200, { vod: state.vod101UpdatedAt ? { ...publicVod, updated_at: state.vod101UpdatedAt } : publicVod, clips: [clipListItem] });
+                return json(200, { vod: { ...publicVod, updated_at: state.vod101UpdatedAt || '2026-10-12T10:00:00.000Z' }, clips: [clipListItem] });
             }
             if (vodDetail[1] === '102') return json(200, { vod: unlistedVod, clips: [] });
             if (vodDetail[1] === '104') return json(200, { vod: secondVod, clips: [] });
@@ -1237,35 +1237,41 @@ function countOccurrences(haystack, needle) {
             } finally { live.setVod101Private(false); }
             // Revoked during the downstream fetch (21:52): bytes in hand do not serve. The
             // post-fetch recheck of clip and source decides -- the maker included.
-            const realClipText = t.ctx.media.clipCaptionsText;
-            t.ctx.media.clipCaptionsText = async (...a) => { live.setVod101Private(true); return realClipText(...a); };
+            const realClipText = t.ctx.media.clipCaptionsTrack;
+            t.ctx.media.clipCaptionsTrack = async (...a) => { live.setVod101Private(true); return realClipText(...a); };
             try {
                 assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 404, 'source revoked during the translation fetch: no bytes for a guest');
                 const maker2 = t.network.addUser('clipper');
                 assert.strictEqual((await request(t.base, '/c/201/captions.vtt?lang=es', 'openvibe.video', { headers: { Cookie: t.signIn(maker2) } })).status, 404, 'the maker too: borrowed-source authority rechecked after the fetch');
-            } finally { t.ctx.media.clipCaptionsText = realClipText; live.setVod101Private(false); }
+            } finally { t.ctx.media.clipCaptionsTrack = realClipText; live.setVod101Private(false); }
             // Bound to the fetched revision (00:25): the clip is re-pointed at another
             // public recording DURING the translation fetch -- both sources are public, so
             // an unbound final check would approve and ship the previous source's bytes.
-            t.ctx.media.clipCaptionsText = async (...a) => { live.setClip201VodId(104); return realClipText(...a); };
+            t.ctx.media.clipCaptionsTrack = async (...a) => { live.setClip201VodId(104); return realClipText(...a); };
             try {
                 assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 404, 're-pointed during the fetch: previous source bytes do not serve under the new source');
-            } finally { t.ctx.media.clipCaptionsText = realClipText; live.setClip201VodId(0); }
+            } finally { t.ctx.media.clipCaptionsTrack = realClipText; live.setClip201VodId(0); }
             assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 200, 'pointed back at its source, the translation serves again');
             // Same binding for a same-source trim during the fetch (window moved).
-            t.ctx.media.clipCaptionsText = async (...a) => { live.setClip201Start(8); return realClipText(...a); };
+            t.ctx.media.clipCaptionsTrack = async (...a) => { live.setClip201Start(8); return realClipText(...a); };
             try {
                 assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 404, 'trimmed during the fetch: bytes from the old window do not serve');
-            } finally { t.ctx.media.clipCaptionsText = realClipText; live.setClip201Start(0); }
+            } finally { t.ctx.media.clipCaptionsTrack = realClipText; live.setClip201Start(0); }
             // Exact source revision (00:36): the source RECORDING is edited during the fetch
             // (same clip, same window, both public) -- its updated-at moves, so the delivered
             // bytes no longer match the revision they were fetched against: refuse.
             live.setVod101UpdatedAt('2026-10-12T10:00:00.000Z');
-            t.ctx.media.clipCaptionsText = async (...a) => { live.setVod101UpdatedAt('2026-10-12T11:00:00.000Z'); return realClipText(...a); };
+            t.ctx.media.clipCaptionsTrack = async (...a) => { live.setVod101UpdatedAt('2026-10-12T11:00:00.000Z'); return realClipText(...a); };
             try {
                 assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 404, 'source edited during the fetch: bytes from the old source revision do not serve');
-            } finally { t.ctx.media.clipCaptionsText = realClipText; live.setVod101UpdatedAt(null); }
+            } finally { t.ctx.media.clipCaptionsTrack = realClipText; live.setVod101UpdatedAt(null); }
             assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 200, 'revision stable again: the translation serves');
+            // Stale track revision (00:49): entry and final reads agree with each other,
+            // but the DELIVERED track proves an older source revision -- refuse it.
+            t.media.seedClipCaptionRev(201, 'es', '2026-10-12T09:00:00.000Z');
+            assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 404, 'a track generated against an older source revision does not serve');
+            t.media.seedClipCaptionRev(201, 'es', '2026-10-12T10:00:00.000Z');
+            assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 200, 'track revision matches the entry source again: serves');
             // Viewer-aware source authority (22:03): the SOURCE owner keeps the borrowed
             // track while the source is private -- the anonymous 404 must not deny them.
             live.setVod101Private(true);

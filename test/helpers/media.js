@@ -40,6 +40,7 @@ async function startMedia({ maxSingle = 256 * 1024 * 1024 } = {}) {
     const deleted = [];
     const vods = new Map();        // OpenVibe.Video uploads: id → { id, title, visibility, user_id, bytes, types, status }
     const clipCaptions = new Map(); // "clipId|lang" → WebVTT text (seeded by tests)
+    const clipCaptionRevs = new Map(); // "clipId|lang" → source-revision stamp the track proves (00:49)
     const deletedVods = [];
     const vodState = { duration: 42.5, completeFails: false };
     let vodSeq = 0;
@@ -100,7 +101,7 @@ async function startMedia({ maxSingle = 256 * 1024 * 1024 } = {}) {
         if (clipCapMatch && req.method === 'GET') {
             const text = clipCaptions.get(`${clipCapMatch[1]}|${url.searchParams.get('lang') || ''}`);
             if (!text) return problem(res, 404, 'media.not_found', 'No captions in that language');
-            res.writeHead(200, { 'Content-Type': 'text/vtt; charset=utf-8' });
+            res.writeHead(200, { 'Content-Type': 'text/vtt; charset=utf-8', 'x-ov-caption-rev': clipCaptionRevs.get(`${clipCapMatch[1]}|${url.searchParams.get('lang') || ''}`) || '2026-10-12T10:00:00.000Z' });
             return res.end(text);
         }
         if (!path.startsWith('/api/v2/') && !path.startsWith('/o/') && !path.startsWith('/api/v1/') && !path.startsWith('/v/')) return problem(res, 404, 'route.not_found', 'no such route');
@@ -387,6 +388,7 @@ async function startMedia({ maxSingle = 256 * 1024 * 1024 } = {}) {
         bytesOf: (id) => (objects.get(id) && objects.get(id).bytes) || null,
         objectOf: (id) => objects.get(id) || null,
         seedClipCaptions: (id, lang, text) => clipCaptions.set(`${id}|${lang}`, text),
+        seedClipCaptionRev: (id, lang, rev) => { if (rev == null) clipCaptionRevs.delete(`${id}|${lang}`); else clipCaptionRevs.set(`${id}|${lang}`, rev); },
         setDown: (v) => { state.down = v; },
         setTokenRejects: (v) => { state.tokenRejects = v; },
         downloadCalls: () => state.downloadCalls,

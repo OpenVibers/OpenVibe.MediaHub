@@ -1895,9 +1895,15 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
             const { entries, sourceBase } = await captionLangsForItem(data.clip, await viewerTokenFor(req, res));
             const isSource = sourceBase && reqLang.split('-')[0].toLowerCase() === sourceBase;
             if (!isSource) {
-                if (!entries.some((e) => e.lang === reqLang) || !ctx.media || !ctx.media.clipCaptionsText) return notFoundVtt(req, res);
-                const text = await ctx.media.clipCaptionsText(id, reqLang, await viewerTokenFor(req, res));
-                if (!text) return notFoundVtt(req, res);
+                if (!entries.some((e) => e.lang === reqLang) || !ctx.media || !ctx.media.clipCaptionsTrack) return notFoundVtt(req, res);
+                const track = await ctx.media.clipCaptionsTrack(id, reqLang, await viewerTokenFor(req, res));
+                if (!track || !track.text) return notFoundVtt(req, res);
+                // The delivered track must carry its own source-revision proof (00:49):
+                // matching metadata reads prove nothing about which revision produced
+                // these bytes. Missing entry stamp, missing track revision, or a stale
+                // one (track generated before the entry source edit) refuses delivery.
+                if (!expect.sourceUpdatedAt || track.revision == null || String(track.revision) !== String(expect.sourceUpdatedAt)) return notFoundVtt(req, res);
+                const text = track.text;
                 const decided = await clipTrackDecision(req, res, id, expect);
                 return decided.serve ? sendVtt(res, text, !decided.cacheable) : notFoundVtt(req, res);
             }
