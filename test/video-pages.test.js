@@ -703,7 +703,9 @@ function countOccurrences(haystack, needle) {
         // the fresh clip read has none -- the moment entry must carry no image at all.
         live.setClipFeedThumb('https://openvibe.media/t/STALE201.jpg');
         try {
-            Date.now = () => nowReal() + 11 * 60 * 1000;
+            // 22 minutes: past the catalog stamp phase 1's rebuild may have taken under the advanced
+            // clock too, so the catalog really re-reads the feed (with the stale thumb) for this build.
+            Date.now = () => nowReal() + 22 * 60 * 1000;
             await getVideo('/sitemap.xml');
         } finally { Date.now = nowReal; }
         let staleMap = '';
