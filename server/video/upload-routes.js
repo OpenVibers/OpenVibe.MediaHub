@@ -676,19 +676,28 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
         // that landed while this page rendered (thread, channel rows, related lookups above)
         // must not leave an indexable VideoObject, an og:image or a shared-cacheable page.
         // Fail closed: a row that cannot be re-read lists nothing.
-        const freshRow = await up.byId(row.id).catch(() => null);
+        // One snapshot for the fresh row AND the share row (02:37): the radio's
+        // visibility and the form's revision token must come from the same instant,
+        // or a flip between the two reads pairs a stale Public radio with the
+        // current Private token and the save undoes the privacy change.
+        let freshRow = null;
+        let shareNow = null;
+        try {
+            const snap = await ctx.s.db.tx(async (t) => {
+                const fr = await t.maybe('SELECT * FROM video_uploads WHERE id = $1', [row.id]);
+                const sh = fr && ctx.sharing ? await t.maybe('SELECT * FROM shares WHERE service = $1 AND kind = $2 AND resource_id = $3', [ctx.sharing.SERVICE || 'mediahub', 'video', String(fr.id)]) : null;
+                return { fr, sh };
+            }, { isolation: 'repeatable read' });
+            freshRow = snap.fr;
+            shareNow = snap.sh;
+        } catch { freshRow = null; }
         // ONE final audience decision (01:55) drives access AND every piece of metadata:
         // the share row read once (legacy bit only when no row), fail-closed when the lookup
         // itself fails. Two reads could disagree mid-flip -- page allowed by the second
         // while the first's public verdict shipped indexable JSON-LD and public caching.
         let audienceNow = null;
-        let shareNow = null;
         if (freshRow) {
-            if (ctx.sharing) {
-                const sNow = await ctx.sharing.shareOf('video', freshRow.id).catch(() => undefined);
-                shareNow = sNow || null;
-                audienceNow = sNow === undefined ? null : (sNow ? sNow.audience : (freshRow.visibility === 'unlisted' ? 'link' : freshRow.visibility));
-            } else audienceNow = freshRow.visibility === 'unlisted' ? 'link' : freshRow.visibility;
+            audienceNow = ctx.sharing ? (shareNow ? shareNow.audience : (freshRow.visibility === 'unlisted' ? 'link' : freshRow.visibility)) : (freshRow.visibility === 'unlisted' ? 'link' : freshRow.visibility);
         }
         // The audience revision this form was built from (02:29): the share row's own
         // revision (legacy rows: their visibility). The manage POST refuses an audience
@@ -884,7 +893,18 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
                 const curToken = cur ? `${cur.audience}:${cur.revision}` : `legacy:${row.visibility}`;
                 audStale = String(b.aud_rev) !== curToken;
             }
-            await up.update(row, { title: b.title === undefined ? undefined : b.title, description: b.description, visibility: audStale || b.visibility === undefined ? undefined : b.visibility, audience: audStale || b.audience === undefined ? undefined : b.audience });
+            // Separate saves (02:37): metadata first, then the audience under its
+            // revision -- a ShareError from the atomic audience write means the
+            // audience moved since the form was built; the metadata already saved.
+            await up.update(row, { title: b.title === undefined ? undefined : b.title, description: b.description });
+            if (!audStale && (b.visibility !== undefined || b.audience !== undefined)) {
+                try {
+                    await up.update(row, { visibility: b.visibility, audience: b.audience, audienceRev: b.aud_rev });
+                } catch (aerr) {
+                    if (aerr instanceof ShareError && aerr.code === 'share.audience_changed') audStale = true;
+                    else throw aerr;
+                }
+            }
             if (audStale) return res.redirect(303, `/u/${row.id}?saved=1&aud=stale`);
         } catch (err) {
             if (!(err instanceof UploadError || err instanceof ShareError)) throw err;

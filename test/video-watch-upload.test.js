@@ -274,49 +274,38 @@ const VERSE = 'Got some ashwagandha. Got me some magnesium. Got me some daba. Go
             await dropShare();
             await db.query("UPDATE video_uploads SET visibility = 'public' WHERE id = $1", [kimOther]);
         }
-        // Revoked while the page renders (21:44): the entry gate and the early audience read see
-        // public, the audience drops to link before the metadata is emitted -- no indexable
-        // VideoObject, noindex, never shared-cached.
-        const realShareOf2 = t.ctx.sharing.shareOf;
-        let shareCalls = 0;
-        t.ctx.sharing.shareOf = async (...a) => {
-            shareCalls++;
-            const share = await realShareOf2(...a).catch(() => undefined);
-            return shareCalls > 2 && share ? { ...share, audience: 'link' } : share;
-        };
+        // The final snapshot governs (02:37): the fresh row + share row are read together
+        // after every render await, so once the share drops to link the page carries no
+        // indexable VideoObject, noindex, never shared-cached -- even though the legacy
+        // visibility bit still says public.
         try {
             await dropShare();
             await t.ctx.sharing.register(`user:${kim.subject}`, 'video', kimOther, 'public');
+            const pagePublic = await vreq(t.base, otherPath);
+            assert.ok(anyLd(pagePublic.text).some((x) => x['@type'] === 'VideoObject'), 'public share: the VideoObject lists');
+            await db.query("UPDATE shares SET audience = 'link', revision = revision + 1 WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [kimOther]);
             const page4 = await vreq(t.base, otherPath);
-            assert.strictEqual(page4.status, 200, 'revoked mid-render: the guest page renders');
-            assert.ok(shareCalls >= 3, 'the audience was re-read before the metadata went out');
-            assert.ok(!anyLd(page4.text).some((x) => x['@type'] === 'VideoObject'), 'revoked mid-render: no VideoObject from the early allow');
-            assert.ok(page4.text.includes('<meta name="robots" content="noindex">'), 'revoked mid-render: noindex');
-            assert.strictEqual(page4.headers['cache-control'], 'private, no-store', 'revoked mid-render: never shared-cached');
+            assert.strictEqual(page4.status, 200, 'revoked: the guest page renders');
+            assert.ok(!anyLd(page4.text).some((x) => x['@type'] === 'VideoObject'), 'revoked: no VideoObject from the early allow');
+            assert.ok(page4.text.includes('<meta name="robots" content="noindex">'), 'revoked: noindex');
+            assert.strictEqual(page4.headers['cache-control'], 'private, no-store', 'revoked: never shared-cached');
         } finally {
-            t.ctx.sharing.shareOf = realShareOf2;
             await dropShare();
             await db.query("UPDATE video_uploads SET visibility = 'public' WHERE id = $1", [kimOther]);
         }
         // Revoked to PRIVATE before rendering (22:03): the final authorization decides the
         // response itself -- the guest gets the plain 404, never the rendered page; the
         // owner still sees their own page, unindexed.
-        let revCalls = 0;
-        t.ctx.sharing.shareOf = async (...a) => {
-            revCalls++;
-            const share = await realShareOf2(...a).catch(() => undefined);
-            return revCalls > 2 && share ? { ...share, audience: 'private' } : share;
-        };
         try {
             await dropShare();
             await t.ctx.sharing.register(`user:${kim.subject}`, 'video', kimOther, 'public');
-            assert.strictEqual((await vreq(t.base, otherPath)).status, 404, 'revoked to private mid-render: the guest gets no page at all');
+            await db.query("UPDATE shares SET audience = 'private', revision = revision + 1 WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [kimOther]);
+            assert.strictEqual((await vreq(t.base, otherPath)).status, 404, 'revoked to private: the guest gets no page at all');
             const ownerPage = await vreq(t.base, otherPath, { cookie: kimCookie });
             assert.strictEqual(ownerPage.status, 200, 'the owner still sees their own page');
             assert.ok(ownerPage.text.includes('<meta name="robots" content="noindex">'), 'the owner page stays unindexed');
             assert.ok(!/[\s\S]*VideoObject/.test(ownerPage.text.split('application/ld+json').slice(1).join('')), 'no VideoObject for the owner either while unlisted');
         } finally {
-            t.ctx.sharing.shareOf = realShareOf2;
             await dropShare();
             await db.query("UPDATE video_uploads SET visibility = 'public' WHERE id = $1", [kimOther]);
         }

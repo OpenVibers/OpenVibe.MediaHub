@@ -23,6 +23,7 @@
  * staff still see a hidden video, labelled. A removed upload's VOD is deleted in Media.
  */
 const crypto = require('crypto');
+const { ShareError } = require('openvibe-sdk/share');
 
 const KINDS = { 'video/mp4': 'video/mp4', 'video/quicktime': 'video/mp4', 'video/x-m4v': 'video/mp4', 'video/webm': 'video/webm', 'video/x-matroska': 'video/x-matroska' };
 const EXT_KINDS = { mp4: 'video/mp4', m4v: 'video/mp4', mov: 'video/mp4', webm: 'video/webm', mkv: 'video/x-matroska' };
@@ -288,7 +289,18 @@ function createUploads({ s, media, config, log = console, events = null, sharing
         if (!Object.keys(patch).length && !audience) return row;
         if (patch.title) await media.vodUpdate(row.media_vod_id, { title: patch.title });
         const registered = audience && sharing ? await sharing.shareOf('video', row.id) : null;
-        if (audience && registered) await sharing.setAudience({ subject: row.owner.slice(5) }, 'video', row.id, audience);
+        if (audience && registered && input.audienceRev != null) {
+            // Atomic audience write (02:37): one conditional UPDATE on the share
+            // revision the form was built from. Zero rows = the audience moved
+            // since -- refuse rather than undo the newer privacy choice.
+            const rev = Number(String(input.audienceRev).split(':')[1]);
+            const sdkAudience = { public: 'public', link: 'link', people: 'people', private: 'private' }[audience];
+            const written = await s.db.query(
+                `UPDATE shares SET audience = $1, revision = revision + 1 WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $2 AND revision = $3 RETURNING revision`,
+                [sdkAudience, String(row.id), rev]);
+            if (!written.rows.length) throw new ShareError(409, 'share.audience_changed', 'Who can see it changed elsewhere; reload the page to set it again.');
+        }
+        else if (audience && registered) await sharing.setAudience({ subject: row.owner.slice(5) }, 'video', row.id, audience);
         else if (audience) {
             // Imports and older rows can predate share.v1. Keep their visibility change working,
             // then give them a share row for future edits and reads.
