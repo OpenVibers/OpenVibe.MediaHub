@@ -48,6 +48,7 @@ class LiveUnavailableError extends Error {
 
 function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console } = {}) {
     const cache = new Map();   // url → { at, value }
+    let lastFreshNoStore = null;   // did the last fresh read's response carry Cache-Control: no-store?
 
     function hit(key) {
         const entry = cache.get(key);
@@ -116,6 +117,10 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
             return unavailable(url, err && err.name);
         }
 
+        if (fresh) {
+            const cc = res.headers && typeof res.headers.get === 'function' ? String(res.headers.get('cache-control') || '') : '';
+            lastFreshNoStore = cc.includes('no-store');
+        }
         if (res.status === 404) return null;
         if (!res.ok) {
             if (fresh) throw new LiveUnavailableError(`OpenVibe.Live answered ${res.status}; try again in a minute.`);
@@ -157,6 +162,10 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
             log.warn('[OpenVibe.Video] Live did not answer an owner call', err && err.name);
             throw new LiveUnavailableError('OpenVibe.Live did not answer; try again in a minute.');
         }
+        if (path.includes('fresh=1')) {
+            const cc = res.headers && typeof res.headers.get === 'function' ? String(res.headers.get('cache-control') || '') : '';
+            lastFreshNoStore = cc.includes('no-store');
+        }
         const data = await res.json().catch(() => null);
         if (res.ok) return data || {};
         if (res.status >= 400 && res.status < 500) {
@@ -183,11 +192,15 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
         settled: () => Promise.all([...refreshing.values()]),
         forgetItem,
         /** The person's own view of one item (a private one they own or may moderate included); null when Live says 404. */
+        /** Whether the last fresh read's answer proved Live honours ?fresh=1 (no-store). */
+        freshLastReadNoStore: () => lastFreshNoStore,
         async vodAs(token, id) {
-            try { return await asPerson(token, 'GET', `/api/vods/${id}`); } catch (err) { if (err.status === 404) return null; throw err; }
+            // Authenticated authority read (00:46): ?fresh=1 as the person -- Live bypasses
+            // its shared-read cache, records no view, and still applies the person's access.
+            try { return await asPerson(token, 'GET', `/api/vods/${id}?fresh=1`); } catch (err) { if (err.status === 404) return null; throw err; }
         },
         async clipAs(token, id) {
-            try { return await asPerson(token, 'GET', `/api/clips/${id}`); } catch (err) { if (err.status === 404) return null; throw err; }
+            try { return await asPerson(token, 'GET', `/api/clips/${id}?fresh=1`); } catch (err) { if (err.status === 404) return null; throw err; }
         },
         /** A private recording's moments, as its owner (the public read answers 404 for it). */
         async vodMemoriesAs(token, id) {

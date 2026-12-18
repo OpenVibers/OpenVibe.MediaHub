@@ -1800,7 +1800,11 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         if (signedIn(req)) {
             let own = await ownView(req, res, 'vod', id).catch(() => null);
             if (!own || !own.vod) own = await ownView(req, res, 'vod', id, { subjectEditor: true }).catch(() => null);
-            if (own && own.vod) return { serve: true, cacheable: false };
+            // The owner check itself is the authenticated fresh read above (vodAs ?fresh=1);
+            // until corrected Live #1509 is deployed its answer may still come from the warm
+            // shared cache, so owner serving is held on the no-store proof (00:46).
+            const freshOk = live.freshLastReadNoStore ? live.freshLastReadNoStore() === true : false;
+            if (own && own.vod) return { serve: freshOk, cacheable: false };
         }
         const again = await live.currentVod(id).catch(() => null);
         const vod = again && again.vod;

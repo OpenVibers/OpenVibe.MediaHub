@@ -31,7 +31,8 @@ function startLive() {
         const url = new URL(req.url, 'http://127.0.0.1');
         const who = usernameOf(req.headers.authorization);
         const subjectId = subjectOf(req.headers.authorization);
-        const json = (status, body) => { const t = JSON.stringify(body); res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(t); };
+        const freshReq = String(url.searchParams.get('fresh') || '') === '1';
+        const json = (status, body) => { const t = JSON.stringify(body); res.writeHead(status, { 'Content-Type': 'application/json', ...(freshReq ? { 'Cache-Control': 'no-store' } : {}) }); res.end(t); };
         let raw = '';
         req.on('data', (c) => { raw += c; });
         req.on('end', () => {

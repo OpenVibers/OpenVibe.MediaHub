@@ -128,14 +128,16 @@ function startLive() {
     const state = { down: false, chatDown: false, commentPosts: [], detailSlowMs: 0, vod101Private: false };
     const server = http.createServer(async (req, res) => {
         const url = new URL(req.url, 'http://x');
+        let freshReq = false;
         const json = (status, body) => {
             const text = JSON.stringify(body);
-            res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(text) });
+            res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(text), ...(freshReq ? { 'Cache-Control': 'no-store' } : {}) });
             res.end(text);
         };
         if (state.down) return json(503, { error: 'Live is down' });
 
         const p = url.pathname;
+        freshReq = String(url.searchParams.get('fresh') || '') === '1';
         if (state.detailSlowMs && /^\/api\/(vods|clips)\/\d+/.test(p)) await new Promise((r) => setTimeout(r, state.detailSlowMs));
         // Who is live (Live's /api/streams): one stream to show, one marked adult (left out), one with a foreign thumbnail.
         if (p === '/api/streams') {
