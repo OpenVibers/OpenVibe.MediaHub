@@ -175,24 +175,30 @@
         function measureSheets(frames, done) {
             const sheets = (frames && frames.sheets) || [];
             let pending = sheets.length;
-            const settled = () => { if (--pending <= 0) done(); };
-            if (!pending) { done(); return; }
+            const settled = () => { if (--pending <= 0) done(frames); };
+            if (!pending) { done(frames); return; }
             for (const sh of sheets) {
-                const im = new Image();
-                const fix = () => {
-                    const cols = Math.round(im.naturalWidth / sh.tile_w);
-                    const rows = Math.round(im.naturalHeight / sh.tile_h);
-                    if (cols >= 1 && rows >= 1 && (cols !== sh.cols || rows !== sh.rows)) {
-                        sh.cols = cols; sh.rows = rows;
-                        for (const t of sh.tiles || []) {
-                            if (Number.isFinite(t.x) && Number.isFinite(t.y)) t.index = Math.round(t.y / sh.tile_h) * cols + Math.round(t.x / sh.tile_w);
+                let attempt = 0;
+                const tryLoad = () => {
+                    const im = new Image();
+                    im.onload = () => {
+                        const cols = Math.round(im.naturalWidth / sh.tile_w);
+                        const rows = Math.round(im.naturalHeight / sh.tile_h);
+                        if (cols >= 1 && rows >= 1) {
+                            sh.cols = cols; sh.rows = rows;
+                            for (const t of sh.tiles || []) {
+                                if (Number.isFinite(t.x) && Number.isFinite(t.y)) t.index = Math.round(t.y / sh.tile_h) * cols + Math.round(t.x / sh.tile_w);
+                            }
+                            sh.verified = true;   // only a decode verifies the dimensions (09:00)
                         }
-                    }
-                    settled();
+                        settled();
+                    };
+                    // A transient failure retries; a sheet that never decodes stays unverified
+                    // and is dropped at publish time -- never painted at guessed dimensions.
+                    im.onerror = () => { if (++attempt < 3) tryLoad(); else settled(); };
+                    im.src = attempt ? `${sh.url}${sh.url.includes('?') ? '&' : '?'}mv=${attempt}` : sh.url;
                 };
-                im.onload = fix;
-                im.onerror = settled;
-                im.src = sh.url;
+                tryLoad();
             }
         }
 
@@ -231,7 +237,11 @@
                             .then((r) => (r.ok ? r.text() : ''))
                             .then((txt) => {
                                 const synth = storyboardFrames(txt, vttUrl);
-                                if (synth) measureSheets(synth, () => { framesCache = synth; ensureTl(); });
+                                if (synth) measureSheets(synth, (fr) => {
+                                    const verified = (fr.sheets || []).filter((sh) => sh.verified);
+                                    if (verified.length) { fr.sheets = verified; framesCache = fr; }
+                                    ensureTl();
+                                });
                             })
                             .catch(() => { /* storyboard unreadable: the bar stays, previews show the time */ });
                     }

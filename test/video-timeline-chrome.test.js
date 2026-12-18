@@ -92,6 +92,7 @@ const hits = {};
 let mediaBase = '';
 let holdSprite = false;
 const parkedSprites = [];
+let spriteFailuresLeft = 0;
 const mediaServer = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
     const p = url.pathname;
@@ -119,6 +120,7 @@ const mediaServer = http.createServer((req, res) => {
             res.writeHead(200, { 'content-type': 'image/svg+xml', 'cache-control': 'no-store' });
             res.end('<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="90"><rect width="1920" height="90" fill="#345"/></svg>');
         };
+        if (spriteFailuresLeft > 0) { spriteFailuresLeft--; res.writeHead(500); res.end('transient'); return; }
         if (holdSprite) { parkedSprites.push(sendSprite); return; }
         sendSprite();
         return;
@@ -292,6 +294,34 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
         assert.strictEqual(emptyState.seekableSpans, 0, 'no seekable span is drawn for a confirmed-empty snapshot');
         assert.ok(Math.abs(ctAfter) < 1, `a scrub on an empty snapshot does not seek (${ctAfter}s)`);
         globalThis.__emptyRanges = false;
+
+        // A transient sprite failure retries to a VERIFIED decode (09:00): the sheet still
+        // paints twelve wide, never the five-column guess a failed decode would publish.
+        spriteFailuresLeft = 1;
+        await page.reload();
+        await page.waitForFunction(() => document.getElementById('main').readyState >= 1, null, { timeout: 12000 });
+        await page.waitForFunction(() => !!document.querySelector('.ovtl-track'), null, { timeout: 12000 });
+        await page.evaluate(() => { const v = document.getElementById('main'); v.currentTime = 0; v.dispatchEvent(new Event('timeupdate')); });
+        await wait(600);
+        await page.evaluate(() => window.__hoverFrac(0.5, false));
+        await wait(400);
+        const retried = await page.evaluate(() => window.__thumb());
+        const retriedW = parseFloat(((retried && retried.size) || '').split(' ')[0]);
+        assert.ok(retried && !retried.empty && retried.w > 0 && Math.abs(retriedW - 12 * retried.w) <= 1,
+            `after one failed decode the retry verifies the true twelve-wide sheet (painted=${retriedW} at ${retried && retried.w}px)`);
+
+        // A sprite that never decodes keeps the placeholder: unverified sheets never publish.
+        spriteFailuresLeft = 99;
+        await page.reload();
+        await page.waitForFunction(() => document.getElementById('main').readyState >= 1, null, { timeout: 12000 });
+        await page.waitForFunction(() => !!document.querySelector('.ovtl-track'), null, { timeout: 12000 });
+        await page.evaluate(() => { const v = document.getElementById('main'); v.currentTime = 0; v.dispatchEvent(new Event('timeupdate')); });
+        await wait(800);
+        await page.evaluate(() => window.__hoverFrac(0.5, false));
+        await wait(400);
+        const never = await page.evaluate(() => window.__thumb());
+        assert.ok(never && never.empty, 'an undecodable sprite leaves the hover on its placeholder, no guessed crop');
+        spriteFailuresLeft = 0;
 
         // Media's real completed-recording shape with no sprite served (thumbnails: null):
         // the bar still draws, the hover shows the time on the quiet glyph, and no
