@@ -20,7 +20,7 @@
  */
 const zlib = require('zlib');
 const { html } = require('../render/html');
-const { resolveChapters } = require('./chapters');
+const { resolveChapters, clipChaptersOf, clipWindowOf } = require('./chapters');
 
 const FILE_NAME_MAX = 120;
 const THUMB_MAX_BYTES = 10 * 1024 * 1024;
@@ -227,6 +227,93 @@ function wholeParts(item) {
     return r.parts.filter((p) => p && /^\d+$/.test(String(p.vod_id)));
 }
 
+/** Parse a served WebVTT track into transcript segments ({ start, end, text }); null on garbage (M37). */
+const VTT_ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
+/** Decode the entities Media escapes cue text with (M37 fix) — after tag stripping, so an escaped
+ *  &lt;tag&gt; survives as text while real VTT tags are gone; exports then escape exactly once. */
+function decodeVttEntities(text) {
+    return String(text).replace(/&(#x[0-9a-fA-F]+|#\d+|amp|lt|gt|quot|apos);/g, (m, e) => {
+        if (VTT_ENTITIES[e]) return VTT_ENTITIES[e];
+        const cp = e.startsWith('#x') ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
+        return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : m;
+    });
+}
+
+function parseVtt(text) {
+    if (typeof text !== 'string' || !text.startsWith('WEBVTT')) return null;
+    const segs = [];
+    const at = (h, m, s, ms) => Number(h) * 3600 + Number(m) * 60 + Number(s) + Number(ms) / 1000;
+    for (const block of text.split(/\r?\n\r?\n/)) {
+        const lines = block.split(/\r?\n/).filter((l) => l.trim() !== '');
+        const arrow = lines.findIndex((l) => l.includes('-->'));
+        if (arrow < 0) continue;
+        const m = /(\d+):(\d{2}):(\d{2})\.(\d{3})\s+-->\s+(\d+):(\d{2}):(\d{2})\.(\d{3})/.exec(lines[arrow]);
+        if (!m) continue;
+        const body = decodeVttEntities(lines.slice(arrow + 1).join('\n').replace(/<[^>]+>/g, '')).trim();
+        if (!body) continue;
+        segs.push({ start: at(m[1], m[2], m[3], m[4]), end: at(m[5], m[6], m[7], m[8]), text: body });
+    }
+    return segs.length ? segs : null;
+}
+
+/** The one canonical language validator for downloads (05:45): AI's own canonicalTag when
+ *  wired, else the same Intl rule. The menu, the ZIP and the direct route all speak through
+ *  it, so a stored script+region tag (zh-Hant-TW) the menu offers is never 404'd by the
+ *  direct route's older one-subtag shape. */
+function canonicalLang(deps, v) {
+    const ct = deps && deps.videoAi && deps.videoAi.canonicalTag;
+    if (typeof ct === 'function') { try { return ct(v); } catch { return null; } }
+    const raw = String(v || '').trim();
+    if (!raw || raw.length > 35) return null;
+    try {
+        const [c] = Intl.getCanonicalLocales(raw);
+        return c && /^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/.test(c) ? c : null;
+    } catch { return null; }
+}
+
+/**
+ * Stored NON-source caption languages for an item (M37): resolve its Media object by legacy
+ * ref, read AI's inventory. [{ lang, name }] (name = display name); [] on any failure.
+ */
+async function translationEntriesFor(deps, kind, item, token = null) {
+    try {
+        const { videoAi } = deps || {};
+        if (!videoAi || !videoAi.objectCaptionLangs) return [];
+        // The object id comes from the item payload the caller already authorized (the download
+        // route's public/owner gate, the watch page's own read) — never a cross-tenant lookup:
+        // MediaHub's service credential cannot resolve Live-owned objects in Media's live tenant.
+        const objectId = item && /^med_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(item.object_id || '')) ? String(item.object_id) : null;
+        if (!objectId) return [];
+        const entries = await videoAi.objectCaptionLangs(objectId, token);
+        // Full canonical tags (05:45): the source is its exact tag, so a stored variant
+        // (en-GB beside an en source) is a translation of its own, never shadowed.
+        const sourceLang = canonicalLang(deps, (entries || []).map((e) => e && e.source_lang).find(Boolean));
+        const seen = new Set();
+        const out = [];
+        for (const e of entries || []) {
+            const lang = canonicalLang(deps, e && e.lang);
+            if (!lang || lang === sourceLang || seen.has(lang)) continue;
+            seen.add(lang);
+            let name = lang.split('-')[0].toUpperCase();
+            try { name = new Intl.DisplayNames(['en'], { type: 'language' }).of(lang); } catch { /* keep the tag */ }
+            out.push({ lang, name });
+        }
+        return out;
+    } catch { return []; }
+}
+
+/** The stored translation's segments for an item (M37): Media's served track parsed back. */
+async function translatedSegments(deps, kind, id, lang, token = null) {
+    try {
+        const { media } = deps || {};
+        if (!media) return null;
+        const text = kind === 'clip'
+            ? (media.clipCaptionsText ? await media.clipCaptionsText(id, lang, token) : null)
+            : (media.vodCaptionsText ? await media.vodCaptionsText(id, lang, token) : null);
+        return text ? parseVtt(text) : null;
+    } catch { return null; }
+}
+
 function downloadMenu({ kind, id, item, has }) {
     const at = kind === 'clip' ? `/c/${id}/download` : kind === 'upload' ? `/u/${id}/download` : `/v/${id}/download`;
     const ready = !item.is_recording && (kind === 'vod' || !item.status || item.status === 'ready');
@@ -247,6 +334,11 @@ function downloadMenu({ kind, id, item, has }) {
         { href: `${at}/transcript.srt`, ext: 'srt', purpose: 'for editors' },
         { href: `${at}/transcript.vtt`, ext: 'vtt', purpose: 'for web players' },
         { href: `${at}/transcript.json`, ext: 'json', purpose: 'for programs' }] }));
+    for (const tr of has.translations || []) rows.push(row({ icon: 'cc', label: `Transcript (${tr.name})`, about: `Translated by AI into ${tr.name}`, links: [
+        { href: `${at}/transcript.${tr.lang}.txt`, ext: 'txt', purpose: 'to read' },
+        { href: `${at}/transcript.${tr.lang}.srt`, ext: 'srt', purpose: 'for editors' },
+        { href: `${at}/transcript.${tr.lang}.vtt`, ext: 'vtt', purpose: 'for web players' },
+        { href: `${at}/transcript.${tr.lang}.json`, ext: 'json', purpose: 'for programs' }] }));
     if (has.chat) rows.push(row({ icon: 'chat', label: 'Chat replay', about: `${has.chat} messages`, links: [
         { href: `${at}/chat.txt`, ext: 'txt', purpose: 'to read' },
         { href: `${at}/chat.csv`, ext: 'csv', purpose: 'for spreadsheets' },
@@ -274,7 +366,7 @@ const TYPES = {
 const VOD_FILES = new Set(['video', 'thumbnail', 'info.json', 'all.zip',
     'transcript.txt', 'transcript.srt', 'transcript.vtt', 'transcript.json', 'chat.txt', 'chat.csv', 'chat.json',
     'chapters.txt', 'chapters.vtt', 'chapters.json']);
-const CLIP_FILES = new Set(['video', 'thumbnail', 'info.json', 'all.zip', 'transcript.txt', 'transcript.srt', 'transcript.vtt', 'transcript.json']);
+const CLIP_FILES = new Set(['video', 'thumbnail', 'info.json', 'all.zip', 'transcript.txt', 'transcript.srt', 'transcript.vtt', 'transcript.json', 'chapters.txt', 'chapters.vtt', 'chapters.json']);
 
 /**
  * Mount /v/:id/download/:file and /c/:id/download/:file. `deps` are the watch pages' own readers, so a file holds
@@ -283,15 +375,16 @@ const CLIP_FILES = new Set(['video', 'thumbnail', 'info.json', 'all.zip', 'trans
 function sendText(res, own, file, ext, body) {
     res.set({
         'Content-Type': TYPES[ext], 'Content-Disposition': disposition(file), 'X-Robots-Tag': 'noindex',
-        // Public downloads revalidate on every serve: max-age=0, no stale window, so a shared cache
-        // can never keep serving a file after the item goes private (as #696 does for recordings).
-        'Cache-Control': own ? 'private, no-store' : 'public, max-age=0, stale-while-revalidate=0', 'X-Content-Type-Options': 'nosniff',
+        // Public downloads are no-cache (re-check): a cache may store them but must revalidate before
+        // every use, so a disconnected cache errors instead of serving chapters or a ZIP stale after
+        // the item goes private. (max-age=0 alone still let such a cache serve the stale copy.)
+        'Cache-Control': own ? 'private, no-store' : 'public, no-cache', 'X-Content-Type-Options': 'nosniff',
     });
     return res.send(body);
 }
 
 function mountDownloads(r, deps) {
-    const { live, chat, ownView, currentItem, asPerson, notFound, base, httpsUrl, fetchImpl, log, storedChapters,
+    const { live, chat, ownView, currentItem, asPerson, notFound, base, httpsUrl, fetchImpl, log, storedChapters, media, videoAi,
         transcriptSegments, chatMessageRows, renderCaptionsVtt, renderChaptersVtt } = deps;
 
     /**
@@ -304,11 +397,25 @@ function mountDownloads(r, deps) {
         const item = await currentItem(req, res, kind, id);
         if (!item) return null;
         const own = Boolean(req.viewer && req.viewer.kind === 'user' && req.viewer.subject);
-        // Cache policy follows current visibility too (re-check 11:24): an unlisted item's files and
-        // ZIP are never shared-cached, whoever holds the link.
-        const priv = own || item.visibility !== 'public';
-        return { item, own, priv };
+        // A clip's downloads follow its source recording's current access too (re-check 10:57): the
+        // source is re-read now, as the viewer when signed in; when it is gone or no longer readable
+        // by this viewer, nothing of the clip downloads or zips either.
+        let source = null;
+        if (kind === 'clip' && item.vod_id && live.isId(String(item.vod_id))) {
+            source = await currentItem(req, res, 'vod', String(item.vod_id));
+            if (!source) return null;
+        }
+        // Cache: viewer-authorized reads and anything non-public (clip or source) are private no-store.
+        const priv = own || item.visibility !== 'public' || Boolean(source && source.visibility !== 'public');
+        return { item, own, priv, source };
     }
+
+    /** A clip's one playback-window length (re-check 10:57), so download VTT cues end where chapter
+     *  selection stopped; other items keep their duration. */
+    const clipLengthOf = (item) => {
+        const win = clipWindowOf(item);
+        return win ? win.stop - win.start : (Number(item.duration_seconds != null ? item.duration_seconds : item.duration) || 0);
+    };
 
     function metaOf(kind, id, item) {
         const seconds = Number(item.duration_seconds) || 0;
@@ -326,9 +433,18 @@ function mountDownloads(r, deps) {
     }
 
     /** The recording's chapters from the same resolver the watch page and chapters.vtt use. */
-    async function chapterList(req, res, id, item, own) {
+    async function chapterList(req, res, id, item, own, kind, source = null) {
         try {
-            const out = await resolveChapters({ id, vod: item, live, chat, own, asPerson: own ? (fn) => asPerson(req, res, fn) : null, stored: storedChapters ? await storedChapters(id).catch(() => null) : null });
+            const stored = storedChapters ? await storedChapters(kind === 'clip' ? item.vod_id : id).catch(() => null) : null;
+            if (kind === 'clip') {
+                // A clip's chapters are its source recording's, inside the clip's window (M40), read
+                // under the source access load() just checked at serve time — never the cached read.
+                const sourceVod = source;
+                if (!sourceVod) return [];
+                const out = await resolveChapters({ id: String(item.vod_id), vod: sourceVod, live, chat, own, asPerson: own ? (fn) => asPerson(req, res, fn) : null, stored });
+                return clipChaptersOf(out.chapters, item);
+            }
+            const out = await resolveChapters({ id, vod: item, live, chat, own, asPerson: own ? (fn) => asPerson(req, res, fn) : null, stored });
             return out.chapters;
         } catch { return []; }
     }
@@ -358,7 +474,7 @@ function mountDownloads(r, deps) {
     }
 
     /** Every text file of the item: [{ name, data }] (what "Everything" zips). */
-    async function textFiles(req, res, kind, id, item, own, meta, base_) {
+    async function textFiles(req, res, kind, id, item, own, meta, base_, source = null) {
         const files = [];
         const segs = transcriptSegments(item);
         if (segs.length) {
@@ -367,8 +483,26 @@ function mountDownloads(r, deps) {
                 { name: `${base_}.transcript.vtt`, data: renderCaptionsVtt(segs) },
                 { name: `${base_}.transcript.json`, data: transcriptFormats.json(meta, segs) });
         }
+        // Stored translations (M37, 20:53): the same current authorized inventory the per-file
+        // routes serve -- entries probed as the viewer, segments from Media as the viewer; a
+        // revoked inventory simply leaves them out of the ZIP.
+        try {
+            const asViewer = async (fn) => {
+                if (!(req.viewer && req.viewer.kind === 'user' && req.viewer.subject)) return fn(null);
+                try { return await asPerson(req, res, (token) => fn(token)); } catch { return fn(null); }
+            };
+            const entries = await asViewer((token) => translationEntriesFor({ media, videoAi }, kind, item, token));
+            for (const e of entries || []) {
+                const tsegs = await asViewer((token) => translatedSegments({ media, videoAi }, kind, id, e.lang, token));
+                if (!tsegs || !tsegs.length) continue;
+                files.push({ name: `${base_}.transcript.${e.lang}.txt`, data: transcriptFormats.txt(meta, tsegs) },
+                    { name: `${base_}.transcript.${e.lang}.srt`, data: transcriptFormats.srt(meta, tsegs) },
+                    { name: `${base_}.transcript.${e.lang}.vtt`, data: renderCaptionsVtt(tsegs) },
+                    { name: `${base_}.transcript.${e.lang}.json`, data: transcriptFormats.json(meta, tsegs) });
+            }
+        } catch { /* translations are best-effort in the ZIP; the source transcript stands */ }
         if (kind === 'vod') {
-            const [rows, chs] = await Promise.all([chatRows(item), chapterList(req, res, id, item, own)]);
+            const [rows, chs] = await Promise.all([chatRows(item), chapterList(req, res, id, item, own, kind, source)]);
             if (rows.length) {
                 files.push({ name: `${base_}.chat.txt`, data: chatFormats.txt(meta, rows) },
                     { name: `${base_}.chat.csv`, data: chatFormats.csv(meta, rows) },
@@ -377,6 +511,13 @@ function mountDownloads(r, deps) {
             if (chs.length) {
                 files.push({ name: `${base_}.chapters.txt`, data: chapterFormats.txt(meta, chs) },
                     { name: `${base_}.chapters.vtt`, data: renderChaptersVtt(chs, item.duration_seconds) },
+                    { name: `${base_}.chapters.json`, data: chapterFormats.json(meta, chs) });
+            }
+        } else {
+            const chs = await chapterList(req, res, id, item, own, kind, source);
+            if (chs.length) {
+                files.push({ name: `${base_}.chapters.txt`, data: chapterFormats.txt(meta, chs) },
+                    { name: `${base_}.chapters.vtt`, data: renderChaptersVtt(chs, clipLengthOf(item)) },
                     { name: `${base_}.chapters.json`, data: chapterFormats.json(meta, chs) });
             }
         }
@@ -388,10 +529,28 @@ function mountDownloads(r, deps) {
         return async (req, res) => {
             const id = String(req.params.id || '');
             const file = String(req.params.file || '');
-            if (!live.isId(id) || !allowed.has(file)) return notFound(req, res);
+            const trMatch = /^transcript\.([a-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3})\.(txt|srt|vtt|json)$/.exec(file);
+            if (!live.isId(id) || (!allowed.has(file) && !trMatch)) return notFound(req, res);
             const found = await load(req, res, kind, id);
             if (!found) return notFound(req, res);
-            const { item, own, priv } = found;
+            const { item, own, priv, source } = found;
+            // Bound to the exact build (07:52): a recheck that merely still PASSES while the
+            // clip was re-pointed or re-trimmed mid-assembly would ship the old source's
+            // bytes. Identity + source + window must match, or the response is refused.
+            // Canonical object ids, not legacy ones (08:21): a replacement object behind the
+            // same legacy id is a different build, and its bytes must not ship as the first.
+            const objectKeyOf = (x) => (x && x.object_id ? String(x.object_id) : x ? `legacy:${x.id}` : '');
+            const buildKeyOf = (f) => {
+                const win = kind === 'clip' ? clipWindowOf(f.item) : null;
+                return [kind, objectKeyOf(f.item), objectKeyOf(f.source),
+                    win ? `${win.start}:${win.stop}` : String(f.item.duration_seconds ?? f.item.duration ?? ''),
+                    f.item.visibility || '', f.source ? (f.source.visibility || '') : ''].join('|');
+            };
+            const buildKey = buildKeyOf(found);
+            const recheck = async () => {
+                const again = await load(req, res, kind, id);
+                return again && buildKeyOf(again) === buildKey ? again : null;
+            };
             const meta = metaOf(kind, id, item);
             const name = fileBase(item, kind);
 
@@ -423,12 +582,38 @@ function mountDownloads(r, deps) {
             if (file === 'thumbnail') {
                 const t = await thumbnail(item);
                 if (!t) return missing(res);
-                res.set({ 'Content-Type': t.type, 'Content-Disposition': disposition(`${name}.${t.ext}`), 'X-Robots-Tag': 'noindex', 'Cache-Control': priv ? 'private, no-store' : 'public, max-age=3600' });
+                // Same revocation-safe policy as the text downloads (no-cache): a public thumbnail must
+                // revalidate before every use, or a shared cache keeps serving it after the item goes private.
+                res.set({ 'Content-Type': t.type, 'Content-Disposition': disposition(`${name}.${t.ext}`), 'X-Robots-Tag': 'noindex', 'Cache-Control': priv ? 'private, no-store' : 'public, no-cache' });
                 return res.send(t.body);
             }
 
             const [what, ext] = file.split('.');
             if (what === 'transcript') {
+                if (trMatch) {
+                    // A stored translation (M37): only a language AI holds for this object, served in
+                    // the existing formats; anything else is a plain 404 — never the source relabelled.
+                    const lang = canonicalLang({ videoAi }, trMatch[1]);
+                    if (!lang) return missing(res);
+                    // As the viewer when signed in (their token rides to Media/AI, which enforce the
+                    // audience); anonymously the service probe serves public items only.
+                    const asViewer = async (fn) => {
+                        if (!(req.viewer && req.viewer.kind === 'user' && req.viewer.subject)) return fn(null);
+                        try { return await asPerson(req, res, (token) => fn(token)); } catch { return fn(null); }
+                    };
+                    const entries = await asViewer((token) => translationEntriesFor({ media, videoAi }, kind, item, token));
+                    if (!entries.some((e) => e.lang === lang)) return missing(res);
+                    const tsegs = await asViewer((token) => translatedSegments({ media, videoAi }, kind, id, lang, token));
+                    if (!tsegs || !tsegs.length) return missing(res);
+                    const tbody = trMatch[2] === 'vtt' ? renderCaptionsVtt(tsegs) : transcriptFormats[trMatch[2]](meta, tsegs);
+                    // Rechecked immediately before sending (07:20): the inventory and segment
+                    // reads above awaited -- a share revoked during them gets no track bytes.
+                    const againTr = await recheck();
+                    if (!againTr) return notFound(req, res);
+                    // Viewer-authorized bytes (re-check 10:57): a restricted track read with the viewer's
+                    // token goes out private no-store even when Live's detail looks public.
+                    return sendText(res, againTr.priv, `${name}.transcript.${lang}.${trMatch[2]}`, trMatch[2], tbody);
+                }
                 const segs = transcriptSegments(item);
                 if (!segs.length) return missing(res);
                 const body = ext === 'vtt' ? renderCaptionsVtt(segs) : transcriptFormats[ext](meta, segs);
@@ -440,20 +625,29 @@ function mountDownloads(r, deps) {
                 return sendText(res, priv, `${name}.chat.${ext}`, ext, chatFormats[ext](meta, rows));
             }
             if (what === 'chapters') {
-                const chs = await chapterList(req, res, id, item, own);
+                const chs = await chapterList(req, res, id, item, own, kind, source);
                 if (!chs.length) return missing(res);
-                const body = ext === 'vtt' ? renderChaptersVtt(chs, item.duration_seconds) : chapterFormats[ext](meta, chs);
+                const body = ext === 'vtt' ? renderChaptersVtt(chs, clipLengthOf(item)) : chapterFormats[ext](meta, chs);
                 return sendText(res, priv, `${name}.chapters.${ext}`, ext, body);
             }
-            const texts = await textFiles(req, res, kind, id, item, own, meta, name);
+            const texts = await textFiles(req, res, kind, id, item, own, meta, name, source);
             const listing = Object.fromEntries(texts.map((f) => [f.name.slice(name.length + 1), f.name]));
             const info = infoJson(meta, item, kind, { video: `${meta.url}/download/video`, ...listing });
-            if (file === 'info.json') return sendText(res, priv, `${name}.info.json`, 'json', info);
+            if (file === 'info.json') {
+                // Rechecked immediately before sending (07:20): textFiles awaited above.
+                const againInfo = await recheck();
+                if (!againInfo) return notFound(req, res);
+                return sendText(res, againInfo.priv, `${name}.info.json`, 'json', info);
+            }
             // all.zip: a folder named after the item, every text file, the details and the cover picture.
             const t = await thumbnail(item);
             const inZip = [{ name: `${name}/${name}.info.json`, data: info }, ...texts.map((f) => ({ name: `${name}/${f.name}`, data: f.data }))];
             if (t) inZip.push({ name: `${name}/${name}.${t.ext}`, data: t.body });
-            return sendText(res, priv, `${name}.zip`, 'zip', zip(inZip));
+            // Rechecked immediately before sending (07:07): assembly awaited translations, chat
+            // and chapters -- a share revoked during that wait must not receive the archive.
+            const again = await recheck();
+            if (!again) return notFound(req, res);
+            return sendText(res, again.priv, `${name}.zip`, 'zip', zip(inZip));
         };
     }
 
@@ -462,6 +656,7 @@ function mountDownloads(r, deps) {
 }
 
 module.exports = {
-    mountDownloads, downloadMenu, sendText, fileBase, disposition, clockLabel, srtTime, csvCell, zip, crc32, sizeLabel,
+    mountDownloads, downloadMenu, sendText, translationEntriesFor, translatedSegments, parseVtt, decodeVttEntities, canonicalLang,
+    fileBase, disposition, clockLabel, srtTime, csvCell, zip, crc32, sizeLabel,
     transcriptFormats, chatFormats, chapterFormats, infoJson, CHAPTER_TXT_HELP,
 };
