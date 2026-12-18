@@ -115,9 +115,10 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
 
     /** Tell IndexNow the watch page and its chapter moments now exist (M46) — only while the upload is
      *  effectively public right now (the share row decides; a failed lookup announces nothing, as the page
-     *  itself 404s then). Answers true only when every chunk was accepted (or queued): the caller
-     *  persists that verdict in announce_state, so a chunk lost to exhausted retries stays resumable
-     *  instead of vanishing with the completed analysis (01:20). */
+     *  itself 404s then). Answers true only when every chunk was accepted (or queued), false when
+     *  a retryable failure or a non-public moment intervened, 'permanent' on a 4xx refusal: the
+     *  caller persists that verdict in announce_state/announce_at, so lost chunks stay resumable
+     *  (01:20) and permanent ones back off instead of re-POSTing every sweep (01:44). */
     async function announce(upload, chapters) {
         if (!indexnow || !upload || (!indexnow.ping && !indexnow.pingSoon)) return false;
         try {
@@ -149,29 +150,46 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
             };
             let current = await publicNow();
             if (!current) return false;
-            const all = urlsOf(current);
-            // Accepted = the real client's {sent} covers the chunk (a cooldown skip already
-            // went out inside the window), a fake's count covers it, or no verdict came back.
-            const accepted = (r, n) => {
-                if (typeof r === 'number') return r >= n;
-                if (r && typeof r === 'object') return typeof r.sent === 'number' ? r.sent >= n || r.skipped === 'cooldown' : true;
-                return true;
+            let all = urlsOf(current);
+            // One POST's verdict: accepted (the real client's {sent} covers it, a cooldown
+            // skip already went out inside the window, a fake's count covers it, or no
+            // verdict came back), permanent (4xx other than 429: stop, the sweep backs the
+            // row off instead of re-POSTing it every few minutes), or retryable.
+            const verdictOf = (r, n) => {
+                if (typeof r === 'number') return r >= n ? 'ok' : 'retry';
+                if (r && typeof r === 'object') {
+                    if (typeof r.sent === 'number') {
+                        if (r.sent >= n || r.skipped === 'cooldown') return 'ok';
+                        const st = Number(r.status);
+                        return Number.isFinite(st) && st >= 400 && st < 500 && st !== 429 ? 'permanent' : 'retry';
+                    }
+                    return 'ok';
+                }
+                return 'ok';
             };
             for (let i = 0; i < all.length; i += 100) {
-                const chunk = all.slice(i, i + 100);
                 let sent = false;
-                for (let attempt = 0; attempt < 3 && !sent; attempt++) {
-                    // Re-proved before every actual POST (01:10): later chunks and every retry
-                    // re-read the row and the Sharing audience; the first chunk's first attempt
-                    // rides the check just above. The client itself never retries blind
-                    // (retries: 0 in server/app.js), so this loop is the only retry there is.
-                    if (i > 0 || attempt > 0) { current = await publicNow(); if (!current) return false; }
+                let permanent = false;
+                for (let attempt = 0; attempt < 3 && !sent && !permanent; attempt++) {
+                    // Re-proved before every actual POST (01:10), and the URLs are rebuilt
+                    // from that fresh row (01:44): a watch-address change after enrichment
+                    // is submitted canonically, never as the retired ID. The client itself
+                    // never retries blind (retries: 0 in server/app.js).
+                    if (i > 0 || attempt > 0) {
+                        current = await publicNow(); if (!current) return false;
+                        all = urlsOf(current);
+                    }
+                    const chunk = all.slice(i, i + 100);
                     if (indexnow.ping) {
-                        try { sent = accepted(await indexnow.ping(chunk), chunk.length); }
-                        catch { sent = false; }
-                        if (!sent) log.warn('[Video IndexNow] ping attempt was not accepted');
+                        let verdict = 'retry';
+                        try { verdict = verdictOf(await indexnow.ping(chunk), chunk.length); }
+                        catch { verdict = 'retry'; }
+                        if (verdict === 'ok') sent = true;
+                        else if (verdict === 'permanent') permanent = true;
+                        else log.warn('[Video IndexNow] ping attempt was not accepted');
                     } else { indexnow.pingSoon(chunk); sent = true; }
                 }
+                if (permanent) return 'permanent';
                 if (!sent) return false;
             }
             return true;
@@ -187,7 +205,8 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
         if (!indexnow || !indexnow.enabled) return 0;
         const rows = await s.db.many(`SELECT * FROM video_upload_ai
                                        WHERE status = 'done' AND announce_state = 'pending'
-                                       ORDER BY announce_at ASC NULLS FIRST LIMIT 10`);
+                                         AND (announce_at IS NULL OR announce_at <= $1)
+                                       ORDER BY announce_at ASC NULLS FIRST LIMIT 10`, [s.iso()]);
         let sent = 0;
         for (const ai of rows) {
             const upload = await s.db.maybe('SELECT * FROM video_uploads WHERE id = $1', [ai.upload_id]);
@@ -196,8 +215,9 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
                 continue;
             }
             const announced = await announce(upload, parse(ai.chapters, []));
-            await save(ai.upload_id, announced ? { announce_state: 'done', announce_at: s.iso() } : { announce_at: s.iso() });
-            if (announced) sent++;
+            if (announced === true) { await save(ai.upload_id, { announce_state: 'done', announce_at: s.iso() }); sent++; }
+            else if (announced === 'permanent') await save(ai.upload_id, { announce_state: 'pending', announce_at: later(60) });
+            else await save(ai.upload_id, { announce_at: s.iso() });
         }
         return sent;
     }
@@ -234,7 +254,9 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
                 seen: JSON.stringify((Array.isArray(out.seen) ? out.seen : []).filter((f) => f && Number.isFinite(Number(f.t)) && clean(f.description, 400))
                     .map((f) => ({ t: Number(f.t), description: clean(f.description, 400) })).slice(0, 8)),
             });
-            if (await announce(upload, chapters)) await save(ai.upload_id, { announce_state: 'done', announce_at: s.iso() });
+            const announced = await announce(upload, chapters);
+            if (announced === true) await save(ai.upload_id, { announce_state: 'done', announce_at: s.iso() });
+            else if (announced === 'permanent') await save(ai.upload_id, { announce_state: 'pending', announce_at: later(60) });
             return saved;
         } catch (err) {
             log.warn(`[OpenVibe.Video] AI edit of ${ai.upload_id} (attempt ${attempt}):`, err.message);

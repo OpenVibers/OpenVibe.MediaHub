@@ -14,9 +14,10 @@
  */
 const { USERNAME_RE } = require('./live-client');
 
-function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs = 10 * 60_000, limit = 50, maxRemembered = 5000, recheckDelayMs = 0 }) {
+function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs = 10 * 60_000, limit = 50, maxRemembered = 5000, recheckDelayMs = 0, permanentBackoffMs = 3600_000 }) {
     const base = config.video.url.replace(/\/$/, '');
     const seen = new Set();
+    const permBlock = new Map();   // path -> { until, tries }: permanent refusals back off across sweeps (01:44)
     let primed = false;
     let running = false;
     let timer = null;
@@ -40,6 +41,8 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
                 // The page's watch address (YouTube's shape); a feed item without an id yet keeps its numbered page.
                 const path = it.watch_id ? `/watch?v=${it.watch_id}` : `${it.kind === 'clip' ? '/c/' : '/v/'}${id}`;
                 if (seen.has(path)) continue;
+                const blocked = permBlock.get(path);
+                if (blocked && Date.now() < blocked.until) continue;
                 if (!primed) { seen.add(path); continue; }
                 // Rechecked fresh before either URL (20:53): feed rows are a cached read, and a
                 // recording revoked since the feed was cached (or mid-sweep) announces nothing --
@@ -75,11 +78,26 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
             // Every entry is rechecked immediately before EACH of its POST-sized chunks:
             // revoked mid-send -> stop there, unremembered remainder retries next sweep.
             // (?fresh=1 needs corrected Live #1509 deployed; this PR stays held until then.)
-            const stillPublic = async (cand) => {
+            const freshItem = async (cand) => {
                 const again = cand.kind === 'clip' && live.currentClip ? await live.currentClip(cand.id).catch(() => null)
                     : cand.kind === 'vod' && live.currentVod ? await live.currentVod(cand.id).catch(() => null) : null;
-                const item = again && (cand.kind === 'clip' ? again.clip : again.vod);
+                return (again && (cand.kind === 'clip' ? again.clip : again.vod)) || null;
+            };
+            const stillPublic = async (cand) => {
+                const item = await freshItem(cand);
                 return Boolean(item && item.visibility === 'public');
+            };
+            // The item's CURRENT canonical watch address (01:44): a detail shape carrying
+            // watch_id decides (present, or null for the numbered page); without the field
+            // the feed path stands. A retired watch ID from the feed must never be submitted
+            // once the verified read supersedes it.
+            const pathOf = (cand, item) => {
+                if (!item || !('watch_id' in item)) return cand.path;
+                return item.watch_id ? `/watch?v=${item.watch_id}` : `${cand.kind === 'clip' ? '/c/' : '/v/'}${cand.id}`;
+            };
+            const canonicalNow = async (cand) => {
+                const item = await freshItem(cand);
+                return Boolean(item && item.visibility === 'public' && pathOf(cand, item) === cand.path);
             };
             primed = true;
             let sentAny = false;
@@ -119,25 +137,38 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
             const offsetsKey = (list) => JSON.stringify(list || []);
             const stillSendable = async (cand, approvedKey) => {
                 if (!await stillPublic(cand)) return false;
-                if (approvedKey == null || cand.kind !== 'vod') return true;
+                if (approvedKey == null || cand.kind !== 'vod') return canonicalNow(cand);
                 const now = await readOffsets(cand);
-                return now !== null && offsetsKey(now) === approvedKey;
+                if (now === null || offsetsKey(now) !== approvedKey) return false;
+                // Public/canonical re-proved after the moments wait (01:44), as in #705.
+                return canonicalNow(cand);
             };
             // Approve one recording's send-time URLs: two agreeing fresh memories reads
             // inside public checks. `undefined` = never settled (skip unremembered);
             // `null` approved = moments unavailable, bare watch URL only.
             const approveUrls = async (cand) => {
-                if (cand.kind !== 'vod') return cand.itemUrls;
+                if (cand.kind !== 'vod') {
+                    // Clips carry no moments here, but their address is still canonicalized
+                    // from the verified read (01:44) before anything is submitted.
+                    const item = await freshItem(cand);
+                    if (!item || item.visibility !== 'public') return undefined;
+                    cand.path = pathOf(cand, item);
+                    return [`${base}${cand.path}`, ...(cand.channelUrl ? [cand.channelUrl] : [])];
+                }
                 let approved = undefined;
+                let finalItem = null;
                 for (let attempt = 0; attempt < 2 && approved === undefined; attempt++) {
                     if (!await stillPublic(cand)) return undefined;
                     const o1 = await readOffsets(cand);
-                    if (!await stillPublic(cand)) return undefined;
-                    const o2 = await readOffsets(cand);
+                    const o2 = o1 === null ? null : await readOffsets(cand);
+                    // Final public/canonical read after enrichment (01:44).
+                    finalItem = await freshItem(cand);
+                    if (!finalItem || finalItem.visibility !== 'public') return undefined;
                     if (o1 === null && o2 === null) approved = null;
                     else if (o1 !== null && o2 !== null && offsetsKey(o2) === offsetsKey(o1)) approved = o1;
                 }
                 if (approved === undefined) return undefined;
+                cand.path = pathOf(cand, finalItem);
                 cand.approvedKey = approved === null ? null : offsetsKey(approved);
                 return [`${base}${cand.path}`,
                     ...(approved || []).map((off) => `${base}${cand.path}${cand.path.includes('?') ? '&' : '?'}t=${off}`),
@@ -158,7 +189,7 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
                     if (verdict === 'ok') return true;
                     if (verdict === 'permanent') {
                         log.warn(`[Video IndexNow] ping for ${cand.path} permanently refused; not retrying`);
-                        return false;
+                        return 'permanent';
                     }
                     log.warn(`[Video IndexNow] ping attempt ${attempt + 1} for ${cand.path} was not accepted`);
                 }
@@ -169,12 +200,24 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
                 if (!finalUrls) continue;
                 let allSent = true;
                 for (let i = 0; i < finalUrls.length && allSent; i += 100) {
-                    allSent = await sendChunk(cand, finalUrls.slice(i, i + 100));
+                    const r = await sendChunk(cand, finalUrls.slice(i, i + 100));
+                    if (r === 'permanent') {
+                        // Backed off across sweeps (01:44): a permanent refusal (bad key,
+                        // retired address the feed keeps serving) must not be re-POSTed
+                        // every ten minutes -- exponential pause, a day at most.
+                        const prev = permBlock.get(cand.path);
+                        const tries = (prev ? prev.tries : 0) + 1;
+                        const delay = Math.min(24 * 3600_000, permanentBackoffMs * 2 ** (tries - 1));
+                        permBlock.set(cand.path, { until: Date.now() + delay, tries });
+                        allSent = false;
+                        break;
+                    }
+                    allSent = r === true;
                     if (allSent) sentAny = true;
                 }
                 // Remembered only once EVERY chunk was accepted (01:10): a failed or revoked
                 // remainder retries whole next sweep instead of stranding its tail.
-                if (allSent) { seen.add(cand.path); fresh++; }
+                if (allSent) { permBlock.delete(cand.path); seen.add(cand.path); fresh++; }
             }
             if (sentAny) {
                 const sm = [`${base}/sitemap.xml`];

@@ -177,6 +177,29 @@ const OUTPUT = {
         } finally { delete fakeIndexNow.ping; }
     });
 
+    await check('IndexNow (01:44): a permanent refusal backs the upload announcement off instead of re-POSTing every sweep', async () => {
+        pinged.length = 0;
+        mode = 'done';
+        let posts = 0;
+        fakeIndexNow.ping = async () => { posts++; return { sent: 0, status: 400 }; };
+        try {
+            const start4 = await vreq(t.base, '/api/v1/videos', { method: 'POST', json: { title: 'Backoff coast', size: 10, content_type: 'video/mp4', name: 'b.mp4', visibility: 'public' }, cookie: kimCookie });
+            const backoffId = start4.json().upload.id;
+            await vreq(t.base, `/api/v1/videos/${backoffId}/parts/1`, { method: 'PUT', body: Buffer.alloc(10, 1), cookie: kimCookie });
+            await vreq(t.base, `/api/v1/videos/${backoffId}/complete`, { method: 'POST', cookie: kimCookie });
+            for (let i = 0; i < 20 && !(await vreq(t.base, `/u/${backoffId}`, { cookie: kimCookie })).text.includes('data-ovv-video'); i++) await new Promise((r) => setTimeout(r, 50));
+            await t.ctx.videoAi.sweep();
+            const landed = await t.ctx.videoAi.forUpload({ id: backoffId });
+            assert.strictEqual(landed.status, 'done', 'the edit lands');
+            assert.strictEqual(landed.announce_state, 'pending', 'the announcement stays pending');
+            assert.ok(Date.parse(landed.announce_at) > Date.now(), 'the next try is backed off into the future');
+            const postsAfterDone = posts;
+            assert.ok(postsAfterDone >= 1, 'the transport was tried');
+            await t.ctx.videoAi.sweep();
+            assert.strictEqual(posts, postsAfterDone, 'the next sweep does not re-POST while backed off');
+        } finally { delete fakeIndexNow.ping; }
+    });
+
     await check('the page: captions and chapters tracks, the transcript, the chapters, the summary and the owner\'s button', async () => {
         const page = await vreq(t.base, `/u/${id}`, { cookie: kimCookie });
         assert.ok(page.text.includes(`<track kind="captions" label="Captions (AI)" src="/u/${id}/captions.vtt" default>`));

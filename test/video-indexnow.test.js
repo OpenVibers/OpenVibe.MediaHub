@@ -277,6 +277,39 @@ function request(base, path, host) {
         assert.deepStrictEqual(pinged, [], 'no URL was accepted');
     });
 
+    await check('a retired feed watch ID is superseded by the verified canonical URL (01:44)', async () => {
+        const feeds = { vods: [{ kind: 'vod', id: 970, watch_id: 'w970retired', title: 'vod 970', channel: { username: 'user970' } }], clips: [] };
+        const live = fakeLive(feeds);
+        live.currentVod = async (id) => ({ vod: { id: Number(id), visibility: 'public', watch_id: `w${Number(id)}current` } });
+        live.vodMemories = async () => ({ memories: [{ offset_seconds: 10, description: 'Moment' }] });
+        const pinged = [];
+        const indexnow = { enabled: true, pinged,
+            ping: async (urls) => { pinged.push(...urls); return { sent: urls.length, status: 200 }; },
+            pingSoon: (urls) => { pinged.push(...urls); return urls.length; } };
+        const v = createVideoIndexNow({ config, live, indexnow, log: quiet, recheckDelayMs: 0 });
+        assert.deepStrictEqual(await v.sweep(), { pinged: 0 }, 'prime');
+        feeds.vods.unshift({ kind: 'vod', id: 971, watch_id: 'w971retired', title: 'vod 971', channel: { username: 'user971' } });
+        assert.deepStrictEqual(await v.sweep(), { pinged: 1 });
+        assert.ok(pinged.includes('https://openvibe.video/watch?v=w971current&t=10'), 'moments ride the verified canonical URL');
+        assert.ok(!pinged.some((u) => u.includes('w971retired')), 'never the retired feed watch ID');
+    });
+
+    await check('a permanent refusal backs off across sweeps instead of re-POSTing (01:44)', async () => {
+        const feeds = { vods: [], clips: [] };
+        const live = fakeLive(feeds);
+        let posts = 0;
+        const indexnow = { enabled: true, pinged: [],
+            ping: async () => { posts++; return { sent: 0, status: 400 }; },
+            pingSoon: () => 0 };
+        const v = createVideoIndexNow({ config, live, indexnow, log: quiet, recheckDelayMs: 0 });
+        assert.deepStrictEqual(await v.sweep(), { pinged: 0 }, 'prime');
+        feeds.vods.unshift({ kind: 'vod', id: 980, watch_id: 'w980', title: 'vod 980', channel: { username: 'user980' } });
+        assert.strictEqual((await v.sweep()).pinged, 0, 'nothing announced');
+        assert.strictEqual(posts, 1, 'one POST, then the permanent refusal stops the retries');
+        assert.strictEqual((await v.sweep()).pinged, 0, 'still nothing on the next sweep');
+        assert.strictEqual(posts, 1, 'backed off: the next sweep does not re-POST either');
+    });
+
     await check('without a key nothing is read and nothing starts', async () => {
         const live = fakeLive({ vods: [], clips: [] });
         const v = createVideoIndexNow({ config, live, indexnow: fakeIndexNow(false), log: quiet, recheckDelayMs: 0 });
