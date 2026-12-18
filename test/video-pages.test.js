@@ -1010,20 +1010,19 @@ function countOccurrences(haystack, needle) {
         await request(t.base, `/api/v1/videos/${idB}/complete`, 'openvibe.video', { method: 'POST', headers: sameSiteB });
         for (let i = 0; i < 80; i++) { const rowB = await db.maybe('SELECT status, thumbnail_url FROM video_uploads WHERE id = $1', [idB]); if (rowB && rowB.status === 'ready' && rowB.thumbnail_url) break; await new Promise((r) => setTimeout(r, 50)); }
         live.setDetailSlowMs(4000);
-        const cuts = t.ctx.videoCuts;
-        assert.ok(cuts && cuts.effectivePublic, 'the cuts service is reachable from the test');
-        const realEffective = cuts.effectivePublic;
+        const realMany = t.ctx.s.db.many;
+        assert.ok(typeof realMany === 'function', 'the db is reachable from the test');
         let delayed = false;
         try {
             await expire();   // stale answer, background rebuild starts: verdicts fast (both uploads public), enrichment crawls
-            cuts.effectivePublic = async (row) => { delayed = true; await new Promise((r) => setTimeout(r, 2500)); return realEffective(row); };
+            t.ctx.s.db.many = async (sql, params) => { if (String(sql).includes('share_audience')) { delayed = true; await new Promise((r) => setTimeout(r, 2500)); } return realMany(sql, params); };
             const during = await getVideo('/sitemap.xml');
             const duringText = during.text.replace(/&amp;/g, '&');
             assert.ok(delayed, 'the verification really was slow');
             assert.ok(duringText.includes(titleLoc), 'the pinned snapshot (with the first upload) is served');
             assert.ok(!duringText.includes('Sitemap second'), 'though the newer build (with the second upload) published during the check');
         } finally {
-            cuts.effectivePublic = realEffective;
+            t.ctx.s.db.many = realMany;
             live.setDetailSlowMs(0);
         }
         const afterText = (await pollFor('Sitemap second')) || '';
@@ -1059,17 +1058,17 @@ function countOccurrences(haystack, needle) {
         // rebuild check keeps failing -- forced with a counter stub: rebuild verdicts pass this
         // upload, serve-time rechecks fail it, so the answer comes from the fail-closed fallback.
         await db.query("UPDATE shares SET audience = 'people' WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [String(id)]);
-        const cuts = t.ctx.videoCuts;
-        const realEffective = cuts.effectivePublic;
-        let calls = 0;
+        const realMany = t.ctx.s.db.many;
         try {
-            cuts.effectivePublic = async (row) => { if (String(row.id) !== String(id)) return realEffective(row); calls++; return calls % 2 === 0; };
+            // The serve-time verdict read disagrees with the pinned snapshot for this upload
+            // (12:12): force its audience non-public in the verdict rows only.
+            t.ctx.s.db.many = async (sql, params) => { const rows = await realMany(sql, params); if (String(sql).includes('share_audience') && Array.isArray(rows)) { const hit = rows.find((r) => String(r.id) === String(id)); if (hit) hit.share_audience = 'link'; } return rows; };
             const res = await getVideo('/sitemap.xml');
             const text = res.text.replace(/&amp;/g, '&');
             assert.ok(!text.includes(`/u/${id}</loc>`) && !text.includes('Sitemap mixed channel'), 'the revoked upload is gone');
             assert.strictEqual(streamerDay(text), itemDay, 'the mixed channel keeps only its Live items day, not the revoked upload\'s newer day');
         } finally {
-            cuts.effectivePublic = realEffective;
+            t.ctx.s.db.many = realMany;
             await db.query("UPDATE shares SET audience = 'public' WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [String(id)]);
         }
     });

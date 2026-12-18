@@ -2913,21 +2913,19 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
         const verdicts = new Map();
         if (!readFailed && ids.size) {
             try {
-                // One current snapshot (11:31), rechecked for the EXACT candidate ids (11:40):
-                // a second top-500 list, even audience-blind, drops the oldest public upload
-                // the moment a newer private one exists. Rows are re-read now (readiness from
-                // the fresh row: removed/not-ready/missing verdicts false), and the audience
-                // verdict rides the same effectivePublic rule the build used.
-                const current = await ctx.s.db.many(`SELECT u.id, u.status, u.state, u.visibility
+                // Readiness and share audience in ONE read (12:12), for the exact candidate
+                // ids (11:40): split reads let a removal between them pair a stale active
+                // row with its unchanged public share. One row image decides -- ready+active
+                // and effectively public, or the upload (and every entry it backs) is out.
+                const current = await ctx.s.db.many(`SELECT u.id, u.status, u.state, u.visibility, s.audience AS share_audience
                     FROM video_uploads u
+                    LEFT JOIN shares s ON s.service = 'mediahub' AND s.kind = 'video' AND s.resource_id = u.id
                     WHERE u.id = ANY($1)`, [[...ids]]) || [];
                 const byId = new Map(current.map((r) => [String(r.id), r]));
-                const ordered = [...ids].map((id) => byId.get(id)).filter(Boolean);
-                const pub = await publicVerdicts(ordered);
-                const pubById = new Map(ordered.map((r, i) => [String(r.id), pub[i]]));
                 for (const id of ids) {
                     const r = byId.get(id);
-                    verdicts.set(id, Boolean(r && r.status === 'ready' && r.state === 'active' && pubById.get(id) === true));
+                    verdicts.set(id, Boolean(r && r.status === 'ready' && r.state === 'active'
+                        && (r.share_audience != null ? r.share_audience === 'public' : r.visibility === 'public')));
                 }
             } catch { readFailed = true; }
         }
