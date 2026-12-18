@@ -137,6 +137,7 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
             const rowsKey = (rows) => JSON.stringify((rows || []).map((row) => [row.offset_seconds, row.description || '']));
             const offsetsKey = (list) => JSON.stringify(list || []);
             for (const cand of pending) {
+                const feedPath = cand.path;   // the feed's address, before validation may canonicalize it (01:52)
                 let ok = false;
                 let proof = null;
                 try {
@@ -157,7 +158,10 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
                             const sourceData = await live.currentVod(Number(clip.vod_id)).catch(() => null);
                             const sourceVod = sourceData && sourceData.vod;
                             if (sourceVod && sourceVod.visibility === 'public') {
-                                const resolveNow = async (clipArg, sourceArg) => resolveChapters({ id: String(Number(clipArg.vod_id)), vod: sourceArg, live: liveNow, chat: { streamEvents: async () => [] }, own: false, asPerson: null, stored: await storedChaptersOf(Number(clipArg.vod_id)) }).catch(() => null);
+                                const resolveNow = async (clipArg, sourceArg) => {
+                                    try { return await resolveChapters({ id: String(Number(clipArg.vod_id)), vod: sourceArg, live: liveNow, chat: { streamEvents: async () => [] }, own: false, asPerson: null, stored: await storedChaptersOf(Number(clipArg.vod_id)) }); }
+                                    catch { return null; }
+                                };
                                 // Resolve, then REVALIDATE clip+source+revision (00:59): a trim
                                 // or source edit DURING the lookup must not ship offsets from
                                 // the pre-lookup window. One retry on the current pair; still
@@ -171,10 +175,12 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
                                 let sourceNow = sourceVod;
                                 let rowsNow = [];
                                 let stable = false;
+                                let lookupFailed = false;
                                 for (let attempt = 0; attempt < 2 && !stable; attempt++) {
                                     const winAt = clipWindowOf(clipNow);
                                     const revAt = String(sourceNow.updated_at || '');
                                     const resolvedNow = await resolveNow(clipNow, sourceNow);
+                                    if (!resolvedNow) lookupFailed = true;
                                     rowsNow = clipChaptersOf(resolvedNow && resolvedNow.chapters, clipNow).slice(0, 200);
                                     const clipCheck = await live.currentClip(cand.id).catch(() => null);
                                     const clip2 = clipCheck && clipCheck.clip;
@@ -186,6 +192,7 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
                                         && src2 && src2.visibility === 'public' && String(src2.updated_at || '') === revAt);
                                     if (stable) {
                                         const resolvedAgain = await resolveNow(clipNow, sourceNow);
+                                        if (!resolvedAgain) lookupFailed = true;
                                         const rowsAgain = clipChaptersOf(resolvedAgain && resolvedAgain.chapters, clipNow).slice(0, 200);
                                         stable = rowsKey(rowsAgain) === rowsKey(rowsNow);
                                         if (stable) rowsNow = rowsAgain;
@@ -212,7 +219,12 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
                                         rowsNow = [];
                                     }
                                 }
-                                if (stable && (rowsNow.length || !cand.hadMoments)) {
+                                if (stable && (rowsNow.length || !cand.hadMoments || lookupFailed)) {
+                                    // A failed chapter lookup with a confirmed-public clip still
+                                    // announces the bare watch URL (01:52): moments are
+                                    // best-effort, the page announcement is not their hostage.
+                                    // (lookupFailed rows are empty by construction: a failed
+                                    // second resolve mismatches any non-empty first one.)
                                     // The verified clip's own watch address wins (01:31): if
                                     // it gained or changed a watch_id since the feed read,
                                     // the announcement submits the current URL, and the item
@@ -329,6 +341,7 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
                     // No immediate-send form on this client: the queued batch is the only send
                     // to govern, and the validation above is its last word. Remembered as before.
                     seen.add(cand.path);
+                    if (feedPath !== cand.path) seen.add(feedPath);
                     fresh++;
                     indexnow.pingSoon(cand.itemUrls);
                     continue;
@@ -357,7 +370,7 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
                     }
                     if (!sentChunk) allSent = false;
                 }
-                if (allSent) { seen.add(cand.path); fresh++; }
+                if (allSent) { seen.add(cand.path); if (feedPath !== cand.path) seen.add(feedPath); fresh++; }
             }
             primed = true;
             while (seen.size > maxRemembered) seen.delete(seen.values().next().value);

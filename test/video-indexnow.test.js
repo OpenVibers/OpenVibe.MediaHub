@@ -474,6 +474,53 @@ function request(base, path, host) {
         assert.ok(pinged.includes('https://openvibe.video/watch?v=w980&t=10'), 'the watch page and moment announce once public again');
     });
 
+    await check('a failed chapter lookup still announces the confirmed public clip bare watch URL (01:52)', async () => {
+        const feeds = { vods: [], clips: [{ kind: 'clip', id: 990, watch_id: 'w990', title: 'clip 990', channel: { username: 'clipper' } }] };
+        const live = fakeLive(feeds);
+        live.currentClip = async (id) => ({ clip: { id: Number(id), vod_id: 101, start_time: 5, end_time: 15, duration_seconds: 10, visibility: 'public' } });
+        live.currentVod = async (id) => ({ vod: { id: Number(id), duration_seconds: 45, visibility: 'public' } });
+        live.vodMemories = async () => ({ memories: [{ offset_seconds: 10, description: 'Intro setup' }] });
+        live.agentSteps = async () => null;
+        // Stored-chapter reads work for eligibility, then fail; and from then on the
+        // resolver's own id check throws, so every send-time chapter lookup FAILS outright
+        // (storedChaptersOf itself swallows its error and falls back to the automatic
+        // sources -- the throw is what makes the lookup failed, not empty). The clip is
+        // confirmed public throughout.
+        let storedReads = 0;
+        live.isId = (x) => { if (storedReads > 1) throw new Error('chapter lookup down'); return /^\d+$/.test(String(x || '')); };
+        const s = { db: { maybe: async () => {
+            storedReads++;
+            if (storedReads > 1) throw new Error('chapters store down');
+            return { chapters: JSON.stringify([{ offset_seconds: 10, description: 'Saved moment' }]) };
+        } } };
+        const indexnow = fakeIndexNow();
+        const v = createVideoIndexNow({ config, live, indexnow, log: quiet, s, recheckDelayMs: 0 });
+        assert.deepStrictEqual(await v.sweep(), { pinged: 0 }, 'prime');
+        feeds.clips.unshift({ kind: 'clip', id: 991, watch_id: 'w991', title: 'clip 991', channel: { username: 'clipper' } });
+        assert.deepStrictEqual(await v.sweep(), { pinged: 1 }, 'the bare watch URL announces despite the failed lookup');
+        assert.ok(indexnow.pinged.includes('https://openvibe.video/watch?v=w991'), 'the plain watch URL rides');
+        assert.ok(indexnow.pinged.includes('https://openvibe.video/@clipper'), 'and the channel page');
+        assert.ok(!indexnow.pinged.some((u) => u.includes('&t=')), 'no moment URLs fabricate from a failed lookup');
+    });
+
+    await check('a stale feed watch ID does not re-submit the same verified URLs next sweep (01:52)', async () => {
+        const feeds = { vods: [], clips: [{ kind: 'clip', id: 995, watch_id: 'w995', title: 'clip 995', channel: { username: 'clipper' } }] };
+        const live = fakeLive(feeds);
+        live.currentClip = async (id) => ({ clip: { id: Number(id), vod_id: 101, watch_id: `w${Number(id)}current`, start_time: 5, end_time: 15, duration_seconds: 10, visibility: 'public' } });
+        live.currentVod = async (id) => ({ vod: { id: Number(id), duration_seconds: 45, visibility: 'public' } });
+        live.vodMemories = async () => ({ memories: [{ offset_seconds: 10, description: 'Intro setup' }] });
+        live.agentSteps = async () => null;
+        live.isId = (x) => /^\d+$/.test(String(x || ''));
+        const indexnow = fakeIndexNow();
+        const v = createVideoIndexNow({ config, live, indexnow, log: quiet, recheckDelayMs: 0 });
+        assert.deepStrictEqual(await v.sweep(), { pinged: 0 }, 'prime');
+        feeds.clips.unshift({ kind: 'clip', id: 996, watch_id: 'w996retired', title: 'clip 996', channel: { username: 'clipper' } });
+        assert.deepStrictEqual(await v.sweep(), { pinged: 1 }, 'the verified URL announces once');
+        const announced = indexnow.pinged.length;
+        assert.deepStrictEqual(await v.sweep(), { pinged: 0 }, 'the next sweep dedupes by the verified identity, feed path included');
+        assert.strictEqual(indexnow.pinged.length, announced, 'nothing was submitted twice');
+    });
+
     await check('without a key nothing is read and nothing starts', async () => {
         const live = fakeLive({ vods: [], clips: [] });
         const v = createVideoIndexNow({ config, live, indexnow: fakeIndexNow(false), log: quiet });
