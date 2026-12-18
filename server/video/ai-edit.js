@@ -117,7 +117,7 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
      *  effectively public right now (the share row decides; a failed lookup announces nothing, as the page
      *  itself 404s then). Best-effort: the edit has already landed. */
     async function announce(upload, chapters) {
-        if (!indexnow || !indexnow.pingSoon || !upload) return;
+        if (!indexnow || !upload || (!indexnow.ping && !indexnow.pingSoon)) return;
         try {
             // Refreshed after the save (20:53): the row work() read at run start is minutes old --
             // an upload made private during its analysis announces nothing.
@@ -141,7 +141,10 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
                 const off = Number(c && (c.offset_seconds != null ? c.offset_seconds : c.start));
                 if (Number.isFinite(off) && off >= 0) urls.push(`${base}${at}${cut}t=${off}`);
             }
-            indexnow.pingSoon(urls);
+            // Immediate send (00:49): the eligibility checked above must govern the send,
+            // not a thirty-second queue entry; pingSoon is the older-client fallback.
+            if (indexnow.ping) void indexnow.ping(urls).catch((err) => log.warn(`[Video IndexNow] ping failed: ${(err && err.message) || err}`));
+            else indexnow.pingSoon(urls);
         } catch { /* announcing is best-effort */ }
     }
 

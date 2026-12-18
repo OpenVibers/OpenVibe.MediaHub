@@ -157,6 +157,25 @@ function request(base, path, host) {
         assert.deepStrictEqual(await v.sweep(), { pinged: 1 }, 'not remembered while revoked: re-publication announces');
     });
 
+    await check('a revocation between batches is rechecked before the later batch sends (00:49)', async () => {
+        const feeds = { vods: [], clips: [] };
+        const live = fakeLive(feeds);
+        live.vodMemories = async () => ({ memories: Array.from({ length: 200 }, (_, i) => ({ offset_seconds: i, description: `m${i}` })) });
+        const pinged = [];
+        let pings = 0;
+        const indexnow = { enabled: true, pinged,
+            ping: async (urls) => { pinged.push(...urls); pings++; if (pings === 1) live.privateIds.add('v901'); return urls.length; },
+            pingSoon: (urls) => { pinged.push(...urls); return urls.length; } };
+        const v = createVideoIndexNow({ config, live, indexnow, log: quiet, recheckDelayMs: 0 });
+        assert.deepStrictEqual(await v.sweep(), { pinged: 0 }, 'prime');
+        for (const id of [901, 902, 903]) feeds.vods.unshift({ kind: 'vod', id, watch_id: `w${id}`, title: `vod ${id}`, channel: { username: `user${id}` } });
+        const r = await v.sweep();
+        assert.strictEqual(r.pinged, 2, 'only the first batch announces; the last recording was revoked before its batch');
+        assert.ok(pinged.includes('https://openvibe.video/watch?v=w903'), 'first-batch pages sent');
+        assert.ok(!pinged.includes('https://openvibe.video/watch?v=w901'), 'the revoked-later recording never sends');
+        assert.ok(pinged.includes('https://openvibe.video/sitemap.xml'), 'the sitemap still rides the last surviving batch');
+    });
+
     await check('without a key nothing is read and nothing starts', async () => {
         const live = fakeLive({ vods: [], clips: [] });
         const v = createVideoIndexNow({ config, live, indexnow: fakeIndexNow(false), log: quiet, recheckDelayMs: 0 });

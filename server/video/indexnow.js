@@ -32,7 +32,6 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
                 log.warn(`[Video IndexNow] the feed could not be read: ${(err && err.message) || err}`);
                 return { pinged: 0, skipped: 'feed' };
             }
-            const urls = [];
             const pending = [];
             let fresh = 0;
             for (const it of pages.flatMap((p) => (p && Array.isArray(p.items) ? p.items : []))) {
@@ -71,27 +70,48 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
             // remains only as a test seam). Such an item announces nothing now and
             // is not marked seen, so re-publication still announces it on a later sweep.
             if (pending.length && recheckDelayMs > 0) await new Promise((r) => setTimeout(r, recheckDelayMs));
-            for (const cand of pending) {
+            // Sent in batches of at most ~450 URLs (one transport chunk), and EVERY entry
+            // is rechecked immediately before its batch sends (00:49): the transport can
+            // delay between chunks, and an item revoked after the collection pass (or
+            // after an earlier batch) must not announce from a later one. Sends are
+            // immediate ping() calls; pingSoon remains the fallback for older clients.
+            // (?fresh=1 needs corrected Live #1509 deployed; against an older Live the
+            // reads degrade to its shared cache -- this PR stays held until then.)
+            const stillPublic = async (cand) => {
                 const again = cand.kind === 'clip' && live.currentClip ? await live.currentClip(cand.id).catch(() => null)
                     : cand.kind === 'vod' && live.currentVod ? await live.currentVod(cand.id).catch(() => null) : null;
-                const againItem = again && (cand.kind === 'clip' ? again.clip : again.vod);
-                if (!againItem || againItem.visibility !== 'public') continue;
-                seen.add(cand.path);
-                fresh++;
-                urls.push(...cand.itemUrls);
-            }
+                const item = again && (cand.kind === 'clip' ? again.clip : again.vod);
+                return Boolean(item && item.visibility === 'public');
+            };
             primed = true;
-            while (seen.size > maxRemembered) seen.delete(seen.values().next().value);
-            if (urls.length) {
-                // Eligibility was checked above, so it must govern the SEND, not a queue
-                // entry that can sit thirty seconds (00:36): send immediately when the
-                // client offers ping(); pingSoon remains the fallback for older clients.
-                // (The ?fresh=1 reads above need Live #1509 deployed to bypass its shared
-                // cache; against an older Live they degrade to the shared read, safely.)
-                const all = [...urls, `${base}/sitemap.xml`];
+            let batch = [];
+            let batchUrlCount = 0;
+            let sentAny = false;
+            const flush = async (withSitemap) => {
+                if (!batch.length) return;
+                const entries = batch;
+                batch = [];
+                batchUrlCount = 0;
+                const batchUrls = [];
+                for (const cand of entries) {
+                    if (!await stillPublic(cand)) continue;
+                    seen.add(cand.path);
+                    fresh++;
+                    batchUrls.push(...cand.itemUrls);
+                }
+                if (!batchUrls.length && !(withSitemap && sentAny)) return;
+                const all = withSitemap ? [...batchUrls, `${base}/sitemap.xml`] : batchUrls;
+                sentAny = true;
                 if (indexnow.ping) void indexnow.ping(all).catch((err) => log.warn(`[Video IndexNow] ping failed: ${(err && err.message) || err}`));
                 else indexnow.pingSoon(all);
+            };
+            for (const cand of pending) {
+                if (batch.length && batchUrlCount + cand.itemUrls.length > 450) await flush(false);
+                batch.push(cand);
+                batchUrlCount += cand.itemUrls.length;
             }
+            await flush(true);
+            while (seen.size > maxRemembered) seen.delete(seen.values().next().value);
             return { pinged: fresh };
         } finally { running = false; }
     }
