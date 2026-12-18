@@ -331,6 +331,7 @@ function startLive() {
             setFreshUnsupported: (v) => { state.freshUnsupported = v; },
             setWithRevokedClip: (v) => { state.withRevokedClip = v; },
             setChatDown: (v) => { state.chatDown = v; },
+            setVod101Private: (v) => { state.vod101Private = v; },
             commentPosts: state.commentPosts,
             close: () => new Promise((r) => server.close(r)),
         }));
@@ -657,6 +658,16 @@ function countOccurrences(haystack, needle) {
         const r = await getVideo('/v/101/chapters.vtt');
         assert.strictEqual(r.status, 200);
         assert.strictEqual(r.text, 'WEBVTT\n\n00:00:10.000 --> 00:00:30.000\nIntro &amp; setup\n\n00:00:30.000 --> 00:00:45.000\nThe &lt;main&gt; part\n');
+    });
+
+    await check('captions and chapters stop serving the moment the recording is revoked (20:53)', async () => {
+        assert.strictEqual((await getVideo('/v/101/captions.vtt')).status, 200, 'warm: captions serve while public');
+        live.setVod101Private(true);
+        try {
+            assert.strictEqual((await getVideo('/v/101/captions.vtt')).status, 404, 'revoked: captions stop at once, no cached public copy serves');
+            assert.strictEqual((await getVideo('/v/101/chapters.vtt')).status, 404, 'revoked: chapters stop at once too');
+        } finally { live.setVod101Private(false); }
+        assert.strictEqual((await getVideo('/v/101/captions.vtt')).status, 200, 'public again: captions serve again');
     });
 
     await check('the video home is a card feed with filters and one compact signed-out line', async () => {

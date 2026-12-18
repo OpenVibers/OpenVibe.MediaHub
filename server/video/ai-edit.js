@@ -19,6 +19,7 @@
  *   forUpload(row)   the AI row of an upload, parsed (or null)
  */
 const { createServiceTokenClient } = require('openvibe-sdk/auth');
+const { createHash } = require('crypto');
 // AI text is stored as written: describing people is fine (owner, 2026-10-31). The overview is shown, indexed and
 // offered as the description.
 
@@ -69,7 +70,9 @@ function highlightsOf(highlights) {
         .slice(0, 10);
 }
 
-/** Canonical capped language tag or null (M35): Intl canonical form, shape-checked. */
+/** Canonical capped language tag or null (M35): Intl canonical form, shape-checked -- one
+ *  validator end to end; junk never becomes a cache key, a track label, or AI work. The
+ *  M32 captions code calls it canonicalLang; both names are the same function. */
 function canonicalTag(v) {
     const raw = String(v || '').trim();
     if (!raw || raw.length > 35) return null;
@@ -77,6 +80,20 @@ function canonicalTag(v) {
         const [c] = Intl.getCanonicalLocales(raw);
         return c && /^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/.test(c) ? c : null;
     } catch { return null; }
+}
+const canonicalLang = canonicalTag;
+
+/** The transcript revision a translation entry is versioned by: any reanalysis that changes
+ *  words, timings OR the source language sent to the translator changes it (02:18 -- a
+ *  language-only correction must not reuse translations made from the old source language),
+ *  so stale translations miss and idempotency keys rotate. */
+function sourceLangOf(ai) {
+    // One normalization for the revision hash AND the provider request (02:29):
+    // equivalent tags ('en', 'en-US', 'EN') are the same source language.
+    return String((ai && ai.language) || 'en').split('-')[0].toLowerCase() || 'en';
+}
+function transcriptRev(ai) {
+    return createHash('sha256').update(JSON.stringify({ segments: (ai && ai.segments) || [], language: sourceLangOf(ai) })).digest('hex').slice(0, 16);
 }
 
 function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = console }) {
@@ -87,12 +104,23 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
         audience: 'openvibe.ai', fetch: fetchImpl,
     }) : null;
 
-    async function run(input, idempotencyKey, target) {
+    // A job either is stale (drop it) or hit a transient read failure (keep it pending,
+    // 07:07): conflating the two deleted queued work on a database blip.
+    const STALE_JOB = Symbol('stale-caption-job');
+    const TRANSIENT_JOB = Symbol('transient-caption-job');
+    async function run(input, idempotencyKey, target, workflow = 'media.analyze', beforeDispatch = null) {
         const token = await tokens.getToken();
+        // Revalidated AFTER the credential wait, immediately before dispatch (07:07):
+        // content removed while the token was fetched must still not be sent.
+        if (beforeDispatch) {
+            const verdict = await beforeDispatch();
+            if (verdict === TRANSIENT_JOB) return TRANSIENT_JOB;
+            if (verdict !== true) return STALE_JOB;
+        }
         const res = await fetchImpl(`${url}/api/v1/runs?wait=60000`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', Accept: 'application/json', Authorization: `Bearer ${token}` },
-            body: JSON.stringify({ workflow: 'media.analyze', input, target, idempotency_key: idempotencyKey }),
+            body: JSON.stringify({ workflow, input, target, idempotency_key: idempotencyKey }),
             signal: AbortSignal.timeout(75_000),
         });
         const body = await res.json().catch(() => null);
@@ -100,7 +128,7 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
         // it (speech, scenes, the overview), and the next attempt asks again. Either service may deploy first.
         if (res.status === 422 && input.vision && /vision/.test(JSON.stringify(body || {}))) {
             const { vision, ...rest } = input;
-            return await run(rest, `${idempotencyKey}:no-vision`, target);
+            return await run(rest, `${idempotencyKey}:no-vision`, target, workflow, beforeDispatch);
         }
         if (!res.ok && res.status !== 202) throw new Error(`OpenVibe.AI answered ${res.status}${body && body.code ? ` (${body.code})` : ''}`);
         return body && body.run;
@@ -177,8 +205,202 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
             const due = await s.db.many(`SELECT * FROM video_upload_ai WHERE status IN ('queued', 'running') AND (next_at IS NULL OR next_at <= $1)
                                           ORDER BY updated_at LIMIT 2`, [s.iso()]);
             for (const ai of due) await work(ai);
+            await drainTranslations().catch(() => {});
             return due.length;
         } finally { sweeping = false; }
+    }
+
+    /**
+     * Caption translations for one upload (M32): the cached per-language segments.
+     * A web GET NEVER spends AI budget synchronously (Review 7): a cache miss serves null
+     * (callers 404 in that language) and, when mayQueue is set (a signed-in, may-see ask),
+     * enqueues a pending row the ai-edit sweep drains boundedly (drainTranslations).
+     * Entries are versioned by transcript revision (Review 6): only state='done' rows at the
+     * current revision serve. The caller has already applied the upload's visibility gate.
+     */
+    /** Ready segments, [] when this ask queued the job (mayQueue), or null when no job was queued. */
+    async function translationsFor(row, ai, lang, opts = {}) {
+        const canon = canonicalLang(lang);
+        if (!canon) return null;
+        // The authoritative revision is computed INSIDE this call, from the stored AI row
+        // (01:44) -- never from the caller's snapshot: a slow ask carrying an old transcript
+        // revision must neither overwrite a newer pending job nor claim queued for a
+        // revision that is no longer current. No stored row, no job.
+        // One snapshot for revision + cache row (02:29): separate reads could pair a
+        // fresh AI revision with a caption row read before a reanalysis committed
+        // (or the reverse) and acknowledge obsolete work. REPEATABLE READ holds both
+        // reads to the same instant.
+        let rev;
+        try {
+            const snap = await s.db.tx(async (t) => {
+                const cur = await t.maybe('SELECT segments, language FROM video_upload_ai WHERE upload_id = $1', [row.id]);
+                if (!cur) return null;
+                const r = transcriptRev({ segments: parse(cur.segments, []), language: cur.language });
+                const hit = await t.maybe("SELECT segments FROM video_upload_captions WHERE upload_id = $1 AND lang = $2 AND rev = $3 AND state = 'done'", [row.id, canon, r]);
+                return { rev: r, hit };
+            }, { isolation: 'repeatable read' });
+            if (!snap) return null;
+            rev = snap.rev;
+            if (snap.hit) return parse(snap.hit.segments, []);
+        } catch { return null; }
+        if (!enabled || !opts.mayQueue || !ai || !Array.isArray(ai.segments) || !ai.segments.length) return null;
+        try {
+            // Locked recheck through the write (01:52, hardened 02:08): the AI row is
+            // taken FOR UPDATE and its revision recomputed under the lock, so a newer
+            // analysis (whose UPDATE waits on this lock, or already landed) can never
+            // be overtaken by this older ask -- on real PostgreSQL the INSERT..SELECT
+            // stamp check alone lost that race after the conflict wait, replacing the
+            // newer pending revision. A changed revision aborts the job (rejected);
+            // the next ask re-reads the current revision.
+            const queued = await s.db.tx(async (t) => {
+                const locked = await t.maybe('SELECT segments, language, updated_at FROM video_upload_ai WHERE upload_id = $1 FOR UPDATE', [row.id]);
+                if (!locked) return false;
+                if (transcriptRev({ segments: parse(locked.segments, []), language: locked.language }) !== rev) return false;
+                await t.query(
+                    `INSERT INTO video_upload_captions (upload_id, lang, rev, segments, created_at, state)
+                     VALUES ($1, $2, $3, '[]', $4, 'pending')
+                     ON CONFLICT (upload_id, lang) DO UPDATE SET rev = EXCLUDED.rev, segments = '[]', created_at = EXCLUDED.created_at, state = 'pending'
+                     WHERE video_upload_captions.rev <> EXCLUDED.rev`,
+                    [row.id, canon, rev, s.iso()],
+                );
+                return true;
+            });
+            if (!queued) return null;
+        } catch { return null; /* the queue did not take the job: say so, never claim queued */ }
+        // Report only what the write actually left behind (01:44): pending at the current
+        // revision is queued, done at it is ready, anything else is rejected -- a lost race
+        // against a newer revision must not surface as a successful queueing.
+        try {
+            // Bound to the CURRENT AI revision in ONE snapshot with the caption row
+            // (02:18, hardened 02:29): a reanalysis landing between the enqueue and
+            // this read makes the queued row stale work -- report rejected, never
+            // queued/ready for a revision that is no longer current.
+            const snap = await s.db.tx(async (t) => {
+                const nowRow = await t.maybe('SELECT segments, language FROM video_upload_ai WHERE upload_id = $1', [row.id]);
+                const left = await t.maybe('SELECT segments, state, rev FROM video_upload_captions WHERE upload_id = $1 AND lang = $2', [row.id, canon]);
+                return { nowRow, left };
+            }, { isolation: 'repeatable read' });
+            if (!snap.nowRow || transcriptRev({ segments: parse(snap.nowRow.segments, []), language: snap.nowRow.language }) !== rev) return null;
+            const left = snap.left;
+            if (!left || left.rev !== rev) return null;
+            if (left.state === 'done') return parse(left.segments, []);
+            return left.state === 'pending' ? [] : null;
+        } catch { return null; }
+    }
+
+    /** Translate one upload's segments into lang through ai.translate (chunked at the
+     *  workflow's 120 texts per call), versioned by transcript revision. Null on any
+     *  refusal or mismatched reply. Only the sweep's drain calls this — never a web GET. */
+    async function translateChunked(uploadId, ai, canon, rev, stillCurrent = null) {
+        const sourceLang = sourceLangOf(ai);
+        const segs = ((ai && ai.segments) || []).filter((x) => x && Number.isFinite(Number(x.start)) && Number.isFinite(Number(x.end)) && Number(x.end) > Number(x.start) && typeof x.text === 'string' && x.text.trim());
+        if (!segs.length) return null;
+        const out = segs.map((x) => ({ start: Number(x.start), end: Number(x.end), text: x.text }));
+        try {
+            for (let i = 0; i < out.length; i += 120) {
+                // Recheck immediately before EVERY dispatch (05:46): while an earlier
+                // chunk ran, the upload may have been removed or the transcript
+                // reanalysed -- the old transcript must not be sent on.
+                const cur = stillCurrent ? await stillCurrent() : true;
+                if (cur === TRANSIENT_JOB) return TRANSIENT_JOB;
+                if (!cur) return STALE_JOB;
+                const chunk = out.slice(i, i + 120);
+                const r = await run(
+                    { object_id: `video-upload:${uploadId}`, lang: canon, source_lang: sourceLang, texts: chunk.map((x) => x.text) },
+                    `media-hub.captions.translate:${uploadId}:${canon}:${rev}:${Math.floor(i / 120)}`,
+                    { service: 'media-hub', type: 'video', id: uploadId },
+                    'ai.translate',
+                    stillCurrent ? () => stillCurrent() : null,
+                );
+                if (r === STALE_JOB) return STALE_JOB;
+                if (r === TRANSIENT_JOB) return TRANSIENT_JOB;
+                const translations = r && r.output && r.output.translations;
+                if (!Array.isArray(translations) || translations.length !== chunk.length) return null;
+                chunk.forEach((x, j) => { x.translation = String(translations[j]); });
+            }
+        } catch (e) {
+            log.warn(`[video-ai] captions translate ${uploadId}/${canon}: ${e && e.message}`);
+            return null;
+        }
+        return out;
+    }
+
+    /** Drain up to 2 pending caption translations (bounded AI spend per sweep tick).
+     *  Before spending, authority is RECHECKED (Review 8): the upload must still be ready
+     *  and not removed and its AI row still done — a removed upload's queue row is dropped.
+     *  The prerequisites are filtered in the SELECT itself (21:53): rows whose upload is not
+     *  ready or whose AI row is not done yet never occupy the bounded selection, so they
+     *  cannot starve the rows behind them tick after tick; they are picked up once their
+     *  prerequisites hold. A pending row whose transcript revision moved on (reanalysis) is
+     *  dropped stale, and completion/deletion are conditional on the SAME revision the spend
+     *  was for. A failed translation stays pending for the next tick. Returns how many landed. */
+    // Bounded retries per pending row (20:53), in-process: two always-failing translations must
+    // not starve every row behind them tick after tick. Keyed by upload|lang|rev; process restart
+    // resets the count, which only ever grants a few extra tries, never unbounded spend per tick.
+    const translateAttempts = new Map();
+    async function drainTranslations() {
+        if (!enabled) return 0;
+        let rows = [];
+        try {
+            rows = await s.db.many(`SELECT c.upload_id, c.lang, c.rev, a.segments AS ai_segments, a.language, u.status AS upload_status, u.state AS upload_state, a.status AS ai_status
+                FROM video_upload_captions c
+                JOIN video_upload_ai a ON a.upload_id = c.upload_id
+                JOIN video_uploads u ON u.id = c.upload_id
+                WHERE c.state = 'pending' AND u.state <> 'removed' AND u.status = 'ready' AND a.status = 'done' ORDER BY c.created_at ASC LIMIT 2`) || [];
+        } catch { return 0; }
+        const dropPending = (r) => s.db.query("DELETE FROM video_upload_captions WHERE upload_id = $1 AND lang = $2 AND rev = $3 AND state = 'pending'", [r.upload_id, r.lang, r.rev]).catch(() => {});
+        // One snapshot, current authorization + revision (05:46): upload still ready
+        // and not removed, AI row still done at the job's revision, caption row
+        // still pending at that revision. Any doubt fails closed.
+        const stillCurrent = async (r) => {
+            try {
+                const snap = await s.db.tx(async (t) => {
+                    const up = await t.maybe('SELECT status, state FROM video_uploads WHERE id = $1', [r.upload_id]);
+                    const aiRow = await t.maybe('SELECT segments, language, status FROM video_upload_ai WHERE upload_id = $1', [r.upload_id]);
+                    const cap = await t.maybe('SELECT rev, state FROM video_upload_captions WHERE upload_id = $1 AND lang = $2', [r.upload_id, r.lang]);
+                    return { up, aiRow, cap };
+                }, { isolation: 'repeatable read' });
+                if (!snap.up || snap.up.state === 'removed' || snap.up.status !== 'ready') return false;
+                if (!snap.aiRow || snap.aiRow.status !== 'done') return false;
+                if (transcriptRev({ segments: parse(snap.aiRow.segments, []), language: snap.aiRow.language }) !== r.rev) return false;
+                return !!(snap.cap && snap.cap.rev === r.rev && snap.cap.state === 'pending');
+            } catch { return TRANSIENT_JOB; }
+        };
+        let done = 0;
+        for (const r of rows) {
+            if (r.upload_state === 'removed' || r.upload_status !== 'ready') { await dropPending(r); continue; }
+            if (r.ai_status !== 'done') continue;
+            const ai = { segments: parse(r.ai_segments, []), language: r.language };
+            if (transcriptRev(ai) !== r.rev) { await dropPending(r); continue; }
+            const out = await translateChunked(r.upload_id, ai, String(r.lang), r.rev, () => stillCurrent(r));
+            if (out === STALE_JOB) { await dropPending(r); continue; }
+            if (out === TRANSIENT_JOB) continue;   // read failed transiently: still pending next tick (07:07)
+            if (!out) {
+                const attemptKey = `${r.upload_id}|${r.lang}|${r.rev}`;
+                const tries = (translateAttempts.get(attemptKey) || 0) + 1;
+                if (tries >= 3) { translateAttempts.delete(attemptKey); await dropPending(r); }
+                else {
+                    translateAttempts.set(attemptKey, tries);
+                    if (translateAttempts.size > 1000) translateAttempts.delete(translateAttempts.keys().next().value);
+                }
+                continue;
+            }
+            translateAttempts.delete(`${r.upload_id}|${r.lang}|${r.rev}`);
+            await s.db.query("UPDATE video_upload_captions SET segments = $4, state = 'done' WHERE upload_id = $1 AND lang = $2 AND rev = $3 AND state = 'pending'", [r.upload_id, r.lang, r.rev, JSON.stringify(out)]).catch(() => {});
+            done++;
+        }
+        return done;
+    }
+
+    /** Languages with a cached translation for this upload at its CURRENT transcript revision
+     *  (for the watch page's tracks): a stale-revision entry is never advertised. */
+    async function captionLangs(uploadId, ai) {
+        try {
+            const rows = ai
+                ? await s.db.many("SELECT lang FROM video_upload_captions WHERE upload_id = $1 AND rev = $2 AND state = 'done' ORDER BY lang ASC", [uploadId, transcriptRev(ai)])
+                : await s.db.many("SELECT lang FROM video_upload_captions WHERE upload_id = $1 AND state = 'done' ORDER BY lang ASC", [uploadId]);
+            return (rows || []).map((r) => String(r.lang)).filter(Boolean);
+        } catch { return []; }
     }
 
     /**
@@ -217,7 +439,9 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
     }
 
     return {
-        enabled, sweep, objectCaptionLangs, canonicalTag,
+        enabled, sweep,
+        translationsFor, drainTranslations, captionLangs, canonicalLang, transcriptRev,
+        objectCaptionLangs, canonicalTag,
         async forUpload(row) {
             const ai = await s.db.maybe('SELECT * FROM video_upload_ai WHERE upload_id = $1', [row.id]);
             return ai ? { ...ai, overview: ai.overview ? (String(ai.overview).trim() || null) : ai.overview, chapters: parse(ai.chapters, []), segments: parse(ai.segments, []), tags: parse(ai.tags, []), seen: parse(ai.seen, []), highlights: parse(ai.highlights, null) } : null;
