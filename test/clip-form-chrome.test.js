@@ -2,7 +2,8 @@
 /** The clip form in real Chrome (re-check 17:19): its start/end inputs carry no pattern or numeric
  * keyboard that blocks the wall-clock dates the server accepts (M58) -- typing ISO dates, passing
  * constraint validation and submitting lands on the made clip, and Live receives the stream seconds.
- * Skipped (○) without Playwright/Chrome, like the other *-chrome tests. */
+ * Fails (never silently skips) without a Playwright driver or Chrome, unless OV_SKIP_BROWSER=1
+ * opts out explicitly: the ci chrome lane installs playwright-core and runs this file for real. */
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
@@ -10,13 +11,20 @@ const http = require('http');
 const { boot } = require('./helpers/boot');
 
 let playwright = null;
-try { playwright = require('playwright'); } catch {
-    try { playwright = require(process.env.PLAYWRIGHT_MODULE || '/home/workstation/openvibe/work/OpenVibe.Games/node_modules/playwright'); } catch { playwright = null; }
+for (const name of ['playwright', 'playwright-core']) {
+    try { playwright = require(name); break; } catch { /* try the next driver */ }
+}
+if (!playwright && process.env.PLAYWRIGHT_MODULE) {
+    try { playwright = require(process.env.PLAYWRIGHT_MODULE); } catch { playwright = null; }
 }
 const CHROME = process.env.CHROME_BIN || '/usr/bin/google-chrome';
-if (process.env.OV_SKIP_BROWSER === '1' || !playwright || !fs.existsSync(CHROME)) {
-    console.log('clip-form-chrome: skipped (no Chrome; set CHROME_BIN)');
+if (process.env.OV_SKIP_BROWSER === '1') {
+    console.log('clip-form-chrome: skipped (OV_SKIP_BROWSER=1)');
     process.exit(0);
+}
+if (!playwright || !fs.existsSync(CHROME)) {
+    console.error(`clip-form-chrome: FAIL (not skipped): ${!playwright ? 'no playwright/playwright-core driver (the ci chrome lane installs playwright-core)' : `no Chrome at ${CHROME} (set CHROME_BIN)`}`);
+    process.exit(1);
 }
 
 const vod = {
