@@ -254,6 +254,7 @@ function startLive() {
         if (clipDetail) {
             if (clipDetail[1] === '201') return json(200, { clip: publicClip });
             if (clipDetail[1] === '206') return json(200, { clip: { ...publicClip, id: 206, vod_id: 102, title: 'A clip from an unlisted recording' } });
+            if (clipDetail[1] === '207') return json(200, { clip: { ...publicClip, id: 207, start_time: 3600, end_time: 3610, duration_seconds: 10, title: 'A late clip' } });
             if (clipDetail[1] === '204') return json(200, { clip: windowClip });
             if (clipDetail[1] === '205') return json(200, { clip: disagreeClip });
             if (clipDetail[1] === '203') {
@@ -712,6 +713,16 @@ function countOccurrences(haystack, needle) {
         assert.strictEqual(clipRel.headers.location, '/c/201?t=5', 'relative in a clip counts from the clip\'s end');
         const clipWall = await getVideo('/c/201?t=2026-10-12T09%3A30%3A10Z');
         assert.strictEqual(clipWall.headers.location, '/c/201?t=5', 'wall-clock in a clip counts from the source stream start plus the clip start');
+        // Bounds (re-check): a clip-relative duration is already item-relative, so a clip starting an
+        // hour into its source still converts -5s; a wall-clock past the item's end never redirects.
+        const lateClip = await getVideo('/c/207?t=-5s');
+        assert.strictEqual(lateClip.status, 302, 'a late clip\'s relative t= still converts');
+        assert.strictEqual(lateClip.headers.location, '/c/207?t=5', 'five seconds before its own end');
+        const pastEnd = await getVideo('/v/101?t=2026-10-12T09%3A31%3A00Z');
+        assert.strictEqual(pastEnd.status, 200, 'a wall-clock past the recording\'s end does not redirect');
+        assert.ok(pastEnd.text.includes('<link rel="canonical" href="https://openvibe.video/v/101">'), 'and keeps the plain canonical');
+        const clipPastEnd = await getVideo('/c/201?t=2026-10-12T09%3A30%3A20Z');
+        assert.strictEqual(clipPastEnd.status, 200, 'a wall-clock past the clip\'s end does not redirect');
     });
 
     await check('a category page lists its recordings from Search, with the thumbnails Live has', async () => {

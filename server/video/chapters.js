@@ -295,16 +295,21 @@ function seekOffset(t, startedAt, durationSeconds, baseOffset = 0) {
     if (/^\d+(?:\.\d+)?$/.test(raw)) return null;
     const rel = /^-((?:\d+(?:\.\d+)?))s$/.exec(raw);
     if (rel) {
+        // The duration is already item-relative (a clip's duration counts from the clip's own start),
+        // so baseOffset plays no part here: -5s is five seconds before this item's end, wherever in
+        // its source the item begins.
         const d = Number(durationSeconds);
-        if (!Number.isFinite(d) || d <= baseOffset) return null;
-        return Math.max(0, Math.round((d - Number(rel[1])) * 1000) / 1000);
+        if (!Number.isFinite(d) || d <= 0) return null;
+        return Math.min(d, Math.max(0, Math.round((d - Number(rel[1])) * 1000) / 1000));
     }
     if (!startedAt) return null;
     const when = utcSeconds(raw);
     const from = utcSeconds(startedAt);
     if (!Number.isFinite(when) || !Number.isFinite(from)) return null;
     const off = (when - from) - (Number(baseOffset) || 0);
-    return off >= 0 ? Math.round(off * 1000) / 1000 : null;
+    const d = Number(durationSeconds);
+    if (off < 0 || (Number.isFinite(d) && d > 0 && off > d)) return null;   // outside the playable window: plain page, no redirect
+    return Math.round(off * 1000) / 1000;
 }
 
 /** Redirect a convertible wall-clock/relative ?t= to its numeric offset (other params preserved). */
