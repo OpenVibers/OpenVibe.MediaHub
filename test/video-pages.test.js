@@ -33,7 +33,8 @@ function startLive() {
         thumbnail_url: null, excerpt: 'A clip overview', ai: false,
         channel: { username: 'clipper', display_name: 'Clipper', avatar_url: null, profile_color: null },
     };
-    const publicVod = {
+    // object_id arrives via Live #1482's authorized detail projection.
+    const publicVod = { object_id: 'med_01M35V0D101ABJECT000000001',
         id: 101, title: 'A public recording', description: 'A public stream', duration_seconds: 45,
         created_at: '2026-10-12T10:00:00.000Z', thumbnail_url: 'https://openvibe.media/t/101.jpg',
         playback_url: 'https://openvibe.media/v/101', hls_url: 'https://openvibe.media/o/med_101/master.m3u8', visibility: 'public',
@@ -124,7 +125,7 @@ function startLive() {
     // Live's answer since T4 step 5: playback_url is the playlist, file_url the file.
     const hlsFirstVod = { ...secondVod, id: 105, title: 'Playlist first', playback_url: 'https://openvibe.media/o/med_105/master.m3u8',
         hls_url: 'https://openvibe.media/o/med_105/master.m3u8', file_url: 'https://openvibe.media/v/105' };
-    const state = { down: false, chatDown: false, commentPosts: [], detailSlowMs: 0, clip210Unlisted: false, clip210VodId: 0, warmCache: false, warm: new Map() };
+    const state = { down: false, chatDown: false, commentPosts: [], detailSlowMs: 0, vod101Private: false, vod101Unlisted: false, clip210Unlisted: false, clip210VodId: 0, warmCache: false, warm: new Map() };
     const server = http.createServer(async (req, res) => {
         const url = new URL(req.url, 'http://x');
         let captureKey = null;
@@ -255,6 +256,7 @@ function startLive() {
             if (vodDetail[1] === '6027') return json(200, { vod: { id: 6027, title: 'Skipped middle part', description: '', duration_seconds: 300, created_at: '2026-10-26T20:54:07.000Z', thumbnail_url: null, playback_url: 'https://openvibe.media/v/6027', file_url: 'https://openvibe.media/v/6027', visibility: 'public', username: 'Maticus', display_name: 'Maticus', stream_started_at: '2026-10-26 20:53:39', recording: { id: 'med_REC7', vod_id: 6027, joined: true, duration_seconds: 300, start_sec: 0, parts: [{ vod_id: 6027, start_sec: 0, duration_sec: 100, stream_offset_sec: 10 }, { vod_id: 6028, start_sec: 100, duration_sec: 100, stream_offset_sec: '' }, { vod_id: 6029, start_sec: 200, duration_sec: 100, stream_offset_sec: 210 }] } }, clips: [] });
             if (vodDetail[1] === '6025') return json(200, { vod: { id: 6025, title: 'BIRD DRAMA', description: '', duration_seconds: 1899, created_at: '2026-10-26T20:54:07.000Z', thumbnail_url: null, playback_url: 'https://openvibe.media/v/6025', file_url: 'https://openvibe.media/v/6025', visibility: state.vod6025Private ? 'private' : 'public', username: 'Maticus', display_name: 'Maticus', stream_started_at: '2026-10-26 20:53:39', recording: { id: 'med_REC', vod_id: 6025, joined: true, duration_seconds: 1899, start_sec: 0, parts: [{ vod_id: 6025, start_sec: 0, duration_sec: 678, stream_offset_sec: 28 }, { vod_id: 6026, start_sec: 678, duration_sec: 1221, stream_offset_sec: 709 }] } }, clips: [] });
             if (vodDetail[1] === '101') {
+                if (state.vod101Unlisted) return json(200, { vod: { ...publicVod, visibility: 'unlisted' }, clips: [clipListItem] });
                 if (state.vod101Private) {
                     let who = null;
                     try { who = JSON.parse(Buffer.from(String(req.headers.authorization || '').split(' ')[1].split('.')[1] || '', 'base64url').toString('utf8')).username || null; } catch { who = null; }
@@ -320,6 +322,7 @@ function startLive() {
             url: `http://127.0.0.1:${server.address().port}`,
             setDown: (v) => { state.down = v; },
             setVod101Private: (v) => { state.vod101Private = v; },
+            setVod101Unlisted: (v) => { state.vod101Unlisted = v; },
             setVod6025Private: (v) => { state.vod6025Private = v; },
             setClip210Unlisted: (v) => { state.clip210Unlisted = v; },
             setClip210VodId: (v) => { state.clip210VodId = v; },
@@ -1210,6 +1213,113 @@ function countOccurrences(haystack, needle) {
         assert.strictEqual(r.status, 200);
         assert.ok(r.text.includes('Be the first to comment'));
         assert.ok(r.text.includes('href="https://openvibe.community/t/vod-102"'));
+    });
+
+    await check('VOD translation tracks: page advertises stored languages, ?lang= proxies Media, unknown language 404s (M35)', async () => {
+        t.media.objects.set('med_01M35V0D101ABJECT000000001', {
+            id: 'med_01M35V0D101ABJECT000000001', legacy_ref: 'legacy:live:vod:101',
+            visibility: 'public', lifecycle_status: 'ready', mime_type: 'video/webm', size_bytes: 10,
+            content_hash: 'x', owner_subject: 'user:streamer1', filename: 'vod101.webm', created_at: '2026-10-12T10:00:00.000Z',
+        });
+        t.media.seedVodCaptions(101, 'es', 'WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nHola a todos\n');
+        t.media.seedVodCaptions(101, 'en-GB', 'WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nGday from the British track\n');
+        t.media.seedVodCaptions(101, 'zh-Hant-TW', 'WEBVTT\n\n00:00:00.000 --> 00:00:02.000\n大家好\n');
+        const realLangs = t.ctx.videoAi.objectCaptionLangs;
+        t.ctx.videoAi.objectCaptionLangs = async (objectId) => {
+            assert.strictEqual(objectId, 'med_01M35V0D101ABJECT000000001', 'the probe asks for the resolved object');
+            return [{ lang: 'en', source_lang: 'en' }, { lang: 'es', source_lang: 'en' }, { lang: 'en-GB', source_lang: 'en' }, { lang: 'zh-Hant-TW', source_lang: 'en' }];
+        };
+        try {
+            const page = await getVideo('/v/101');
+            assert.strictEqual(page.status, 200);
+            assert.ok(page.text.includes('srclang="es"') && page.text.includes('/v/101/captions.vtt?lang=es'), 'the es track is advertised');
+            assert.ok(page.text.includes('<track kind="captions" label="Transcript (AI)" src="/v/101/captions.vtt" default>'), 'the source track stays default');
+            const es = await getVideo('/v/101/captions.vtt?lang=es');
+            assert.strictEqual(es.status, 200, `the es track proxies (${es.status})`);
+            assert.ok(es.text.includes('Hola a todos'));
+            assert.strictEqual((await getVideo('/v/101/captions.vtt?lang=fr')).status, 404, 'an unstored language 404s, never relabelled');
+            // Full-tag matching (05:45): a stored en-GB track is advertised and proxies
+            // its own bytes -- never shadowed by the en source -- while an unstored
+            // en-AU variant 404s instead of returning the English source.
+            assert.ok(page.text.includes('srclang="en-GB"') && page.text.includes('/v/101/captions.vtt?lang=en-GB'), 'the stored en-GB track is advertised');
+            const gb = await getVideo('/v/101/captions.vtt?lang=en-GB');
+            assert.strictEqual(gb.status, 200, `the en-GB track proxies (${gb.status})`);
+            assert.ok(gb.text.includes('Gday from the British track'), 'the en-GB track serves its own bytes, not the source');
+            assert.strictEqual((await getVideo('/v/101/captions.vtt?lang=en-AU')).status, 404, 'an unstored en-AU variant 404s, never the English source');
+            // Script+region end to end (06:13): Media accepts the same canonical tags
+            // MediaHub advertises, so zh-Hant-TW proxies its own bytes and an unstored
+            // multi-subtag ask fails closed -- never default captions under that label.
+            assert.ok(page.text.includes('srclang="zh-Hant-TW"') && page.text.includes('/v/101/captions.vtt?lang=zh-Hant-TW'), 'the stored zh-Hant-TW track is advertised');
+            const zh = await getVideo('/v/101/captions.vtt?lang=zh-Hant-TW');
+            assert.strictEqual(zh.status, 200, `the zh-Hant-TW track proxies (${zh.status})`);
+            assert.ok(zh.text.includes('大家好'), 'the zh-Hant-TW track serves its own bytes, not the default');
+            assert.strictEqual((await getVideo('/v/101/captions.vtt?lang=zh-Hans-CN')).status, 404, 'an unstored multi-subtag language 404s');
+            const en = await getVideo('/v/101/captions.vtt?lang=en');
+            assert.strictEqual(en.status, 200);
+            assert.ok(en.text.includes('Hi &amp; bye'), 'the source language serves the Live transcript');
+            assert.ok(String(es.headers['cache-control']).includes('max-age=0') && !String(es.headers['cache-control']).includes('private') && !String(es.headers['cache-control']).includes('max-age=300'), 'an anonymous public translation revalidates on every serve (main policy), never fresh');
+            assert.strictEqual((await getVideo('/v/101/captions.vtt?lang=../../etc')).status, 404, 'an invalid language tag 404s instead of returning source text (20:53)');
+            // Revoked after warm-up (20:53): the fresh read stops every track for guests at once;
+            // the owner keeps theirs, never shared-cached.
+            live.setVod101Private(true);
+            try {
+                assert.strictEqual((await getVideo('/v/101/captions.vtt?lang=es')).status, 404, 'revoked: the translation track stops serving');
+                assert.strictEqual((await getVideo('/v/101/captions.vtt')).status, 404, 'revoked: the source track stops serving');
+                assert.strictEqual((await getVideo('/v/101/chapters.vtt')).status, 404, 'revoked: chapters stop serving');
+                const owner = t.network.addUser('streamer');
+                const own = await request(t.base, '/v/101/captions.vtt?lang=es', 'openvibe.video', { headers: { Cookie: t.signIn(owner) } });
+                assert.strictEqual(own.status, 200, 'the owner still reads the translation of their private recording');
+                assert.ok(String(own.headers['cache-control']).includes('private') && String(own.headers['cache-control']).includes('no-store'), 'a privileged track is never shared-cached');
+            } finally { live.setVod101Private(false); }
+            // Revoked during the translation fetch (21:52): the entry read saw public, the
+            // bytes arrived after the revocation -- reauthorized at send, a guest gets
+            // nothing and the owner keeps theirs, private.
+            const realVodText = t.ctx.media.vodCaptionsText;
+            t.ctx.media.vodCaptionsText = async (...a) => { live.setVod101Private(true); return realVodText(...a); };
+            try {
+                assert.strictEqual((await getVideo('/v/101/captions.vtt?lang=es')).status, 404, 'revoked during the fetch: no translated bytes for a guest');
+                const owner2 = t.network.addUser('streamer');
+                const own2 = await request(t.base, '/v/101/captions.vtt?lang=es', 'openvibe.video', { headers: { Cookie: t.signIn(owner2) } });
+                assert.strictEqual(own2.status, 200, 'the owner reauthorizes at send and keeps their track');
+                assert.ok(String(own2.headers['cache-control']).includes('private') && String(own2.headers['cache-control']).includes('no-store'), 'still never shared-cached');
+            } finally { t.ctx.media.vodCaptionsText = realVodText; live.setVod101Private(false); }
+            // Signed-out unlisted access (00:25): the entry gate is the page policy, so an
+            // anonymous reader with the link gets captions and translations -- never
+            // shared-cached, like every non-public serve.
+            live.setVod101Unlisted(true);
+            try {
+                const unlisted = await getVideo('/v/101/captions.vtt');
+                assert.strictEqual(unlisted.status, 200, 'signed-out unlisted captions serve');
+                assert.ok(unlisted.text.includes('Hi &amp; bye'), 'the unlisted source track serves its transcript');
+                assert.ok(String(unlisted.headers['cache-control']).includes('private') && String(unlisted.headers['cache-control']).includes('no-store'), 'unlisted is never shared-cached');
+                const unlistedEs = await getVideo('/v/101/captions.vtt?lang=es');
+                assert.strictEqual(unlistedEs.status, 200, 'signed-out unlisted translation serves');
+                assert.ok(String(unlistedEs.headers['cache-control']).includes('private'), 'the unlisted translation is never shared-cached either');
+            } finally { live.setVod101Unlisted(false); }
+        } finally {
+            t.ctx.videoAi.objectCaptionLangs = realLangs;
+        }
+    });
+
+    await check('source_lang auto stays unknown: the verified source wins, the auto track stays a translation (06:26)', async () => {
+        t.media.seedVodCaptions(101, 'fr', 'WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nBonjour le monde\n');
+        const realLangs = t.ctx.videoAi.objectCaptionLangs;
+        t.ctx.videoAi.objectCaptionLangs = async () => [{ lang: 'es', source_lang: 'auto' }, { lang: 'fr', source_lang: 'fr' }];
+        try {
+            const page = await getVideo('/v/101');
+            assert.strictEqual(page.status, 200);
+            assert.ok(page.text.includes('srclang="es"'), 'the auto Spanish track is advertised as a translation');
+            assert.ok(!page.text.includes('srclang="fr"'), 'the verified French source is not advertised as a translation');
+            const es = await getVideo('/v/101/captions.vtt?lang=es');
+            assert.strictEqual(es.status, 200, `the Spanish track proxies (${es.status})`);
+            assert.ok(es.text.includes('Hola a todos'), 'the stored Spanish track serves its own bytes, not the source transcript');
+            const fr = await getVideo('/v/101/captions.vtt?lang=fr');
+            assert.strictEqual(fr.status, 200);
+            assert.ok(fr.text.includes('Hi &amp; bye'), 'the verified French source serves the Live transcript');
+            assert.ok(!fr.text.includes('Bonjour le monde'), 'the source ask never proxies a stored track');
+        } finally {
+            t.ctx.videoAi.objectCaptionLangs = realLangs;
+        }
     });
 
     await check('Clip chapters: source recording chapters rebased into the clip window (M39)', async () => {
