@@ -48,6 +48,8 @@ function startLive() {
             const v = /^\/api\/vods\/(\d+)$/.exec(url.pathname);
             if (v && req.method === 'GET') return vods[v[1]] ? json(200, { vod: vods[v[1]], clips: [] }) : json(404, { error: 'not found' });
             if (url.pathname === '/api/chat/2795/replay') return json(200, { messages });
+            if (url.pathname === '/api/rundown/e/2795') return json(200, { episode: { chapters: [{ sec: 100, title: 'Part one topic' }, { sec: 707.5, title: 'In the gap' }, { sec: 800, title: 'Part two topic' }] } });
+            if (url.pathname === '/api/chat/2795/events') return json(200, { events: [{ kind: 'device', device: 'phone', timestamp: at(900) }, { kind: 'device', device: 'tablet', timestamp: at(707.5) }] });
             const d = /^\/api\/vods\/(\d+)\/download-url$/.exec(url.pathname);
             if (d) return json(200, { url: `https://openvibe.media/v/${d[1]}?download=1&name=${encodeURIComponent(url.searchParams.get('name') || '')}` });
             if (req.method === 'POST' && url.pathname === '/api/vods/clips') return json(201, { clip: { id: 701, vod_id: 6025, status: 'ready' } });
@@ -123,6 +125,16 @@ function vreq(base, path, { method = 'GET', cookie, form } = {}) {
         assert.strictEqual(r.status, 303, r.text.slice(0, 200));
         const call = live.calls.filter((c) => c.method === 'POST' && c.path === '/api/vods/clips').pop();
         assert.deepStrictEqual(call.body, { vod_id: 6025, start_time: 670, end_time: 690, recording_time: 1 });
+    });
+
+    await check('chapters on the joined recording are placed through their part, and a boundary in the gap is dropped (M53)', async () => {
+        const r = await vreq(t.base, '/v/6025/chapters.vtt');
+        assert.strictEqual(r.status, 200, r.text.slice(0, 200));
+        // Part 1 runs stream seconds 28-706 as video 0-678; part 2 runs 709-1930 as video 678-1899.
+        assert.ok(r.text.includes('00:01:12.000') && r.text.includes('Part one topic'), 'the part-one topic at its video moment (100 - 28)');
+        assert.ok(r.text.includes('00:12:49.000') && r.text.includes('Part two topic'), 'the part-two topic remapped past the gap (678 + 800 - 709), not at stream-offset math');
+        assert.ok(!r.text.includes('In the gap') && !r.text.includes('Switched to tablet'), 'boundaries inside the gap are dropped, never placed');
+        assert.ok(r.text.includes('00:14:29.000') && r.text.includes('Switched to phone'), 'the part-two device event at its video moment (678 + 900 - 709)');
     });
 
     await t.close();

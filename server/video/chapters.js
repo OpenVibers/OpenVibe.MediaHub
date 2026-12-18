@@ -86,10 +86,30 @@ function streamEventTitle(ev) {
     return null;
 }
 
-/** A stream-time second as this recording's own time (part 2 of a stream starts later in its stream). */
+/** A joined recording's parts (Live's recording.parts, the same whole-recording check the chat
+ * replay maps through): each part's stream offset, its length and where it starts in the video,
+ * the gaps between parts left out. Null for a single-part recording. */
+function joinedPartsOf(vod) {
+    const rec = vod && vod.recording;
+    if (!rec || !rec.joined || String(rec.vod_id) !== String(vod.id) || !Array.isArray(rec.parts)) return null;
+    const parts = rec.parts
+        .filter((p) => p && p.stream_offset_sec != null && p.start_sec != null && Number.isFinite(Number(p.stream_offset_sec)) && Number.isFinite(Number(p.start_sec)) && Number(p.duration_sec) > 0)
+        .map((p) => ({ streamOffset: Number(p.stream_offset_sec), startSec: Number(p.start_sec), duration: Number(p.duration_sec) }))
+        .sort((a, b) => a.streamOffset - b.streamOffset);
+    return parts.length > 1 ? parts : null;
+}
+
+/** A stream-time second as this recording's own time (part 2 of a stream starts later in its stream).
+ * On a joined recording the second is placed through its part, so a boundary after a gap lands at
+ * its video moment and one inside a gap has no moment (null). */
 function streamToVodSeconds(vod, sec) {
     const n = Number(sec);
     if (!Number.isFinite(n)) return null;
+    const parts = joinedPartsOf(vod);
+    if (parts) {
+        const hit = parts.find((p) => n >= p.streamOffset && n < p.streamOffset + p.duration);
+        return hit ? Math.round(hit.startSec + n - hit.streamOffset) : null;
+    }
     const off = Number(vod && vod.stream_offset_sec);
     return Math.round(n - (Number.isFinite(off) && off > 0 ? off : 0));
 }
@@ -114,8 +134,6 @@ function eventChaptersOf(events, vod) {
     if (!Array.isArray(events)) return [];
     const start = utcSeconds(vod && vod.stream_started_at);
     if (!Number.isFinite(start)) return [];
-    const off = Number(vod && vod.stream_offset_sec);
-    const offsetSec = Number.isFinite(off) && off > 0 ? off : 0;
     const duration = Number(vod && vod.duration_seconds);
     const out = [];
     for (const ev of events) {
@@ -123,8 +141,8 @@ function eventChaptersOf(events, vod) {
         if (!title) continue;
         const at = utcSeconds(ev.timestamp);
         if (!Number.isFinite(at)) continue;
-        const offset = Math.round(at - start - offsetSec);
-        if (offset < 0) continue;
+        const offset = streamToVodSeconds(vod, at - start);
+        if (offset == null || offset < 0) continue;
         if (Number.isFinite(duration) && duration > 0 && offset >= duration) continue;
         out.push({ offset_seconds: offset, description: title });
     }
