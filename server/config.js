@@ -113,6 +113,7 @@ function load(env = process.env) {
         videoCuts: {
             enabled: env.VIDEO_CUTS !== 'off',
             perDay: Math.max(1, size(env.VIDEO_CUTS_PER_DAY, 5)),
+            clipMaxSeconds: Math.min(600, Math.max(10, size(env.VIDEO_CLIP_MAX_SECONDS, 60))),
             maxSourceSeconds: Math.max(60, size(env.VIDEO_CUTS_MAX_SOURCE_SECONDS, 3 * 3600)),
             silenceDb: -Math.abs(Number(env.VIDEO_CUTS_SILENCE_DB) || 40),
             threads: Math.max(1, size(env.VIDEO_CUTS_THREADS, 2)),

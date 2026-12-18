@@ -25,7 +25,7 @@ const cache = require('openvibe-shared/cache-policy');
 const { sameOrigin } = require('../http/principal');
 const { html, raw, notice, askAgent } = require('../render/html');
 const { markAttr } = require('../render/name-mark');
-const { companion, deleteAction } = require('./watch-ui');
+const { companion, deleteAction, actionMenu } = require('./watch-ui');
 
 /** An AI overview that is the analyser's own measurements (no model wrote it: "Length analysed: 2:13. Streams: …"),
  *  never shown as the video's summary (the owner's phone, 11-18). ai-edit.js asks for a model's summary again. */
@@ -43,13 +43,21 @@ function chapterName(title, i) {
 /** The AI's chapters → the rows the chapter list draws ({ offset_seconds, description }); a repeated name is numbered. */
 function chapterRows(list) {
     const seen = new Map();
-    return (Array.isArray(list) ? list : []).filter((c) => c && Number.isFinite(Number(c.start))).map((c, i) => {
+    return (Array.isArray(list) ? list : []).filter((c) => c && finiteScalar(c.start) != null).map((c, i) => {
         let name = chapterName(c.title, i);
         const n = (seen.get(name) || 0) + 1;
         seen.set(name, n);
         if (n > 1) name = `${name} (${n})`;
-        return { offset_seconds: Math.max(0, Math.floor(Number(c.start))), description: name };
+        return { offset_seconds: Math.max(0, Math.floor(finiteScalar(c.start))), description: name };
     });
+}
+/** A cue time only as a finite scalar (23:51): a boolean or array decoy-coerces through
+ *  Number() (true -> 1s, [5] -> 5s), so anything but a finite number or a numeric string
+ *  is not a time at all -- null, never a guessed second. */
+function finiteScalar(v) {
+    if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+    if (typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v))) return Number(v);
+    return null;
 }
 /**
  * The transcript as lines a person reads (11-18: one 133-second segment showed as "1 lines"): a long segment is split at
@@ -60,18 +68,34 @@ function transcriptLines(segments) {
     for (const g of Array.isArray(segments) ? segments : []) {
         const text = String((g && g.text) || '').replace(/\s+/g, ' ').trim();
         if (!text) continue;
-        const start = Math.max(0, Number(g.start) || 0);
-        const end = Number(g.end) > start ? Number(g.end) : start;
+        // Strict bounds (23:21): a blank or non-numeric start is not zero -- the cue is
+        // malformed and skipped whole rather than timed at 0 and offered a clip form.
+        const rawStart = finiteScalar(g.start);
+        if (rawStart == null || rawStart < 0) continue;
+        const start = rawStart;
+        // A known end rides along on the line (M44): without it a cue spoken 0-5s before a gap to 20s would
+        // clip as 0-20s. Split lines get their proportional end too; no known end, no end carried.
+        const endScalar = finiteScalar(g.end);
+        const knownEnd = endScalar != null && endScalar > start ? endScalar : null;
+        const end = knownEnd != null ? knownEnd : start;
         const parts = text.match(/[^.!?]+[.!?]+["')\]]*\s*|[^.!?]+$/g) || [text];
-        if (parts.length < 2 || end - start < 8) { out.push({ start, text }); continue; }
+        if (parts.length < 2 || end - start < 8) { out.push(knownEnd != null ? { start, text, end } : { start, text }); continue; }
         let at = 0, buf = '', from = 0;
         for (const part of parts) {
             if (!buf) from = at;
             buf = buf ? `${buf} ${part.trim()}` : part.trim();
             at += part.length;
-            if (buf.length >= 44) { out.push({ start: start + (end - start) * (from / text.length), text: buf }); buf = ''; }
+            if (buf.length >= 44) {
+                const lineStart = start + (end - start) * (from / text.length);
+                const lineEnd = Math.max(lineStart, start + (end - start) * (at / text.length));
+                out.push(knownEnd != null ? { start: lineStart, text: buf, end: lineEnd } : { start: lineStart, text: buf });
+                buf = '';
+            }
         }
-        if (buf) out.push({ start: start + (end - start) * (from / text.length), text: buf });
+        if (buf) {
+            const lineStart = start + (end - start) * (from / text.length);
+            out.push(knownEnd != null ? { start: lineStart, text: buf, end } : { start: lineStart, text: buf });
+        }
     }
     return out.slice(0, 5000);
 }
@@ -221,7 +245,7 @@ function createUploadApi({ ctx, config }) {
 
 /** The pages; `h` carries the video site's helpers (page, notFound, signedIn, ownerOf, mustSignIn, sameSite, isStaff, cards). */
 function mountUploadPages(r, h) {
-    const { ctx, page, notFound, signedIn, ownerOf, mustSignIn, sameSite, isStaff, visibilityOptions, visibilityLabel, durationLabel, dateLabel, httpsUrl, fileOf, hlsAttrs, grid, card, renderCaptionsVtt, renderChaptersVtt, vttTime, sendVtt, notFoundVtt, playlistForm, upNext, whatItIs, shareButton, renderVod, renderClip,
+    const { ctx, page, notFound, signedIn, ownerOf, mustSignIn, sameSite, isStaff, visibilityOptions, visibilityLabel, durationLabel, dateLabel, httpsUrl, fileOf, hlsAttrs, grid, card, renderCaptionsVtt, renderChaptersVtt, vttTime, sendVtt, notFoundVtt, playlistForm, upNext, whatItIs, shareButton, renderVod, renderClip, parseClock,
         titleLine, watchFacts, watchAbout, watchMore, visibilityChoices, visibilityBadge, editButton, partyLink, likeButton, likesOf } = h;
     const up = ctx.videoUploads;
     const comments = createCommentsClient({ config: ctx.config, fetchImpl: ctx.fetchImpl || globalThis.fetch });
@@ -525,6 +549,20 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
         // Done, or asked again for a summary with its first run's captions and chapters kept (ai-edit.js).
         const aiDone = Boolean(ai && (ai.status === 'done' || (Array.isArray(ai.segments) && ai.segments.length)));
         const tracks = aiDone ? html`${ai.segments.length ? html`<track kind="captions" label="Captions (AI)" src="/u/${row.id}/captions.vtt" default>` : ''}${ai.chapters.length ? html`<track kind="chapters" src="/u/${row.id}/chapters.vtt">` : ''}` : '';
+        // The page's one address: /watch?v=<watch id> (its /u/<id> redirects here until an id exists).
+        const watchPath = row.watch_id ? `/watch?v=${row.watch_id}` : `/u/${row.id}`;
+        // Relative ?t=-90s (plan-dvr §2.1, M54): an upload has no stream start, so only the relative
+        // form maps -- to seconds before its own end -- before any view is counted or anything renders.
+        // Plain seconds stay untouched (the player reads them itself); a wall-clock date stays on the
+        // plain page, unmappable here exactly as on a clip with no window.
+        const relT = /^-((?:\d+(?:\.\d+)?))s$/.exec(String((req.query || {}).t || '').trim());
+        const relDur = Number(row.duration_seconds);
+        if (relT && ready && Number.isFinite(relDur) && relDur > 0) {
+            const q = new URLSearchParams(req.query);
+            q.delete('v');   // the watch path already carries ?v=; the copied query must not repeat it
+            q.set('t', String(Math.min(relDur, Math.max(0, Math.round((relDur - Number(relT[1])) * 1000) / 1000))));
+            return res.redirect(302, `${watchPath}${watchPath.includes('?') ? '&' : '?'}${q.toString()}`);
+        }
         if (ready && !own) await up.view(row);
         const listed = ready && row.state === 'active' && row.visibility === 'public';
         const channel = row.owner_username;
@@ -537,8 +575,6 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
             views: Number(row.views) || 0,
         });
         const thumb = httpsUrl(row.thumbnail_url);
-        // The page's one address: /watch?v=<watch id> (its /u/<id> redirects here until an id exists).
-        const watchPath = row.watch_id ? `/watch?v=${row.watch_id}` : `/u/${row.id}`;
         const commentsHtml = await uploadThread(req, row, watchPath);
         if (row.status === 'processing') res.set('Refresh', '15');   // the page reloads itself until Media is done
         // Playlists (kind upload, by seq): a ready video anyone else may watch can be saved, and ?list= plays the next one.
@@ -547,6 +583,39 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
         const nextAttr = inList.nextUrl ? html` data-ovv-next="${inList.nextUrl}"` : '';
         // The AI cut (server/video/cut.js): the owner's panel, and the original an edited copy came from.
         const cutsOn = Boolean(own && ctx.videoCuts && ctx.videoCuts.enabled && ready && row.state === 'active' && !row.edited_from);
+        // A viewer's clip of a public upload (M39): the owner keeps Studio; anyone signed in may cut
+        // up to the clip cap from a public original, credited to them as a private copy of their own.
+        const clipCap = (ctx.config.videoCuts && ctx.config.videoCuts.clipMaxSeconds) || 60;
+        const effPublic = ctx.videoCuts && ctx.videoCuts.effectivePublic ? await ctx.videoCuts.effectivePublic(row) : row.visibility === 'public';
+        const viewerClip = ready && row.state === 'active' && !row.edited_from && effPublic && !own && ctx.videoCuts && ctx.videoCuts.enabled;
+        // Clip the best moment (M41): the top-scored AI highlight as a one-tap clip for the same
+        // signed-in viewer the manual Clip form serves. The label rounds; the submitted seconds are
+        // exact. When the best moment itself is longer than the endpoint accepts there is no button
+        // (never a truncated or substituted pick).
+        const fmtSpan = (s) => { const n = Math.max(0, Math.floor(Number(s) || 0)); const h = Math.floor(n / 3600); const m = Math.floor((n % 3600) / 60); return h ? `${h}:${String(m).padStart(2, '0')}:${String(n % 60).padStart(2, '0')}` : `${m}:${String(n % 60).padStart(2, '0')}`; };
+        const exactSec = (v) => String(Math.round(Math.max(0, Number(v) || 0) * 1000) / 1000);
+        const bestHighlight = (() => {
+            if (!viewerClip || !signedIn(req) || !aiDone || !Array.isArray(ai.highlights) || !row.duration_seconds) return null;
+            if (ctx.videoCuts.sourceEligible && !ctx.videoCuts.sourceEligible(row)) return null;
+            const dur = Number(row.duration_seconds);
+            const top = ai.highlights
+                .map((h) => ({ start: Math.max(0, finiteScalar(h.start) ?? NaN), end: Math.min(dur, finiteScalar(h.end) ?? NaN), score: Number(h.score) || 0 }))
+                .filter((h) => Number.isFinite(h.start) && Number.isFinite(h.end) && h.end - h.start >= 3 && h.start < dur)
+                .sort((a, b) => (b.score - a.score) || (a.start - b.start))[0];
+            return top && top.end - top.start <= clipCap ? { start: top.start, end: top.end } : null;
+        })();
+        const bestClipForm = bestHighlight ? html`<form class="ovv-best-clip" method="post" action="/u/${row.id}/clip"><input type="hidden" name="start" value="${exactSec(bestHighlight.start)}"><input type="hidden" name="end" value="${exactSec(bestHighlight.end)}"><button class="ovv-btn" type="submit" title="Clip the best moment (${fmtSpan(bestHighlight.start)}–${fmtSpan(bestHighlight.end)}), ${clipCap} seconds at most"><i class="ovg-fill" data-ov-icon="scissors" aria-hidden="true"></i> Clip the best moment · ${fmtSpan(bestHighlight.start)}–${fmtSpan(bestHighlight.end)}</button></form>` : '';
+        const clipForm = !viewerClip ? '' : signedIn(req)
+            ? actionMenu({ icon: 'scissors', label: 'Clip', title: `Make a clip of up to ${clipCap} seconds`, cls: 'ovv-clipper', body: html`<p class="ovv-pop-title">Make a clip</p>
+<form class="ovv-owner-form" method="post" action="/u/${row.id}/clip">
+<div class="ovv-clip-times">
+<label class="ovv-field"><span>Start</span><input name="start" type="text" inputmode="numeric" placeholder="0:00" pattern="[0-9:.]{1,12}" required></label>
+<label class="ovv-field"><span>End</span><input name="end" type="text" inputmode="numeric" placeholder="0:30" pattern="[0-9:.]{1,12}" required></label>
+</div>
+<p class="ovv-fine">Up to ${clipCap} seconds${row.duration_seconds ? `, within ${durationLabel(row.duration_seconds)}` : ''}. Times are m:ss or h:mm:ss. The clip is yours, private until you publish it.</p>
+<button class="ovv-btn ovv-btn--primary" type="submit"><i class="ovg-fill" data-ov-icon="scissors" aria-hidden="true"></i> Make clip</button>
+</form>` })
+            : html`<a class="ovv-btn" href="/auth/login?next=${encodeURIComponent(req.originalUrl)}" title="Sign in to make a clip of up to ${clipCap} seconds"><i class="ovg-fill" data-ov-icon="scissors" aria-hidden="true"></i> Clip</a>`;
         const cuts = cutsOn ? await ctx.videoCuts.forUpload(row) : [];
         const cutBusy = cuts.some((c) => ['queued', 'measuring', 'rendering'].includes(c.status));
         const reel = cutsOn ? await ctx.videoCuts.highlightsPlan(row) : null;
@@ -575,6 +644,7 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
         const lines = aiDone ? transcriptLines(ai.segments) : [];
         const side = ready ? companion({ kind: 'upload', id: row.id, watchId: row.watch_id || null, chat: null, chapters: chapterList.length > 1 ? chapterList : [],
             transcript: lines, long: Number(row.duration_seconds) >= 3600, downloads: false,
+            lineClip: viewerClip && signedIn(req) && ctx.videoCuts.sourceEligible(row) && Number.isFinite(Number(row.duration_seconds)) && Number(row.duration_seconds) > 0 ? { action: `/u/${row.id}/clip`, cap: clipCap, duration: Number(row.duration_seconds) || null } : null,
             notes: { chapters: 'Made by AI from the video', transcript: 'Written by AI from the audio — it can be wrong' } }) : null;
         const channelRows = ready && channel ? await up.channel(channel, 49).catch(() => []) : [];
         const channelCount = channelRows.length + (channelRows.some((x) => x.id === row.id) || !listed ? 0 : 1);
@@ -628,7 +698,7 @@ ${titleLine('Upload', row.title)}
 ${ownerBar}
 <div class="ovv-head-row">
 ${channel ? html`<div class="ovv-byline"><a class="ovv-avatar" href="/@${channel}" aria-hidden="true" tabindex="-1">${channel.slice(0, 1).toUpperCase()}${/^[A-Za-z0-9_]{1,32}$/.test(channel) ? html`<img src="${ctx.config.networkUrl}/avatar/${channel}" alt="" loading="lazy">` : ''}</a><div class="ovv-byline-text"><a class="ovv-channel-name" href="/@${channel}"${markAttr({ username: channel })}>@${channel}</a><span class="ovv-meta">${channelCount > 48 ? '48+ videos' : `${channelCount} ${channelCount === 1 ? 'video' : 'videos'}`}<span data-ovv-followers="${channel}" hidden></span></span></div>${own ? '' : html`<a class="ovv-btn ovv-follow" href="${livePublic}/@${channel}" data-ovv-follow="${channel}" title="Follow @${channel}"><i class="ovg-fill" data-ov-icon="plus" aria-hidden="true"></i> <span class="ovv-follow-w">Follow</span></a>`}</div>` : ''}
-${ready ? html`<div class="ovv-actions-shell"><div class="ovv-actions">${likes ? likeButton(likes, 'upload', row.seq) : ''}${saveForm}${raw(shareButton({ cls: 'ovv-btn', url: `${ctx.config.video.url}${watchPath}`, title: row.title, text: about, image: thumb || '', timeFrom: vod ? '.ovv-player' : null, kind: 'video', id: row.id }))}${watchMore({ path: watchPath, kind: 'video', items: [], extras: html`${vod ? partyLink(watchPath, row.title, vod) : ''}${raw(askAgent({ text: `About the video “${row.title}” on OpenVibe.Video (${ctx.config.video.url}${watchPath}): ` }))}` })}</div></div>` : ''}
+${ready ? html`<div class="ovv-actions-shell"><div class="ovv-actions">${likes ? likeButton(likes, 'upload', row.seq) : ''}${saveForm}${raw(shareButton({ cls: 'ovv-btn', url: `${ctx.config.video.url}${watchPath}`, title: row.title, text: about, image: thumb || '', timeFrom: vod ? '.ovv-player' : null, kind: 'video', id: row.id }))}${clipForm}${bestClipForm}${watchMore({ path: watchPath, kind: 'video', items: [], extras: html`${vod ? partyLink(watchPath, row.title, vod) : ''}${raw(askAgent({ text: `About the video “${row.title}” on OpenVibe.Video (${ctx.config.video.url}${watchPath}): ` }))}` })}</div></div>` : ''}
 </div>
 </div>
 </div>
@@ -762,6 +832,24 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
             return page(req, res, { title: 'Not started', body: html`<h1>The cut did not start</h1><p>${err.detail}</p><p><a href="${row.watch_id ? `/watch?v=${row.watch_id}` : `/u/${row.id}`}">Back to the video</a></p>` }, err.status);
         }
         return res.redirect(303, `/u/${row.id}#h-cut`);
+    });
+
+    // A viewer's clip of a public upload (M39): signed-in, same-site, inside the page's own gate;
+    // the cut itself is capped, private and credited to the clipper (cut.js viewerClip).
+    r.post('/u/:id/clip', mustSignIn('here'), async (req, res) => {
+        const row = await up.byId(req.params.id);
+        const who = whoOf(req);
+        if (!row || row.state === 'removed' || !await maySeeUpload(req, row)) return notFound(req, res);
+        if (!sameSite(req, res, `/u/${row.id}`)) return undefined;
+        const start = parseClock((req.body || {}).start);
+        const end = parseClock((req.body || {}).end);
+        try {
+            await ctx.videoCuts.request(row, { ...who, username: req.viewer && req.viewer.username }, 'trim', { start, end, viewerClip: true });
+        } catch (err) {
+            if (!(err instanceof UploadError)) throw err;
+            return page(req, res, { title: 'Not started', body: html`<h1>The clip did not start</h1><p>${err.detail}</p><p><a href="${row.watch_id ? `/watch?v=${row.watch_id}` : `/u/${row.id}`}">Back to the video</a></p>` }, err.status);
+        }
+        return res.redirect(303, '/me/videos?clipped=1');
     });
 
     r.post('/u/:id/delete', mustSignIn('here'), async (req, res) => {
