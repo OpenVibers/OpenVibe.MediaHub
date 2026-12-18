@@ -124,17 +124,35 @@ function startLive() {
     // Live's answer since T4 step 5: playback_url is the playlist, file_url the file.
     const hlsFirstVod = { ...secondVod, id: 105, title: 'Playlist first', playback_url: 'https://openvibe.media/o/med_105/master.m3u8',
         hls_url: 'https://openvibe.media/o/med_105/master.m3u8', file_url: 'https://openvibe.media/v/105' };
-    const state = { down: false, chatDown: false, commentPosts: [], detailSlowMs: 0 };
+    const state = { down: false, chatDown: false, commentPosts: [], detailSlowMs: 0, clip210Unlisted: false, clip210VodId: 0, warmCache: false, warm: new Map() };
     const server = http.createServer(async (req, res) => {
         const url = new URL(req.url, 'http://x');
+        let captureKey = null;
+        let authorityReq = false;   // ?fresh=1 against a Live that honours it (00:46)
         const json = (status, body) => {
             const text = JSON.stringify(body);
-            res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(text) });
+            res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(text), ...(authorityReq ? { 'Cache-Control': 'no-store', 'x-ov-fresh-read': '1' } : {}) });
             res.end(text);
+            if (captureKey && status >= 200 && status < 300) state.warm.set(captureKey, { status, text });
         };
         if (state.down) return json(503, { error: 'Live is down' });
 
         const p = url.pathname;
+        authorityReq = req.method === 'GET' && String(url.searchParams.get('fresh') || '') === '1' && !state.freshUnsupported;
+        // Live's shared-read cache (23:30, 00:23): detail answers are kept ten seconds and
+        // shared by path; only an authority read (?fresh=1) bypasses it -- a separate plain
+        // lookup can warm it just before any other revalidation. Authority reads do not
+        // populate the shared cache either.
+        if (state.warmCache && req.method === 'GET' && /^\/api\/(vods|clips)\/\d+$/.test(p)) {
+            const authority = authorityReq;
+            captureKey = authority ? null : p;
+            if (state.warm.has(p) && !authority) {
+                const hit = state.warm.get(p);
+                res.writeHead(hit.status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(hit.text) });
+                res.end(hit.text);
+                return;
+            }
+        }
         if (state.detailSlowMs && /^\/api\/(vods|clips)\/\d+/.test(p)) await new Promise((r) => setTimeout(r, state.detailSlowMs));
         // Who is live (Live's /api/streams): one stream to show, one marked adult (left out), one with a foreign thumbnail.
         if (p === '/api/streams') {
@@ -234,6 +252,8 @@ function startLive() {
         const vodDetail = /^\/api\/vods\/(\d+)$/.exec(p);
         if (vodDetail) {
             if (vodDetail[1] === '103') return json(404, { error: 'not found' });
+            if (vodDetail[1] === '6027') return json(200, { vod: { id: 6027, title: 'Skipped middle part', description: '', duration_seconds: 300, created_at: '2026-10-26T20:54:07.000Z', thumbnail_url: null, playback_url: 'https://openvibe.media/v/6027', file_url: 'https://openvibe.media/v/6027', visibility: 'public', username: 'Maticus', display_name: 'Maticus', stream_started_at: '2026-10-26 20:53:39', recording: { id: 'med_REC7', vod_id: 6027, joined: true, duration_seconds: 300, start_sec: 0, parts: [{ vod_id: 6027, start_sec: 0, duration_sec: 100, stream_offset_sec: 10 }, { vod_id: 6028, start_sec: 100, duration_sec: 100, stream_offset_sec: '' }, { vod_id: 6029, start_sec: 200, duration_sec: 100, stream_offset_sec: 210 }] } }, clips: [] });
+            if (vodDetail[1] === '6025') return json(200, { vod: { id: 6025, title: 'BIRD DRAMA', description: '', duration_seconds: 1899, created_at: '2026-10-26T20:54:07.000Z', thumbnail_url: null, playback_url: 'https://openvibe.media/v/6025', file_url: 'https://openvibe.media/v/6025', visibility: state.vod6025Private ? 'private' : 'public', username: 'Maticus', display_name: 'Maticus', stream_started_at: '2026-10-26 20:53:39', recording: { id: 'med_REC', vod_id: 6025, joined: true, duration_seconds: 1899, start_sec: 0, parts: [{ vod_id: 6025, start_sec: 0, duration_sec: 678, stream_offset_sec: 28 }, { vod_id: 6026, start_sec: 678, duration_sec: 1221, stream_offset_sec: 709 }] } }, clips: [] });
             if (vodDetail[1] === '101') {
                 if (state.vod101Private) {
                     let who = null;
@@ -253,6 +273,9 @@ function startLive() {
         const clipDetail = /^\/api\/clips\/(\d+)$/.exec(p);
         if (clipDetail) {
             if (clipDetail[1] === '201') return json(200, { clip: publicClip });
+            if (clipDetail[1] === '210') return json(200, { clip: { ...publicClip, id: 210, vod_id: 6025, title: 'Across the join', start_time: 600, end_time: 750, duration_seconds: 150, ...(state.clip210Unlisted ? { visibility: 'unlisted' } : {}), ...(state.clip210VodId ? { vod_id: state.clip210VodId } : {}) } });
+            if (clipDetail[1] === '212') return json(200, { clip: { ...publicClip, id: 212, vod_id: 6027, title: 'Across a skipped part', start_time: 50, end_time: 250, duration_seconds: 200 } });
+            if (clipDetail[1] === '211') return json(200, { clip: { ...publicClip, id: 211, vod_id: 6025, title: 'Disagreeing window', start_time: 600, end_time: 5000, duration_seconds: 50 } });
             if (clipDetail[1] === '206') return json(200, { clip: { ...publicClip, id: 206, vod_id: 102, title: 'A clip from an unlisted recording' } });
             if (clipDetail[1] === '207') return json(200, { clip: { ...publicClip, id: 207, start_time: 3600, end_time: 3610, duration_seconds: 10, title: 'A late clip' } });
             if (clipDetail[1] === '208') return json(200, { clip: { ...publicClip, id: 208, start_time: 5, end_time: 13, duration_seconds: 100, title: 'A clip whose duration lies' } });
@@ -297,7 +320,12 @@ function startLive() {
             url: `http://127.0.0.1:${server.address().port}`,
             setDown: (v) => { state.down = v; },
             setVod101Private: (v) => { state.vod101Private = v; },
+            setVod6025Private: (v) => { state.vod6025Private = v; },
+            setClip210Unlisted: (v) => { state.clip210Unlisted = v; },
+            setClip210VodId: (v) => { state.clip210VodId = v; },
             setDetailSlowMs: (v) => { state.detailSlowMs = v; },
+            setWarmCache: (v) => { state.warmCache = v; if (!v) state.warm.clear(); },
+            setFreshUnsupported: (v) => { state.freshUnsupported = v; },
             setWithRevokedClip: (v) => { state.withRevokedClip = v; },
             setChatDown: (v) => { state.chatDown = v; },
             commentPosts: state.commentPosts,
@@ -1226,6 +1254,72 @@ function countOccurrences(haystack, needle) {
         assert.strictEqual(disagree.status, 200, 'a clip whose fields disagree serves chapters');
         assert.ok(!disagree.text.includes('main'), 'chapters past the duration bound are excluded');
         assert.ok(disagree.text.includes('00:00:05.000 --> 00:00:10.000'), 'the last cue stops at the duration bound, not the far end_time');
+    });
+
+    await check('a clip from a joined recording lists the source parts it spans (M69)', async () => {
+        const page = (await getVideo('/c/210')).text;
+        assert.ok(page.includes('ovv-about-parts'), 'the source parts list renders');
+        assert.ok(page.includes('Part 1') && page.includes('Part 2'), 'both spanned parts are listed (600-750 crosses the join at 678)');
+        assert.ok(page.includes('href="/v/6025?t=678"'), 'part 2 links to the source at its start');
+        const plain = (await getVideo('/c/201')).text;
+        assert.ok(!plain.includes('ovv-about-parts'), 'a clip from an unjoined recording lists no parts');
+        // Disagreeing fields (20:14): end_time says 5000, duration says the clip stops at 650 --
+        // clipWindowOf takes the earlier stop, so part 2 (starts 678) is not listed.
+        const disagreePage = (await getVideo('/c/211')).text;
+        assert.ok(disagreePage.includes('ovv-about-parts') && disagreePage.includes('Part 1'), 'the disagreeing clip still spans part 1');
+        assert.ok(!disagreePage.includes('Part 2'), 'an end_time past the duration bound lists no parts the clip never reaches');
+        // Revoked source (20:14): the catalog copy was warmed public by the reads above; the parts
+        // list reads fresh, so a newly private source exposes no part timings.
+        live.setVod6025Private(true);
+        try {
+            const revoked = (await getVideo('/c/210')).text;
+            assert.ok(!revoked.includes('ovv-about-parts'), 'a revoked source exposes no part timings (fresh read, fail closed)');
+        } finally { live.setVod6025Private(false); }
+        // The clip itself unlisted fresh (22:03): the parts list goes even though the source
+        // is still public -- both objects are checked on the fresh reads.
+        live.setClip210Unlisted(true);
+        try {
+            const unlisted = (await getVideo('/c/210')).text;
+            assert.ok(!unlisted.includes('ovv-about-parts'), 'a freshly unlisted clip lists no source parts');
+        } finally { live.setClip210Unlisted(false); }
+        // Original ordinals (22:03): the middle part is unverified and skipped, so the third
+        // part keeps its producer number instead of renumbering to Part 2.
+        const skipped = (await getVideo('/c/212')).text;
+        assert.ok(skipped.includes('Part 1') && skipped.includes('Part 3'), 'verified parts keep their original numbers');
+        assert.ok(!skipped.includes('Part 2'), 'the skipped middle part is not renumbered into Part 2');
+        // Re-pointed clip (23:20): the fresh clip names a different (public) recording than
+        // the catalog clip this page links to -- window, source and links would disagree, so
+        // the parts list is omitted rather than mixed.
+        live.setClip210VodId(6027);
+        try {
+            const repointed = (await getVideo('/c/210')).text;
+            assert.ok(!repointed.includes('ovv-about-parts'), 'a clip re-pointed at another recording lists no parts from either');
+        } finally { live.setClip210VodId(0); }
+        // Warm upstream cache (23:30): the gate's fresh reads revalidate past the warmed
+        // public copies, so a revocation the cache has not caught up with still hides parts.
+        live.setWarmCache(true);
+        try {
+            const warmed = (await getVideo('/c/210')).text;
+            assert.ok(warmed.includes('ovv-about-parts'), 'with a warm upstream cache the public parts list renders (and fills it)');
+            live.setVod6025Private(true);
+            try {
+                const revokedWarm = (await getVideo('/c/210')).text;
+                assert.ok(!revokedWarm.includes('ovv-about-parts'), 'source revoked while the upstream cache is warm: no part timings');
+            } finally { live.setVod6025Private(false); }
+            live.setClip210Unlisted(true);
+            try {
+                const unlistedWarm = (await getVideo('/c/210')).text;
+                assert.ok(!unlistedWarm.includes('ovv-about-parts'), 'clip unlisted while the upstream cache is warm: no parts');
+            } finally { live.setClip210Unlisted(false); }
+        } finally { live.setWarmCache(false); }
+        // Fresh unsupported by the deployed Live (00:46): its answers carry no no-store, so
+        // the gate cannot trust them -- part timings suppress entirely until corrected Live lands.
+        live.setFreshUnsupported(true);
+        try {
+            const unsupported = (await getVideo('/c/210')).text;
+            assert.ok(!unsupported.includes('ovv-about-parts'), 'fresh unsupported: no part timings');
+        } finally { live.setFreshUnsupported(false); }
+        assert.ok((await getVideo('/c/210')).text.includes('ovv-about-parts'), 'fresh supported again: parts return');
     });
 
     await t.close();

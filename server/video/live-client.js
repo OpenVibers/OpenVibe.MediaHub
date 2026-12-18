@@ -47,7 +47,8 @@ class LiveUnavailableError extends Error {
 }
 
 function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console } = {}) {
-    const cache = new Map();   // url → { at, value }
+    const cache = new Map();
+    // (freshness proof rides on each fresh response itself, below -- never a shared marker)
 
     function hit(key) {
         const entry = cache.get(key);
@@ -86,7 +87,11 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
 
     const refreshing = new Map();   // url → the load that refreshes it
     async function getJson(path, { fresh = false } = {}) {
-        const url = `${config.video.liveUrl}${path}`;
+        // A fresh read is an authority read: ?fresh=1 asks Live to bypass its shared-read
+        // cache and record no view (Live PR for the serve-time rechecks), so a warmed public
+        // answer cannot outlive a revocation. The query is also part of the URL here, so this
+        // client's own cache never answers it.
+        const url = `${config.video.liveUrl}${path}${fresh ? `${path.includes('?') ? '&' : '?'}fresh=1` : ''}`;
         const cached = fresh ? undefined : hit(url);
         if (cached !== undefined) return cached;
         const entry = cache.get(url);
@@ -112,6 +117,8 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
             return unavailable(url, err && err.name);
         }
 
+        const freshProof = fresh && res.headers && typeof res.headers.get === 'function'
+            ? String(res.headers.get('x-ov-fresh-read') || '') === '1' : false;
         if (res.status === 404) return null;
         if (!res.ok) {
             if (fresh) throw new LiveUnavailableError(`OpenVibe.Live answered ${res.status}; try again in a minute.`);
@@ -124,6 +131,11 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
         } catch {
             if (fresh) throw new LiveUnavailableError('OpenVibe.Live did not answer with JSON.');
             return unavailable(url, 'not JSON');
+        }
+        if (fresh && body && typeof body === 'object') {
+            // Explicit per-response freshness proof (00:58): this exact response came down
+            // the authority path. Non-enumerable: the body is otherwise untouched.
+            Object.defineProperty(body, '_freshProof', { value: freshProof === true, enumerable: false });
         }
         return fresh ? body : remember(url, body);
     }
@@ -248,8 +260,9 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
         vod(id) {
             return getJson(`/api/vods/${id}`);
         },
-        /** One detail read at serve time (re-check 10:57): fresh from Live, never the stale-revalidate cache,
-         *  so a warmed public answer cannot outlive the item going private. Null when Live says 404. */
+        /** One detail read at serve time (re-check 10:57): an authority read (?fresh=1 -- bypasses Live's
+         *  shared-read cache and records no view), never this client's stale-revalidate cache, so a warmed
+         *  public answer cannot outlive the item going private. Null when Live says 404. */
         currentVod(id) {
             return getJson(`/api/vods/${id}`, { fresh: true });
         },
