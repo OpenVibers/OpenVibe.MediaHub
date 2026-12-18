@@ -21,8 +21,10 @@ const quiet = { warn() {}, log() {}, info() {} };
         const pgDir = path.join(root, 'pg');
         const partialDir = path.join(root, 'migrations-partial');
         fs.mkdirSync(partialDir);
+        // The partial set stops at 0040 whatever lands after it (0044 included): a database
+        // that skipped 0041-0043 but applied a later migration can never upgrade in place.
         for (const f of fs.readdirSync(MIGRATIONS)) {
-            if (f.endsWith('.sql') && !NEW.includes(f)) fs.copyFileSync(path.join(MIGRATIONS, f), path.join(partialDir, f));
+            if (f.endsWith('.sql') && !NEW.includes(f) && Number.parseInt(f.slice(0, 4), 10) < 41) fs.copyFileSync(path.join(MIGRATIONS, f), path.join(partialDir, f));
         }
         let after;
         try {

@@ -125,7 +125,7 @@ function startLive() {
     // Live's answer since T4 step 5: playback_url is the playlist, file_url the file.
     const hlsFirstVod = { ...secondVod, id: 105, title: 'Playlist first', playback_url: 'https://openvibe.media/o/med_105/master.m3u8',
         hls_url: 'https://openvibe.media/o/med_105/master.m3u8', file_url: 'https://openvibe.media/v/105' };
-    const state = { down: false, chatDown: false, commentPosts: [], detailSlowMs: 0, vod101Private: false, vod101Unlisted: false, clip210Unlisted: false, clip210VodId: 0, warmCache: false, warm: new Map() };
+    const state = { down: false, chatDown: false, commentPosts: [], detailSlowMs: 0, vod101Private: false, vod101Unlisted: false, vod101Visibility: null, clip210Unlisted: false, clip210VodId: 0, clip201Visibility: null, clip201Window: null, clip201Gone: false, clip201Title: null, clip201Detached: false, clip201AltVersion: false, clip201AltHls: false, clip201AltTranscript: false, warmCache: false, warm: new Map() };
     const server = http.createServer(async (req, res) => {
         const url = new URL(req.url, 'http://x');
         let captureKey = null;
@@ -262,7 +262,7 @@ function startLive() {
                     try { who = JSON.parse(Buffer.from(String(req.headers.authorization || '').split(' ')[1].split('.')[1] || '', 'base64url').toString('utf8')).username || null; } catch { who = null; }
                     if (who !== 'streamer') return json(404, { error: 'not found' });
                 }
-                return json(200, { vod: publicVod, clips: [clipListItem] });
+                return json(200, { vod: state.vod101Visibility ? { ...publicVod, visibility: state.vod101Visibility } : publicVod, clips: [clipListItem] });
             }
             if (vodDetail[1] === '102') return json(200, { vod: unlistedVod, clips: [] });
             if (vodDetail[1] === '104') return json(200, { vod: secondVod, clips: [] });
@@ -274,10 +274,16 @@ function startLive() {
         }
         const clipDetail = /^\/api\/clips\/(\d+)$/.exec(p);
         if (clipDetail) {
-            if (clipDetail[1] === '201') return json(200, { clip: publicClip });
+            if (clipDetail[1] === '201') {
+                if (state.clip201Gone) return json(404, { error: 'not found' });
+                return json(200, { clip: { ...publicClip, ...(state.clip201Visibility ? { visibility: state.clip201Visibility } : {}), ...(state.clip201Window ? { start_time: state.clip201Window[0], end_time: state.clip201Window[1] } : {}), ...(state.clip201Title ? { title: state.clip201Title } : {}), ...(state.clip201Detached ? { vod_id: null } : {}), ...(state.clip201AltVersion ? { playback_url: 'https://openvibe.media/c/201-alt', file_url: 'https://openvibe.media/c/201-alt.mp4', hls_url: 'https://openvibe.media/o/med_201alt/master.m3u8' } : {}), ...(state.clip201AltHls ? { hls_url: 'https://openvibe.media/o/med_201new/master.m3u8' } : {}), ...(state.clip201ObjectId ? { object_id: state.clip201ObjectId } : {}), ...(state.clip201AltTranscript ? { ai_transcript_json: [{ start: 4, end: 8, text: 'CURRENT-TEXT' }] } : {}) } });
+            }
             if (clipDetail[1] === '210') return json(200, { clip: { ...publicClip, id: 210, vod_id: 6025, title: 'Across the join', start_time: 600, end_time: 750, duration_seconds: 150, ...(state.clip210Unlisted ? { visibility: 'unlisted' } : {}), ...(state.clip210VodId ? { vod_id: state.clip210VodId } : {}) } });
             if (clipDetail[1] === '212') return json(200, { clip: { ...publicClip, id: 212, vod_id: 6027, title: 'Across a skipped part', start_time: 50, end_time: 250, duration_seconds: 200 } });
             if (clipDetail[1] === '211') return json(200, { clip: { ...publicClip, id: 211, vod_id: 6025, title: 'Disagreeing window', start_time: 600, end_time: 5000, duration_seconds: 50 } });
+            if (clipDetail[1] === '215') return json(200, { clip: { ...publicClip, id: 215, title: 'Fractional clip', start_time: 5.5, end_time: 15.25, duration_seconds: 9.75 } });
+            if (clipDetail[1] === '216') return json(200, { clip: { ...publicClip, id: 216, title: 'Windowless clip', start_time: undefined, end_time: undefined, duration_seconds: undefined } });
+            if (clipDetail[1] === '214') return json(200, { clip: { ...publicClip, id: 214, title: 'An unlisted clip', visibility: 'unlisted' } });
             if (clipDetail[1] === '206') return json(200, { clip: { ...publicClip, id: 206, vod_id: 102, title: 'A clip from an unlisted recording' } });
             if (clipDetail[1] === '207') return json(200, { clip: { ...publicClip, id: 207, start_time: 3600, end_time: 3610, duration_seconds: 10, title: 'A late clip' } });
             if (clipDetail[1] === '208') return json(200, { clip: { ...publicClip, id: 208, start_time: 5, end_time: 13, duration_seconds: 100, title: 'A clip whose duration lies' } });
@@ -322,10 +328,20 @@ function startLive() {
             url: `http://127.0.0.1:${server.address().port}`,
             setDown: (v) => { state.down = v; },
             setVod101Private: (v) => { state.vod101Private = v; },
+            setVod101Visibility: (v) => { state.vod101Visibility = v; },
             setVod101Unlisted: (v) => { state.vod101Unlisted = v; },
             setVod6025Private: (v) => { state.vod6025Private = v; },
             setClip210Unlisted: (v) => { state.clip210Unlisted = v; },
             setClip210VodId: (v) => { state.clip210VodId = v; },
+            setClip201Visibility: (v) => { state.clip201Visibility = v; },
+            setClip201Gone: (v) => { state.clip201Gone = v; },
+            setClip201Title: (v) => { state.clip201Title = v; },
+            setClip201Detached: (v) => { state.clip201Detached = v; },
+            setClip201AltVersion: (v) => { state.clip201AltVersion = v; },
+            setClip201AltHls: (v) => { state.clip201AltHls = v; },
+            setClip201AltTranscript: (v) => { state.clip201AltTranscript = v; },
+            setClip201ObjectId: (v) => { state.clip201ObjectId = v; },
+            setClip201Window: (v) => { state.clip201Window = v; },
             setDetailSlowMs: (v) => { state.detailSlowMs = v; },
             setWarmCache: (v) => { state.warmCache = v; if (!v) state.warm.clear(); },
             setFreshUnsupported: (v) => { state.freshUnsupported = v; },
@@ -525,6 +541,30 @@ function countOccurrences(haystack, needle) {
         assert.strictEqual(q.get('title'), 'A public recording');
     });
 
+    await check('a chapter moment is its own page (M45): title, description, canonical, strip', async () => {
+        const r = await getVideo('/v/101?t=10');
+        assert.strictEqual(r.status, 200);
+        assert.match(r.text, /<title>Intro &amp; setup — A public recording \(@streamer, Oct 12, 2026\)/, 'the moment titles the page');
+        assert.ok(r.text.includes('<link rel="canonical" href="https://openvibe.video/v/101?t=10">'), 'the canonical is the moment address its Clip part already carried');
+        assert.ok(r.text.includes('<meta name="description" content="Intro &amp; setup"'), 'the description is the moment (the stub transcript has no lines inside this chapter)');
+        assert.ok(r.text.includes('class="ovv-moment"') && r.text.includes('Intro &amp; setup') && r.text.includes('0:10–0:30'), 'the strip names the chapter and its range');
+        const plain = await getVideo('/v/101?t=11');
+        assert.ok(!plain.text.includes('class="ovv-moment"'), 'a t= between chapters is just the video page');
+        assert.ok(plain.text.includes('<link rel="canonical" href="https://openvibe.video/v/101">'), 'and keeps the video canonical');
+        // Eligibility (re-check): unlisted means no moment page even though the chapters exist.
+        live.setVod101Visibility('unlisted');
+        const unlistedText = (await getVideo('/v/101?t=10')).text;
+        live.setVod101Visibility(null);
+        assert.ok(!unlistedText.includes('class="ovv-moment"'), 'an unlisted recording gets no moment page, chapters or not');
+        // A clip moment rides its borrowed source only while that source is currently public.
+        const clipMoment = await getVideo('/c/201?t=5');
+        assert.ok(clipMoment.text.includes('class="ovv-moment"'), 'a clip moment renders over a currently-public source');
+        live.setVod101Visibility('unlisted');
+        const clipRestrictedText = (await getVideo('/c/201?t=5')).text;
+        live.setVod101Visibility(null);
+        assert.ok(!clipRestrictedText.includes('class="ovv-moment"'), 'no clip moment from a borrowed source that is no longer public');
+    });
+
     await check('an agent recording replays its steps and takes chapters from started steps', async () => {
         const page = await getVideo('/v/104');
         assert.strictEqual(page.status, 200);
@@ -553,6 +593,29 @@ function countOccurrences(haystack, needle) {
         assert.strictEqual(cld.creator.url, 'https://openvibe.video/@clipper');
         assert.strictEqual(cld.isLiveBroadcast, undefined);
         assert.deepStrictEqual(cld.isPartOf, { '@type': 'VideoObject', url: 'https://openvibe.video/v/101' }, 'part of its recording');
+        const clipLdNode = graphOf(r.text).find((x) => x['@type'] === 'Clip');
+        assert.ok(clipLdNode && clipLdNode.url === 'https://openvibe.video/c/201', 'the clip page carries a JSON-LD Clip node beside the VideoObject (M70)');
+        assert.strictEqual(clipLdNode.startOffset, 5, 'Clip startOffset is the window start in the source');
+        assert.strictEqual(clipLdNode.endOffset, 15, 'Clip endOffset is the window stop');
+        assert.deepStrictEqual(clipLdNode.partOfVideo, { '@type': 'VideoObject', url: 'https://openvibe.video/v/101' }, 'Clip partOfVideo names its recording');
+        const fracLd = graphOf((await getVideo('/c/215')).text).find((x) => x['@type'] === 'Clip');
+        assert.ok(fracLd && fracLd.startOffset === 5.5 && fracLd.endOffset === 15.25, 'fractional Clip offsets stay exact, never floored');
+        assert.strictEqual(graphOf((await getVideo('/c/216')).text).find((x) => x['@type'] === 'Clip'), undefined, 'a clip with no mappable window carries no Clip node');
+        const unlistedPage = (await getVideo('/c/214')).text;
+        assert.ok(!unlistedPage.includes('application/ld+json'), 'an unlisted clip carries no structured data at all: no Clip node (20:41) and no VideoObject source claim');
+        live.setVod101Private(true);
+        try {
+            const revokedPage = (await getVideo('/c/201')).text;
+            assert.ok(!revokedPage.includes('application/ld+json'), 'a source that becomes private after warm-up drops the Clip node and the VideoObject source link together (fresh read)');
+        } finally { live.setVod101Private(false); }
+        // Ring re-check: warm the public clip (r above), then unlist ONLY the clip -- the
+        // final authority reads its visibility fresh, so both relationships disappear even
+        // though the catalog/entry copy was warmed public.
+        live.setClip201Visibility('unlisted');
+        try {
+            const clipUnlistedPage = (await getVideo('/c/201')).text;
+            assert.ok(!clipUnlistedPage.includes('application/ld+json'), 'a clip unlisted after warm-up drops partOfVideo and isPartOf together');
+        } finally { live.setClip201Visibility(null); }
         assert.strictEqual(cld.duration, 'PT10S');
         assert.ok(r.text.includes('src="https://openvibe.media/c/201"'), 'the clip playback url');
         assert.ok(r.text.includes('Made by <span data-ov-user="clipper">Clipper</span>'), 'attributed to the person who made it, marked');
@@ -692,6 +755,7 @@ function countOccurrences(haystack, needle) {
         assert.ok(following.text.includes('href="https://openvibe.live/channels">Browse channels</a>'));
     });
 
+
     await check('a detail lookup slower than the enrichment budget does not hold the cold sitemap (re-check 16:22)', async () => {
         live.setDetailSlowMs(4000);
         live.setWithRevokedClip(true);
@@ -738,6 +802,98 @@ function countOccurrences(haystack, needle) {
         assert.ok(!map.includes('/v/102?t='), 'no moment from the unlisted recording, chapters or not');
         assert.ok(!map.includes('/c/203?t='), 'no moment from the private clip');
         assert.ok(!map.includes('/c/206?t='), 'no moment from a public clip whose source is not public');
+    });
+
+    await check('the sitemap carries listed uploads\' chapter moments, and no moment whose audience is not public (M49)', async () => {
+        const kim = t.network.addUser('kim');
+        const sam = t.network.addUser('sam');
+        const make = async (cookie, title) => {
+            const sameSite = { Cookie: cookie, Origin: 'https://openvibe.video', 'Sec-Fetch-Site': 'same-origin' };
+            const start = await request(t.base, '/api/v1/videos', 'openvibe.video', { method: 'POST', body: JSON.stringify({ title, size: 10, content_type: 'video/mp4', name: 'v.mp4', visibility: 'public' }), headers: sameSite });
+            const id = JSON.parse(start.text).upload.id;
+            await request(t.base, `/api/v1/videos/${id}/parts/1`, 'openvibe.video', { method: 'PUT', body: Buffer.alloc(10, 1), headers: { ...sameSite, 'Content-Type': 'application/octet-stream' } });
+            await request(t.base, `/api/v1/videos/${id}/complete`, 'openvibe.video', { method: 'POST', headers: sameSite });
+            return id;
+        };
+        const db = t.ctx.s.db;
+        const pubId = await make(t.signIn(kim), 'Moment stairs');
+        const linkId = await make(t.signIn(sam), 'Moment hills');
+        for (let i = 0; i < 60; i++) { const n = await db.maybe("SELECT count(*)::int AS n FROM video_uploads WHERE status <> 'ready'"); if (!n || !n.n) break; await new Promise((r) => setTimeout(r, 50)); }
+        const aiRow = (id) => db.query(`INSERT INTO video_upload_ai (upload_id, status, attempts, overview, chapters, segments, highlights, language, updated_at) VALUES ($1, 'done', 1, '', $2, '[]', '[]', 'en', '2026-01-01T00:00:00.000Z') ON CONFLICT (upload_id) DO UPDATE SET status = 'done', chapters = $2, updated_at = EXCLUDED.updated_at`, [id, JSON.stringify([{ start: 0, title: 'Opening' }, { start: 30, title: 'The middle' }])]);
+        await aiRow(pubId);
+        await aiRow(linkId);
+        await db.query("DELETE FROM shares WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [linkId]);
+        await t.ctx.sharing.register(`user:${sam.subject}`, 'video', linkId, 'link');
+        const map = (await getVideo('/sitemap.xml')).text.replace(/&amp;/g, '&');
+        const watchOf = async (id) => (await db.maybe('SELECT watch_id FROM video_uploads WHERE id = $1', [id])).watch_id;
+        const pubAt = (await watchOf(pubId)) ? `/watch?v=${await watchOf(pubId)}` : `/u/${pubId}`;
+        const linkAt = (await watchOf(linkId)) ? `/watch?v=${await watchOf(linkId)}` : `/u/${linkId}`;
+        const sep = (at) => (at.includes('?') ? '&' : '?');
+        assert.ok(map.includes(`<loc>https://openvibe.video${pubAt}${sep(pubAt)}t=30</loc>`), 'the public upload\'s chapter moment is in the sitemap');
+        // The channel entry only exists from a build that saw the upload: expire the warm
+        // snapshot and poll for the rebuilt one carrying it.
+        { const realNow = Date.now; Date.now = () => realNow() + 11 * 60 * 1000; try { await getVideo('/sitemap.xml'); } finally { Date.now = realNow; } }
+        let channelMap = '';
+        for (let i = 0; i < 60 && !channelMap.includes('<loc>https://openvibe.video/@kim</loc>'); i++) { channelMap = (await getVideo('/sitemap.xml')).text.replace(/&amp;/g, '&'); if (!channelMap.includes('<loc>https://openvibe.video/@kim</loc>')) await new Promise((r) => setTimeout(r, 250)); }
+        assert.ok(channelMap.includes('<loc>https://openvibe.video/@kim</loc>'), 'the upload-only channel entry is in the sitemap while its upload is public');
+        assert.ok(!map.includes(`${linkAt}${sep(linkAt)}t=`), 'a link-audience upload contributes no moments, legacy bit notwithstanding');
+        // Immediate revoke-serve (20:53): the cached XML was just built with the moment in it;
+        // demoting the share takes it out of the very next serve, no rebuild waited for.
+        await db.query("DELETE FROM shares WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [pubId]);
+        await t.ctx.sharing.register(`user:${kim.subject}`, 'video', pubId, 'link');
+        const revokedRes = await getVideo('/sitemap.xml');
+        const revokedMap = revokedRes.text.replace(/&amp;/g, '&');
+        assert.ok(!revokedMap.includes(`${pubAt}${sep(pubAt)}t=`), 'a moment revoked after the build leaves the next serve at once');
+        assert.ok(!revokedMap.includes(`<loc>https://openvibe.video${pubAt}</loc>`), 'warm revocation takes the watch URL out too, not only its moments');
+        assert.ok(!revokedMap.includes('<loc>https://openvibe.video/@kim</loc>'), 'and the upload-only channel leaves in the same answer (one visibility snapshot for watch, channel and moments, 11:20)');
+        assert.ok(/max-age=0/.test(revokedRes.headers['cache-control'] || '') && !/max-age=[1-9]/.test(revokedRes.headers['cache-control'] || ''), `the sitemap serves with zero cache lifetime, never an hour (got ${revokedRes.headers['cache-control']})`);
+        await db.query("DELETE FROM shares WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [pubId]);
+        const restoredMap = (await getVideo('/sitemap.xml')).text.replace(/&amp;/g, '&');
+        assert.ok(restoredMap.includes(`<loc>https://openvibe.video${pubAt}${sep(pubAt)}t=30</loc>`), 'public again: the moment is served again (cache untouched)');
+        // Removal (11:31): rebuild once so the warm cache carries the watch entry again, then
+        // remove the upload exactly as uploads.js does (state only, share untouched) and serve:
+        // watch, channel and moments all leave in the same answer -- a verdict read from the
+        // cached row would still see public share+visibility and keep emitting them.
+        { const realNow = Date.now; Date.now = () => realNow() + 11 * 60 * 1000; try { await getVideo('/sitemap.xml'); } finally { Date.now = realNow; } }
+        let rebuiltPub = '';
+        for (let i = 0; i < 60 && !rebuiltPub.includes(`<loc>https://openvibe.video${pubAt}</loc>`); i++) { rebuiltPub = (await getVideo('/sitemap.xml')).text.replace(/&amp;/g, '&'); if (!rebuiltPub.includes(`<loc>https://openvibe.video${pubAt}</loc>`)) await new Promise((r) => setTimeout(r, 250)); }
+        assert.ok(rebuiltPub.includes(`<loc>https://openvibe.video${pubAt}</loc>`), 'the rebuilt cache carries the watch entry again');
+        await db.query("UPDATE video_uploads SET state = 'removed' WHERE id = $1", [pubId]);
+        const removedMap = (await getVideo('/sitemap.xml')).text.replace(/&amp;/g, '&');
+        assert.ok(!removedMap.includes(`<loc>https://openvibe.video${pubAt}</loc>`), 'a removed upload loses its watch URL on the very next serve');
+        assert.ok(!removedMap.includes(`${pubAt}${sep(pubAt)}t=`), 'and its chapter moments');
+        assert.ok(!removedMap.includes('<loc>https://openvibe.video/@kim</loc>'), 'and its upload-only channel entry');
+    });
+
+    await check('the serve rechecks the exact candidate ids, not a second top-500 (11:40)', async () => {
+        // 500 public uploads plus one newer private: the build's latest(500) still carries
+        // every public watch entry, and the serve-time recheck must verdict those exact ids --
+        // a second audience-blind top-500 scan would push the oldest public upload out and
+        // drop its watch URL.
+        const db = t.ctx.s.db;
+        const owner = t.network.addUser('boundary');
+        const idOf = (i) => `vup_T${String(i).padStart(6, '0')}`;
+        const ins = (id, visibility) => db.query(`INSERT INTO video_uploads (id, watch_id, owner, owner_username, title, description, visibility, media_vod_id, content_type, size_bytes, part_size, parts_expected, parts_received, status, state, created_at, updated_at, ready_at) VALUES ($1, NULL, $2, 'boundary', $3, '', $4, NULL, 'video/mp4', 10, 10, 1, 1, 'ready', 'active', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`, [id, `user:${owner.subject}`, `Boundary ${id}`, visibility]);
+        try {
+            for (let i = 1; i <= 500; i++) await ins(idOf(i), 'public');
+            await ins(idOf(501), 'private');
+            // Expire once (M50's pattern), then poll on the real clock: holding the mock
+            // through the polls would stamp the client catalog cache in the future and
+            // poison later checks' list reads.
+            { const realNow = Date.now; Date.now = () => realNow() + 11 * 60 * 1000; try { await getVideo('/sitemap.xml'); } finally { Date.now = realNow; } }
+            const oldest = `<loc>https://openvibe.video/u/${idOf(1)}</loc>`;
+            let map = '';
+            for (let i = 0; i < 60 && !map.includes(oldest); i++) { map = (await getVideo('/sitemap.xml')).text.replace(/&amp;/g, '&'); if (!map.includes(oldest)) await new Promise((r) => setTimeout(r, 250)); }
+            assert.ok(map.includes(oldest), 'the oldest of 500 public uploads keeps its watch entry with a newer private upload present');
+            assert.ok(!map.includes(`/u/${idOf(501)}</loc>`), 'and the private newest upload has no entry');
+        } finally {
+            await db.query("DELETE FROM video_uploads WHERE id LIKE 'vup_T0%'");
+            // Settle the cache past the deletion before later checks: expire once and poll
+            // until the boundary entries are gone, so no stale in-flight build (joined by a
+            // later check's expire) can serve a snapshot from before its uploads existed.
+            { const realNow = Date.now; Date.now = () => realNow() + 11 * 60 * 1000; try { await getVideo('/sitemap.xml'); } finally { Date.now = realNow; } }
+            for (let i = 0; i < 60; i++) { const text = (await getVideo('/sitemap.xml')).text.replace(/&amp;/g, '&'); if (!text.includes(`/u/${idOf(1)}</loc>`)) break; await new Promise((r) => setTimeout(r, 250)); }
+        }
     });
 
     await check('wall-clock and relative ?t= redirect to the numeric offset (M51)', async () => {
@@ -880,20 +1036,19 @@ function countOccurrences(haystack, needle) {
         await request(t.base, `/api/v1/videos/${idB}/complete`, 'openvibe.video', { method: 'POST', headers: sameSiteB });
         for (let i = 0; i < 80; i++) { const rowB = await db.maybe('SELECT status, thumbnail_url FROM video_uploads WHERE id = $1', [idB]); if (rowB && rowB.status === 'ready' && rowB.thumbnail_url) break; await new Promise((r) => setTimeout(r, 50)); }
         live.setDetailSlowMs(4000);
-        const cuts = t.ctx.videoCuts;
-        assert.ok(cuts && cuts.effectivePublic, 'the cuts service is reachable from the test');
-        const realEffective = cuts.effectivePublic;
+        const realMany = t.ctx.s.db.many;
+        assert.ok(typeof realMany === 'function', 'the db is reachable from the test');
         let delayed = false;
         try {
             await expire();   // stale answer, background rebuild starts: verdicts fast (both uploads public), enrichment crawls
-            cuts.effectivePublic = async (row) => { delayed = true; await new Promise((r) => setTimeout(r, 2500)); return realEffective(row); };
+            t.ctx.s.db.many = async (sql, params) => { if (String(sql).includes('share_audience')) { delayed = true; await new Promise((r) => setTimeout(r, 2500)); } return realMany(sql, params); };
             const during = await getVideo('/sitemap.xml');
             const duringText = during.text.replace(/&amp;/g, '&');
             assert.ok(delayed, 'the verification really was slow');
             assert.ok(duringText.includes(titleLoc), 'the pinned snapshot (with the first upload) is served');
             assert.ok(!duringText.includes('Sitemap second'), 'though the newer build (with the second upload) published during the check');
         } finally {
-            cuts.effectivePublic = realEffective;
+            t.ctx.s.db.many = realMany;
             live.setDetailSlowMs(0);
         }
         const afterText = (await pollFor('Sitemap second')) || '';
@@ -903,7 +1058,17 @@ function countOccurrences(haystack, needle) {
     await check('a mixed channel keeps only its Live items day once its newer upload is revoked (re-check 18:11)', async () => {
         const db = t.ctx.s.db;
         const expire = async () => { const realNow = Date.now; Date.now = () => realNow() + 11 * 60 * 1000; try { await getVideo('/sitemap.xml'); } finally { Date.now = realNow; } };
-        const pollFor = async (needle) => { for (let i = 0; i < 60; i++) { const text = (await getVideo('/sitemap.xml')).text.replace(/&amp;/g, '&'); if (text.includes(needle)) return text; await new Promise((r) => setTimeout(r, 250)); } return null; };
+        const pollFor = async (needle, { expireWhileWaiting = false } = {}) => {
+            for (let i = 0; i < 60; i++) {
+                // A previous stale serve can have left a rebuild that sampled before the upload was ready.
+                // Exercise a new TTL expiry while waiting for the post-publication sitemap generation.
+                if (expireWhileWaiting) await expire();
+                const text = (await getVideo('/sitemap.xml')).text.replace(/&amp;/g, '&');
+                if (text.includes(needle)) return text;
+                await new Promise((r) => setTimeout(r, 250));
+            }
+            return null;
+        };
         const streamerDay = (xml) => { const m = /<loc>https:\/\/openvibe\.video\/@streamer<\/loc>(?:<lastmod>([^<]*)<\/lastmod>)?/.exec(xml || ''); return m && m[1] ? m[1] : null; };
         // The channel's own day first, from its Live items alone ('streamer' owns the public recording).
         await expire();
@@ -922,24 +1087,23 @@ function countOccurrences(haystack, needle) {
         for (let i = 0; i < 80; i++) { const row = await db.maybe('SELECT status, thumbnail_url FROM video_uploads WHERE id = $1', [id]); if (row && row.status === 'ready' && row.thumbnail_url) break; await new Promise((r) => setTimeout(r, 50)); }
         // A newer day than the channel's Live items: while public, the upload advances the entry.
         await db.query("UPDATE video_uploads SET ready_at = '2026-12-25T00:00:00.000Z' WHERE id = $1", [id]);
-        await expire();
-        const advanced = await pollFor('/@streamer</loc><lastmod>2026-12-25</lastmod>');
+        const advanced = await pollFor('/@streamer</loc><lastmod>2026-12-25</lastmod>', { expireWhileWaiting: true });
         assert.ok(advanced, 'while public, the upload advanced the mixed channel entry');
         // Sharing-only revocation (the legacy column still says public), then a request whose every
         // rebuild check keeps failing -- forced with a counter stub: rebuild verdicts pass this
         // upload, serve-time rechecks fail it, so the answer comes from the fail-closed fallback.
         await db.query("UPDATE shares SET audience = 'people' WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [String(id)]);
-        const cuts = t.ctx.videoCuts;
-        const realEffective = cuts.effectivePublic;
-        let calls = 0;
+        const realMany = t.ctx.s.db.many;
         try {
-            cuts.effectivePublic = async (row) => { if (String(row.id) !== String(id)) return realEffective(row); calls++; return calls % 2 === 0; };
+            // The serve-time verdict read disagrees with the pinned snapshot for this upload
+            // (12:12): force its audience non-public in the verdict rows only.
+            t.ctx.s.db.many = async (sql, params) => { const rows = await realMany(sql, params); if (String(sql).includes('share_audience') && Array.isArray(rows)) { const hit = rows.find((r) => String(r.id) === String(id)); if (hit) hit.share_audience = 'link'; } return rows; };
             const res = await getVideo('/sitemap.xml');
             const text = res.text.replace(/&amp;/g, '&');
             assert.ok(!text.includes(`/u/${id}</loc>`) && !text.includes('Sitemap mixed channel'), 'the revoked upload is gone');
             assert.strictEqual(streamerDay(text), itemDay, 'the mixed channel keeps only its Live items day, not the revoked upload\'s newer day');
         } finally {
-            cuts.effectivePublic = realEffective;
+            t.ctx.s.db.many = realMany;
             await db.query("UPDATE shares SET audience = 'public' WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [String(id)]);
         }
     });
@@ -1441,6 +1605,229 @@ function countOccurrences(haystack, needle) {
             assert.ok(!unsupported.includes('ovv-about-parts'), 'fresh unsupported: no part timings');
         } finally { live.setFreshUnsupported(false); }
         assert.ok((await getVideo('/c/210')).text.includes('ovv-about-parts'), 'fresh supported again: parts return');
+    });
+
+    await check('a source revoked during rendering emits no borrowed chapters (21:39)', async () => {
+        const normal = (await getVideo('/c/201')).text;
+        assert.ok(normal.includes('<track kind="chapters"'), 'the public source lends its chapters to the clip page');
+        // Every Live detail read is slow, so the render is still in flight when the source
+        // goes private: the final recheck (fresh clip + bound source) must drop the borrowed
+        // chapters instead of emitting them on the entry-time public read.
+        live.setDetailSlowMs(400);
+        try {
+            const pending = getVideo('/c/201');
+            await new Promise((r) => setTimeout(r, 900));
+            live.setVod101Private(true);
+            const page = (await pending).text;
+            assert.ok(!page.includes('<track kind="chapters"'), 'no borrowed chapter track after a mid-render revocation');
+        } finally {
+            live.setVod101Private(false);
+            live.setDetailSlowMs(0);
+        }
+    });
+
+    await check('a clip made unlisted or re-windowed during rendering loses its moment and borrowed chapters (10:06)', async () => {
+        const normal = await getVideo('/c/201?t=5');
+        assert.ok(normal.text.includes('class="ovv-moment"'), 'baseline: the clip moment renders');
+        live.setDetailSlowMs(400);
+        try {
+            const pending = getVideo('/c/201?t=5');
+            await new Promise((r) => setTimeout(r, 900));
+            live.setClip201Visibility('unlisted');
+            const page = await pending;
+            assert.ok(!page.text.includes('class="ovv-moment"'), 'no indexable moment when the clip goes unlisted mid-render');
+            assert.ok(page.text.includes('<meta name="robots" content="noindex">'), 'noindex on the final decision');
+        } finally { live.setClip201Visibility(null); live.setDetailSlowMs(0); }
+        live.setDetailSlowMs(400);
+        try {
+            const pending = getVideo('/c/201');
+            await new Promise((r) => setTimeout(r, 900));
+            live.setClip201Window([8, 15]);
+            const page = await pending;
+            assert.ok(!page.text.includes('<track kind="chapters"'), 'borrowed chapters drop when the clip window changes mid-render');
+        } finally { live.setClip201Window(null); live.setDetailSlowMs(0); }
+    });
+
+    await check('a source revoked or a window edit during rendering also drops the clip moment metadata (10:16)', async () => {
+        const noMomentMetadata = (body) => !body.includes('class="ovv-moment"') && !/<link rel="canonical"[^>]*\?t=/.test(body);
+        const normal = await getVideo('/c/201?t=5');
+        assert.ok(normal.text.includes('class="ovv-moment"'), 'baseline: the clip moment renders');
+        // Source private mid-render: the borrowed chapters already drop (21:39); the moment
+        // title, description and canonical built from the entry reads must die with them,
+        // and no public metadata or cache may survive the revocation.
+        live.setDetailSlowMs(400);
+        try {
+            const pending = getVideo('/c/201?t=5');
+            await new Promise((r) => setTimeout(r, 900));
+            live.setVod101Private(true);
+            const page = await pending;
+            assert.ok(noMomentMetadata(page.text), 'no moment metadata after a mid-render source revocation');
+            assert.ok(page.text.includes('<meta name="robots" content="noindex">'), 'noindex on the final decision');
+            assert.ok(/private/.test((page.headers && page.headers['cache-control']) || ''), 'no public cache after revocation');
+        } finally { live.setVod101Private(false); live.setDetailSlowMs(0); }
+        // Window edit mid-render: the moment was resolved against the old window.
+        live.setDetailSlowMs(400);
+        try {
+            const pending = getVideo('/c/201?t=5');
+            await new Promise((r) => setTimeout(r, 900));
+            live.setClip201Window([8, 15]);
+            const page = await pending;
+            assert.ok(noMomentMetadata(page.text), 'no moment metadata after a mid-render window edit');
+        } finally { live.setClip201Window(null); live.setDetailSlowMs(0); }
+    });
+
+    await check('a clip removed or made private during rendering answers 404 with no player (10:40)', async () => {
+        live.setDetailSlowMs(400);
+        try {
+            const pending = getVideo('/c/201');
+            await new Promise((r) => setTimeout(r, 900));
+            live.setClip201Gone(true);
+            const page = await pending;
+            assert.strictEqual(page.status, 404, 'a clip removed mid-render answers 404');
+            assert.ok(!page.text.includes('<video'), 'no player from the entry-time clip');
+        } finally { live.setClip201Gone(false); live.setDetailSlowMs(0); }
+        live.setDetailSlowMs(400);
+        try {
+            const pending = getVideo('/c/201');
+            await new Promise((r) => setTimeout(r, 900));
+            live.setClip201Visibility('private');
+            const page = await pending;
+            assert.strictEqual(page.status, 404, 'a clip made private mid-render answers 404 to a guest');
+            assert.ok(!page.text.includes('<video'), 'no player after a mid-render privatization');
+        } finally { live.setClip201Visibility(null); live.setDetailSlowMs(0); }
+    });
+
+    await check('a revoked source or a rename during rendering leaves no old links, parts or title (10:40)', async () => {
+        const normal = await getVideo('/c/201');
+        assert.ok(normal.text.includes('ovv-full-rec'), 'baseline: the full-recording link renders');
+        live.setDetailSlowMs(400);
+        try {
+            const pending = getVideo('/c/201');
+            await new Promise((r) => setTimeout(r, 900));
+            live.setVod101Private(true);
+            const page = await pending;
+            assert.ok(!page.text.includes('ovv-full-rec'), 'no full-recording link to the revoked source');
+            assert.ok(!page.text.includes('ovv-about-parts'), 'no source parts list for the revoked source');
+        } finally { live.setVod101Private(false); live.setDetailSlowMs(0); }
+        live.setDetailSlowMs(400);
+        try {
+            const pending = getVideo('/c/201');
+            await new Promise((r) => setTimeout(r, 900));
+            live.setClip201Title('Renamed mid-render');
+            const page = await pending;
+            assert.ok(page.text.includes('Renamed mid-render'), 'the final title ships, not the entry copy');
+        } finally { live.setClip201Title(null); live.setDetailSlowMs(0); }
+    });
+
+    await check('detaching the clip mid-render clears the prior recording link, parts and credit (10:49)', async () => {
+        const normal = await getVideo('/c/201');
+        assert.ok(normal.text.includes('ovv-full-rec'), 'baseline: the full-recording link renders');
+        live.setDetailSlowMs(400);
+        try {
+            const pending = getVideo('/c/201');
+            await new Promise((r) => setTimeout(r, 900));
+            live.setClip201Detached(true);   // final read: vod_id cleared
+            const page = await pending;
+            assert.strictEqual(page.status, 200, 'the detached clip itself still renders');
+            assert.ok(!page.text.includes('ovv-full-rec'), 'no full-recording link after detach');
+            assert.ok(!page.text.includes('ovv-about-parts'), 'no source parts after detach');
+            assert.ok(!page.text.includes('href="/v/101"') && !page.text.includes('href="/watch?v='), 'no link to the prior recording');
+        } finally { live.setClip201Detached(false); live.setDetailSlowMs(0); }
+    });
+
+    await check('a version change mid-render recomputes the HLS pairing from the final clip (10:49)', async () => {
+        live.setDetailSlowMs(400);
+        try {
+            const pending = getVideo('/c/201');
+            await new Promise((r) => setTimeout(r, 900));
+            live.setClip201AltVersion(true);   // final read: a different media file + playlist
+            const page = await pending;
+            assert.ok(page.text.includes('201-alt.mp4'), 'the final MP4 ships');
+            assert.ok(page.text.includes('med_201alt/master.m3u8'), 'the HLS URL is recomputed from the final version, not the entry one');
+        } finally { live.setClip201AltVersion(false); live.setDetailSlowMs(0); }
+    });
+
+    await check('same-MP4 identity changes rebuild HLS, transcript and the moment excerpt from the final row (10:56)', async () => {
+        // HLS URL changes under a stable MP4: the shipped playlist is the final read's.
+        live.setDetailSlowMs(400);
+        try {
+            const pending = getVideo('/c/201');
+            await new Promise((r) => setTimeout(r, 900));
+            live.setClip201AltHls(true);
+            const page = await pending;
+            assert.ok(page.text.includes('med_201new/master.m3u8'), 'the final HLS URL ships under the same MP4');
+        } finally { live.setClip201AltHls(false); live.setDetailSlowMs(0); }
+        // Transcript changes under a stable MP4: the moment excerpt rebuilds from the
+        // final transcript instead of riding the entry-time copy.
+        live.setDetailSlowMs(400);
+        try {
+            const pending = getVideo('/c/201?t=5');
+            await new Promise((r) => setTimeout(r, 900));
+            live.setClip201AltTranscript(true);
+            const page = await pending;
+            assert.ok(page.text.includes('CURRENT-TEXT'), 'the final transcript text ships');
+        } finally { live.setClip201AltTranscript(false); live.setDetailSlowMs(0); }
+    });
+
+    await check('an object-only clip replacement cannot reuse the prior translation menu', async () => {
+        const first = 'med_' + 'A'.repeat(26);
+        const replacement = 'med_' + 'B'.repeat(26);
+        const originalLangs = t.ctx.videoAi.objectCaptionLangs;
+        const probes = [];
+        let swapDuringInventory = false;
+        live.setClip201ObjectId(first);
+        live.setClip201AltTranscript(true);
+        t.ctx.videoAi.objectCaptionLangs = async (objectId) => {
+            probes.push(objectId);
+            if (objectId === first && swapDuringInventory) live.setClip201ObjectId(replacement);
+            return [{ lang: 'en', source_lang: 'en' }, { lang: objectId === first ? 'es' : 'de', source_lang: 'en' }];
+        };
+        try {
+            const oldTrack = '/c/201/download/transcript.es.vtt';
+            const baseline = await getVideo('/c/201');
+            assert.ok(baseline.text.includes(oldTrack), 'baseline offers the first object’s stored translation');
+
+            swapDuringInventory = true;
+            const swapped = await getVideo('/c/201');
+            assert.strictEqual(swapped.status, 200);
+            assert.ok(swapped.text.includes('CURRENT-TEXT'), 'the unchanged source transcript stays readable');
+            assert.ok(!swapped.text.includes(oldTrack), 'no prior inventory when only the canonical object changes');
+            assert.deepStrictEqual(probes, [first, first], 'the swap happened while reading the entry object inventory');
+
+            const next = await getVideo('/c/201');
+            assert.ok(next.text.includes('/c/201/download/transcript.de.vtt'), 'a stable replacement offers its own languages');
+            assert.ok(!next.text.includes(oldTrack));
+        } finally {
+            live.setClip201ObjectId(null);
+            live.setClip201AltTranscript(false);
+            t.ctx.videoAi.objectCaptionLangs = originalLangs;
+        }
+    });
+
+    await check('a final trim re-derives the full-recording link; a denied source disables downloads (10:56)', async () => {
+        live.setDetailSlowMs(400);
+        try {
+            const pending = getVideo('/c/201');
+            await new Promise((r) => setTimeout(r, 900));
+            live.setClip201Window([8, 15]);
+            const page = await pending;
+            assert.match(page.text, /class="ovv-btn ovv-full-rec" href="\/v\/101\?t=8"/, 'the tile seeks to the final window start');
+            assert.match(page.text, /class="ovv-btn ovv-more-full" href="\/v\/101\?t=8"/, 'the More action seeks to that same start');
+            assert.match(page.text, /class="ovv-source">Cut from <a href="\/v\/101\?t=8">A public recording<\/a> at 0:08/, 'the About credit links to and displays the final start');
+            assert.ok(!page.text.includes('href="/v/101?t=5"') && !page.text.includes('</a> at 0:05'), 'no stale entry-window seek or displayed time');
+            assert.ok(!page.text.includes('ovv-about-parts'), 'no parts spanned on the entry window');
+        } finally { live.setClip201Window(null); live.setDetailSlowMs(0); }
+        const normal = await getVideo('/c/201');
+        assert.ok(normal.text.includes('class="ovv-dl"'), 'baseline: the download menu renders');
+        live.setDetailSlowMs(400);
+        try {
+            const pending = getVideo('/c/201');
+            await new Promise((r) => setTimeout(r, 900));
+            live.setVod101Private(true);
+            const page = await pending;
+            assert.ok(!page.text.includes('class="ovv-dl"'), 'denied source access disables the download menu');
+            assert.ok(!page.text.includes('ovv-more-dl'), 'and its More-menu download entry');
+        } finally { live.setVod101Private(false); live.setDetailSlowMs(0); }
     });
 
     await t.close();

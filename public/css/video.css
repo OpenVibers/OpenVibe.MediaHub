@@ -454,6 +454,8 @@ a.ovv-channel-name:hover { text-decoration: underline; }
 .ovv-line .ovv-time { padding-top: 2px; }
 .ovv-line:hover .ovv-time, .ovv-line:focus-visible .ovv-time { text-decoration: underline; }
 .ovv-line[hidden] { display: none; }
+.ovv-moment { margin: 6px 0 0; color: var(--ovv-dim, #8fa3bf); font-size: .92rem; line-height: 1.5; }
+.ovv-moment-title { font-weight: 700; color: var(--text-primary, #e6edf7); }
 .ovv-line-row { display: flex; align-items: start; gap: 6px; }
 .ovv-line-row .ovv-line { flex: 1 1 auto; width: auto; min-width: 0; }
 .ovv-line-row[hidden] { display: none; }

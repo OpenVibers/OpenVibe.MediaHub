@@ -74,10 +74,90 @@ const { createLiveClient, LiveUnavailableError } = require('../server/video/live
         // Fresh reads require the Live proof header (04:08 addendum): without
         // x-ov-fresh-read the answer is not an authority read and must not stand.
         proofOff = true;
-        await assert.rejects(client.currentVod(42), LiveUnavailableError, 'a fresh read without the proof header is not an authority answer');
+        assert.equal((await client.currentVod(42))._freshProof, false, 'the exact unproven read is marked, not treated as authority');
         proofOff = false;
     } finally {
         Date.now = realNow;
     }
+    // A synthetic/misleading public marker cannot serve as an absence proof;
+    // only the authenticated, source-bound internal reply can complete it.
+    const liveOrigin = 'http://127.0.0.1:3000';
+    const networkOrigin = 'http://127.0.0.1:4000';
+    const statusUrl = liveOrigin + '/internal/rundown/episodes/55/status?vod_id=101';
+    const oauth = { clientId: 'media-hub', clientSecret: 'fixture-only' };
+    const json = (body, status = 200, headers) => new Response(JSON.stringify(body), { status, headers });
+    let protectedAnswer = () => json({ reason: 'no_episode' });
+    let publicAnswer = () => json({ reason: 'no_episode', code: 'rundown.no_episode' }, 404, { 'x-ov-fresh-read': '1' });
+    let authCalls = 0;
+    let protectedCalls = 0;
+    const protectedFetch = async (url, init) => {
+        if (url === networkOrigin + '/oauth/token') {
+            authCalls++;
+            assert.equal(init.method, 'POST');
+            assert.equal(init.redirect, 'error');
+            const body = new URLSearchParams(init.body);
+            assert.deepStrictEqual(Object.fromEntries(body), {
+                grant_type: 'client_credentials', client_id: 'media-hub', client_secret: 'fixture-only',
+                audience: 'openvibe.live', scope: 'live.episodes.status.read',
+            });
+            return json({ access_token: 'fixture-token', expires_in: 300 });
+        }
+        if (url === statusUrl) {
+            protectedCalls++;
+            assert.equal(init.method, 'GET');
+            assert.equal(init.headers.Authorization, 'Bearer fixture-token');
+            assert.equal(init.redirect, 'error');
+            assert.equal(init.cache, 'no-store');
+            assert.equal(init.credentials, 'omit');
+            return protectedAnswer();
+        }
+        assert.ok(url.endsWith('/api/rundown/e/55') || url.endsWith('/api/rundown/e/55?fresh=1'), url);
+        assert.equal(init.headers.Authorization, undefined, 'the public route never gets service credentials');
+        return publicAnswer();
+    };
+    const make = (liveUrl, withOauth = true) => createLiveClient({
+        config: { video: { liveUrl }, networkInternalUrl: networkOrigin, ...(withOauth ? { oauth } : {}) },
+        fetchImpl: protectedFetch,
+    });
+    const rundown = make(liveOrigin);
+    assert.equal(await rundown.rundownEpisode(55), null);
+    assert.equal(await rundown.rundownEpisodeForIndexNow(55), null, 'a public 404 is never enough, even with an absence code');
+    assert.equal(await rundown.rundownEpisodeForIndexNow(55, 'no-source'), null, 'no call without an exact valid recording');
+    assert.equal(await make(liveOrigin, false).rundownEpisodeForIndexNow(55, 101), null, 'no credentials leaves the absence unproven');
+    assert.equal(await make('https://openvibe.live').rundownEpisodeForIndexNow(55, 101), null, 'never call the protected route through public Live');
+    assert.equal(authCalls, 0);
+    assert.equal(protectedCalls, 0);
+    for (const denied of [
+        () => json({ reason: 'not_allowed' }, 404),
+        () => json({ reason: 'unavailable' }, 503),
+        () => json({ reason: 'no_episode' }, 404),
+        () => json({ reason: 'new_future_reason' }),
+        () => json({ reason: 'no_episode', episode: null }),
+        () => new Response('not-json'),
+        () => { throw new Error('fixture transport down'); },
+    ]) {
+        protectedAnswer = denied;
+        assert.equal(await rundown.rundownEpisodeForIndexNow(55, 101), null, 'denied, unknown, wrong status and outage remain incomplete');
+    }
+    protectedAnswer = () => json({ reason: 'no_episode' });
+    const empty = await rundown.rundownEpisodeForIndexNow(55, 101);
+    assert.deepStrictEqual(empty, { episode: null, segments: [] });
+    assert.equal(empty._freshProof, true);
+    assert.equal(authCalls, 1, 'only one token fetch is needed; absence results themselves are never cached');
+    const checked = protectedCalls;
+    publicAnswer = () => json({ episode: { type: 'episode', stream_id: 55, chapters: [] }, segments: [] }, 200, { 'x-ov-fresh-read': '1' });
+    assert.deepStrictEqual((await rundown.rundownEpisodeForIndexNow(55, 101)).episode, { type: 'episode', stream_id: 55, chapters: [] });
+    publicAnswer = () => json({ episode: { type: 'episode', stream_id: 55, chapters: [] }, segments: [] });
+    assert.equal(await rundown.rundownEpisodeForIndexNow(55, 101), null, 'a public episode missing the producer proof is not authoritative');
+    publicAnswer = () => json({ episode: null, segments: [{ type: 'segment', stream_id: 55, sec: 0 }] }, 200, { 'x-ov-fresh-read': '1' });
+    assert.equal(await rundown.rundownEpisodeForIndexNow(55, 101), null, 'segments without a published episode do not finish the sweep');
+    publicAnswer = () => json({ episode: null, segments: [] }, 200, { 'x-ov-fresh-read': '1' });
+    assert.equal(await rundown.rundownEpisodeForIndexNow(55, 101), null, 'a contentless public success is not protected absence');
+    publicAnswer = () => json({ episode: { type: 'episode', stream_id: 56 }, segments: [] }, 200, { 'x-ov-fresh-read': '1' });
+    assert.equal(await rundown.rundownEpisodeForIndexNow(55, 101), null, 'an unexpected stream is not current content');
+    publicAnswer = () => json({ reason: 'unavailable' }, 503);
+    await assert.rejects(rundown.rundownEpisodeForIndexNow(55, 101), LiveUnavailableError);
+    assert.equal(protectedCalls, checked, 'positive public results and public service failures do not need an internal lookup');
+
     console.log('video live stale: all checks passed');
 })().catch((err) => { console.error(err); process.exit(1); });
