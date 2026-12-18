@@ -297,8 +297,7 @@ function unzip(buf) {
             assert.ok(!page.text.includes('/v/6026?t=871.5'), 'no full-recording link built from the cached source');
             assert.ok(!page.text.includes('ovv-full-rec'), 'no full-recording button while the current source is unreadable');
             assert.ok(!page.text.includes('/c/505/download/video'), 'no download offers while the linked source is unreadable');
-            const partOf = /"isPartOf"\s*:\s*\{\s*"@type"\s*:\s*"VideoObject"\s*,\s*"url"\s*:\s*"([^"]+)"/.exec(page.text);
-            assert.ok(partOf && partOf[1].endsWith('/v/6030'), `JSON-LD partOf follows the current source, not the cached read (${partOf && partOf[1]})`);
+            assert.ok(!page.text.includes('"isPartOf"'), 'JSON-LD omits partOf entirely while the current source is unreadable -- no link the page itself hides (08:58)');
         } finally { live.clips[505].vod_id = 6026; }
     });
 
@@ -431,6 +430,32 @@ function unzip(buf) {
         assert.strictEqual((await t.get('/v/6026/download/secrets.txt')).status, 404);
         assert.strictEqual((await t.get('/v/6026/download/..%2Fetc')).status, 404);
         assert.strictEqual((await t.get('/v/99999/download/info.json')).status, 404);
+    });
+
+    await check('a clip replaced behind the warm catalog cache: menu translations follow the CURRENT object (08:58)', async () => {
+        const objA = 'med_01M37V0DA506ABJECT00000001';
+        const objB = 'med_01M37V0DB506ABJECT00000002';
+        live.clips[506].object_id = objA;
+        live.clips[506].ai_transcript_json = [{ start: 0, end: 2, text: 'Hello from the unlisted clip' }];
+        const realLangs = t.ctx.videoAi && t.ctx.videoAi.objectCaptionLangs;
+        t.ctx.videoAi = t.ctx.videoAi || {};
+        t.ctx.videoAi.objectCaptionLangs = async (objectId) => (objectId === objA
+            ? [{ lang: 'en', source_lang: 'en' }, { lang: 'es', source_lang: 'en' }]
+            : [{ lang: 'en', source_lang: 'en' }, { lang: 'fr', source_lang: 'en' }]);
+        const menuOf = (text) => text.slice(text.indexOf('<details class="ovv-dl"'), text.indexOf('</details>', text.indexOf('<details class="ovv-dl"')));
+        try {
+            const first = await t.get('/c/506');
+            assert.ok(menuOf(first.text).includes('href="/c/506/download/transcript.es.vtt"'), 'the warm menu lists the first object\'s Spanish');
+            live.clips[506].object_id = objB;   // replacement object; the catalog cache still holds objA
+            const second = await t.get('/c/506');
+            const menu = menuOf(second.text);
+            assert.ok(menu.includes('href="/c/506/download/transcript.fr.vtt"'), 'the menu follows the current object to French');
+            assert.ok(!menu.includes('transcript.es.vtt'), 'no stale Spanish link the download route would 404');
+        } finally {
+            if (realLangs) t.ctx.videoAi.objectCaptionLangs = realLangs; else delete t.ctx.videoAi.objectCaptionLangs;
+            delete live.clips[506].object_id;
+            delete live.clips[506].ai_transcript_json;
+        }
     });
 
     await check('a clip: its translations ride the Download menu like a recording\'s (08:21)', async () => {
