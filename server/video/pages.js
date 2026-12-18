@@ -2122,9 +2122,34 @@ ${more || ''}
         const back = `/v/${id}`;
         if (!sameSite(req, res, back)) return undefined;
         const b = req.body || {};
-        const start = parseClock(b.start);
-        const end = parseClock(b.end);
-        if (!Number.isFinite(start) || !Number.isFinite(end)) return fieldError(req, res, 'Write the start and end as m:ss (for example 1:05) or h:mm:ss.', back);
+        let start = parseClock(b.start);
+        let end = parseClock(b.end);
+        // Wall-clock dates (plan-dvr §2.1, M58): both fields as ISO dates convert through the stream's
+        // start, then the same bounds apply. Mixed forms are refused rather than guessed between; on a
+        // joined recording with recording_time the conversion would guess across gaps, so it is refused.
+        const startIso = /^\d{4}-\d{2}-\d{2}/.test(String(b.start || '').trim());
+        const endIso = /^\d{4}-\d{2}-\d{2}/.test(String(b.end || '').trim());
+        if (startIso || endIso) {
+            if (!startIso || !endIso) return fieldError(req, res, 'Write both times as dates, or both as m:ss.', back);
+            const found = await vodForRedirect(req, res, id);
+            if (!found) return undefined;
+            const vod = found.vod;
+            const streamStart = utcSeconds(vod && vod.stream_started_at);
+            if (!Number.isFinite(streamStart)) return fieldError(req, res, 'This recording has no stream start to convert dates from; write m:ss instead.', back);
+            const startWhen = utcSeconds(b.start);
+            const endWhen = utcSeconds(b.end);
+            if (!Number.isFinite(startWhen) || !Number.isFinite(endWhen)) return fieldError(req, res, 'Those dates could not be read; write m:ss (for example 1:05) instead.', back);
+            start = startWhen - streamStart;
+            end = endWhen - streamStart;
+            if (b.recording_time === '1') {
+                if (vod.recording && vod.recording.joined) return fieldError(req, res, 'Wall-clock dates cannot be used with recording time on a recording made in parts; write m:ss in the video’s own time.', back);
+                const off = Number(vod.stream_offset_sec) || 0;
+                start -= off;
+                end -= off;
+            }
+            if (start < 0) return fieldError(req, res, 'That date is before the stream started.', back);
+        }
+        if (!Number.isFinite(start) || !Number.isFinite(end)) return fieldError(req, res, 'Write the start and end as m:ss (for example 1:05), h:mm:ss, or as dates.', back);
         if (end - start < 1) return fieldError(req, res, 'The end has to come at least a second after the start.', back);
         if (end - start > CLIP_MAX_SECONDS) return fieldError(req, res, `A clip is at most ${CLIP_MAX_SECONDS} seconds.`, back);
         const title = String(b.title || '').trim().slice(0, 100);

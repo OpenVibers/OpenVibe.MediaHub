@@ -125,6 +125,23 @@ function vreq(base, path, { method = 'GET', cookie, form } = {}) {
         assert.deepStrictEqual(call.body, { vod_id: 6025, start_time: 670, end_time: 690, recording_time: 1 });
     });
 
+    await check('the clip form accepts wall-clock dates, and refuses them with recording time on a joined recording (M58)', async () => {
+        const clipCalls = () => live.calls.filter((c) => c.method === 'POST' && c.path === '/api/vods/clips').length;
+        const before = clipCalls();
+        const r = await vreq(t.base, '/v/6025/clip', { method: 'POST', cookie: samCookie, form: { start: '2026-10-26T21:05:28Z', end: '2026-10-26T21:05:48Z' } });
+        assert.strictEqual(r.status, 303, r.text.slice(0, 200));
+        const call = live.calls.filter((c) => c.method === 'POST' && c.path === '/api/vods/clips').pop();
+        assert.deepStrictEqual(call.body, { vod_id: 6025, start_time: 709, end_time: 729 }, 'dates convert to stream seconds (21:05:28 is 709 s after the 20:53:39 start)');
+        const refused = await vreq(t.base, '/v/6025/clip', { method: 'POST', cookie: samCookie, form: { start: '2026-10-26T21:05:28Z', end: '2026-10-26T21:05:48Z', recording_time: '1' } });
+        assert.ok(refused.text.includes('cannot be used with recording time'), 'ISO with recording time on a joined recording is refused, never guessed across gaps');
+        assert.strictEqual(clipCalls(), before + 1, 'nothing was sent to Live for the refused dates');
+        const mixed = await vreq(t.base, '/v/6025/clip', { method: 'POST', cookie: samCookie, form: { start: '2026-10-26T21:05:28Z', end: '11:30' } });
+        assert.ok(mixed.text.includes('both times as dates'), 'mixed date and m:ss fields are refused');
+        const before2 = await vreq(t.base, '/v/6025/clip', { method: 'POST', cookie: samCookie, form: { start: '2026-10-26T20:00:00Z', end: '2026-10-26T21:05:48Z' } });
+        assert.ok(before2.text.includes('before the stream started'), 'a date before the stream start is refused');
+        assert.strictEqual(clipCalls(), before + 1, 'and still nothing sent');
+    });
+
     await t.close();
     await live.close();
     done();
