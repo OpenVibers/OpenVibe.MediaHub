@@ -312,8 +312,11 @@ function createUploads({ s, media, config, log = console, events = null, sharing
                 // silently adopt -- a different audience there means the form is stale
                 // and must refresh, never a fresh-revision swap under the stale intent.
                 const sawAudience = audienceOf(row.visibility);
+                // A FAILED registration is a raced one (03:48): someone else registered
+                // first -- even at the same audience, their revision is not ours to adopt
+                // under this form. Refuse stale either way; the form refreshes.
                 try { await sharing.register(row.owner, 'video', row.id, sawAudience); }
-                catch { /* a raced registration: the re-read below decides */ }
+                catch { throw new UploadError(412, 'share.changed', 'This upload\'s sharing changed while it was being prepared; refresh and try again.'); }
                 const fresh = await sharing.shareOf('video', row.id);
                 if (!fresh) throw new UploadError(502, 'upload.share_failed', 'Sharing could not be prepared for this upload; nothing changed.');
                 if (fresh.audience !== sawAudience) throw new UploadError(412, 'share.changed', 'This upload\'s sharing changed while it was being prepared; refresh and try again.');

@@ -232,6 +232,21 @@ const { boot, check, done } = require('./helpers/boot');
             finally { t.ctx.sharing.register = realRegister; }
             assert.ok(raceErr && raceErr.status === 412, `the stale form is refused for a refresh (got ${raceErr && raceErr.code})`);
             assert.strictEqual((await share('video', raced.id)).audience, 'public', 'the racer audience stands; the stale write did not land');
+            // Same-audience race (03:48): the competing registration matches what the form
+            // saw, but it is still THEIRS -- a failed registration rejects regardless.
+            const raced2 = await video(owner, 'private');
+            await t.ctx.s.db.exec("UPDATE video_uploads SET status = 'ready' WHERE id = $1", [raced2.id]);
+            await t.ctx.s.db.exec("DELETE FROM shares WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [String(raced2.id)]);
+            t.ctx.sharing.register = async () => {
+                await realRegister(requester(owner), 'video', raced2.id, 'private');
+                throw Object.assign(new Error('Sharing already registered'), { status: 409, code: 'share.exists' });
+            };
+            let raceErr2 = null;
+            try { await t.ctx.videoUploads.update(raced2, { visibility: 'unlisted', actor: { subject: owner.subject } }); }
+            catch (e) { raceErr2 = e; }
+            finally { t.ctx.sharing.register = realRegister; }
+            assert.ok(raceErr2 && raceErr2.status === 412, `a same-audience raced registration still refuses the stale form (got ${raceErr2 && raceErr2.code})`);
+            assert.strictEqual((await share('video', raced2.id)).audience, 'private', 'the stale transition did not land on the winner revision');
         });
 
         await check('owner pages include the saved choices and apply controls', async () => {
