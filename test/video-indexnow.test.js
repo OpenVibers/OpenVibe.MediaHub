@@ -162,9 +162,10 @@ function request(base, path, host) {
         const live = fakeLive(feeds);
         live.vodMemories = async () => ({ memories: Array.from({ length: 200 }, (_, i) => ({ offset_seconds: i, description: `m${i}` })) });
         const pinged = [];
+        const postSizes = [];
         let pings = 0;
         const indexnow = { enabled: true, pinged,
-            ping: async (urls) => { pinged.push(...urls); pings++; if (pings === 1) live.privateIds.add('v901'); return urls.length; },
+            ping: async (urls) => { pinged.push(...urls); postSizes.push(urls.length); pings++; if (pings === 1) live.privateIds.add('v901'); return urls.length; },
             pingSoon: (urls) => { pinged.push(...urls); return urls.length; } };
         const v = createVideoIndexNow({ config, live, indexnow, log: quiet, recheckDelayMs: 0 });
         assert.deepStrictEqual(await v.sweep(), { pinged: 0 }, 'prime');
@@ -174,6 +175,7 @@ function request(base, path, host) {
         assert.ok(pinged.includes('https://openvibe.video/watch?v=w903'), 'first-batch pages sent');
         assert.ok(!pinged.includes('https://openvibe.video/watch?v=w901'), 'the revoked-later recording never sends');
         assert.ok(pinged.includes('https://openvibe.video/sitemap.xml'), 'the sitemap still rides the last surviving batch');
+        assert.ok(postSizes.length > 2 && postSizes.every((n) => n <= 100), 'every actual POST carries at most 100 URLs (one transport chunk)');
     });
 
     await check('without a key nothing is read and nothing starts', async () => {

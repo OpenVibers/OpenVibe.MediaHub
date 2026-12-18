@@ -119,32 +119,41 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
     async function announce(upload, chapters) {
         if (!indexnow || !upload || (!indexnow.ping && !indexnow.pingSoon)) return;
         try {
-            // Refreshed after the save (20:53): the row work() read at run start is minutes old --
-            // an upload made private during its analysis announces nothing.
-            const freshUpload = await s.db.maybe('SELECT * FROM video_uploads WHERE id = $1', [upload.id]);
-            if (!freshUpload) return;
-            upload = freshUpload;
-            if (upload.state !== 'active' || upload.status !== 'ready') return;
-            let pub;
-            if (sharing && sharing.shareOf) {
-                const share = await sharing.shareOf('video', upload.id).catch(() => undefined);
-                if (share === undefined) return;
-                pub = share ? share.audience === 'public' : upload.visibility === 'public';
-            } else pub = upload.visibility === 'public';
-            if (!pub) return;
+            // Eligibility re-read per actual POST (00:59): the transport sends 100 URLs per
+            // POST with gaps between, so the check governs each chunk, not the whole
+            // announcement. Refreshed after the save (20:53) and again between chunks.
+            const publicNow = async () => {
+                const freshUpload = await s.db.maybe('SELECT * FROM video_uploads WHERE id = $1', [upload.id]);
+                if (!freshUpload || freshUpload.state !== 'active' || freshUpload.status !== 'ready') return null;
+                let pub;
+                if (sharing && sharing.shareOf) {
+                    const share = await sharing.shareOf('video', upload.id).catch(() => undefined);
+                    if (share === undefined) return null;
+                    pub = share ? share.audience === 'public' : freshUpload.visibility === 'public';
+                } else pub = freshUpload.visibility === 'public';
+                return pub ? freshUpload : null;
+            };
             const base = String(config.video.url || '').replace(/\/+$/, '');
             if (!base) return;
-            const at = upload.watch_id ? `/watch?v=${upload.watch_id}` : `/u/${upload.id}`;
-            const cut = at.includes('?') ? '&' : '?';
-            const urls = [`${base}${at}`];
-            for (const c of (chapters || []).slice(0, 200)) {
-                const off = Number(c && (c.offset_seconds != null ? c.offset_seconds : c.start));
-                if (Number.isFinite(off) && off >= 0) urls.push(`${base}${at}${cut}t=${off}`);
+            const urlsOf = (u) => {
+                const at = u.watch_id ? `/watch?v=${u.watch_id}` : `/u/${u.id}`;
+                const cut = at.includes('?') ? '&' : '?';
+                const urls = [`${base}${at}`];
+                for (const c of (chapters || []).slice(0, 200)) {
+                    const off = Number(c && (c.offset_seconds != null ? c.offset_seconds : c.start));
+                    if (Number.isFinite(off) && off >= 0) urls.push(`${base}${at}${cut}t=${off}`);
+                }
+                return urls;
+            };
+            let current = await publicNow();
+            if (!current) return;
+            const all = urlsOf(current);
+            for (let i = 0; i < all.length; i += 100) {
+                if (i > 0) { current = await publicNow(); if (!current) return; }
+                const chunk = all.slice(i, i + 100);
+                if (indexnow.ping) void indexnow.ping(chunk).catch((err) => log.warn(`[Video IndexNow] ping failed: ${(err && err.message) || err}`));
+                else indexnow.pingSoon(chunk);
             }
-            // Immediate send (00:49): the eligibility checked above must govern the send,
-            // not a thirty-second queue entry; pingSoon is the older-client fallback.
-            if (indexnow.ping) void indexnow.ping(urls).catch((err) => log.warn(`[Video IndexNow] ping failed: ${(err && err.message) || err}`));
-            else indexnow.pingSoon(urls);
         } catch { /* announcing is best-effort */ }
     }
 

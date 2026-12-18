@@ -70,13 +70,11 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
             // remains only as a test seam). Such an item announces nothing now and
             // is not marked seen, so re-publication still announces it on a later sweep.
             if (pending.length && recheckDelayMs > 0) await new Promise((r) => setTimeout(r, recheckDelayMs));
-            // Sent in batches of at most ~450 URLs (one transport chunk), and EVERY entry
-            // is rechecked immediately before its batch sends (00:49): the transport can
-            // delay between chunks, and an item revoked after the collection pass (or
-            // after an earlier batch) must not announce from a later one. Sends are
-            // immediate ping() calls; pingSoon remains the fallback for older clients.
-            // (?fresh=1 needs corrected Live #1509 deployed; against an older Live the
-            // reads degrade to its shared cache -- this PR stays held until then.)
+            // Sent one transport POST at a time (00:59): the pinned client sends 100 URLs
+            // per POST with a gap between POSTs, so an app-level batch is NOT one send.
+            // Every entry is rechecked immediately before EACH of its POST-sized chunks:
+            // revoked mid-send -> stop there, unremembered remainder retries next sweep.
+            // (?fresh=1 needs corrected Live #1509 deployed; this PR stays held until then.)
             const stillPublic = async (cand) => {
                 const again = cand.kind === 'clip' && live.currentClip ? await live.currentClip(cand.id).catch(() => null)
                     : cand.kind === 'vod' && live.currentVod ? await live.currentVod(cand.id).catch(() => null) : null;
@@ -84,33 +82,20 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
                 return Boolean(item && item.visibility === 'public');
             };
             primed = true;
-            let batch = [];
-            let batchUrlCount = 0;
             let sentAny = false;
-            const flush = async (withSitemap) => {
-                if (!batch.length) return;
-                const entries = batch;
-                batch = [];
-                batchUrlCount = 0;
-                const batchUrls = [];
-                for (const cand of entries) {
-                    if (!await stillPublic(cand)) continue;
-                    seen.add(cand.path);
-                    fresh++;
-                    batchUrls.push(...cand.itemUrls);
-                }
-                if (!batchUrls.length && !(withSitemap && sentAny)) return;
-                const all = withSitemap ? [...batchUrls, `${base}/sitemap.xml`] : batchUrls;
+            const sendUrls = (all) => {
                 sentAny = true;
                 if (indexnow.ping) void indexnow.ping(all).catch((err) => log.warn(`[Video IndexNow] ping failed: ${(err && err.message) || err}`));
                 else indexnow.pingSoon(all);
             };
             for (const cand of pending) {
-                if (batch.length && batchUrlCount + cand.itemUrls.length > 450) await flush(false);
-                batch.push(cand);
-                batchUrlCount += cand.itemUrls.length;
+                for (let i = 0; i < cand.itemUrls.length; i += 100) {
+                    if (!await stillPublic(cand)) break;
+                    if (i === 0) { seen.add(cand.path); fresh++; }
+                    sendUrls(cand.itemUrls.slice(i, i + 100));
+                }
             }
-            await flush(true);
+            if (sentAny) sendUrls([`${base}/sitemap.xml`]);
             while (seen.size > maxRemembered) seen.delete(seen.values().next().value);
             return { pinged: fresh };
         } finally { running = false; }
