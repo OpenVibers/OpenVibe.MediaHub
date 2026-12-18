@@ -161,7 +161,7 @@ const VERSE = 'Got some ashwagandha. Got me some magnesium. Got me some daba. Go
         if (hit) return typeof hit.segments === 'string' ? JSON.parse(hit.segments) : hit.segments;
         if (!opts.mayQueue) return null;
         await db.query("INSERT INTO video_upload_captions (upload_id, lang, rev, segments, created_at, state) VALUES ($1, $2, '', '[]', $3, 'pending') ON CONFLICT (upload_id, lang) DO NOTHING", [row.id, lang, '2026-01-01T00:00:00.000Z']);
-        return null;
+        return [];   // queued-not-ready, per the real contract (01:31)
     };
     const completePending = async (uploadId, lang) => {
         const ai = await t.ctx.videoAi.forUpload({ id: uploadId });
@@ -202,6 +202,19 @@ const VERSE = 'Got some ashwagandha. Got me some magnesium. Got me some daba. Go
         assert.strictEqual(byForm.headers.location, `/u/${main}`, 'the form lands on the video page');
         const frRow = await db.maybe('SELECT state FROM video_upload_captions WHERE upload_id = $1 AND lang = $2', [main, 'fr']);
         assert.strictEqual(frRow && frRow.state, 'pending', 'the form ask queued the translation');
+        // Same-origin covers JSON asks as well (01:31): a cross-site session POST (foreign
+        // Origin, no Sec-Fetch-Site) is refused before anything queues.
+        const cross = await new Promise((resolve, reject) => {
+            const u = new URL(t.base + `/u/${main}/captions/translate?lang=de`);
+            const req = http.request({ hostname: u.hostname, port: u.port, path: u.pathname + u.search, method: 'POST', headers: { Host: 'openvibe.video', cookie: kimCookie, Origin: 'https://evil.example' } }, (res) => {
+                res.resume();
+                res.on('end', () => resolve(res.statusCode));
+            });
+            req.on('error', reject);
+            req.end();
+        });
+        assert.strictEqual(cross, 403, 'a cross-site session ask is refused by the same-origin guard');
+        assert.ok(!(await db.maybe('SELECT 1 AS x FROM video_upload_captions WHERE upload_id = $1 AND lang = $2', [main, 'de'])), 'the cross-site ask queued no row');
         await completePending(main, 'es');
         // A person-authorized read of the warm row is still private, no-store.
         const es = await vreq(t.base, `/u/${main}/captions.vtt?lang=es`, { cookie: samCookie });

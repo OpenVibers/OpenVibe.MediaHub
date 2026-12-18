@@ -198,6 +198,7 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
      * Entries are versioned by transcript revision (Review 6): only state='done' rows at the
      * current revision serve. The caller has already applied the upload's visibility gate.
      */
+    /** Ready segments, [] when this ask queued the job (mayQueue), or null when no job was queued. */
     async function translationsFor(row, ai, lang, opts = {}) {
         const canon = canonicalLang(lang);
         if (!canon) return null;
@@ -214,8 +215,8 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
                  WHERE video_upload_captions.rev <> EXCLUDED.rev`,
                 [row.id, canon, rev, s.iso()],
             );
-        } catch { /* a concurrent ask queued it first */ }
-        return null;
+        } catch { return null; /* the queue did not take the job: say so, never claim queued */ }
+        return [];   // queued: a pending row exists now, but nothing is ready to serve yet
     }
 
     /** Translate one upload's segments into lang through ai.translate (chunked at the

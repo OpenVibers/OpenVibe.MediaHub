@@ -815,19 +815,25 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
         if (!x || !x.ai.segments.length) return notFoundVtt(req, res);
         const decided = await trackDecision(req, x.row);
         if (!decided.serve || !decided.mine || !signedIn(req)) return notFoundVtt(req, res);
-        // The owner's panel form (urlencoded/multipart) queues and lands back on the watch
-        // page, behind the same same-site guard as the other owner forms; programmatic
-        // callers keep the JSON answers. (00:46)
+        // Every session-authenticated write here takes the same-origin guard (01:31), not
+        // just form bodies: a cross-site page riding this session must not spend AI budget
+        // as the owner. The owner's panel form (urlencoded/multipart) additionally lands
+        // back on the watch page; programmatic same-origin callers keep the JSON answers.
+        if (!sameSite(req, res, `/u/${x.row.id}`)) return undefined;
         const formPost = Boolean(req.is && (req.is('application/x-www-form-urlencoded') || req.is('multipart/form-data')));
-        if (formPost && !sameSite(req, res, `/u/${x.row.id}`)) return undefined;
         const lang = cleanLang((req.query && req.query.lang) || (req.body && req.body.lang));
         if (!lang || langBase(lang) === langBase(x.ai.language || 'en')) {
             if (formPost) return page(req, res, { title: 'Not queued', body: html`<h1>Not queued</h1><p>A translation language is required, and it must differ from the captions language.</p><p><a href="/u/${x.row.id}">Back to the video</a></p>` }, 422);
             return res.status(400).json({ error: 'a translation language is required' });
         }
         const segs = ctx.videoAi && ctx.videoAi.translationsFor ? await ctx.videoAi.translationsFor(x.row, x.ai, lang, { mayQueue: true }).catch(() => null) : null;
+        // null means no job was queued (AI off, or the queue refused the row): never call that queued.
+        if (!segs) {
+            if (formPost) return page(req, res, { title: 'Not queued', body: html`<h1>Not queued</h1><p>Translation is unavailable right now, so nothing was queued.</p><p><a href="/u/${x.row.id}">Back to the video</a></p>` }, 503);
+            return res.status(503).json({ error: 'translation unavailable' });
+        }
         if (formPost) return res.redirect(303, `/u/${x.row.id}`);
-        return segs && segs.length ? res.json({ ready: true, lang }) : res.status(202).json({ queued: true, lang });
+        return segs.length ? res.json({ ready: true, lang }) : res.status(202).json({ queued: true, lang });
     });
     r.get('/u/:id/chapters.vtt', async (req, res) => {
         const x = await aiOf(req);

@@ -91,7 +91,7 @@ const { createAiEdit } = require('../server/video/ai-edit');
     assert.strictEqual(runCalls.length, 0, 'no run spent');
 
     // Cold + authorized: enqueues pending, still spends nothing synchronously.
-    assert.strictEqual(await aiEdit.translationsFor(row, ai, 'es', { mayQueue: true }), null, 'the enqueueing ask itself serves nothing yet');
+    assert.deepStrictEqual(await aiEdit.translationsFor(row, ai, 'es', { mayQueue: true }), [], 'the enqueueing ask queues the job ([] = queued) but serves nothing yet');
     assert.strictEqual(runCalls.length, 0, 'a GET never spends AI budget synchronously');
     assert.strictEqual(cache.get('vup_1|es').state, 'pending', 'a pending row is queued');
     assert.deepStrictEqual(await aiEdit.captionLangs('vup_1', ai), [], 'pending is not advertised');
@@ -125,7 +125,7 @@ const { createAiEdit } = require('../server/video/ai-edit');
     assert.notStrictEqual(aiEdit.transcriptRev(ai2), rev, 'a changed transcript changes the revision');
     assert.strictEqual(await aiEdit.translationsFor(row, ai2, 'es', { mayQueue: false }), null, 'a stale-revision entry is not served');
     assert.deepStrictEqual(await aiEdit.captionLangs('vup_1', ai2), [], 'a stale-revision entry is not advertised');
-    assert.strictEqual(await aiEdit.translationsFor(row, ai2, 'es', { mayQueue: true }), null, 'the revised ask re-enqueues');
+    assert.deepStrictEqual(await aiEdit.translationsFor(row, ai2, 'es', { mayQueue: true }), [], 'the revised ask re-enqueues ([] = queued)');
     assert.strictEqual(cache.get('vup_1|es').state, 'pending', 'the stale done row became pending at the new revision');
     assert.strictEqual(await aiEdit.drainTranslations(), 1, 'the drain lands the revised translation');
     assert.strictEqual(runCalls.length, 6, 'the revised transcript retranslates in the drain');
@@ -134,7 +134,7 @@ const { createAiEdit } = require('../server/video/ai-edit');
 
     // Drain recheck (Review 8): a removed upload's pending row drops WITHOUT spending.
     uploadStates.set('vup_1', { state: 'removed' });
-    assert.strictEqual(await aiEdit.translationsFor(row, ai2, 'fr', { mayQueue: true }), null, 'the removed upload still enqueues at read time');
+    assert.deepStrictEqual(await aiEdit.translationsFor(row, ai2, 'fr', { mayQueue: true }), [], 'the removed upload still enqueues at read time ([] = queued)');
     const runsBeforeDrop = runCalls.length;
     assert.strictEqual(await aiEdit.drainTranslations(), 0, 'nothing lands for a removed upload');
     assert.strictEqual(runCalls.length, runsBeforeDrop, 'no AI spend on the removed upload');
@@ -155,7 +155,7 @@ const { createAiEdit } = require('../server/video/ai-edit');
     const rev2 = aiEdit.transcriptRev(ai2);
     cache.set('vup_1|xx', { segments: '[]', rev: rev2, state: 'pending' });
     cache.set('vup_1|yy', { segments: '[]', rev: rev2, state: 'pending' });
-    assert.strictEqual(await aiEdit.translationsFor(row, ai2, 'fr', { mayQueue: true }), null, 'a good language queues behind the bad rows');
+    assert.deepStrictEqual(await aiEdit.translationsFor(row, ai2, 'fr', { mayQueue: true }), [], 'a good language queues behind the bad rows ([] = queued)');
     for (let tick = 0; tick < 6; tick++) await aiEdit.drainTranslations();
     assert.ok(!cache.has('vup_1|xx') && !cache.has('vup_1|yy'), 'bad translations drop after bounded retries');
     assert.strictEqual(cache.get('vup_1|fr').state, 'done', 'a good translation behind the bad ones still lands');
@@ -167,7 +167,7 @@ const { createAiEdit } = require('../server/video/ai-edit');
     uploadStates.set('vup_2', { ai: 'running' });
     cache.set('vup_2|aa', { segments: '[]', rev: rev2, state: 'pending' });
     cache.set('vup_2|bb', { segments: '[]', rev: rev2, state: 'pending' });
-    assert.strictEqual(await aiEdit.translationsFor(row, ai2, 'cc', { mayQueue: true }), null, 'a ready row queues behind the not-ready ones');
+    assert.deepStrictEqual(await aiEdit.translationsFor(row, ai2, 'cc', { mayQueue: true }), [], 'a ready row queues behind the not-ready ones ([] = queued)');
     assert.strictEqual(await aiEdit.drainTranslations(), 1, 'the drain lands the ready row, around the not-ready prerequisites');
     assert.strictEqual(cache.get('vup_1|cc').state, 'done', 'the good row behind the blockers landed');
     assert.strictEqual(cache.get('vup_2|aa').state, 'pending', 'not-ready rows wait, unspent');
