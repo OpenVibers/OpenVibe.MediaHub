@@ -192,6 +192,16 @@ const VERSE = 'Got some ashwagandha. Got me some magnesium. Got me some daba. Go
         assert.strictEqual((await vreq(t.base, `/u/${main}/captions/translate?lang=es`, { method: 'POST', cookie: kimCookie })).status, 202, 'the owner POST ask queues generation');
         const pending = await db.maybe("SELECT state FROM video_upload_captions WHERE upload_id = $1 AND lang = $2", [main, 'es']);
         assert.strictEqual(pending && pending.state, 'pending', 'a pending translation is queued by the explicit ask');
+        // The owner's panel form is the product caller (00:46): the sign-in guard turns an
+        // unsigned ask away, and the owner's urlencoded POST queues then lands back here.
+        const unsigned = await vreq(t.base, `/u/${main}/captions/translate`, { method: 'POST', form: { lang: 'fr' } });
+        assert.strictEqual(unsigned.status, 401, 'an unsigned translate ask meets the sign-in guard');
+        assert.ok(!(await db.maybe('SELECT 1 AS x FROM video_upload_captions WHERE upload_id = $1 AND lang = $2', [main, 'fr'])), 'the unsigned ask queued no row');
+        const byForm = await vreq(t.base, `/u/${main}/captions/translate`, { method: 'POST', cookie: kimCookie, form: { lang: 'fr' } });
+        assert.strictEqual(byForm.status, 303, 'the owner form queues and redirects back to the watch page');
+        assert.strictEqual(byForm.headers.location, `/u/${main}`, 'the form lands on the video page');
+        const frRow = await db.maybe('SELECT state FROM video_upload_captions WHERE upload_id = $1 AND lang = $2', [main, 'fr']);
+        assert.strictEqual(frRow && frRow.state, 'pending', 'the form ask queued the translation');
         await completePending(main, 'es');
         // A person-authorized read of the warm row is still private, no-store.
         const es = await vreq(t.base, `/u/${main}/captions.vtt?lang=es`, { cookie: samCookie });
@@ -207,6 +217,7 @@ const VERSE = 'Got some ashwagandha. Got me some magnesium. Got me some daba. Go
         const page = await vreq(t.base, path, { cookie: kimCookie });
         assert.ok(page.text.includes('<track kind="captions" label="Captions (AI)"'), 'the source track stays, default');
         assert.ok(page.text.includes(`srclang="es"`) && page.text.includes(`/u/${main}/captions.vtt?lang=es`), 'the es track joins the page');
+        assert.ok(page.text.includes(`/u/${main}/captions/translate`), 'the owner panel carries the translation form');
         await db.query(`INSERT INTO video_upload_ai (upload_id, status, attempts, overview, chapters, segments, highlights, language, updated_at) VALUES ($1, 'done', 1, '', '[]', $2, '[]', 'en', '2026-01-01T00:00:00.000Z') ON CONFLICT (upload_id) DO NOTHING`,
             [kimPrivate, JSON.stringify([{ start: 0, end: 5, text: 'diary words' }])]);
         assert.strictEqual((await vreq(t.base, `/u/${kimPrivate}/captions.vtt?lang=es`)).status, 404, 'a stranger gets no private translation');

@@ -649,6 +649,7 @@ ${own && currentAudience === 'people' ? html`<label class="ovv-field"><span>Who 
 <button class="ovv-btn ovv-btn--primary" type="submit">Save changes</button>
 </form>
 ${aiSummary && aiSummary !== row.description ? html`<form class="ovv-owner-ai" method="post" action="/u/${row.id}/manage"><input type="hidden" name="description" value="${aiSummary}"><p class="ovv-fine"><span class="ovv-ai-chip">AI summary</span> ${aiSummary}</p><button class="ovv-btn ovv-btn--small" type="submit">Use it as the description</button></form>` : ''}
+${aiDone && ai.segments && ai.segments.length ? html`<form class="ovv-owner-form" method="post" action="/u/${row.id}/captions/translate"><label class="ovv-field"><span>Translate the captions</span><input name="lang" type="text" size="10" maxlength="35" placeholder="es" required></label><p class="ovv-fine">Queue a translation of this video's captions (for example <code>es</code> or <code>pt-BR</code>). It runs in the background and the translated track joins the captions menu once it is ready.</p><button class="ovv-btn ovv-btn--small" type="submit">Queue translation</button></form>` : ''}
 ${studio ? html`<p class="ovv-owner-studio">${studio}</p>` : ''}
 ${cutsOn ? cutPanel(row, cuts, cutBusy, reel) : ''}
 </details>` : '';
@@ -784,14 +785,23 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
     });
     // The explicit translation ask (00:25): only the upload's owner or staff may queue
     // generation, on the final decision's say-so; everyone else gets the plain 404.
-    r.post('/u/:id/captions/translate', async (req, res) => {
+    r.post('/u/:id/captions/translate', mustSignIn('here', 'Sign in to translate captions.'), async (req, res) => {
         const x = await aiOf(req);
         if (!x || !x.ai.segments.length) return notFoundVtt(req, res);
         const decided = await trackDecision(req, x.row);
         if (!decided.serve || !decided.mine || !signedIn(req)) return notFoundVtt(req, res);
+        // The owner's panel form (urlencoded/multipart) queues and lands back on the watch
+        // page, behind the same same-site guard as the other owner forms; programmatic
+        // callers keep the JSON answers. (00:46)
+        const formPost = Boolean(req.is && (req.is('application/x-www-form-urlencoded') || req.is('multipart/form-data')));
+        if (formPost && !sameSite(req, res, `/u/${x.row.id}`)) return undefined;
         const lang = cleanLang((req.query && req.query.lang) || (req.body && req.body.lang));
-        if (!lang || langBase(lang) === langBase(x.ai.language || 'en')) return res.status(400).json({ error: 'a translation language is required' });
+        if (!lang || langBase(lang) === langBase(x.ai.language || 'en')) {
+            if (formPost) return page(req, res, { title: 'Not queued', body: html`<h1>Not queued</h1><p>A translation language is required, and it must differ from the captions language.</p><p><a href="/u/${x.row.id}">Back to the video</a></p>` }, 422);
+            return res.status(400).json({ error: 'a translation language is required' });
+        }
         const segs = ctx.videoAi && ctx.videoAi.translationsFor ? await ctx.videoAi.translationsFor(x.row, x.ai, lang, { mayQueue: true }).catch(() => null) : null;
+        if (formPost) return res.redirect(303, `/u/${x.row.id}`);
         return segs && segs.length ? res.json({ ready: true, lang }) : res.status(202).json({ queued: true, lang });
     });
     r.get('/u/:id/chapters.vtt', async (req, res) => {
