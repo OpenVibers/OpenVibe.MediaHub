@@ -2740,12 +2740,28 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
                     const resolved = await resolveChapters({ id: String(job.id), vod, live, chat, own: false, asPerson: null, stored: null }).catch(() => null);
                     const at = vod.watch_id ? `/watch?v=${vod.watch_id}` : `/v/${job.id}`;
                     const cut = at.includes('?') ? '&' : '?';
-                    return ((resolved && resolved.chapters) || []).slice(0, 200).map((row) => ({ loc: `${base}${at}${cut}t=${row.offset_seconds}`, lastmod: day(vod.updated_at || vod.created_at) }));
+                    // A moment is its own video entry (M67): the chapter's title, its run to the next
+                    // chapter (or the video's end), the item's thumbnail and file -- the same shape
+                    // sitemapVideo builds for the item entry itself. No thumb or file, no video entry.
+                    const rows = ((resolved && resolved.chapters) || []).slice(0, 200);
+                    const thumb = thumbVariant(vod.thumbnail_url);
+                    const file = crawlFile(`https://openvibe.media/v/${vod.id}`);
+                    return rows.map((row, i) => {
+                        const dur = Number(i + 1 < rows.length ? rows[i + 1].offset_seconds : vod.duration_seconds) - Number(row.offset_seconds);
+                        const video = thumb && file && Number.isFinite(dur) && dur > 0 ? { thumbnail_loc: thumb, title: String(row.description || 'Chapter').slice(0, 110), description: factualDescription('vod', { duration_seconds: dur, created_at: vod.created_at, username: vod.username }), content_loc: file, duration: dur, publication_date: isoTime(vod.created_at) } : null;
+                        return { loc: `${base}${at}${cut}t=${row.offset_seconds}`, lastmod: day(vod.updated_at || vod.created_at), ...(video ? { videos: [video], images: [thumb] } : {}) };
+                    });
                 }
-                const rows = await clipMomentRows(live, job.id, deadline);
+                const rows = (await clipMomentRows(live, job.id, deadline)).slice(0, 200);
                 const at = job.it.watch_id ? `/watch?v=${job.it.watch_id}` : `/c/${job.id}`;
                 const cut = at.includes('?') ? '&' : '?';
-                return rows.slice(0, 200).map((row) => ({ loc: `${base}${at}${cut}t=${row.offset_seconds}`, lastmod: day(job.it.updated_at || job.it.created_at) }));
+                const thumb = thumbVariant(job.it && job.it.thumbnail_url);
+                const file = crawlFile(httpsUrl(job.it && job.it.preview_url));
+                return rows.map((row, i) => {
+                    const dur = Number(i + 1 < rows.length ? rows[i + 1].offset_seconds : job.it.duration_seconds) - Number(row.offset_seconds);
+                    const video = thumb && file && Number.isFinite(dur) && dur > 0 ? { thumbnail_loc: thumb, title: String(row.description || 'Chapter').slice(0, 110), description: factualDescription('clip', { duration_seconds: dur, created_at: job.it.created_at, username: job.it.username || (job.it.channel && job.it.channel.username) }), content_loc: file, duration: dur, publication_date: isoTime(job.it.created_at) } : null;
+                    return { loc: `${base}${at}${cut}t=${row.offset_seconds}`, lastmod: day(job.it.updated_at || job.it.created_at), ...(video ? { videos: [video], images: [thumb] } : {}) };
+                });
             };
             const deadline = Date.now() + 1500;
             const found = new Array(jobs.length);

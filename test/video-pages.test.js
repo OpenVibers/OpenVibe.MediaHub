@@ -692,6 +692,8 @@ function countOccurrences(haystack, needle) {
         assert.ok(map, 'the rebuilt sitemap carries the moments once the lookups answer');
         assert.ok(elapsed < 3500, `the stale answer stayed within its enrichment budget (${elapsed}ms)`);
         assert.ok(map.includes('<loc>https://openvibe.video/v/101?t=10</loc>'), 'the public recording\'s chapter moment is in the sitemap');
+        const momentEntry = map.split('<url>').find((u) => u.includes('/v/101?t=10')) || '';
+        assert.ok(momentEntry.includes('<video:thumbnail_loc>') && /<video:title>[^<]+<\/video:title>/.test(momentEntry), 'the moment entry is a video entry carrying its chapter title (M67)');
         assert.ok(map.includes('<loc>https://openvibe.video/c/201?t=5</loc>'), 'the public clip\'s rebased moment is in the sitemap');
         assert.ok(!map.includes('/v/102?t='), 'no moment from the unlisted recording, chapters or not');
         assert.ok(!map.includes('/c/203?t='), 'no moment from the private clip');
