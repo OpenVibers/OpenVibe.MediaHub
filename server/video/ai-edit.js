@@ -411,6 +411,8 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
     async function objectCaptionLangs(objectId, viewerToken = null) {
         if (!enabled || !objectId) return [];
         try {
+            // As the viewer when one is signed in (AI accepts a person and checks readability as
+            // them, so restricted items probe for their owner/members); the service token otherwise.
             const token = viewerToken || await tokens.getToken();
             const res = await fetchImpl(`${url}/v1/audio/captions`, {
                 method: 'POST',

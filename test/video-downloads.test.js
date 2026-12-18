@@ -16,6 +16,7 @@ const http = require('http');
 const zlib = require('zlib');
 const { boot, check, done } = require('./helpers/boot');
 const dl = require('../server/video/downloads');
+const { SERVICE_TOKEN } = require('./helpers/media');
 
 const subjectOf = (auth) => {
     const tok = String(auth || '').split(' ')[1] || '';
@@ -28,21 +29,26 @@ const usernameOf = (auth) => {
 
 const JPEG = Buffer.from('ffd8ffe000104a46494600010100000100010000ffd9', 'hex');
 const realFetch = globalThis.fetch;
+let thumbHold = null;   // (07:07) when set, the cover fetch waits here -- revocation-during-assembly
 globalThis.fetch = async (url, opts) => {
-    if (String(url).startsWith('https://media.test/t/')) return new Response(JPEG, { status: 200, headers: { 'content-type': 'image/jpeg' } });
+    if (String(url).startsWith('https://media.test/t/')) {
+        if (thumbHold) { thumbHold.entered(); await thumbHold.wait; }
+        return new Response(JPEG, { status: 200, headers: { 'content-type': 'image/jpeg' } });
+    }
     return realFetch(url, opts);
 };
 
 function startLive() {
     const transcript = JSON.stringify([{ start: 11, end: 14.5, text: 'What is up, "guys"' }, { start: 20, end: 22, text: 'Bird drama' }]);
     const vods = {
-        6026: { id: 6026, stream_id: 2795, title: 'BIRD DRAMA (Part 2)', duration_seconds: 1921, file_size: 570688809, created_at: '2026-10-26 21:05:28',
+        // object_id here is Live's M41 detail projection output (real shape); absence degrades fail-soft.
+        6026: { id: 6026, object_id: 'med_01M37V0D6026ABJECT00000001', stream_id: 2795, title: 'BIRD DRAMA (Part 2)', duration_seconds: 1921, file_size: 570688809, created_at: '2026-10-26 21:05:28',
             stream_started_at: '2026-10-26 20:53:39', stream_ended_at: '2026-10-26 21:37:29', stream_offset_sec: 709, part: 2,
             playback_url: 'https://openvibe.media/v/6026', file_url: 'https://openvibe.media/v/6026', thumbnail_url: 'https://media.test/t/vod-6026.jpg',
             visibility: 'public', username: 'Maticus', display_name: 'Maticus', ai_transcript_json: transcript, stream_category: 'outdoors' },
         6031: { id: 6031, title: 'Linked only', duration_seconds: 60, created_at: '2026-10-25 10:00:00', visibility: 'unlisted', username: 'Maticus', display_name: 'Maticus',
             playback_url: 'https://openvibe.media/v/6031', ai_transcript_json: JSON.stringify([{ start: 1, end: 2, text: 'linked secret' }]) },
-        6030: { id: 6030, title: 'Kept to myself', duration_seconds: 60, created_at: '2026-10-25 10:00:00', visibility: 'private', username: 'Maticus', display_name: 'Maticus',
+        6030: { id: 6030, object_id: 'med_01M37V0D6030ABJECT00000003', title: 'Kept to myself', duration_seconds: 60, created_at: '2026-10-25 10:00:00', visibility: 'private', username: 'Maticus', display_name: 'Maticus',
             playback_url: 'https://openvibe.media/v/6030', ai_transcript_json: JSON.stringify([{ start: 1, end: 2, text: 'secret' }]) },
     };
     const clips = {
@@ -291,6 +297,7 @@ function unzip(buf) {
             assert.ok(!page.text.includes('/v/6026?t=871.5'), 'no full-recording link built from the cached source');
             assert.ok(!page.text.includes('ovv-full-rec'), 'no full-recording button while the current source is unreadable');
             assert.ok(!page.text.includes('/c/505/download/video'), 'no download offers while the linked source is unreadable');
+            assert.ok(!page.text.includes('"isPartOf"'), 'JSON-LD omits partOf entirely while the current source is unreadable -- no link the page itself hides (08:58)');
         } finally { live.clips[505].vod_id = 6026; }
     });
 
@@ -300,6 +307,12 @@ function unzip(buf) {
         const mine = await t.get('/v/6030/download/transcript.txt', { as: maticus });
         assert.strictEqual(mine.status, 200);
         assert.strictEqual(mine.headers.get('cache-control'), 'private, no-store');
+        // Anonymous public bytes revalidate (06:56): never a five-minute shared-cache
+        // window for a translation or archive after revocation.
+        const pubTxt = await t.get('/v/6026/download/transcript.txt');
+        assert.strictEqual(pubTxt.headers.get('cache-control'), 'public, no-cache', 'anonymous public text must revalidate');
+        const pubZip = await t.get('/v/6026/download/all.zip');
+        assert.strictEqual(pubZip.headers.get('cache-control'), 'public, no-cache', 'the anonymous public ZIP must revalidate');
         assert.ok(mine.text.includes('[0:01] secret'));
         const chs = await t.get('/v/6030/download/chapters.txt', { as: maticus });
         assert.strictEqual(chs.text, '0:00 Start\n0:05 Private moment\n', 'its chapters, read from Live as the owner');
@@ -324,6 +337,82 @@ function unzip(buf) {
         assert.strictEqual((await t.get('/v/6030/download/chapters.txt', { as: squatter })).status, 404, 'the username squatter finds no private download');
     });
 
+    await check('a share revoked during ZIP assembly receives no archive (07:07)', async () => {
+        let release;
+        let enteredResolve;
+        thumbHold = { wait: new Promise((r) => { release = r; }), entered: () => enteredResolve && enteredResolve() };
+        const entered = new Promise((r) => { enteredResolve = r; });
+        const pending = t.get('/v/6026/download/all.zip');
+        await entered;   // assembly is under way (cover fetch in flight)
+        live.vods[6026].visibility = 'private';   // revoked mid-assembly
+        release();
+        thumbHold = null;
+        const res = await pending;
+        assert.strictEqual(res.status, 404, 'the completed archive is not sent after revocation');
+        live.vods[6026].visibility = 'public';
+    });
+
+    await check('a share revoked during assembly: no translated file and no info.json (07:20)', async () => {
+        // Both sends assemble behind the language-inventory probe (textFiles for info.json,
+        // the per-file route for a translated track): hold it, revoke, release.
+        const realLangs = t.ctx.videoAi && t.ctx.videoAi.objectCaptionLangs;
+        let releaseLangs;
+        let langsEnteredResolve;
+        t.ctx.videoAi = t.ctx.videoAi || {};
+        t.ctx.videoAi.objectCaptionLangs = async () => {
+            langsEnteredResolve && langsEnteredResolve();
+            await new Promise((r) => { releaseLangs = r; });
+            return [{ lang: 'en', source_lang: 'en' }, { lang: 'es', source_lang: 'en' }];
+        };
+        try {
+            let langsEntered = new Promise((r) => { langsEnteredResolve = r; });
+            const pendingInfo = t.get('/v/6026/download/info.json');
+            await langsEntered;
+            live.vods[6026].visibility = 'private';
+            releaseLangs();
+            assert.strictEqual((await pendingInfo).status, 404, 'info.json is not sent after revocation during assembly');
+            live.vods[6026].visibility = 'public';   // entry gate must pass; revocation lands mid-read below
+            langsEntered = new Promise((r) => { langsEnteredResolve = r; });
+            const pendingTr = t.get('/v/6026/download/transcript.es.vtt');
+            await langsEntered;
+            live.vods[6026].visibility = 'private';
+            releaseLangs();
+            assert.strictEqual((await pendingTr).status, 404, 'a translated file is not sent after revocation during its read');
+        } finally {
+            if (realLangs) t.ctx.videoAi.objectCaptionLangs = realLangs; else delete t.ctx.videoAi.objectCaptionLangs;
+            live.vods[6026].visibility = 'public';
+        }
+    });
+
+    await check('source changed during ZIP assembly: the old source\'s archive is not sent (07:52)', async () => {
+        let release;
+        let enteredResolve;
+        thumbHold = { wait: new Promise((r) => { release = r; }), entered: () => enteredResolve && enteredResolve() };
+        const entered = new Promise((r) => { enteredResolve = r; });
+        const pending = t.get('/c/505/download/all.zip');
+        try {
+            await entered;   // assembly under way on source 6026 (cover fetch in flight)
+            live.clips[505].vod_id = 6031;   // re-pointed mid-assembly at another readable recording
+            release();
+            assert.strictEqual((await pending).status, 404, 'bytes built from the old source are refused after the change');
+        } finally { thumbHold = null; release(); live.clips[505].vod_id = 6026; }
+    });
+
+    await check('source object replaced mid-assembly behind the same legacy id: the old object\'s archive is not sent (08:21)', async () => {
+        let release;
+        let enteredResolve;
+        thumbHold = { wait: new Promise((r) => { release = r; }), entered: () => enteredResolve && enteredResolve() };
+        const entered = new Promise((r) => { enteredResolve = r; });
+        const pending = t.get('/c/505/download/all.zip');
+        const origObjectId = live.vods[6026].object_id;
+        try {
+            await entered;   // assembly under way on the original source object
+            live.vods[6026].object_id = 'med_01M37V0D6026ABJECT00000002';   // same legacy id 6026, a replacement object
+            release();
+            assert.strictEqual((await pending).status, 404, 'bytes built from the replaced object are refused');
+        } finally { thumbHold = null; release(); live.vods[6026].object_id = origObjectId; }
+    });
+
     await check('an unlisted recording: files and ZIP download with the link, never shared-cached (re-check)', async () => {
         const txt = await t.get('/v/6031/download/transcript.txt');
         assert.strictEqual(txt.status, 200, `an unlisted transcript downloads (${txt.status})`);
@@ -341,6 +430,100 @@ function unzip(buf) {
         assert.strictEqual((await t.get('/v/6026/download/secrets.txt')).status, 404);
         assert.strictEqual((await t.get('/v/6026/download/..%2Fetc')).status, 404);
         assert.strictEqual((await t.get('/v/99999/download/info.json')).status, 404);
+    });
+
+    await check('a replaced clip uses one current object for video, cue seeks, and download languages', async () => {
+        const original = live.clips[506];
+        const objA = 'med_01M37V0DA506ABJECT00000001';
+        const objB = 'med_01M37V0DB506ABJECT00000002';
+        const fileA = 'https://media.test/fixture-clip-a.mp4';
+        const fileB = 'https://media.test/fixture-clip-b.mp4';
+        const hlsB = 'https://media.test/fixture-clip-b.m3u8';
+        const watchId = 'fixture0506';
+        const clipA = { ...original, object_id: objA, file_url: fileA,
+            ai_transcript_json: [{ start: 1, end: 3, text: 'Synthetic first clip cue' }] };
+        const clipB = { ...original, object_id: objB, file_url: fileB, hls_url: hlsB,
+            ai_transcript_json: [{ start: 9, end: 11, text: 'Synthetic replacement clip cue' }] };
+        live.clips[506] = clipA;
+        const realLangs = t.ctx.videoAi.objectCaptionLangs;
+        const realResolve = t.ctx.media.watchResolve;
+        t.ctx.media.watchResolve = async (id) => id === watchId
+            ? { ok: true, data: { kind: 'clip', id: 506 } } : { ok: false };
+        t.ctx.videoAi.objectCaptionLangs = async (objectId) => {
+            assert.ok(objectId === objA || objectId === objB, 'probe only the known synthetic objects');
+            return [{ lang: 'en', source_lang: 'en' }, { lang: objectId === objA ? 'es' : 'fr', source_lang: 'en' }];
+        };
+        const menuOf = (text) => text.slice(text.indexOf('<details class="ovv-dl"'), text.indexOf('</details>', text.indexOf('<details class="ovv-dl"')));
+        const playerOf = (text) => (/<video class="ovv-player"[^>]*>/.exec(text) || [])[0] || '';
+        try {
+            const first = await t.get('/c/506');
+            assert.strictEqual(first.status, 200);
+            assert.ok(playerOf(first.text).includes(`src="${fileA}"`), 'the legacy playback starts with object A');
+            assert.match(first.text, /data-ovv-seek="1"[^>]*>[^]*?Synthetic first clip cue/);
+            assert.ok(menuOf(first.text).includes('href="/c/506/download/transcript.es.vtt"'), 'object A lists Spanish');
+
+            live.clips[506] = clipB; // Same legacy id; the catalog could still hold object A.
+            const second = await t.get('/c/506');
+            assert.strictEqual(second.status, 200);
+            assert.ok(menuOf(second.text).includes('href="/c/506/download/transcript.fr.vtt"'), 'object B lists French');
+            assert.ok(!menuOf(second.text).includes('transcript.es.vtt'), 'no stale Spanish link the download route would 404');
+            assert.ok(playerOf(second.text).includes(`src="${fileB}"`), 'the replacement transcript and player use the same current object');
+            assert.ok(playerOf(second.text).includes(`data-ovv-hls="${hlsB}"`), 'the replacement HLS belongs to the same player');
+            assert.match(second.text, /data-ovv-seek="9"[^>]*>[^]*?Synthetic replacement clip cue/);
+            assert.ok(!second.text.includes(fileA) && !second.text.includes('Synthetic first clip cue'), 'no stale object A metadata');
+
+            const watchPath = `/watch?v=${watchId}`;
+            live.clips[506] = { ...clipB, watch_id: watchId };
+            const numbered = await t.get('/c/506?t=9');
+            assert.strictEqual(numbered.status, 301);
+            assert.strictEqual(numbered.headers.get('location'), `${watchPath}&t=9`);
+            assert.strictEqual(numbered.headers.get('cache-control'), 'private, no-store');
+            const watch = await t.get(watchPath);
+            assert.strictEqual(watch.status, 200);
+            assert.ok(playerOf(watch.text).includes(fileB) && watch.text.includes('Synthetic replacement clip cue'));
+
+            live.clips[506] = { ...live.clips[506], title: 'Unpublished synthetic replacement', visibility: 'private' };
+            for (const path of ['/c/506', watchPath]) {
+                const revoked = await t.get(path);
+                assert.strictEqual(revoked.status, 404, 'a warm earlier response is not access to the clip or its metadata');
+                assert.strictEqual(revoked.headers.get('cache-control'), 'private, no-store');
+                assert.strictEqual(revoked.headers.get('location'), null);
+                if (path === '/c/506') assert.ok(!revoked.text.includes(watchId), 'the numbered 404 does not disclose the watch id');
+                assert.ok(!revoked.text.includes(fileA) && !revoked.text.includes(fileB) && !revoked.text.includes('Unpublished synthetic replacement'));
+                assert.ok(!revoked.text.includes('Synthetic first clip cue') && !revoked.text.includes('Synthetic replacement clip cue'));
+            }
+        } finally {
+            t.ctx.videoAi.objectCaptionLangs = realLangs;
+            t.ctx.media.watchResolve = realResolve;
+            live.clips[506] = original;
+        }
+    });
+
+    await check('a clip: its translations ride the Download menu like a recording\'s (08:21)', async () => {
+        const clipObj = 'med_01M37V0DC506ABJECT00000001';
+        live.clips[506].object_id = clipObj;
+        live.clips[506].ai_transcript_json = [{ start: 0, end: 2, text: 'Hello from the unlisted clip' }];
+        t.media.seedCaptions('c', 506, 'es', 'WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nHola desde el clip\n');
+        const realLangs = t.ctx.videoAi && t.ctx.videoAi.objectCaptionLangs;
+        t.ctx.videoAi = t.ctx.videoAi || {};
+        t.ctx.videoAi.objectCaptionLangs = async (objectId) => {
+            assert.strictEqual(objectId, clipObj, 'the clip probe asks for the clip payload\'s object');
+            return [{ lang: 'en', source_lang: 'en' }, { lang: 'es', source_lang: 'en' }];
+        };
+        try {
+            const page = await t.get('/c/506');
+            assert.strictEqual(page.status, 200);
+            const menu = page.text.slice(page.text.indexOf('<details class="ovv-dl"'), page.text.indexOf('</details>', page.text.indexOf('<details class="ovv-dl"')));
+            assert.ok(menu.includes('href="/c/506/download/transcript.es.vtt"'), 'the clip menu lists the Spanish transcript');
+            assert.ok(menu.includes('Transcript (Spanish)'), 'the clip menu names the language');
+            const vtt = await t.get('/c/506/download/transcript.es.vtt');
+            assert.strictEqual(vtt.status, 200, `the clip Spanish VTT downloads (${vtt.status})`);
+            assert.ok(vtt.text.includes('Hola desde el clip'), 'the clip VTT carries the translation');
+        } finally {
+            if (realLangs) t.ctx.videoAi.objectCaptionLangs = realLangs; else delete t.ctx.videoAi.objectCaptionLangs;
+            delete live.clips[506].object_id;
+            delete live.clips[506].ai_transcript_json;
+        }
     });
 
     await check('a clip: chapter downloads rebased from its source recording, in the menu and the zip (M40)', async () => {
@@ -395,6 +578,115 @@ function unzip(buf) {
         assert.strictEqual(unl.headers.get('cache-control'), 'private, no-store', 'unlisted downloads are never shared-cached');
         const unlZip = await t.get('/c/506/download/all.zip');
         assert.strictEqual(unlZip.headers.get('cache-control'), 'private, no-store', 'the unlisted ZIP is never shared-cached');
+    });
+
+    await check('translated transcript downloads: stored language in every format, unstored 404s, menu lists it (M37)', async () => {
+        t.media.objects.set('med_01M37V0D6026ABJECT00000001', {
+            id: 'med_01M37V0D6026ABJECT00000001', app_id: 'live', legacy_ref: 'legacy:live:vod:6026',
+            visibility: 'public', lifecycle_status: 'ready', mime_type: 'video/webm', size_bytes: 10,
+            content_hash: 'x', owner_subject: 'user:Maticus', filename: 'vod6026.webm', created_at: '2026-10-26T10:00:00.000Z',
+        });
+        t.media.seedCaptions('v', 6026, 'es', 'WEBVTT\n\n00:00:11.000 --> 00:00:14.500\nQué pasa, chicos\n\n00:00:20.000 --> 00:00:22.000\nFish &amp; chips &lt;3\n');
+        t.media.seedCaptions('v', 6026, 'zh-Hant-TW', 'WEBVTT\n\n00:00:11.000 --> 00:00:14.500\n大家好\n');
+        const probeTokens = [];
+        const realLangs = t.ctx.videoAi && t.ctx.videoAi.objectCaptionLangs;
+        t.ctx.videoAi = t.ctx.videoAi || {};
+        t.ctx.videoAi.objectCaptionLangs = async (objectId, token) => {
+            probeTokens.push(token || null);
+            assert.ok(['med_01M37V0D6026ABJECT00000001', 'med_01M37V0D6030ABJECT00000003'].includes(objectId), `the probe asks for the payload's object (${objectId})`);
+            return [{ lang: 'en', source_lang: 'en' }, { lang: 'es', source_lang: 'en' }, { lang: 'zh-Hant-TW', source_lang: 'en' }];
+        };
+        try {
+            const vtt = await t.get('/v/6026/download/transcript.es.vtt');
+            assert.strictEqual(vtt.status, 200, `the es VTT downloads (${vtt.status})`);
+            assert.ok(vtt.text.includes('Qué pasa, chicos'), 'the VTT carries the translation');
+            assert.ok(vtt.text.includes('Fish &amp; chips &lt;3') && !vtt.text.includes('&amp;amp;'), 'entities decode once, then re-escape once');
+            assert.ok((vtt.headers.get('content-disposition') || '').includes('transcript.es.vtt'), 'the file is named for its language');
+            const srt = await t.get('/v/6026/download/transcript.es.srt');
+            assert.strictEqual(srt.status, 200);
+            assert.ok(srt.text.includes('1\n00:00:11,000 --> 00:00:14,500\nQué pasa, chicos'), 'SRT carries the translation as numbered cues');
+            const txt = await t.get('/v/6026/download/transcript.es.txt');
+            assert.strictEqual(txt.status, 200);
+            assert.ok(txt.text.includes('Fish & chips <3'), 'TXT carries the decoded translation');
+            assert.strictEqual((await t.get('/v/6026/download/transcript.fr.vtt')).status, 404, 'an unstored language 404s, never the source relabelled');
+            const src = await t.get('/v/6026/download/transcript.vtt');
+            assert.strictEqual(src.status, 200);
+            assert.ok(src.text.includes('What is up'), 'the source download is unchanged');
+            const page = await t.get('/v/6026');
+            assert.strictEqual(page.status, 200);
+            const menu = page.text.slice(page.text.indexOf('<details class="ovv-dl"'), page.text.indexOf('</details>', page.text.indexOf('<details class="ovv-dl"')));
+            assert.ok(menu.includes('href="/v/6026/download/transcript.es.vtt"'), 'the menu lists the Spanish transcript');
+            assert.ok(menu.includes('Transcript (Spanish)'), 'the menu names the language');
+            const zres = await t.get('/v/6026/download/all.zip');
+            assert.strictEqual(zres.status, 200, `the ZIP downloads (${zres.status})`);
+            const zfiles = unzip(zres.buffer);
+            assert.ok(Object.keys(zfiles).some((n) => n.endsWith('.transcript.es.vtt')), 'the ZIP carries the Spanish transcript');
+            assert.ok(Object.keys(zfiles).some((n) => n.endsWith('.transcript.es.srt')), '...in every format');
+            assert.ok(zfiles[Object.keys(zfiles).find((n) => n.endsWith('.transcript.es.vtt'))].includes('Qué pasa, chicos'), 'the zipped Spanish VTT carries the translation');
+            // Script+region tags (05:45): the menu and ZIP offer zh-Hant-TW, so the direct
+            // route must serve it too -- one canonical validator on every path.
+            assert.ok(menu.includes('href="/v/6026/download/transcript.zh-Hant-TW.vtt"'), 'the menu lists the zh-Hant-TW transcript');
+            const zh = await t.get('/v/6026/download/transcript.zh-Hant-TW.vtt');
+            assert.strictEqual(zh.status, 200, `the zh-Hant-TW VTT downloads (${zh.status})`);
+            assert.ok(zh.text.includes('大家好'), 'the direct zh-Hant-TW download carries the translation');
+            assert.ok(Object.keys(zfiles).some((n) => n.endsWith('.transcript.zh-Hant-TW.vtt')), 'the ZIP carries the zh-Hant-TW transcript');
+            // Revoked inventory (20:53): the same probe the routes use comes back empty --
+            // the ZIP drops the translations but keeps the source transcript.
+            t.ctx.videoAi.objectCaptionLangs = async () => [];
+            const zres2 = await t.get('/v/6026/download/all.zip');
+            assert.strictEqual(zres2.status, 200);
+            const znames2 = Object.keys(unzip(zres2.buffer));
+            assert.ok(!znames2.some((n) => n.includes('.transcript.es.')), 'revoked inventory: no translated transcripts in the ZIP');
+            assert.ok(znames2.some((n) => n.endsWith('.transcript.vtt')), 'the source transcript still zips');
+            t.ctx.videoAi.objectCaptionLangs = async (objectId, token) => {
+                probeTokens.push(token || null);
+                return [{ lang: 'en', source_lang: 'en' }, { lang: 'es', source_lang: 'en' }];
+            };
+
+            // Real tenant boundary on the stub: the media-hub tenant cannot resolve the live-owned
+            // object (the old service-token resolver silently failed here in production).
+            const svc = { Authorization: `Bearer ${SERVICE_TOKEN}` };
+            assert.strictEqual((await fetch(`${t.media.url}/api/v2/media-hub/objects/${encodeURIComponent('legacy:live:vod:6026')}`, { headers: svc })).status, 404, 'cross-tenant resolve is refused');
+            assert.strictEqual((await fetch(`${t.media.url}/api/v2/live/objects/${encodeURIComponent('legacy:live:vod:6026')}`, { headers: svc })).status, 200, 'the owning tenant resolves it');
+
+            // Restricted (private) item: anonymous and stranger get nothing; the owner, probing as
+            // themselves, downloads the translation.
+            t.media.objects.set('med_01M37V0D6030ABJECT00000003', {
+                id: 'med_01M37V0D6030ABJECT00000003', app_id: 'live', legacy_ref: 'legacy:live:vod:6030',
+                visibility: 'private', lifecycle_status: 'ready', mime_type: 'video/webm', size_bytes: 10,
+                content_hash: 'x', owner_subject: 'user:Maticus', filename: 'vod6030.webm', created_at: '2026-10-26T10:00:00.000Z',
+            });
+            t.media.seedCaptions('v', 6030, 'es', 'WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nSecreto traducido\n', 'private');
+            assert.strictEqual((await t.get('/v/6030/download/transcript.es.vtt')).status, 404, 'anonymous finds no translation of a private recording');
+            const asOwner = await t.get('/v/6030/download/transcript.es.vtt', { as: maticus });
+            assert.strictEqual(asOwner.status, 200, `the owner downloads the private translation (${asOwner.status})`);
+            assert.ok(asOwner.text.includes('Secreto traducido'));
+            assert.strictEqual((await t.get('/v/6030/download/transcript.es.vtt', { as: sam })).status, 404, 'a stranger finds no translation of a private recording');
+            assert.ok(probeTokens.some(Boolean), 'the private probe rode the viewer token');
+            // Without the projection (pre-M41 Live shape) translations degrade away entirely.
+            assert.deepStrictEqual(await dl.translationEntriesFor({ videoAi: t.ctx.videoAi }, 'vod', { id: 6026 }, null), [], 'no projected object id -> no translations, never a guess');
+        } finally {
+            if (realLangs) t.ctx.videoAi.objectCaptionLangs = realLangs; else delete t.ctx.videoAi.objectCaptionLangs;
+        }
+    });
+
+    await check('a restricted caption on a public-shaped detail: viewer bytes are private no-store (re-check 10:57)', async () => {
+        // Live's detail for 6026 says public (the shape every earlier check warmed), but the stored
+        // Spanish track is restricted in Media: only a viewer's token reads it, so its bytes must
+        // never carry a shared cache header.
+        t.media.seedCaptions('v', 6026, 'es', 'WEBVTT\n\n00:00:11.000 --> 00:00:14.500\nQué pasa, chicos\n', 'private');
+        const realLangs = t.ctx.videoAi && t.ctx.videoAi.objectCaptionLangs;
+        t.ctx.videoAi = t.ctx.videoAi || {};
+        t.ctx.videoAi.objectCaptionLangs = async () => [{ lang: 'en', source_lang: 'en' }, { lang: 'es', source_lang: 'en' }];
+        try {
+            assert.strictEqual((await t.get('/v/6026/download/transcript.es.vtt')).status, 404, 'anonymous finds no restricted caption');
+            const mine = await t.get('/v/6026/download/transcript.es.vtt', { as: maticus });
+            assert.strictEqual(mine.status, 200, `the viewer downloads the restricted caption (${mine.status})`);
+            assert.ok(mine.text.includes('Qué pasa, chicos'));
+            assert.strictEqual(mine.headers.get('cache-control'), 'private, no-store', 'viewer-authorized caption bytes are never shared-cached, whatever the detail says');
+        } finally {
+            if (realLangs) t.ctx.videoAi.objectCaptionLangs = realLangs; else delete t.ctx.videoAi.objectCaptionLangs;
+        }
     });
 
     await t.close();
