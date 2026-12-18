@@ -2062,7 +2062,10 @@ ${more || ''}
         const likes = await likesOf(req, 'clip', id);
 
         const clipWin = clipWindowOf(clip);
-        if (seekRedirect(req, res, watchPath, seekOffset(req.query.t, sourceVod && sourceVod.stream_started_at, clipWin ? clipWin.stop - clipWin.start : clip.duration_seconds, clipWin ? clipWin.start : Number(clip.start_time) || 0))) return;
+        // No mappable window (re-check 16:23): a wall-clock link stays on the plain page instead of
+        // falling back to source offset 0 (a plausible but wrong seek). Relative -Ns needs only the
+        // clip's own length, so it still resolves.
+        if (seekRedirect(req, res, watchPath, seekOffset(req.query.t, clipWin ? (sourceVod && sourceVod.stream_started_at) : null, clipWin ? clipWin.stop - clipWin.start : clip.duration_seconds, clipWin ? clipWin.start : 0))) return;
         return page(req, res, {
             index: !unlisted && !ownOnly && !aiClip,
             noindex: unlisted || ownOnly || aiClip,
