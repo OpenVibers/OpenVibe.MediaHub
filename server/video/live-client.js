@@ -86,7 +86,11 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
 
     const refreshing = new Map();   // url → the load that refreshes it
     async function getJson(path, { fresh = false } = {}) {
-        const url = `${config.video.liveUrl}${path}`;
+        // A fresh read is an authority read: ?fresh=1 asks Live to bypass its shared-read
+        // cache and record no view (Live PR for the serve-time rechecks), so a warmed public
+        // answer cannot outlive a revocation. The query is also part of the URL here, so this
+        // client's own cache never answers it.
+        const url = `${config.video.liveUrl}${path}${fresh ? `${path.includes('?') ? '&' : '?'}fresh=1` : ''}`;
         const cached = fresh ? undefined : hit(url);
         if (cached !== undefined) return cached;
         const entry = cache.get(url);
@@ -258,6 +262,11 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
         },
         vodMemories(id) {
             return getJson(`/api/vods/${id}/memories`);
+        },
+        /** Memories past this client's cache (the sitemap's serve-time chapter rebuild reads
+         *  current chapters, not the cached minute-old list). */
+        vodMemoriesFresh(id) {
+            return getJson(`/api/vods/${id}/memories`, { fresh: true });
         },
         /** A stream's Rundown episode (its chapters come from topic shifts), or null when there is none. */
         rundownEpisode(streamId) {

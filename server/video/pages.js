@@ -2672,8 +2672,9 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
             if (!byItem.size) return urls;
             const ok = new Set();
             const freshThumbs = new Map();
+            const rebuiltMoments = new Map();   // clip key -> current moment locs (00:23)
             const items = [...byItem.values()];
-            const deadlineAt = Date.now() + 600;
+            const deadlineAt = Date.now() + 1500;   // the build's budget: serve checks now include the chapter rebuild reads
             const runChecks = (async () => {
             for (let i = 0; i < items.length; i += 8) {
                 if (Date.now() > deadlineAt) break;
@@ -2694,17 +2695,26 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
                             // still point at that recording, and that recording must still be public.
                             const srcId = Number(c.sourceId);
                             if (!Number.isSafeInteger(srcId) || srcId <= 0 || Number(clip.vod_id) !== srcId) return;
-                            // The window the offsets were rebased through must be the window now
-                            // (23:42): a same-source trim shifts every clip-relative offset, so the
-                            // warmed moments drop instead of pointing at the wrong moments. AI
-                            // clips stay out of search: a clip that became auto-generated drops too.
+                            // AI clips stay out of search: a clip that became auto-generated drops.
                             if (clip.auto_generated) return;
-                            const freshWin = clipWindowOf(clip);
-                            if (c.winStart === undefined || !freshWin || freshWin.start !== c.winStart || freshWin.stop !== c.winStop) return;
                             freshThumbs.set(`clip:${c.id}`, clip.thumbnail_url || null);
                             if (Date.now() > deadlineAt) return;
                             const sd = await live.currentVod(srcId).catch(() => null);
-                            if (sd && sd.vod && sd.vod.visibility === 'public') ok.add(`clip:${c.id}`);
+                            const sourceVod = sd && sd.vod;
+                            if (!sourceVod || sourceVod.visibility !== 'public') return;
+                            if (Date.now() > deadlineAt) return;
+                            // Rebuild the links from CURRENT source chapters and the clip's
+                            // CURRENT watch address (00:23): editing the source chapters moves
+                            // every rebased offset (a same-source trim likewise), and the warmed
+                            // locs would point at the wrong moments. Not finished by the deadline
+                            // -> no rebuilt entries this serve (fail closed, as before).
+                            const liveNow = live.vodMemoriesFresh ? { ...live, vodMemories: (vid) => live.vodMemoriesFresh(vid) } : live;
+                            const resolved = await resolveChapters({ id: String(srcId), vod: sourceVod, live: liveNow, chat: { streamEvents: async () => [] }, own: false, asPerson: null, stored: null }).catch(() => null);
+                            const rowsNow = clipChaptersOf(resolved && resolved.chapters, clip).slice(0, 200);
+                            const at = clip.watch_id ? `/watch?v=${clip.watch_id}` : `/c/${c.id}`;
+                            const cut = at.includes('?') ? '&' : '?';
+                            rebuiltMoments.set(`clip:${c.id}`, rowsNow.map((row) => `${base}${at}${cut}t=${row.offset_seconds}`));
+                            ok.add(`clip:${c.id}`);
                         }
                     } catch { /* fail closed: unconfirmed moments drop */ }
                 }));
@@ -2717,7 +2727,7 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
             clearTimeout(timer);
             // Artwork is rebuilt from the fresh reads (23:20): a warmed snapshot must not keep
             // emitting the old thumbnail after it was replaced (or removed -- then no image).
-            return urls.filter((u) => { const c = checks.get(u.loc); return !c || ok.has(`${c.kind}:${c.id}`); })
+            const kept = urls.filter((u) => { const c = checks.get(u.loc); return !c || ok.has(`${c.kind}:${c.id}`); })
                 .map((u) => {
                     const c = checks.get(u.loc);
                     if (!c) return u;
@@ -2727,6 +2737,22 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
                     if (!fresh) { const { images, ...rest } = u; return rest; }
                     return { ...u, images: [thumbVariant(fresh)] };
                 });
+            if (!rebuiltMoments.size) return kept;
+            // Clip moment links are the rebuilt current ones (00:23), never the snapshot's:
+            // drop the warmed clip entries and append the rebuilt locs under the same
+            // item lastmod/artwork the warmed entries carried.
+            const priorOf = new Map();
+            for (const u of urls) {
+                const c = checks.get(u.loc);
+                if (c && c.kind === 'clip' && !priorOf.has(`clip:${c.id}`)) priorOf.set(`clip:${c.id}`, u);
+            }
+            const rebuiltEntries = [];
+            for (const [key, locs] of rebuiltMoments) {
+                const prior = priorOf.get(key);
+                const fresh = freshThumbs.get(key);
+                for (const loc of locs) rebuiltEntries.push({ loc, ...(prior && prior.lastmod ? { lastmod: prior.lastmod } : {}), ...(fresh ? { images: [thumbVariant(fresh)] } : {}) });
+            }
+            return [...kept.filter((u) => { const c = checks.get(u.loc); return !(c && c.kind === 'clip'); }), ...rebuiltEntries];
         };
         if (!sitemapCache) await rebuildSitemap();
         const served = sitemapCache;

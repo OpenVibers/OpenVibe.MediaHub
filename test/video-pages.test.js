@@ -213,7 +213,7 @@ function startLive() {
                     try { who = JSON.parse(Buffer.from(String(req.headers.authorization || '').split(' ')[1].split('.')[1] || '', 'base64url').toString('utf8')).username || null; } catch { who = null; }
                     if (who !== 'streamer') return json(404, { error: 'not found' });
                 }
-                return json(200, { memories: [{ offset_seconds: 10, description: 'Intro & setup' }, { offset_seconds: 30, description: 'The <main> part' }] });
+                return json(200, { memories: [{ offset_seconds: state.vod101ChapterAt ? state.vod101ChapterAt : 10, description: 'Intro & setup' }, { offset_seconds: 30, description: 'The <main> part' }] });
             }
             return json(200, { memories: [] });
         }
@@ -253,7 +253,7 @@ function startLive() {
         }
         const clipDetail = /^\/api\/clips\/(\d+)$/.exec(p);
         if (clipDetail) {
-            if (clipDetail[1] === '201') return json(200, { clip: { ...publicClip, ...(state.clip201VodId ? { vod_id: state.clip201VodId } : {}), ...(state.clip201Thumb ? { thumbnail_url: state.clip201Thumb } : {}), ...(state.clip201Start ? { start_time: state.clip201Start } : {}), ...(state.clip201Auto ? { auto_generated: true } : {}) } });
+            if (clipDetail[1] === '201') return json(200, { clip: { ...publicClip, ...(state.clip201VodId ? { vod_id: state.clip201VodId } : {}), ...(state.clip201Thumb ? { thumbnail_url: state.clip201Thumb } : {}), ...(state.clip201Start ? { start_time: state.clip201Start } : {}), ...(state.clip201Auto ? { auto_generated: true } : {}), ...(state.clip201WatchId ? { watch_id: state.clip201WatchId } : {}) } });
             if (clipDetail[1] === '206') return json(200, { clip: { ...publicClip, id: 206, vod_id: 102, title: 'A clip from an unlisted recording' } });
             if (clipDetail[1] === '207') return json(200, { clip: { ...publicClip, id: 207, start_time: 3600, end_time: 3610, duration_seconds: 10, title: 'A late clip' } });
             if (clipDetail[1] === '208') return json(200, { clip: { ...publicClip, id: 208, start_time: 5, end_time: 13, duration_seconds: 100, title: 'A clip whose duration lies' } });
@@ -304,6 +304,8 @@ function startLive() {
             setClip201VodId: (v) => { state.clip201VodId = v; },
             setClip201Start: (v) => { state.clip201Start = v; },
             setClip201Auto: (v) => { state.clip201Auto = v; },
+            setClip201WatchId: (v) => { state.clip201WatchId = v; },
+            setVod101ChapterAt: (v) => { state.vod101ChapterAt = v; },
             setClipFeedThumb: (v) => { state.clipFeedThumb = v; },
             setChatDown: (v) => { state.chatDown = v; },
             commentPosts: state.commentPosts,
@@ -778,6 +780,23 @@ function countOccurrences(haystack, needle) {
             const auto = (await getVideo('/sitemap.xml')).text.replace(/&amp;/g, '&');
             assert.ok(!auto.includes('/c/201?t=5'), 'a clip that became auto-generated loses its moments');
         } finally { live.setClip201Auto(false); }
+        // Source chapters edited under the same clip window (00:23): the warmed t=5 link
+        // must not survive -- the serve rebuilds the link from the CURRENT chapters (10->13s
+        // in the source lands at t=8 in the clip).
+        live.setVod101ChapterAt(13);
+        try {
+            const edited = (await getVideo('/sitemap.xml')).text.replace(/&amp;/g, '&');
+            assert.ok(edited.includes('/c/201?t=8'), 'the moment link is rebuilt from the current source chapters');
+            assert.ok(!edited.includes('/c/201?t=5'), 'the stale warmed offset is gone');
+        } finally { live.setVod101ChapterAt(0); }
+        assert.ok((await getVideo('/sitemap.xml')).text.replace(/&amp;/g, '&').includes('/c/201?t=5'), 'chapters restored: the original link serves again');
+        // Watch address changed (00:23): rebuilt links carry the clip's current watch id.
+        live.setClip201WatchId('w201new');
+        try {
+            const watched = (await getVideo('/sitemap.xml')).text.replace(/&amp;/g, '&');
+            assert.ok(watched.includes('/watch?v=w201new&t=5'), 'the rebuilt link uses the current watch address');
+            assert.ok(!watched.includes('/c/201?t=5'), 'the old numbered link is gone');
+        } finally { live.setClip201WatchId(null); }
         // Deadline (21:44): detail reads that stall past the serve deadline drop their moments
         // instead of holding the sitemap open.
         live.setDetailSlowMs(3000);
