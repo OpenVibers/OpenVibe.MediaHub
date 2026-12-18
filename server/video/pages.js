@@ -2202,7 +2202,7 @@ ${more || ''}
             ? await currentItem(req, res, 'vod', String(clip.vod_id)) : null;
         // A clip whose linked source is now unreadable still has its own player, but no
         // source link or download offers. A standalone clip is judged on the clip alone.
-        const downloadsOk = !clip.vod_id || !!currentSource;
+        let downloadsOk = !clip.vod_id || !!currentSource;
         // The freshness-proven reads (23:20): both exact responses must carry the proof
         // header -- against a Live that ignores ?fresh=1 they can still answer from its
         // warm shared cache, and no shared marker or generic no-store counts as proof.
@@ -2355,6 +2355,8 @@ ${more || ''}
         // entry binding is denied or changed -- detach and re-point alike.
         const entryVodId = clip.vod_id;
         const entryFile = fileOf(clip);
+        const entryHls = clip.hls_url || '';
+        const entrySegsJson = JSON.stringify(segs);
         clip = finalClip;
         watchPath = clip.watch_id ? `/watch?v=${clip.watch_id}` : `/c/${id}`;
         facts = watchFacts(publicViewsOf(clip), clip.created_at, clip.duration_seconds != null ? clip.duration_seconds : clip.duration, clip.visibility, ownerWatched);
@@ -2362,18 +2364,32 @@ ${more || ''}
             sourceHref = null;
             fullRecording = null;
             sourcePartsList = '';
+            downloadsOk = false;
             clipCredit = html`<p class="ovv-source"><i class="ovg-fill" data-ov-icon="film" aria-hidden="true"></i> Cut from a stream recording that is not public any more.</p>`;
         }
-        // Version pairing (10:49): the final title/MP4 must not ship with the earlier
-        // version's HLS URL or transcript. A changed media file recomputes both pure
-        // derivations from the final clip; translations (fetched for the entry version)
-        // are omitted rather than mispaired.
-        if (fileOf(clip) !== entryFile) {
+        // Identity, not only the MP4 (10:56): a stable file can hide a changed HLS URL,
+        // transcript or caption inventory. Any identity change rebuilds the derived
+        // pieces from the final row and discards the prior version's translations
+        // (fetched for the entry object) rather than misparing them.
+        const finalSegs = transcriptSegments(clip);
+        const identityChanged = fileOf(clip) !== entryFile || String(clip.hls_url || '') !== entryHls || JSON.stringify(finalSegs) !== entrySegsJson;
+        if (identityChanged) {
             hlsAttr = hlsAttrs(clip);
-            segs = transcriptSegments(clip);
+            segs = finalSegs;
             translations = [];
         }
+        // Trim with the source still allowed (10:56): links derive from the FINAL window
+        // -- full-recording seeks to the final start; source parts were spanned on the
+        // entry window, so they are omitted rather than shipped with stale offsets.
+        if (windowChanged && finalSourcePublicNow && sourceHref) {
+            fullRecording = clip.start_time != null ? `${sourceHref}${sourceHref.includes('?') ? '&' : '?'}t=${clip.start_time}` : sourceHref;
+            sourcePartsList = '';
+        }
         clipChapters = clipChaptersOf(clipChapterRows, clip);
+        // The moment excerpt is transcript text: rebuild it from the final transcript
+        // when the identity changed (10:56), so withdrawn text cannot ride the title,
+        // description or strip from the entry-time copy.
+        if (moment && identityChanged) moment = momentAt(clipChapters, req.query.t, segs);
         const side = companion({ kind: 'clip', id, watchId: clip.watch_id || null, chat: null, chapters: clipChapters, transcript: segs, long: false, downloads: !cutting && downloadsOk });
         return page(req, res, {
             index: !finalUnlisted && !ownOnly && !aiClip,

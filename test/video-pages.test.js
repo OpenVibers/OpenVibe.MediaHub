@@ -125,7 +125,7 @@ function startLive() {
     // Live's answer since T4 step 5: playback_url is the playlist, file_url the file.
     const hlsFirstVod = { ...secondVod, id: 105, title: 'Playlist first', playback_url: 'https://openvibe.media/o/med_105/master.m3u8',
         hls_url: 'https://openvibe.media/o/med_105/master.m3u8', file_url: 'https://openvibe.media/v/105' };
-    const state = { down: false, chatDown: false, commentPosts: [], detailSlowMs: 0, vod101Private: false, vod101Unlisted: false, vod101Visibility: null, clip210Unlisted: false, clip210VodId: 0, clip201Visibility: null, clip201Window: null, clip201Gone: false, clip201Title: null, clip201Detached: false, clip201AltVersion: false, warmCache: false, warm: new Map() };
+    const state = { down: false, chatDown: false, commentPosts: [], detailSlowMs: 0, vod101Private: false, vod101Unlisted: false, vod101Visibility: null, clip210Unlisted: false, clip210VodId: 0, clip201Visibility: null, clip201Window: null, clip201Gone: false, clip201Title: null, clip201Detached: false, clip201AltVersion: false, clip201AltHls: false, clip201AltTranscript: false, warmCache: false, warm: new Map() };
     const server = http.createServer(async (req, res) => {
         const url = new URL(req.url, 'http://x');
         let captureKey = null;
@@ -276,7 +276,7 @@ function startLive() {
         if (clipDetail) {
             if (clipDetail[1] === '201') {
                 if (state.clip201Gone) return json(404, { error: 'not found' });
-                return json(200, { clip: { ...publicClip, ...(state.clip201Visibility ? { visibility: state.clip201Visibility } : {}), ...(state.clip201Window ? { start_time: state.clip201Window[0], end_time: state.clip201Window[1] } : {}), ...(state.clip201Title ? { title: state.clip201Title } : {}), ...(state.clip201Detached ? { vod_id: null } : {}), ...(state.clip201AltVersion ? { playback_url: 'https://openvibe.media/c/201-alt', file_url: 'https://openvibe.media/c/201-alt.mp4', hls_url: 'https://openvibe.media/o/med_201alt/master.m3u8' } : {}) } });
+                return json(200, { clip: { ...publicClip, ...(state.clip201Visibility ? { visibility: state.clip201Visibility } : {}), ...(state.clip201Window ? { start_time: state.clip201Window[0], end_time: state.clip201Window[1] } : {}), ...(state.clip201Title ? { title: state.clip201Title } : {}), ...(state.clip201Detached ? { vod_id: null } : {}), ...(state.clip201AltVersion ? { playback_url: 'https://openvibe.media/c/201-alt', file_url: 'https://openvibe.media/c/201-alt.mp4', hls_url: 'https://openvibe.media/o/med_201alt/master.m3u8' } : {}), ...(state.clip201AltHls ? { hls_url: 'https://openvibe.media/o/med_201new/master.m3u8' } : {}), ...(state.clip201AltTranscript ? { ai_transcript_json: [{ start: 4, end: 8, text: 'CURRENT-TEXT' }] } : {}) } });
             }
             if (clipDetail[1] === '210') return json(200, { clip: { ...publicClip, id: 210, vod_id: 6025, title: 'Across the join', start_time: 600, end_time: 750, duration_seconds: 150, ...(state.clip210Unlisted ? { visibility: 'unlisted' } : {}), ...(state.clip210VodId ? { vod_id: state.clip210VodId } : {}) } });
             if (clipDetail[1] === '212') return json(200, { clip: { ...publicClip, id: 212, vod_id: 6027, title: 'Across a skipped part', start_time: 50, end_time: 250, duration_seconds: 200 } });
@@ -335,6 +335,8 @@ function startLive() {
             setClip201Title: (v) => { state.clip201Title = v; },
             setClip201Detached: (v) => { state.clip201Detached = v; },
             setClip201AltVersion: (v) => { state.clip201AltVersion = v; },
+            setClip201AltHls: (v) => { state.clip201AltHls = v; },
+            setClip201AltTranscript: (v) => { state.clip201AltTranscript = v; },
             setClip201Window: (v) => { state.clip201Window = v; },
             setDetailSlowMs: (v) => { state.detailSlowMs = v; },
             setWarmCache: (v) => { state.warmCache = v; if (!v) state.warm.clear(); },
@@ -1615,6 +1617,52 @@ function countOccurrences(haystack, needle) {
             assert.ok(page.text.includes('201-alt.mp4'), 'the final MP4 ships');
             assert.ok(page.text.includes('med_201alt/master.m3u8'), 'the HLS URL is recomputed from the final version, not the entry one');
         } finally { live.setClip201AltVersion(false); live.setDetailSlowMs(0); }
+    });
+
+    await check('same-MP4 identity changes rebuild HLS, transcript and the moment excerpt from the final row (10:56)', async () => {
+        // HLS URL changes under a stable MP4: the shipped playlist is the final read's.
+        live.setDetailSlowMs(400);
+        try {
+            const pending = getVideo('/c/201');
+            await new Promise((r) => setTimeout(r, 900));
+            live.setClip201AltHls(true);
+            const page = await pending;
+            assert.ok(page.text.includes('med_201new/master.m3u8'), 'the final HLS URL ships under the same MP4');
+        } finally { live.setClip201AltHls(false); live.setDetailSlowMs(0); }
+        // Transcript changes under a stable MP4: the moment excerpt rebuilds from the
+        // final transcript instead of riding the entry-time copy.
+        live.setDetailSlowMs(400);
+        try {
+            const pending = getVideo('/c/201?t=5');
+            await new Promise((r) => setTimeout(r, 900));
+            live.setClip201AltTranscript(true);
+            const page = await pending;
+            assert.ok(page.text.includes('CURRENT-TEXT'), 'the final transcript text ships');
+        } finally { live.setClip201AltTranscript(false); live.setDetailSlowMs(0); }
+    });
+
+    await check('a final trim re-derives the full-recording link; a denied source disables downloads (10:56)', async () => {
+        live.setDetailSlowMs(400);
+        try {
+            const pending = getVideo('/c/201');
+            await new Promise((r) => setTimeout(r, 900));
+            live.setClip201Window([8, 15]);
+            const page = await pending;
+            assert.ok(page.text.includes('href="/v/101?t=8"'), 'the full-recording link seeks to the final window start');
+            assert.ok(!page.text.includes('href="/v/101?t=5"'), 'no stale entry-window seek');
+            assert.ok(!page.text.includes('ovv-about-parts'), 'no parts spanned on the entry window');
+        } finally { live.setClip201Window(null); live.setDetailSlowMs(0); }
+        const normal = await getVideo('/c/201');
+        assert.ok(normal.text.includes('class="ovv-dl"'), 'baseline: the download menu renders');
+        live.setDetailSlowMs(400);
+        try {
+            const pending = getVideo('/c/201');
+            await new Promise((r) => setTimeout(r, 900));
+            live.setVod101Private(true);
+            const page = await pending;
+            assert.ok(!page.text.includes('class="ovv-dl"'), 'denied source access disables the download menu');
+            assert.ok(!page.text.includes('ovv-more-dl'), 'and its More-menu download entry');
+        } finally { live.setVod101Private(false); live.setDetailSlowMs(0); }
     });
 
     await t.close();
