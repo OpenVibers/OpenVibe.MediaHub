@@ -131,7 +131,7 @@ function startLive() {
         let authorityReq = false;   // ?fresh=1 against a Live that honours it (00:46)
         const json = (status, body) => {
             const text = JSON.stringify(body);
-            res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(text), ...(authorityReq ? { 'Cache-Control': 'no-store' } : {}) });
+            res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(text), ...(authorityReq ? { 'Cache-Control': 'no-store', 'x-ov-fresh-read': '1' } : {}) });
             res.end(text);
             if (captureKey && status >= 200 && status < 300) state.warm.set(captureKey, { status, text });
         };

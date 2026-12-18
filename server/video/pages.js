@@ -2135,14 +2135,16 @@ ${more || ''}
         const freshClipData = live.currentClip ? await live.currentClip(id).catch(() => null) : null;
         const freshClip = freshClipData && freshClipData.clip;
         const sameSource = Boolean(freshClip && clip.vod_id && Number(freshClip.vod_id) === Number(clip.vod_id));
-        const freshSourceVod = sameSource && live.isId(String(freshClip.vod_id))
-            ? await live.currentVod(Number(freshClip.vod_id)).then((d) => (d && d.vod) || null).catch(() => null)
+        const freshSourceData = sameSource && live.isId(String(freshClip.vod_id))
+            ? await live.currentVod(Number(freshClip.vod_id)).catch(() => null)
             : null;
+        const freshSourceVod = freshSourceData && freshSourceData.vod;
         const partsWin = freshClip ? clipWindowOf(freshClip) : null;
-        // Held until corrected Live #1509 is deployed (00:46): against a Live that ignores
-        // ?fresh=1 the reads above can still answer from its warm shared cache, and their
-        // answers carry no no-store -- part timings are suppressed until they do.
-        const freshSupported = live.freshLastReadNoStore ? live.freshLastReadNoStore() === true : false;
+        // Held until corrected Live #1509 is deployed (00:46, 00:58): BOTH exact responses
+        // must carry the freshness proof header -- against a Live that ignores ?fresh=1
+        // they can still answer from its warm shared cache, and no shared marker or
+        // generic no-store counts as proof for these two reads.
+        const freshSupported = Boolean(freshClipData && freshClipData._freshProof === true && freshSourceData && freshSourceData._freshProof === true);
         const spannedParts = freshSupported && freshClip && freshClip.visibility === 'public' && freshSourceVod && freshSourceVod.visibility === 'public' && partsWin
             ? verifiedPartsOf(freshSourceVod).map((p, i) => ({ p, n: Number.isSafeInteger(p.index) ? p.index + 1 : i + 1 })).filter(({ p }) => p.start + p.duration > partsWin.start && p.start < partsWin.stop)
             : [];
