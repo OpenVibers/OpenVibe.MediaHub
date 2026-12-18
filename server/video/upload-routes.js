@@ -26,6 +26,7 @@ const { sameOrigin } = require('../http/principal');
 const { html, raw, notice, askAgent } = require('../render/html');
 const { markAttr } = require('../render/name-mark');
 const { companion, deleteAction, actionMenu } = require('./watch-ui');
+const { downloadMenu, sendText, transcriptFormats, chapterFormats, infoJson, fileBase, disposition, zip } = require('./downloads');
 
 /** An AI overview that is the analyser's own measurements (no model wrote it: "Length analysed: 2:13. Streams: …"),
  *  never shown as the video's summary (the owner's phone, 11-18). ai-edit.js asks for a model's summary again. */
@@ -593,7 +594,13 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
         // A viewer's clip of a public upload (M39): the owner keeps Studio; anyone signed in may cut
         // up to the clip cap from a public original, credited to them as a private copy of their own.
         const clipCap = (ctx.config.videoCuts && ctx.config.videoCuts.clipMaxSeconds) || 60;
-        const effPublic = ctx.videoCuts && ctx.videoCuts.effectivePublic ? await ctx.videoCuts.effectivePublic(row) : row.visibility === 'public';
+        // Resolved independently of the cuts helper and fail-closed (20:53), as in downloads.
+        const effPublic = await (async () => {
+            if (!ctx.sharing || !ctx.sharing.shareOf) return false;
+            const share = await ctx.sharing.shareOf('video', row.id).catch(() => undefined);
+            if (share === undefined) return false;
+            return share ? share.audience === 'public' : row.visibility === 'public';
+        })();
         const viewerClip = ready && row.state === 'active' && !row.edited_from && effPublic && !own && ctx.videoCuts && ctx.videoCuts.enabled;
         // Clip the best moment (M41): the top-scored AI highlight as a one-tap clip for the same
         // signed-in viewer the manual Clip form serves. The label rounds; the submitted seconds are
@@ -649,6 +656,7 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
         const aiSummary = aiDone && ai.overview && !isFactsOverview(ai.overview) ? String(ai.overview).trim() : '';
         const chapterList = aiDone ? chapterRows(ai.chapters) : [];
         const lines = aiDone ? transcriptLines(ai.segments) : [];
+        const dlMenu = ready ? downloadMenu({ kind: 'upload', id: row.id, item: { ...row, file_size: row.size_bytes, username: row.owner_username, thumbnail_url: null }, has: { transcript: lines.length, chapters: chapterList.length } }) : '';
         const side = ready ? companion({ kind: 'upload', id: row.id, watchId: row.watch_id || null, chat: null, chapters: chapterList.length > 1 ? chapterList : [],
             transcript: lines, long: Number(row.duration_seconds) >= 3600, downloads: false,
             lineClip: viewerClip && signedIn(req) && ctx.videoCuts.sourceEligible(row) && Number.isFinite(Number(row.duration_seconds)) && Number(row.duration_seconds) > 0 ? { action: `/u/${row.id}/clip`, cap: clipCap, duration: Number(row.duration_seconds) || null } : null,
@@ -706,7 +714,7 @@ ${titleLine('Upload', row.title)}
 ${ownerBar}
 <div class="ovv-head-row">
 ${channel ? html`<div class="ovv-byline"><a class="ovv-avatar" href="/@${channel}" aria-hidden="true" tabindex="-1">${channel.slice(0, 1).toUpperCase()}${/^[A-Za-z0-9_]{1,32}$/.test(channel) ? html`<img src="${ctx.config.networkUrl}/avatar/${channel}" alt="" loading="lazy">` : ''}</a><div class="ovv-byline-text"><a class="ovv-channel-name" href="/@${channel}"${markAttr({ username: channel })}>@${channel}</a><span class="ovv-meta">${channelCount > 48 ? '48+ videos' : `${channelCount} ${channelCount === 1 ? 'video' : 'videos'}`}<span data-ovv-followers="${channel}" hidden></span></span></div>${own ? '' : html`<a class="ovv-btn ovv-follow" href="${livePublic}/@${channel}" data-ovv-follow="${channel}" title="Follow @${channel}"><i class="ovg-fill" data-ov-icon="plus" aria-hidden="true"></i> <span class="ovv-follow-w">Follow</span></a>`}</div>` : ''}
-${ready ? html`<div class="ovv-actions-shell"><div class="ovv-actions">${likes ? likeButton(likes, 'upload', row.seq) : ''}${saveForm}${raw(shareButton({ cls: 'ovv-btn', url: `${ctx.config.video.url}${watchPath}`, title: row.title, text: about, image: thumb || '', timeFrom: vod ? '.ovv-player' : null, kind: 'video', id: row.id }))}${clipForm}${bestClipForm}${watchMore({ path: watchPath, kind: 'video', items: [], extras: html`${vod ? partyLink(watchPath, row.title, vod) : ''}${raw(askAgent({ text: `About the video “${row.title}” on OpenVibe.Video (${ctx.config.video.url}${watchPath}): ` }))}` })}</div></div>` : ''}
+${ready ? html`<div class="ovv-actions-shell"><div class="ovv-actions">${likes ? likeButton(likes, 'upload', row.seq) : ''}${saveForm}${raw(shareButton({ cls: 'ovv-btn', url: `${ctx.config.video.url}${watchPath}`, title: row.title, text: about, image: thumb || '', timeFrom: vod ? '.ovv-player' : null, kind: 'video', id: row.id }))}${dlMenu}${clipForm}${bestClipForm}${watchMore({ path: watchPath, kind: 'video', items: [], extras: html`${vod ? partyLink(watchPath, row.title, vod) : ''}${raw(askAgent({ text: `About the video “${row.title}” on OpenVibe.Video (${ctx.config.video.url}${watchPath}): ` }))}` })}</div></div>` : ''}
 </div>
 </div>
 </div>
@@ -846,6 +854,110 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
     const commentFailure = (req, res, row, err) => page(req, res, { title: 'Comment not sent',
         body: html`<h1>Comment not sent</h1><p>${err.message}</p><p><a href="${row.watch_id ? `/watch?v=${row.watch_id}` : `/u/${row.id}`}#comments">Go back</a></p>`,
     }, err.status && err.status >= 400 && err.status <= 599 ? err.status : 422);
+    // Downloads for an upload (M42): the same treatments recordings and clips have had — the file as an
+    // attachment (proxied from Media's signed URL, Range passed through), the AI transcript and chapters
+    // in every format, the details, and everything but the video in one ZIP. Gated exactly like the watch
+    // page; cache policy mirrors downloads.js (viewer-authorized or non-public = private no-store).
+    const UPLOAD_EXT = { 'video/mp4': 'mp4', 'video/webm': 'webm', 'video/quicktime': 'mov', 'video/x-matroska': 'mkv' };
+    r.get('/u/:id/download/:file', async (req, res) => {
+        const row = await up.byId(req.params.id);
+        if (!row || row.state === 'removed' || !(await maySeeUpload(req, row))) return notFound(req, res);
+        const file = String(req.params.file || '');
+        const share = ctx.sharing ? await ctx.sharing.shareOf('video', row.id).catch(() => undefined) : null;
+        // The final read decides the bytes, not only the cache header (21:44): if the audience
+        // dropped to people-only (or the lookup failed) after the entry gate allowed this
+        // request, a guest gets no file, transcript or ZIP -- however `priv` labels the answer.
+        {
+            const who = whoOf(req);
+            const mine = Boolean(who.requester && row.owner === who.requester) || who.staff;
+            let allowed = mine;
+            if (!allowed && share !== undefined) {
+                allowed = share ? (share.audience === 'public' || share.audience === 'link'
+                    || Boolean(req.viewer && await ctx.sharing.canView(req.viewer, 'video', row.id).catch(() => false)))
+                    : up.canSee(row, who);
+            }
+            if (!allowed) return notFound(req, res);
+        }
+        // The last word at the moment of sending (09:46): each send point re-decides from
+        // the FRESH upload row + share via trackDecision -- a removal during assembly, a
+        // legacy upload switched private, or a public->link flip must refuse the bytes or
+        // drop the public cache label, never ride the entry reads.
+        const freshDecision = () => trackDecision(req, row);
+        const ready = row.status === 'ready' && row.state === 'active';
+        const name = fileBase({ ...row, username: row.owner_username }, 'upload');
+        const watchPath = row.watch_id ? `/watch?v=${row.watch_id}` : `/u/${row.id}`;
+        const seconds = Number(row.duration_seconds) || 0;
+        const meta = { ref: { upload_id: row.id }, title: row.title, channel: row.owner_username || null, date: /^\d{4}-\d{2}-\d{2}/.test(String(row.created_at || '')) ? String(row.created_at).slice(0, 10) : null, length: seconds ? durationLabel(seconds) : null, seconds: seconds || null, long: seconds >= 3600, url: `${ctx.config.video.url}${watchPath}`, recordingUrl: null };
+        const missing = () => res.status(404).set({ 'Content-Type': 'text/plain; charset=utf-8', 'X-Robots-Tag': 'noindex' }).send('Not found');
+        const badLink = () => res.status(502).set('Content-Type', 'text/plain; charset=utf-8').send('OpenVibe.Media did not give a download link; try again in a minute.');
+        if (file === 'video') {
+            if (!ready || !row.media_vod_id) return missing();
+            let upstream;
+            try {
+                const signed = await ctx.media.vodSignedUrl(row.media_vod_id, 3600);
+                const rawUrl = signed && signed.ok && signed.data && signed.data.url;
+                if (!rawUrl) return badLink();
+                const u = new URL(rawUrl);
+                const mediaBase = String((ctx.config.media && ctx.config.media.url) || '').replace(/\/+$/, '');
+                const url = mediaBase ? `${mediaBase}${u.pathname}${u.search}` : rawUrl;
+                upstream = await (ctx.fetchImpl || globalThis.fetch)(url, { headers: req.headers.range ? { Range: String(req.headers.range) } : {}, redirect: 'follow' });
+            } catch { return badLink(); }
+            if (!upstream.ok && upstream.status !== 206) { try { await upstream.body?.cancel(); } catch { /* gone */ } return badLink(); }
+            if (!(await freshDecision()).serve) { try { await upstream.body?.cancel(); } catch { /* gone */ } return notFound(req, res); }
+            res.set({ 'Content-Disposition': disposition(`${name}.${UPLOAD_EXT[row.content_type] || 'mp4'}`), 'Content-Type': upstream.headers.get('content-type') || row.content_type || 'video/mp4', 'Cache-Control': 'private, no-store', 'X-Robots-Tag': 'noindex', 'X-Content-Type-Options': 'nosniff' });
+            for (const h of ['content-length', 'content-range', 'accept-ranges']) { const v = upstream.headers.get(h); if (v) res.set(h, v); }
+            res.status(upstream.status === 206 ? 206 : 200);
+            if (upstream.body) { const { Readable } = require('stream'); return Readable.fromWeb(upstream.body).pipe(res); }
+            return res.send(Buffer.from(await upstream.arrayBuffer()));
+        }
+        const ai = ready ? await ctx.videoAi.forUpload(row) : null;
+        const aiDone = Boolean(ai && (ai.status === 'done' || (Array.isArray(ai.segments) && ai.segments.length)));
+        // Built lazily per file (20:53): a transcript-only read never pays for chapters, and back.
+        const loadSegs = () => (aiDone ? transcriptLines(ai.segments) : []);
+        const loadChs = () => (aiDone ? chapterRows(ai.chapters) : []);
+        const infoItem = { ...row, username: row.owner_username, ai_overview: aiDone ? ai.overview : null, view_count: row.views };
+        const textFiles = () => {
+            const out = [];
+            const segs = loadSegs();
+            const chs = loadChs();
+            if (segs.length) for (const ext of ['txt', 'srt', 'vtt', 'json']) out.push({ name: `${name}.transcript.${ext}`, data: ext === 'vtt' ? renderCaptionsVtt(segs) : transcriptFormats[ext](meta, segs) });
+            if (chs.length) out.push({ name: `${name}.chapters.txt`, data: chapterFormats.txt(meta, chs) }, { name: `${name}.chapters.vtt`, data: renderChaptersVtt(chs, seconds) }, { name: `${name}.chapters.json`, data: chapterFormats.json(meta, chs) });
+            return out;
+        };
+        const tr = /^transcript\.(txt|srt|vtt|json)$/.exec(file);
+        if (tr) {
+            const segs = loadSegs();
+            if (!segs.length) return missing();
+            const ext = tr[1];
+            const decided = await freshDecision();
+            if (!decided.serve) return notFound(req, res);
+            return sendText(res, !decided.cacheable, `${name}.transcript.${ext}`, ext, ext === 'vtt' ? renderCaptionsVtt(segs) : transcriptFormats[ext](meta, segs));
+        }
+        const ch = /^chapters\.(txt|vtt|json)$/.exec(file);
+        if (ch) {
+            const chs = loadChs();
+            if (!chs.length) return missing();
+            const ext = ch[1];
+            const decided = await freshDecision();
+            if (!decided.serve) return notFound(req, res);
+            return sendText(res, !decided.cacheable, `${name}.chapters.${ext}`, ext, ext === 'vtt' ? renderChaptersVtt(chs, seconds) : chapterFormats[ext](meta, chs));
+        }
+        if (file === 'info.json' || file === 'all.zip') {
+            if (!ready) return missing();
+            const texts = textFiles();
+            const listing = Object.fromEntries(texts.map((f) => [f.name.slice(name.length + 1), f.name]));
+            const info = infoJson(meta, infoItem, 'upload', { video: `${meta.url}/download/video`, ...listing });
+            const decided = await freshDecision();
+            if (!decided.serve) return notFound(req, res);
+            if (file === 'info.json') return sendText(res, !decided.cacheable, `${name}.info.json`, 'json', info);
+            texts.push({ name: `${name}.info.json`, data: info });
+            const zipMaxBytes = Number(ctx.config && ctx.config.uploadZipMaxBytes) || 8 * 1024 * 1024;
+            if (texts.reduce((n, t) => n + Buffer.byteLength(t.data), 0) > zipMaxBytes) return res.status(413).set({ 'Content-Type': 'text/plain; charset=utf-8', 'X-Robots-Tag': 'noindex' }).send('Too large');
+            return sendText(res, !decided.cacheable, `${name}.zip`, 'zip', zip(texts.map((t) => ({ name: `${name}/${t.name}`, data: t.data }))));
+        }
+        return missing();
+    });
+
     const commentReturn = (row, sort, deleted = null) => {
         const path = row.watch_id ? `/watch?v=${row.watch_id}` : `/u/${row.id}`;
         return `${path}${path.includes('?') ? '&' : '?'}sort=${sort}${deleted ? `&deleted=${deleted}` : ''}#comments`;
