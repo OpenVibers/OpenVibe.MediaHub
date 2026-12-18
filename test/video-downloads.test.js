@@ -266,6 +266,12 @@ function unzip(buf) {
         const mine = await t.get('/v/6030/download/transcript.txt', { as: maticus });
         assert.strictEqual(mine.status, 200);
         assert.strictEqual(mine.headers.get('cache-control'), 'private, no-store');
+        // Anonymous public bytes revalidate (06:56): never a five-minute shared-cache
+        // window for a translation or archive after revocation.
+        const pubTxt = await t.get('/v/6026/download/transcript.txt');
+        assert.strictEqual(pubTxt.headers.get('cache-control'), 'public, max-age=0, must-revalidate', 'anonymous public text must revalidate');
+        const pubZip = await t.get('/v/6026/download/all.zip');
+        assert.strictEqual(pubZip.headers.get('cache-control'), 'public, max-age=0, must-revalidate', 'the anonymous public ZIP must revalidate');
         assert.ok(mine.text.includes('[0:01] secret'));
         const chs = await t.get('/v/6030/download/chapters.txt', { as: maticus });
         assert.strictEqual(chs.text, '0:00 Start\n0:05 Private moment\n', 'its chapters, read from Live as the owner');

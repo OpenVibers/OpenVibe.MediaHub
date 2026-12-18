@@ -447,7 +447,9 @@ function mountDownloads(r, deps) {
     function sendText(res, own, file, ext, body) {
         res.set({
             'Content-Type': TYPES[ext], 'Content-Disposition': disposition(file), 'X-Robots-Tag': 'noindex',
-            'Cache-Control': own ? 'private, no-store' : 'public, max-age=300', 'X-Content-Type-Options': 'nosniff',
+            // Anonymous public bytes revalidate every time (06:56): a shared cache must
+            // never keep serving a translation or archive after access is revoked.
+            'Cache-Control': own ? 'private, no-store' : 'public, max-age=0, must-revalidate', 'X-Content-Type-Options': 'nosniff',
         });
         return res.send(body);
     }
@@ -560,7 +562,7 @@ function mountDownloads(r, deps) {
             if (file === 'thumbnail') {
                 const t = await thumbnail(item);
                 if (!t) return missing(res);
-                res.set({ 'Content-Type': t.type, 'Content-Disposition': disposition(`${name}.${t.ext}`), 'X-Robots-Tag': 'noindex', 'Cache-Control': priv ? 'private, no-store' : 'public, max-age=3600' });
+                res.set({ 'Content-Type': t.type, 'Content-Disposition': disposition(`${name}.${t.ext}`), 'X-Robots-Tag': 'noindex', 'Cache-Control': priv ? 'private, no-store' : 'public, max-age=0, must-revalidate' });
                 return res.send(t.body);
             }
 
