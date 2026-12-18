@@ -289,6 +289,8 @@ function unzip(buf) {
         try {
             const page = await t.get('/c/505');
             assert.ok(!page.text.includes('/v/6026?t=871.5'), 'no full-recording link built from the cached source');
+            assert.ok(!page.text.includes('ovv-full-rec'), 'no full-recording button while the current source is unreadable');
+            assert.ok(!page.text.includes('/c/505/download/video'), 'no download offers while the linked source is unreadable');
         } finally { live.clips[505].vod_id = 6026; }
     });
 
