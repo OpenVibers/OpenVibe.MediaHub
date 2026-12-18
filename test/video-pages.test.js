@@ -124,7 +124,7 @@ function startLive() {
     // Live's answer since T4 step 5: playback_url is the playlist, file_url the file.
     const hlsFirstVod = { ...secondVod, id: 105, title: 'Playlist first', playback_url: 'https://openvibe.media/o/med_105/master.m3u8',
         hls_url: 'https://openvibe.media/o/med_105/master.m3u8', file_url: 'https://openvibe.media/v/105' };
-    const state = { down: false, chatDown: false, commentPosts: [] };
+    const state = { down: false, chatDown: false, commentPosts: [], detailSlowMs: 0 };
     const server = http.createServer(async (req, res) => {
         const url = new URL(req.url, 'http://x');
         const json = (status, body) => {
@@ -740,6 +740,166 @@ function countOccurrences(haystack, needle) {
         const noStartRel = await getVideo('/c/209?t=-5s');
         assert.strictEqual(noStartRel.status, 200, 'a relative seek with no window does not redirect either (re-check 16:50)');
         assert.ok(noStartRel.text.includes('<link rel="canonical" href="https://openvibe.video/c/209">'), 'and keeps the plain canonical');
+    });
+
+    await check('an uploaded video carries a video entry in the sitemap, like recordings and clips (M52)', async () => {
+        const kim = t.network.addUser('kim');
+        const cookie = t.signIn(kim);
+        const sameSite = { Cookie: cookie, Origin: 'https://openvibe.video', 'Sec-Fetch-Site': 'same-origin' };
+        const make = async (title) => {
+            const start = await request(t.base, '/api/v1/videos', 'openvibe.video', { method: 'POST', body: JSON.stringify({ title, size: 10, content_type: 'video/mp4', name: 'v.mp4', visibility: 'public' }), headers: sameSite });
+            assert.strictEqual(start.status, 201, start.text);
+            const id = JSON.parse(start.text).upload.id;
+            await request(t.base, `/api/v1/videos/${id}/parts/1`, 'openvibe.video', { method: 'PUT', body: Buffer.alloc(10, 1), headers: { ...sameSite, 'Content-Type': 'application/octet-stream' } });
+            await request(t.base, `/api/v1/videos/${id}/complete`, 'openvibe.video', { method: 'POST', headers: sameSite });
+            const db = t.ctx.s.db;
+            for (let i = 0; i < 80; i++) { const row = await db.maybe('SELECT status, thumbnail_url FROM video_uploads WHERE id = $1', [id]); if (row && row.status === 'ready' && row.thumbnail_url) break; await new Promise((r) => setTimeout(r, 50)); }
+            return id;
+        };
+        const db = t.ctx.s.db;
+        const withVideo = await make('Sitemap upload');
+        const bare = await make('Sitemap bare');
+        await db.query('UPDATE video_uploads SET thumbnail_url = NULL WHERE id = $1', [bare]);
+        const row = await db.maybe('SELECT * FROM video_uploads WHERE id = $1', [withVideo]);
+        const expire = async () => { const realNow = Date.now; Date.now = () => realNow() + 11 * 60 * 1000; try { await getVideo('/sitemap.xml'); } finally { Date.now = realNow; } };
+        await expire();
+        let map = '';
+        for (let i = 0; i < 60 && !map.includes('<video:title>Sitemap upload</video:title>'); i++) { map = (await getVideo('/sitemap.xml')).text; if (!map.includes('<video:title>Sitemap upload</video:title>')) await new Promise((r) => setTimeout(r, 250)); }
+        const entryOf = (watchId, id) => map.split('<url>').find((u) => u.includes((watchId ? `/watch?v=${watchId}` : `/u/${id}`).replace('&', '&amp;'))) || '';
+        const entry = entryOf(row.watch_id, withVideo);
+        assert.ok(entry.includes('<video:thumbnail_loc>'), 'the upload entry carries a video thumbnail');
+        assert.ok(entry.includes(`<video:content_loc>https://openvibe.media/v/${row.media_vod_id}?raw=1</video:content_loc>`), 'and the Media file as its content');
+        assert.ok(entry.includes('<video:title>Sitemap upload</video:title>'), 'and its title');
+        const bareEntry = entryOf((await db.maybe('SELECT watch_id FROM video_uploads WHERE id = $1', [bare])).watch_id, bare);
+        assert.ok(!bareEntry.includes('<video:'), 'a thumbnail-less upload stays a plain entry');
+    });
+
+    await check('a revoked upload leaves the sitemap once its Sharing audience is restricted (re-check 16:23)', async () => {
+        const kim = t.network.addUser('kimRevoked');
+        const cookie = t.signIn(kim);
+        const sameSite = { Cookie: cookie, Origin: 'https://openvibe.video', 'Sec-Fetch-Site': 'same-origin' };
+        const start = await request(t.base, '/api/v1/videos', 'openvibe.video', { method: 'POST', body: JSON.stringify({ title: 'Sitemap revoked', size: 10, content_type: 'video/mp4', name: 'v.mp4', visibility: 'public' }), headers: sameSite });
+        assert.strictEqual(start.status, 201, start.text);
+        const id = JSON.parse(start.text).upload.id;
+        await request(t.base, `/api/v1/videos/${id}/parts/1`, 'openvibe.video', { method: 'PUT', body: Buffer.alloc(10, 1), headers: { ...sameSite, 'Content-Type': 'application/octet-stream' } });
+        await request(t.base, `/api/v1/videos/${id}/complete`, 'openvibe.video', { method: 'POST', headers: sameSite });
+        const db = t.ctx.s.db;
+        for (let i = 0; i < 80; i++) { const row = await db.maybe('SELECT status, thumbnail_url FROM video_uploads WHERE id = $1', [id]); if (row && row.status === 'ready' && row.thumbnail_url) break; await new Promise((r) => setTimeout(r, 50)); }
+        const row = await db.maybe('SELECT * FROM video_uploads WHERE id = $1', [id]);
+        const expire = async () => { const realNow = Date.now; Date.now = () => realNow() + 11 * 60 * 1000; try { await getVideo('/sitemap.xml'); } finally { Date.now = realNow; } };
+        const pollFor = async (needle) => { for (let i = 0; i < 60; i++) { const text = (await getVideo('/sitemap.xml')).text.replace(/&amp;/g, '&'); if (text.includes(needle)) return text; await new Promise((r) => setTimeout(r, 250)); } return null; };
+        const titleLoc = '<video:title>Sitemap revoked</video:title>';
+        await expire();
+        const whilePublic = await pollFor(titleLoc);
+        assert.ok(whilePublic, 'the upload is in the sitemap while effectively public');
+        assert.ok(whilePublic.includes('/@kimRevoked</loc>'), 'its uploader has a channel entry while the upload is public');
+        // Revoke in Sharing only: the legacy column still says public (the state latest() cannot see).
+        const share = await db.maybe("SELECT audience FROM shares WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [String(id)]);
+        assert.ok(share, 'the upload has a share row to revoke');
+        await db.query("UPDATE shares SET audience = 'people' WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [String(id)]);
+        const still = await db.maybe('SELECT visibility FROM video_uploads WHERE id = $1', [id]);
+        assert.strictEqual(still.visibility, 'public', 'the legacy column still says public after the Sharing revocation');
+        // The very next request (no clock advance, no expiry) already excludes it: the warmed
+        // sitemap revalidates its uploads against the current Sharing audience before serving,
+        // and the answer itself revalidates at every cache (re-check 16:50).
+        const immediate = await getVideo('/sitemap.xml');
+        const immediateText = immediate.text.replace(/&amp;/g, '&');
+        assert.ok(!immediateText.includes(titleLoc) && !immediateText.includes(`/u/${id}</loc>`) && !(row.watch_id && immediateText.includes(`/watch?v=${row.watch_id}</loc>`)), 'the revoked upload (title, thumbnail and entry) is gone on the very next request');
+        assert.ok(!immediateText.includes('/@kimRevoked</loc>'), 'the uploader whose only video was revoked loses the /@name entry on the very next request');
+        assert.ok(/max-age=0/.test(immediate.headers['cache-control'] || ''), 'the sitemap answer revalidates instead of advertising an hour at the edge');
+        // The same revocation while a rebuild is already in flight: the answer must not be the joined
+        // pre-revocation build (re-check 17:06). Slow detail calls park the build in enrichment, past
+        // its Sharing verdicts, when the flip lands.
+        await db.query("UPDATE shares SET audience = 'public' WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [String(id)]);
+        await expire();
+        assert.ok(await pollFor(titleLoc), 'public again: the upload is back in the sitemap');
+        live.setDetailSlowMs(4000);
+        try {
+            await expire();
+            await db.query("UPDATE shares SET audience = 'people' WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [String(id)]);
+            const inflight = await getVideo('/sitemap.xml');
+            const inflightText = inflight.text.replace(/&amp;/g, '&');
+            assert.ok(!inflightText.includes(titleLoc) && !inflightText.includes(`/u/${id}</loc>`), 'a request joining the pre-revocation build does not serve its answer');
+        } finally {
+            live.setDetailSlowMs(0);
+        }
+        // A rebuild publishing DURING a passing verification must not swap the answer (re-check 17:19):
+        // the pinned snapshot is served though the newer build (with a second public upload) landed meanwhile.
+        await db.query("UPDATE shares SET audience = 'public' WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [String(id)]);
+        await expire();
+        assert.ok(await pollFor(titleLoc), 'public again for the pinned-snapshot scenario');
+        const kimB = t.network.addUser('kimSitemapB');
+        const cookieB = t.signIn(kimB);
+        const sameSiteB = { Cookie: cookieB, Origin: 'https://openvibe.video', 'Sec-Fetch-Site': 'same-origin' };
+        const startB = await request(t.base, '/api/v1/videos', 'openvibe.video', { method: 'POST', body: JSON.stringify({ title: 'Sitemap second', size: 10, content_type: 'video/mp4', name: 'v.mp4', visibility: 'public' }), headers: sameSiteB });
+        assert.strictEqual(startB.status, 201, startB.text);
+        const idB = JSON.parse(startB.text).upload.id;
+        await request(t.base, `/api/v1/videos/${idB}/parts/1`, 'openvibe.video', { method: 'PUT', body: Buffer.alloc(10, 1), headers: { ...sameSiteB, 'Content-Type': 'application/octet-stream' } });
+        await request(t.base, `/api/v1/videos/${idB}/complete`, 'openvibe.video', { method: 'POST', headers: sameSiteB });
+        for (let i = 0; i < 80; i++) { const rowB = await db.maybe('SELECT status, thumbnail_url FROM video_uploads WHERE id = $1', [idB]); if (rowB && rowB.status === 'ready' && rowB.thumbnail_url) break; await new Promise((r) => setTimeout(r, 50)); }
+        live.setDetailSlowMs(4000);
+        const cuts = t.ctx.videoCuts;
+        assert.ok(cuts && cuts.effectivePublic, 'the cuts service is reachable from the test');
+        const realEffective = cuts.effectivePublic;
+        let delayed = false;
+        try {
+            await expire();   // stale answer, background rebuild starts: verdicts fast (both uploads public), enrichment crawls
+            cuts.effectivePublic = async (row) => { delayed = true; await new Promise((r) => setTimeout(r, 2500)); return realEffective(row); };
+            const during = await getVideo('/sitemap.xml');
+            const duringText = during.text.replace(/&amp;/g, '&');
+            assert.ok(delayed, 'the verification really was slow');
+            assert.ok(duringText.includes(titleLoc), 'the pinned snapshot (with the first upload) is served');
+            assert.ok(!duringText.includes('Sitemap second'), 'though the newer build (with the second upload) published during the check');
+        } finally {
+            cuts.effectivePublic = realEffective;
+            live.setDetailSlowMs(0);
+        }
+        const afterText = (await pollFor('Sitemap second')) || '';
+        assert.ok(afterText.includes('Sitemap second'), 'the next request serves the newer snapshot');
+    });
+
+    await check('a mixed channel keeps only its Live items day once its newer upload is revoked (re-check 18:11)', async () => {
+        const db = t.ctx.s.db;
+        const expire = async () => { const realNow = Date.now; Date.now = () => realNow() + 11 * 60 * 1000; try { await getVideo('/sitemap.xml'); } finally { Date.now = realNow; } };
+        const pollFor = async (needle) => { for (let i = 0; i < 60; i++) { const text = (await getVideo('/sitemap.xml')).text.replace(/&amp;/g, '&'); if (text.includes(needle)) return text; await new Promise((r) => setTimeout(r, 250)); } return null; };
+        const streamerDay = (xml) => { const m = /<loc>https:\/\/openvibe\.video\/@streamer<\/loc>(?:<lastmod>([^<]*)<\/lastmod>)?/.exec(xml || ''); return m && m[1] ? m[1] : null; };
+        // The channel's own day first, from its Live items alone ('streamer' owns the public recording).
+        await expire();
+        const baseline = await pollFor('/@streamer</loc>');
+        assert.ok(baseline, 'the streamer channel entry is in the sitemap');
+        const itemDay = streamerDay(baseline);
+        assert.ok(itemDay, 'the channel entry carries its Live items day');
+        const kim = t.network.addUser('streamer');
+        const cookie = t.signIn(kim);
+        const sameSite = { Cookie: cookie, Origin: 'https://openvibe.video', 'Sec-Fetch-Site': 'same-origin' };
+        const start = await request(t.base, '/api/v1/videos', 'openvibe.video', { method: 'POST', body: JSON.stringify({ title: 'Sitemap mixed channel', size: 10, content_type: 'video/mp4', name: 'v.mp4', visibility: 'public' }), headers: sameSite });
+        assert.strictEqual(start.status, 201, start.text);
+        const id = JSON.parse(start.text).upload.id;
+        await request(t.base, `/api/v1/videos/${id}/parts/1`, 'openvibe.video', { method: 'PUT', body: Buffer.alloc(10, 1), headers: { ...sameSite, 'Content-Type': 'application/octet-stream' } });
+        await request(t.base, `/api/v1/videos/${id}/complete`, 'openvibe.video', { method: 'POST', headers: sameSite });
+        for (let i = 0; i < 80; i++) { const row = await db.maybe('SELECT status, thumbnail_url FROM video_uploads WHERE id = $1', [id]); if (row && row.status === 'ready' && row.thumbnail_url) break; await new Promise((r) => setTimeout(r, 50)); }
+        // A newer day than the channel's Live items: while public, the upload advances the entry.
+        await db.query("UPDATE video_uploads SET ready_at = '2026-12-25T00:00:00.000Z' WHERE id = $1", [id]);
+        await expire();
+        const advanced = await pollFor('/@streamer</loc><lastmod>2026-12-25</lastmod>');
+        assert.ok(advanced, 'while public, the upload advanced the mixed channel entry');
+        // Sharing-only revocation (the legacy column still says public), then a request whose every
+        // rebuild check keeps failing -- forced with a counter stub: rebuild verdicts pass this
+        // upload, serve-time rechecks fail it, so the answer comes from the fail-closed fallback.
+        await db.query("UPDATE shares SET audience = 'people' WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [String(id)]);
+        const cuts = t.ctx.videoCuts;
+        const realEffective = cuts.effectivePublic;
+        let calls = 0;
+        try {
+            cuts.effectivePublic = async (row) => { if (String(row.id) !== String(id)) return realEffective(row); calls++; return calls % 2 === 0; };
+            const res = await getVideo('/sitemap.xml');
+            const text = res.text.replace(/&amp;/g, '&');
+            assert.ok(!text.includes(`/u/${id}</loc>`) && !text.includes('Sitemap mixed channel'), 'the revoked upload is gone');
+            assert.strictEqual(streamerDay(text), itemDay, 'the mixed channel keeps only its Live items day, not the revoked upload\'s newer day');
+        } finally {
+            cuts.effectivePublic = realEffective;
+            await db.query("UPDATE shares SET audience = 'public' WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [String(id)]);
+        }
     });
 
     await check('a category page lists its recordings from Search, with the thumbnails Live has', async () => {

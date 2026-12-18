@@ -2584,7 +2584,18 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
     // Live's feed is walked page by page (about 5 s for 1,400 items), so the answer is kept ten minutes, and an old one is
     // served at once while the next is built behind it (11-20: crawlers come every ~15 minutes, so nearly every one
     // waited for the walk: p95 8.4 s). Only the first ask after a restart waits.
-    let sitemapCache = null;     // { at, xml }
+    /** The current-audience verdicts for upload rows, fail closed, in bounded batches of local reads. */
+    async function publicVerdicts(rows) {
+        const out = [];
+        for (let off = 0; off < rows.length; off += 16) {
+            out.push(...await Promise.all(rows.slice(off, off + 16).map(async (x) => Boolean(ctx.videoCuts && await ctx.videoCuts.effectivePublic(x).catch(() => false)))));
+        }
+        return out;
+    }
+    async function uploadsStillPublic(rows) {
+        return (await publicVerdicts(rows)).every(Boolean);
+    }
+    let sitemapCache = null;     // { at, xml, uploads: the published upload rows }
     let sitemapBuilding = null;
     function rebuildSitemap() {
         if (!sitemapBuilding) {
@@ -2594,11 +2605,39 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
         return sitemapBuilding;
     }
     r.get('/sitemap.xml', async (req, res) => {
-        if (!sitemapCache || Date.now() - sitemapCache.at >= SITEMAP_TTL_MS) {
-            const next = rebuildSitemap();
-            if (!sitemapCache) await next;
+        // A warmed sitemap revalidates its uploads against the current Sharing audience before it is
+        // served (re-check 16:50): a Sharing-only revocation must not leave a title, thumbnail or file
+        // URL in the cached answer. The answer revalidates at every cache (max-age=0) so no edge can
+        // hold the revoked metadata either. Age alone still serves stale behind a rebuild, as before.
+        // Only a snapshot this request verified is served (re-checks 17:06/17:19): the snapshot is pinned
+        // before the first access check and that same snapshot is sent when it passes, so a rebuild
+        // publishing meanwhile never swaps the answer. The rebuild a revoked request joins may have
+        // started before the revocation, so a still-revoked joined snapshot is rebuilt fresh past it,
+        // and uploads (with any /@name entry only they support) that still cannot be verified are omitted from this answer.
+        const sendXml = (xml) => res.type('application/xml').set('Cache-Control', cache.htmlHeaders({ maxAge: 0, swr: 0 })).send(xml);
+        if (!sitemapCache) await rebuildSitemap();
+        const served = sitemapCache;
+        if (served.uploads.length && !await uploadsStillPublic(served.uploads)) {
+            await rebuildSitemap();
+            let fresh = sitemapCache;
+            for (let attempt = 0; attempt < 2 && fresh.uploads.length && !await uploadsStillPublic(fresh.uploads); attempt++) {
+                await rebuildSitemap();
+                fresh = sitemapCache;
+            }
+            if (fresh.uploads.length && !await uploadsStillPublic(fresh.uploads)) {
+                // Fail-closed fallback (re-check 18:11): uploads and upload-only channels go, and a
+                // mixed channel's lastmod is rebuilt from Live items only -- this snapshot may carry
+                // a revoked upload's newer day, which no verified read has confirmed.
+                const kept = fresh.urls.filter((u) => !u.upload && !u.uploadOnly).map((u) => {
+                    const name = /\/@([A-Za-z0-9_]{1,32})$/.exec(String(u.loc || ''));
+                    return name && fresh.itemDays && fresh.itemDays.has(name[1]) ? { ...u, lastmod: fresh.itemDays.get(name[1]) } : u;
+                });
+                return sendXml(seo.sitemapXml(kept));
+            }
+            return sendXml(fresh.xml);
         }
-        return res.type('application/xml').set('Cache-Control', cache.htmlHeaders({ maxAge: 3600 })).send(sitemapCache.xml);
+        if (Date.now() - served.at >= SITEMAP_TTL_MS) rebuildSitemap();
+        return sendXml(served.xml);
     });
     async function buildSitemap() {
         const [{ vods, clips }, uploaded, shelf] = await Promise.all([catalog(), ctx.videoUploads.latest(500), shelves.shelves()]);
@@ -2607,16 +2646,30 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
         // A short recording with nothing written about it is noindex on its page (thinRecording), so it is left out here.
         const listed = vods.filter((it) => it && (it.excerpt || (Number(it.duration_seconds) || 0) >= THIN_SECONDS));
         const items = [...listed, ...clips].filter((it) => it && Number.isSafeInteger(Number(it.id)));
-        const channels = new Map();   // username → its newest item's day
+        // An upload enters the sitemap only while it is effectively public (re-check 16:23): the
+        // current Sharing audience decides beside the legacy column latest() filtered on
+        // (videoCuts.effectivePublic, the same check the clip form uses), and a failed lookup
+        // publishes nothing (fail closed) — a revoked upload must not leave its title, thumbnail
+        // or Media file URL here. The verdicts are taken once, before any channel entry is built
+        // (re-check 17:49): a revoked upload must not add its uploader's /@name entry or advance
+        // its lastmod either, so channels and their days come from this same verified list.
+        const verdictAll = await publicVerdicts(uploaded);
+        const published = uploaded.filter((x, i) => verdictAll[i]);
+        const channels = new Map();   // username → its newest verified item's day
+        const fromItems = new Set();
         for (const it of items) {
             const u = it.channel && it.channel.username;
             if (!u || !/^[A-Za-z0-9_]{1,32}$/.test(u)) continue;
+            fromItems.add(u);
             const d = day(it.created_at);
             if (!channels.has(u) || (d && d > channels.get(u))) channels.set(u, d);
         }
-        for (const x of uploaded) {
+        const itemDays = new Map(channels);   // the Live-items-only days, before uploads advance any channel (re-check 18:11)
+        const uploadChannels = new Set();
+        for (const x of published) {
             const u = x.owner_username;
             if (!u || !/^[A-Za-z0-9_]{1,32}$/.test(u)) continue;
+            uploadChannels.add(u);
             const d = day(x.ready_at || x.created_at);
             if (!channels.has(u) || (d && d > channels.get(u))) channels.set(u, d);
         }
@@ -2633,9 +2686,21 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
                 const at = it.watch_id ? `/watch?v=${it.watch_id}` : `${it.kind === 'clip' ? '/c/' : '/v/'}${Number(it.id)}`;
                 return { loc: `${base}${at}`, lastmod: day(it.created_at), ...(video ? { videos: [video], images: [video.thumbnail_loc] } : {}) };
             }),
-            ...uploaded.map((x) => ({ loc: `${base}${x.watch_id ? `/watch?v=${x.watch_id}` : `/u/${x.id}`}`, lastmod: day(x.updated_at) })),
-            ...[...channels].map(([u, d]) => ({ loc: `${base}/@${u}`, lastmod: d })),
+            // uploadOnly marks a channel only uploads support (internal): a serve that cannot
+            // re-verify its uploads drops the entry with them, never leaving the /@name behind.
+            ...[...channels].map(([u, d]) => ({ loc: `${base}/@${u}`, lastmod: d, ...(uploadChannels.has(u) && !fromItems.has(u) ? { uploadOnly: u } : {}) })),
         ].map((u) => (u.lastmod ? u : { ...u, lastmod: undefined }));
+        published.forEach((x) => {
+                const thumb = httpsUrl(x.thumbnail_url);
+                const mediaId = Number(x.media_vod_id);
+                const file = Number.isSafeInteger(mediaId) && mediaId > 0 ? crawlFile(`https://openvibe.media/v/${mediaId}`) : null;
+                const behind = /^[A-Za-z0-9_]{1,32}$/.test(String(x.owner_username || '')) ? { uploader: x.owner_username, uploader_info: `${base}/@${x.owner_username}` } : {};
+                const seeker = thumb && file ? { thumbnail_loc: thumb, title: x.title || 'Video', description: x.description || factualDescription('vod', { duration_seconds: x.duration_seconds, created_at: x.created_at, username: x.owner_username }), content_loc: file, duration: x.duration_seconds, publication_date: isoTime(x.ready_at || x.created_at), ...behind } : null;
+                const entry = { loc: `${base}${x.watch_id ? `/watch?v=${x.watch_id}` : `/u/${x.id}`}`, lastmod: day(x.updated_at) };
+                if (seeker) { entry.videos = [seeker]; entry.images = [seeker.thumbnail_loc]; }
+                entry.upload = x.id;   // internal only: lets a serve omit unverifiable uploads (sitemapXml ignores it)
+                urls.push(entry);
+        });
         // Chapter moments of the newest recordings and clips (M50): fresh reads decide (listed-public
         // right now, not thin), with the shared resolver rows the pages show. The cold build must not
         // wait on up to 200 sequential lookups (re-check): enrichment runs at bounded concurrency under
@@ -2679,7 +2744,7 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
             clearTimeout(timer);
             for (const rows of found) if (rows) urls.push(...rows);
         } catch { /* moments are best-effort discovery; the watch pages above stand */ }
-        sitemapCache = { at: Date.now(), xml: seo.sitemapXml(urls) };
+        sitemapCache = { at: Date.now(), xml: seo.sitemapXml(urls), uploads: published, urls, itemDays };
         return sitemapCache;
     }
 
