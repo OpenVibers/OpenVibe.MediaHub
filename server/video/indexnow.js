@@ -60,7 +60,7 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
                 }
                 const u = it.channel && it.channel.username;
                 if (u && USERNAME_RE.test(u)) itemUrls.push(`${base}/@${u}`);
-                pending.push({ path, itemUrls, kind: it.kind, id });
+                pending.push({ path, itemUrls, kind: it.kind, id, channelUrl: u && USERNAME_RE.test(u) ? `${base}/@${u}` : null });
             }
             // Rechecked again right before dispatch (21:39, 23:21, 00:25): the memories read
             // above is a dependent await long enough for the recording to go private
@@ -83,36 +83,93 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
             };
             primed = true;
             let sentAny = false;
-            // Accepted = the real client's {sent} covers the POST (a cooldown skip already
-            // went out inside the window), a fake's count covers it, or no verdict came back.
-            const sendAccepted = (r, n) => {
-                if (typeof r === 'number') return r >= n;
+            // One POST's verdict: accepted (the real client's {sent} covers it, a cooldown skip
+            // already went out inside the window, a fake's count covers it, or no verdict came
+            // back), permanent (a 4xx refusal other than 429 -- retrying the same payload cannot
+            // change the answer, so the attempt loop stops there), or retryable.
+            const sendVerdict = (r, n) => {
+                if (typeof r === 'number') return r >= n ? 'ok' : 'retry';
                 if (r && typeof r === 'object') {
-                    if (typeof r.sent === 'number') return r.sent >= n || r.skipped === 'cooldown';
-                    return true;
+                    if (typeof r.sent === 'number') {
+                        if (r.sent >= n || r.skipped === 'cooldown') return 'ok';
+                        const st = Number(r.status);
+                        return Number.isFinite(st) && st >= 400 && st < 500 && st !== 429 ? 'permanent' : 'retry';
+                    }
+                    return 'ok';
                 }
-                return true;
+                return 'ok';
             };
-            // One transport POST, governed (01:10): current public eligibility is re-proved
-            // before EVERY attempt -- first try, later chunk, or retry -- and the client never
-            // retries blind inside a call (retries: 0 in server/app.js), so this loop is the
-            // only retry there is and no POST leaves without the check in front of it.
+            // Send-time chapter addresses (01:31): a recording's moment URLs are rebuilt from
+            // FRESH memories reads around two agreeing public checks, and every later chunk
+            // re-proves those exact offsets -- an edit between enrichment and dispatch (or
+            // mid-send) moves the URLs or stops the send, never ships the stale offsets.
+            // Memories unavailable at send time still announce the bare watch page (the
+            // eligibility read already treated moments as best-effort). Clips carry no
+            // moments in this sweep and only re-prove visibility.
+            const memReadOf = (cand) => (cand.kind === 'vod' ? (live.vodMemoriesFresh || live.vodMemories) : null);
+            const readOffsets = async (cand) => {
+                const memRead = memReadOf(cand);
+                if (!memRead) return [];
+                const mem = await memRead(cand.id).catch(() => null);
+                if (!mem) return null;
+                return (Array.isArray(mem.memories) ? mem.memories : []).slice(0, 200)
+                    .map((m) => Number(m && m.offset_seconds))
+                    .filter((off) => Number.isFinite(off) && off >= 0);
+            };
+            const offsetsKey = (list) => JSON.stringify(list || []);
+            const stillSendable = async (cand, approvedKey) => {
+                if (!await stillPublic(cand)) return false;
+                if (approvedKey == null || cand.kind !== 'vod') return true;
+                const now = await readOffsets(cand);
+                return now !== null && offsetsKey(now) === approvedKey;
+            };
+            // Approve one recording's send-time URLs: two agreeing fresh memories reads
+            // inside public checks. `undefined` = never settled (skip unremembered);
+            // `null` approved = moments unavailable, bare watch URL only.
+            const approveUrls = async (cand) => {
+                if (cand.kind !== 'vod') return cand.itemUrls;
+                let approved = undefined;
+                for (let attempt = 0; attempt < 2 && approved === undefined; attempt++) {
+                    if (!await stillPublic(cand)) return undefined;
+                    const o1 = await readOffsets(cand);
+                    if (!await stillPublic(cand)) return undefined;
+                    const o2 = await readOffsets(cand);
+                    if (o1 === null && o2 === null) approved = null;
+                    else if (o1 !== null && o2 !== null && offsetsKey(o2) === offsetsKey(o1)) approved = o1;
+                }
+                if (approved === undefined) return undefined;
+                cand.approvedKey = approved === null ? null : offsetsKey(approved);
+                return [`${base}${cand.path}`,
+                    ...(approved || []).map((off) => `${base}${cand.path}${cand.path.includes('?') ? '&' : '?'}t=${off}`),
+                    ...(cand.channelUrl ? [cand.channelUrl] : [])];
+            };
+            // One transport POST, governed (01:10, 01:31): current eligibility (and, for a
+            // recording, the approved chapter offsets) is re-proved before EVERY attempt --
+            // first try, later chunk, or retry -- and the client never retries blind inside
+            // a call (retries: 0 in server/app.js), so this loop is the only retry there is.
+            // A permanent refusal stops the loop at once instead of spending attempts on it.
             const sendChunk = async (cand, chunk) => {
                 for (let attempt = 0; attempt < 3; attempt++) {
-                    if (!await stillPublic(cand)) return false;
+                    if (!await stillSendable(cand, cand.approvedKey)) return false;
                     if (!indexnow.ping) { indexnow.pingSoon(chunk); return true; }
-                    let accepted = false;
-                    try { accepted = sendAccepted(await indexnow.ping(chunk), chunk.length); }
-                    catch { accepted = false; }
-                    if (accepted) return true;
+                    let verdict = 'retry';
+                    try { verdict = sendVerdict(await indexnow.ping(chunk), chunk.length); }
+                    catch { verdict = 'retry'; }
+                    if (verdict === 'ok') return true;
+                    if (verdict === 'permanent') {
+                        log.warn(`[Video IndexNow] ping for ${cand.path} permanently refused; not retrying`);
+                        return false;
+                    }
                     log.warn(`[Video IndexNow] ping attempt ${attempt + 1} for ${cand.path} was not accepted`);
                 }
                 return false;
             };
             for (const cand of pending) {
+                const finalUrls = await approveUrls(cand);
+                if (!finalUrls) continue;
                 let allSent = true;
-                for (let i = 0; i < cand.itemUrls.length && allSent; i += 100) {
-                    allSent = await sendChunk(cand, cand.itemUrls.slice(i, i + 100));
+                for (let i = 0; i < finalUrls.length && allSent; i += 100) {
+                    allSent = await sendChunk(cand, finalUrls.slice(i, i + 100));
                     if (allSent) sentAny = true;
                 }
                 // Remembered only once EVERY chunk was accepted (01:10): a failed or revoked

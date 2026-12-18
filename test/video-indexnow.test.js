@@ -238,6 +238,45 @@ function request(base, path, host) {
         assert.ok(pinged.includes('https://openvibe.video/watch?v=w902&t=199'), 'the tail moment announces now');
     });
 
+    await check('a chapter moved before sending announces at its CURRENT offset, never the enriched one (01:31)', async () => {
+        const feeds = { vods: [{ kind: 'vod', id: 950, title: 'vod 950', channel: { username: 'user950' } }], clips: [] };
+        const live = fakeLive(feeds);
+        let memCalls = 0;
+        live.vodMemories = async () => {
+            memCalls++;
+            // The enrichment read (call 1) sees the chapter at 10s; every later read sees
+            // the editor's move to 23s. Only a send-time refresh can submit the current one.
+            return { memories: [{ offset_seconds: memCalls === 1 ? 10 : 23, description: 'Moment' }] };
+        };
+        const pinged = [];
+        const indexnow = { enabled: true, pinged,
+            ping: async (urls) => { pinged.push(...urls); return { sent: urls.length, status: 200 }; },
+            pingSoon: (urls) => { pinged.push(...urls); return urls.length; } };
+        const v = createVideoIndexNow({ config, live, indexnow, log: quiet, recheckDelayMs: 0 });
+        assert.deepStrictEqual(await v.sweep(), { pinged: 0 }, 'prime');
+        feeds.vods.unshift({ kind: 'vod', id: 951, watch_id: 'w951', title: 'vod 951', channel: { username: 'user951' } });
+        assert.deepStrictEqual(await v.sweep(), { pinged: 1 });
+        assert.ok(pinged.includes('https://openvibe.video/watch?v=w951&t=23'), 'the current offset is announced');
+        assert.ok(!pinged.includes('https://openvibe.video/watch?v=w951&t=10'), 'never the stale enriched offset');
+    });
+
+    await check('a permanent 400 is not retried (01:31)', async () => {
+        const feeds = { vods: [], clips: [] };
+        const live = fakeLive(feeds);
+        const pinged = [];
+        let posts = 0;
+        const indexnow = { enabled: true, pinged,
+            ping: async (urls) => { posts++; return { sent: 0, status: 400 }; },
+            pingSoon: (urls) => { pinged.push(...urls); return urls.length; } };
+        const v = createVideoIndexNow({ config, live, indexnow, log: quiet, recheckDelayMs: 0 });
+        assert.deepStrictEqual(await v.sweep(), { pinged: 0 }, 'prime');
+        feeds.vods.unshift({ kind: 'vod', id: 960, watch_id: 'w960', title: 'vod 960', channel: { username: 'user960' } });
+        const r = await v.sweep();
+        assert.strictEqual(r.pinged, 0, 'nothing announced');
+        assert.strictEqual(posts, 1, 'exactly one POST -- a permanent refusal spends no retries');
+        assert.deepStrictEqual(pinged, [], 'no URL was accepted');
+    });
+
     await check('without a key nothing is read and nothing starts', async () => {
         const live = fakeLive({ vods: [], clips: [] });
         const v = createVideoIndexNow({ config, live, indexnow: fakeIndexNow(false), log: quiet, recheckDelayMs: 0 });
