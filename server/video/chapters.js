@@ -86,10 +86,58 @@ function streamEventTitle(ev) {
     return null;
 }
 
-/** A stream-time second as this recording's own time (part 2 of a stream starts later in its stream). */
+/** A joined recording's parts (Live's recording.parts, the same whole-recording check the chat
+ * replay maps through): each part's stream offset, its length and where it starts in the video,
+ * the gaps between parts left out. Null for a single-part recording; a joined recording yields
+ * only its verified parts (possibly none), so a second in an unverified part has no video moment
+ * and never falls back to single-part math (re-check 16:23). */
+// The one strict numeric validator (03:59): only a finite number or a nonblank numeric
+// string counts -- false, [] and blank would otherwise coerce to a fake zero timing.
+function strictNum(v) {
+    if (typeof v === 'number') return Number.isFinite(v) ? v : NaN;
+    if (typeof v === 'string') {
+        const t = v.trim();
+        if (!t) return NaN;
+        const n = +t;
+        return Number.isFinite(n) ? n : NaN;
+    }
+    return NaN;
+}
+
+function joinedPartsOf(vod) {
+    const rec = vod && vod.recording;
+    if (!rec || !rec.joined || String(rec.vod_id) !== String(vod.id)) return null;
+    // Known joined (re-check 16:50): a missing or non-array parts list is zero verified parts,
+    // never a single-part fallback. The one validator chapters and the chat replay both map through.
+    const raw = Array.isArray(rec.parts) ? rec.parts : [];
+    // The shared strict validator (20:53): blank reads as NaN, never 0; negative timings are not
+    // verified parts. Chapters and the chat replay both map through this one harness.
+    return raw
+        .filter((p) => p && Number.isFinite(strictNum(p.stream_offset_sec)) && strictNum(p.stream_offset_sec) >= 0 && Number.isFinite(strictNum(p.start_sec)) && strictNum(p.start_sec) >= 0 && Number.isFinite(strictNum(p.duration_sec)) && strictNum(p.duration_sec) > 0)
+        .map((p) => ({ streamOffset: strictNum(p.stream_offset_sec), startSec: strictNum(p.start_sec), duration: strictNum(p.duration_sec) }))
+        .sort((a, b) => a.streamOffset - b.streamOffset);
+}
+
+/** A stream-time second as this recording's own time (part 2 of a stream starts later in its stream).
+ * On a joined recording the second is placed through its part, so a boundary after a gap lands at
+ * its video moment and one inside a gap has no moment (null). */
 function streamToVodSeconds(vod, sec) {
-    const n = Number(sec);
+    const n = strictNum(sec);
     if (!Number.isFinite(n)) return null;
+    const parts = joinedPartsOf(vod);
+    if (parts) {
+        const hit = parts.find((p) => n >= p.streamOffset && n < p.streamOffset + p.duration);
+        if (!hit) return null;
+        // Keep the mapped offset INSIDE the verified part (04:07): rounding 301.8 in a
+        // part ending at 302 must not land on the exclusive end itself.
+        const endExcl = hit.startSec + hit.duration;
+        // Fractional offset carried exactly (05:26): a marker inside a sub-second
+        // part (10.4-10.6s) keeps its true place through merge and VTT -- display
+        // rounds, placement never does. The float-equality edge still never lands
+        // on the exclusive end itself.
+        const v = hit.startSec + n - hit.streamOffset;
+        return v >= endExcl ? endExcl - 0.001 : v;
+    }
     const off = Number(vod && vod.stream_offset_sec);
     return Math.round(n - (Number.isFinite(off) && off > 0 ? off : 0));
 }
@@ -114,8 +162,6 @@ function eventChaptersOf(events, vod) {
     if (!Array.isArray(events)) return [];
     const start = utcSeconds(vod && vod.stream_started_at);
     if (!Number.isFinite(start)) return [];
-    const off = Number(vod && vod.stream_offset_sec);
-    const offsetSec = Number.isFinite(off) && off > 0 ? off : 0;
     const duration = Number(vod && vod.duration_seconds);
     const out = [];
     for (const ev of events) {
@@ -123,8 +169,8 @@ function eventChaptersOf(events, vod) {
         if (!title) continue;
         const at = utcSeconds(ev.timestamp);
         if (!Number.isFinite(at)) continue;
-        const offset = Math.round(at - start - offsetSec);
-        if (offset < 0) continue;
+        const offset = streamToVodSeconds(vod, at - start);
+        if (offset == null || offset < 0) continue;
         if (Number.isFinite(duration) && duration > 0 && offset >= duration) continue;
         out.push({ offset_seconds: offset, description: title });
     }
@@ -146,7 +192,7 @@ function mergeChapters({ ai = [], rundown = [], events = [], durationSeconds = 0
         const title = String(c.description == null ? '' : c.description).replace(/\s+/g, ' ').trim().slice(0, 120);
         if (!Number.isFinite(offset) || offset < 0 || !title) return null;
         if (length > 0 && offset >= length) return null;
-        return { offset_seconds: Math.round(offset), description: title, priority };
+        return { offset_seconds: offset, description: title, priority };
     }).filter(Boolean);
     const candidates = [...normalize(ai, 0), ...normalize(rundown, 1), ...normalize(events, 2)];
     const picked = [];
@@ -334,5 +380,5 @@ function seekRedirect(req, res, path, offset) {
 module.exports = {
     moments, chapterTitle, chapters, streamEventTitle, rundownChaptersOf, eventChaptersOf,
     mergeChapters, chapterSourceNote, resolveChapters, normalizeStored, clipChaptersOf, clipWindowOf, clipMomentRows,
-    utcSeconds, seekOffset, seekRedirect,
+    utcSeconds, seekOffset, seekRedirect, joinedPartsOf, streamToVodSeconds,
 };
