@@ -2834,6 +2834,23 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
     r.get('/feed.xml', (req, res, next) => sendVideoFeed(req, res, 'rss').catch(next));
     r.get('/feed.atom', (req, res, next) => sendVideoFeed(req, res, 'atom').catch(next));
 
+    // The curl + jq recipes and agent links for /llms.txt and /llms-full.txt.
+    function commandLineBlock() {
+        return [
+            '## Command line', '',
+            'Public JSON and Markdown with curl and jq:', '',
+            '```sh',
+            `curl -fsS "${base}/api/v1/video/watchable/latest?limit=1" | jq ".items | length"`,
+            `curl -fsS -H "Accept: text/markdown" "${base}/docs" | head -20`,
+            `curl -fsS "${base}/llms.txt" | head -20`,
+            '```', '',
+            `Agent descriptor: ${base}/.well-known/agent.json`,
+            `MCP servers: ${base}/.well-known/mcp.json`,
+            `OpenAPI: ${base}/openapi.json`,
+            'The whole network for agents: https://openvibe.network/agents',
+            '',
+        ].join('\n');
+    }
     // The site as llms.txt describes it, with the latest recordings and clips (shared by /llms-full.txt, SEO-33).
     async function llmsSite() {
         const [vods, clips] = await Promise.all([
@@ -2870,19 +2887,27 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
         const d = await llmsSite();
         // llms.txt stays a list of links: the notes are for /llms-full.txt.
         const brief = { ...d, sections: d.sections.map((x) => ({ ...x, links: x.links.map(({ note, ...l }) => l) })) };
-        return res.type('text/plain').set('Cache-Control', cache.htmlHeaders({ maxAge: 3600 })).send(seo.llmsTxt(brief));
+        const txt = seo.llmsTxt(brief);
+        const block = commandLineBlock();
+        const optionalAt = txt.indexOf('\n## Optional\n');
+        return res.type('text/plain').set('Cache-Control', cache.htmlHeaders({ maxAge: 3600 }))
+            .send(optionalAt >= 0 ? txt.slice(0, optionalAt + 1) + block + txt.slice(optionalAt + 1) : txt + '\n' + block);
     });
     // The same, in full (SEO-33): what the site is, then every recording and clip with what it holds.
     r.get('/llms-full.txt', async (req, res) => {
         const d = await llmsSite();
-        return res.type('text/plain').set('Cache-Control', cache.htmlHeaders({ maxAge: 3600 })).send(seo.llmsFull({
+        const block = commandLineBlock();
+        const full = seo.llmsFull({
             site: d.name, summary: d.summary, base: `${base}/`,
             sections: [
                 { title: 'About', pages: [{ title: d.name, url: `${base}/`, text: [d.summary, d.details].filter(Boolean).join('\n\n') }] },
                 ...d.sections.map((x) => ({ title: x.title, pages: x.links.map((l) => ({ title: l.title, url: l.url, text: l.note || '' })) })),
             ],
-            maxBytes: 200000,
-        }));
+            maxBytes: 200000 - Buffer.byteLength(block),
+        });
+        const first = full.indexOf('\n## ');
+        return res.type('text/plain').set('Cache-Control', cache.htmlHeaders({ maxAge: 3600 }))
+            .send(first >= 0 ? full.slice(0, first + 1) + block + full.slice(first + 1) : block + full);
     });
 
     // ── Legal pages name this host (openvibe.video), not the drive's host ──

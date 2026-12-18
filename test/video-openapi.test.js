@@ -115,7 +115,7 @@ function conforms(spec, schema, value) {
             const manifest = r.json();
             assert.equal(manifest.docs, site + '/docs');
             assert.equal(manifest.openapi, site + '/openapi.json');
-            assert.equal(manifest.mcp, undefined, 'Video has no local MCP server');
+            assert.deepEqual(manifest.mcp, { transport: 'streamable-http', url: 'https://openvibe.services/mcp' }, 'Video advertises the network MCP server');
             const doc = await read(new URL(manifest.docs).pathname);
             assert.equal(doc.status, 200);
             assert.match(doc.headers['content-type'], /^text\/html\b/);
@@ -133,6 +133,36 @@ function conforms(spec, schema, value) {
             const llms = await read('/llms.txt');
             assert.equal(llms.status, 200);
             assert.ok(llms.text.includes(`${site}/docs.md`) && llms.text.includes(`${site}/openapi.json`), llms.text);
+        });
+
+        await check('Video llms carries one agent Command line block and its published recipes run on fixtures', async () => {
+            const llms = await read('/llms.txt');
+            assert.strictEqual((llms.text.match(/^## Command line$/gm) || []).length, 1, 'one Command line section');
+            const cliAt = llms.text.indexOf('## Command line');
+            const optAt = llms.text.indexOf('\n## Optional\n');
+            assert.ok(cliAt > 0 && optAt > cliAt, 'Command line before Optional');
+            const cli = llms.text.slice(cliAt, optAt);
+            assert.ok(cli.includes(`curl -fsS "https://openvibe.video/api/v1/video/watchable/latest?limit=1" | jq ".items | length"`), 'latest recipe');
+            assert.ok(cli.includes('Accept: text/markdown') && cli.includes('https://openvibe.video/docs'), 'docs Markdown recipe');
+            assert.ok(cli.includes('https://openvibe.video/llms.txt'), 'llms recipe');
+            for (const link of ['https://openvibe.video/.well-known/agent.json', 'https://openvibe.video/.well-known/mcp.json', 'https://openvibe.video/openapi.json', 'https://openvibe.network/agents']) assert.ok(cli.includes(link), `${link} linked`);
+            const full = await read('/llms-full.txt');
+            assert.strictEqual((full.text.match(/^## Command line$/gm) || []).length, 1, 'one Command line section in llms-full');
+            assert.ok(full.text.indexOf('## Command line') < full.text.indexOf('## About'), 'recipes come before the pages');
+
+            const { execFile } = require('child_process');
+            const { promisify } = require('util');
+            const pexec = promisify(execFile);
+            const cmds = cli.split('\n').filter((l) => l.startsWith('curl -fsS '));
+            assert.strictEqual(cmds.length, 3, 'three published commands');
+            const fixtureBase = `http://127.0.0.1:${new URL(t.base).port}`;
+            const run = async (cmd) => (await pexec('bash', ['-c', cmd.replaceAll('https://openvibe.video', fixtureBase).replace(/^curl -fsS /, 'curl -fsS -H "Host: openvibe.video" ')], { encoding: 'utf8', timeout: 15000 })).stdout;
+            const latestOut = await run(cmds[0]);
+            assert.strictEqual(latestOut.trim(), '1', 'published jq recipe sees the fixture recording');
+            const docsMd = await run(cmds[1]);
+            assert.ok(docsMd.includes('Public Video API'), 'published docs command prints the real Markdown docs');
+            const llmsHead = await run(cmds[2]);
+            assert.ok(llmsHead.includes('# OpenVibe.Video') && llmsHead.includes('> Videos people upload'), 'published llms command prints the site map');
         });
 
         await check('both advertised Video MCP discovery aliases point to the Network server only', async () => {
