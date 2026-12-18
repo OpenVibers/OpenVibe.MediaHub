@@ -668,13 +668,10 @@ ${cutsOn ? cutPanel(row, cuts, cutBusy, reel) : ''}
         // must not leave an indexable VideoObject, an og:image or a shared-cacheable page.
         // Fail closed: a row that cannot be re-read lists nothing.
         const freshRow = await up.byId(row.id).catch(() => null);
-        const effNow = freshRow ? await effectivePublic(freshRow) : false;
-        const listedNow = Boolean(freshRow && freshRow.state === 'active' && freshRow.status === 'ready' && effNow);
-        // The final authorization decides the response itself (22:03): a guest whose access
-        // was revoked mid-render gets the plain 404, never this rendered page. Link
-        // audiences still watch (unlisted, unindexed above); the owner/staff keep their page.
-        // Decided by the CURRENT audience (share row over legacy bit), fail-closed when the
-        // lookup itself fails -- exactly the entry gate's rule, re-applied at the end.
+        // ONE final audience decision (01:55) drives access AND every piece of metadata:
+        // the share row read once (legacy bit only when no row), fail-closed when the lookup
+        // itself fails. Two reads could disagree mid-flip -- page allowed by the second
+        // while the first's public verdict shipped indexable JSON-LD and public caching.
         let audienceNow = null;
         if (freshRow) {
             if (ctx.sharing) {
@@ -682,6 +679,10 @@ ${cutsOn ? cutPanel(row, cuts, cutBusy, reel) : ''}
                 audienceNow = sNow === undefined ? null : (sNow ? sNow.audience : (freshRow.visibility === 'unlisted' ? 'link' : freshRow.visibility));
             } else audienceNow = freshRow.visibility === 'unlisted' ? 'link' : freshRow.visibility;
         }
+        const listedNow = Boolean(freshRow && freshRow.state === 'active' && freshRow.status === 'ready' && audienceNow === 'public');
+        // The final authorization decides the response itself (22:03): a guest whose access
+        // was revoked mid-render gets the plain 404, never this rendered page. Link
+        // audiences still watch (unlisted, unindexed above); the owner/staff keep their page.
         const mayWatchNow = Boolean(freshRow && (manage || audienceNow === 'public' || audienceNow === 'link'));
         if (!mayWatchNow) return notFound(req, res);
         return page(req, res, {
