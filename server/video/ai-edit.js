@@ -115,9 +115,11 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
 
     /** Tell IndexNow the watch page and its chapter moments now exist (M46) — only while the upload is
      *  effectively public right now (the share row decides; a failed lookup announces nothing, as the page
-     *  itself 404s then). Best-effort: the edit has already landed. */
+     *  itself 404s then). Answers true only when every chunk was accepted (or queued): the caller
+     *  persists that verdict in announce_state, so a chunk lost to exhausted retries stays resumable
+     *  instead of vanishing with the completed analysis (01:20). */
     async function announce(upload, chapters) {
-        if (!indexnow || !upload || (!indexnow.ping && !indexnow.pingSoon)) return;
+        if (!indexnow || !upload || (!indexnow.ping && !indexnow.pingSoon)) return false;
         try {
             // Eligibility re-read per actual POST (00:59): the transport sends 100 URLs per
             // POST with gaps between, so the check governs each chunk, not the whole
@@ -134,7 +136,7 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
                 return pub ? freshUpload : null;
             };
             const base = String(config.video.url || '').replace(/\/+$/, '');
-            if (!base) return;
+            if (!base) return false;
             const urlsOf = (u) => {
                 const at = u.watch_id ? `/watch?v=${u.watch_id}` : `/u/${u.id}`;
                 const cut = at.includes('?') ? '&' : '?';
@@ -146,7 +148,7 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
                 return urls;
             };
             let current = await publicNow();
-            if (!current) return;
+            if (!current) return false;
             const all = urlsOf(current);
             // Accepted = the real client's {sent} covers the chunk (a cooldown skip already
             // went out inside the window), a fake's count covers it, or no verdict came back.
@@ -163,16 +165,41 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
                     // re-read the row and the Sharing audience; the first chunk's first attempt
                     // rides the check just above. The client itself never retries blind
                     // (retries: 0 in server/app.js), so this loop is the only retry there is.
-                    if (i > 0 || attempt > 0) { current = await publicNow(); if (!current) return; }
+                    if (i > 0 || attempt > 0) { current = await publicNow(); if (!current) return false; }
                     if (indexnow.ping) {
                         try { sent = accepted(await indexnow.ping(chunk), chunk.length); }
                         catch { sent = false; }
                         if (!sent) log.warn('[Video IndexNow] ping attempt was not accepted');
                     } else { indexnow.pingSoon(chunk); sent = true; }
                 }
-                if (!sent) return;
+                if (!sent) return false;
             }
-        } catch { /* announcing is best-effort */ }
+            return true;
+        } catch { /* announcing is best-effort; the sweep resumes it from announce_state */ return false; }
+    }
+
+    /** Resume announcements whose chunks never landed (01:20): each sweep takes the oldest
+     *  pending rows (bounded), re-announces from the stored chapters under the same
+     *  per-POST eligibility proofs, and persists the outcome -- 'done' only when every
+     *  chunk was accepted, otherwise the attempt stamp keeps its place in the queue.
+     *  A removed or unfinished upload has nothing to announce and leaves the queue. */
+    async function drainAnnouncements() {
+        if (!indexnow || !indexnow.enabled) return 0;
+        const rows = await s.db.many(`SELECT * FROM video_upload_ai
+                                       WHERE status = 'done' AND announce_state = 'pending'
+                                       ORDER BY announce_at ASC NULLS FIRST LIMIT 10`);
+        let sent = 0;
+        for (const ai of rows) {
+            const upload = await s.db.maybe('SELECT * FROM video_uploads WHERE id = $1', [ai.upload_id]);
+            if (!upload || upload.state === 'removed' || upload.status !== 'ready') {
+                await save(ai.upload_id, { announce_state: 'done', announce_at: s.iso() });
+                continue;
+            }
+            const announced = await announce(upload, parse(ai.chapters, []));
+            await save(ai.upload_id, announced ? { announce_state: 'done', announce_at: s.iso() } : { announce_at: s.iso() });
+            if (announced) sent++;
+        }
+        return sent;
     }
 
     async function work(ai) {
@@ -198,7 +225,7 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
                 .map((x) => ({ start: Number(x.start), end: Number(x.end), text: clean(x.text, 500) })).slice(0, 5000);
             const chapters = chaptersOf(out.highlights);
             const saved = await save(ai.upload_id, {
-                status: 'done', run_id: r.id || null, error: null, next_at: null,
+                status: 'done', run_id: r.id || null, error: null, next_at: null, announce_state: 'pending', announce_at: null,
                 overview: out.overview && out.overview.text ? (clean(out.overview.text, 1500).trim() || null) : null,
                 chapters: JSON.stringify(chapters), segments: JSON.stringify(segments),
                 highlights: JSON.stringify(highlightsOf(out.highlights)),
@@ -207,7 +234,7 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
                 seen: JSON.stringify((Array.isArray(out.seen) ? out.seen : []).filter((f) => f && Number.isFinite(Number(f.t)) && clean(f.description, 400))
                     .map((f) => ({ t: Number(f.t), description: clean(f.description, 400) })).slice(0, 8)),
             });
-            await announce(upload, chapters);
+            if (await announce(upload, chapters)) await save(ai.upload_id, { announce_state: 'done', announce_at: s.iso() });
             return saved;
         } catch (err) {
             log.warn(`[OpenVibe.Video] AI edit of ${ai.upload_id} (attempt ${attempt}):`, err.message);
@@ -232,6 +259,7 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
             const due = await s.db.many(`SELECT * FROM video_upload_ai WHERE status IN ('queued', 'running') AND (next_at IS NULL OR next_at <= $1)
                                           ORDER BY updated_at LIMIT 2`, [s.iso()]);
             for (const ai of due) await work(ai);
+            await drainAnnouncements();
             return due.length;
         } finally { sweeping = false; }
     }

@@ -149,6 +149,34 @@ const OUTPUT = {
         mode = 'done';
     });
 
+    await check('IndexNow (01:20): a chunk lost to exhausted retries resumes from persisted state on a later sweep', async () => {
+        pinged.length = 0;
+        mode = 'done';
+        // The transport refuses every POST: the analysis still lands and is marked done (the
+        // edit is not the announcement's hostage), but the unsent announcement persists.
+        let failAll = true;
+        fakeIndexNow.ping = async (urls) => { if (failAll) return { sent: 0, status: 500 }; pinged.push(...urls); return { sent: urls.length, status: 200 }; };
+        try {
+            const start3 = await vreq(t.base, '/api/v1/videos', { method: 'POST', json: { title: 'Resume coast', size: 10, content_type: 'video/mp4', name: 'r.mp4', visibility: 'public' }, cookie: kimCookie });
+            const resumeId = start3.json().upload.id;
+            await vreq(t.base, `/api/v1/videos/${resumeId}/parts/1`, { method: 'PUT', body: Buffer.alloc(10, 1), cookie: kimCookie });
+            await vreq(t.base, `/api/v1/videos/${resumeId}/complete`, { method: 'POST', cookie: kimCookie });
+            for (let i = 0; i < 20 && !(await vreq(t.base, `/u/${resumeId}`, { cookie: kimCookie })).text.includes('data-ovv-video'); i++) await new Promise((r) => setTimeout(r, 50));
+            await t.ctx.videoAi.sweep();
+            const landed = await t.ctx.videoAi.forUpload({ id: resumeId });
+            assert.strictEqual(landed.status, 'done', 'the edit lands even though the announcement could not go out');
+            assert.strictEqual(landed.announce_state, 'pending', 'the unsent announcement is persisted separately');
+            assert.deepStrictEqual(pinged, [], 'nothing was accepted');
+            failAll = false;
+            await t.ctx.videoAi.sweep();
+            const up = await t.ctx.videoUploads.byId(resumeId);
+            const at = up.watch_id ? `/watch?v=${up.watch_id}` : `/u/${resumeId}`;
+            const cut = at.includes('?') ? '&' : '?';
+            assert.deepStrictEqual(pinged, [`https://openvibe.video${at}`, ...chaptersOf(OUTPUT.highlights).map((c) => `https://openvibe.video${at}${cut}t=${c.start}`)], 'the later sweep resumes and announces the page and its moments');
+            assert.strictEqual((await t.ctx.videoAi.forUpload({ id: resumeId })).announce_state, 'done', 'the completed announcement is persisted');
+        } finally { delete fakeIndexNow.ping; }
+    });
+
     await check('the page: captions and chapters tracks, the transcript, the chapters, the summary and the owner\'s button', async () => {
         const page = await vreq(t.base, `/u/${id}`, { cookie: kimCookie });
         assert.ok(page.text.includes(`<track kind="captions" label="Captions (AI)" src="/u/${id}/captions.vtt" default>`));
