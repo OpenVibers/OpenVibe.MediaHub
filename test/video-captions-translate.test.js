@@ -42,7 +42,7 @@ const { createAiEdit } = require('../server/video/ai-edit');
         },
         // Locked tx (02:08): the handle reads the CURRENT AI row under the lock, so the
         // flip interleaving lands before the recheck and the stale ask aborts.
-        tx: async (fn) => fn(db),
+        tx: async (fn) => { if (txThrows > 0) { txThrows--; throw new Error('transient read failure'); } return fn(db); },
         query: async (sql, params) => {
             if (/^INSERT INTO video_upload_captions/.test(sql)) {
                 if (failInsert) throw new Error('forced insert failure');
@@ -84,10 +84,12 @@ const { createAiEdit } = require('../server/video/ai-edit');
     };
     const runCalls = [];
     let onRun = null;   // knob: act while a translate run is in flight (05:46 mid-drain recheck)
+    let onToken = null;   // knob: act while the service credential is fetched (07:07)
+    let txThrows = 0;   // knob: fail the next snapshot read transiently (07:07)
     const failLangs = new Set();   // languages whose translate runs always fail (bounded-retry knob)
     const fetchImpl = async (url, opts = {}) => {
         const json = (obj) => ({ ok: true, status: 200, json: async () => obj });
-        if (String(url).includes('/oauth/token')) return json({ access_token: 'tok', token_type: 'Bearer', expires_in: 3600 });
+        if (String(url).includes('/oauth/token')) { if (onToken) onToken(); return json({ access_token: 'tok', token_type: 'Bearer', expires_in: 3600 }); }
         const body = JSON.parse(opts.body || '{}');
         runCalls.push(body);
         if (onRun) onRun(body);
@@ -247,6 +249,34 @@ const { createAiEdit } = require('../server/video/ai-edit');
         assert.ok(itRuns.length <= 1, `at most the chunk already in flight was spent on the removed upload (got ${itRuns.length} runs)`);
         assert.strictEqual(cache.has('vup_1|it'), false, 'the stale mid-drain job was dropped');
         uploadStates.delete('vup_1');
+    }
+
+    // Removed DURING the credential wait (07:07): the chunk recheck passed while the upload
+    // was live, then the token fetch hangs -- removal lands there. The revalidation inside
+    // run(), after getToken, must stop the dispatch; a fresh instance holds no cached token.
+    {
+        await aiEdit.drainTranslations();   // clear the older pending rows (vup_4) so 'pt' drains first
+        assert.deepStrictEqual(await aiEdit.translationsFor(row, ai2, 'pt', { mayQueue: true }), [], 'queue for the token-wait scenario');
+        const aiEdit2 = createAiEdit({ s, media: {}, config, fetchImpl, log: { warn() {}, log() {} } });
+        const runsBefore = runCalls.length;
+        onToken = () => { uploadStates.set('vup_1', { state: 'removed' }); };
+        try { await aiEdit2.drainTranslations(); } finally { onToken = null; }
+        assert.strictEqual(runCalls.slice(runsBefore).filter((c) => c.input.lang === 'pt').length, 0, 'nothing dispatched for content removed during the credential wait');
+        assert.strictEqual(cache.has('vup_1|pt'), false, 'the stale job dropped');
+        uploadStates.delete('vup_1');
+    }
+
+    // Transient snapshot failure (07:07): the job stays pending -- not dropped as stale,
+    // no attempt burned -- and the next tick lands it.
+    {
+        assert.deepStrictEqual(await aiEdit.translationsFor(row, ai2, 'de', { mayQueue: true }), [], 'queue for the transient-read scenario');
+        txThrows = 1;
+        const runsBefore = runCalls.length;
+        await aiEdit.drainTranslations();
+        assert.strictEqual(cache.get('vup_1|de').state, 'pending', 'a transient read failure keeps the job pending');
+        assert.strictEqual(runCalls.slice(runsBefore).filter((c) => c.input.lang === 'de').length, 0, 'nothing spent on the interrupted drain');
+        assert.strictEqual(await aiEdit.drainTranslations(), 1, 'the next tick lands it');
+        assert.strictEqual(cache.get('vup_1|de').state, 'done', 'the kept-pending job lands');
     }
 
     console.log('video-captions-translate: canonical tags, revision versioning, GET queues never spends, bounded drain, warm serve, disabled');

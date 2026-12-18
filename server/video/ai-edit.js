@@ -102,8 +102,19 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
         audience: 'openvibe.ai', fetch: fetchImpl,
     }) : null;
 
-    async function run(input, idempotencyKey, target, workflow = 'media.analyze') {
+    // A job either is stale (drop it) or hit a transient read failure (keep it pending,
+    // 07:07): conflating the two deleted queued work on a database blip.
+    const STALE_JOB = Symbol('stale-caption-job');
+    const TRANSIENT_JOB = Symbol('transient-caption-job');
+    async function run(input, idempotencyKey, target, workflow = 'media.analyze', beforeDispatch = null) {
         const token = await tokens.getToken();
+        // Revalidated AFTER the credential wait, immediately before dispatch (07:07):
+        // content removed while the token was fetched must still not be sent.
+        if (beforeDispatch) {
+            const verdict = await beforeDispatch();
+            if (verdict === TRANSIENT_JOB) return TRANSIENT_JOB;
+            if (verdict !== true) return STALE_JOB;
+        }
         const res = await fetchImpl(`${url}/api/v1/runs?wait=60000`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', Accept: 'application/json', Authorization: `Bearer ${token}` },
@@ -115,7 +126,7 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
         // it (speech, scenes, the overview), and the next attempt asks again. Either service may deploy first.
         if (res.status === 422 && input.vision && /vision/.test(JSON.stringify(body || {}))) {
             const { vision, ...rest } = input;
-            return await run(rest, `${idempotencyKey}:no-vision`, target);
+            return await run(rest, `${idempotencyKey}:no-vision`, target, workflow, beforeDispatch);
         }
         if (!res.ok && res.status !== 202) throw new Error(`OpenVibe.AI answered ${res.status}${body && body.code ? ` (${body.code})` : ''}`);
         return body && body.run;
@@ -278,7 +289,6 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
     /** Translate one upload's segments into lang through ai.translate (chunked at the
      *  workflow's 120 texts per call), versioned by transcript revision. Null on any
      *  refusal or mismatched reply. Only the sweep's drain calls this — never a web GET. */
-    const STALE_JOB = Symbol('stale-caption-job');
     async function translateChunked(uploadId, ai, canon, rev, stillCurrent = null) {
         const sourceLang = sourceLangOf(ai);
         const segs = ((ai && ai.segments) || []).filter((x) => x && Number.isFinite(Number(x.start)) && Number.isFinite(Number(x.end)) && Number(x.end) > Number(x.start) && typeof x.text === 'string' && x.text.trim());
@@ -289,14 +299,19 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
                 // Recheck immediately before EVERY dispatch (05:46): while an earlier
                 // chunk ran, the upload may have been removed or the transcript
                 // reanalysed -- the old transcript must not be sent on.
-                if (stillCurrent && !(await stillCurrent())) return STALE_JOB;
+                const cur = stillCurrent ? await stillCurrent() : true;
+                if (cur === TRANSIENT_JOB) return TRANSIENT_JOB;
+                if (!cur) return STALE_JOB;
                 const chunk = out.slice(i, i + 120);
                 const r = await run(
                     { object_id: `video-upload:${uploadId}`, lang: canon, source_lang: sourceLang, texts: chunk.map((x) => x.text) },
                     `media-hub.captions.translate:${uploadId}:${canon}:${rev}:${Math.floor(i / 120)}`,
                     { service: 'media-hub', type: 'video', id: uploadId },
                     'ai.translate',
+                    stillCurrent ? () => stillCurrent() : null,
                 );
+                if (r === STALE_JOB) return STALE_JOB;
+                if (r === TRANSIENT_JOB) return TRANSIENT_JOB;
                 const translations = r && r.output && r.output.translations;
                 if (!Array.isArray(translations) || translations.length !== chunk.length) return null;
                 chunk.forEach((x, j) => { x.translation = String(translations[j]); });
@@ -347,7 +362,7 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
                 if (!snap.aiRow || snap.aiRow.status !== 'done') return false;
                 if (transcriptRev({ segments: parse(snap.aiRow.segments, []), language: snap.aiRow.language }) !== r.rev) return false;
                 return !!(snap.cap && snap.cap.rev === r.rev && snap.cap.state === 'pending');
-            } catch { return false; }
+            } catch { return TRANSIENT_JOB; }
         };
         let done = 0;
         for (const r of rows) {
@@ -357,6 +372,7 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
             if (transcriptRev(ai) !== r.rev) { await dropPending(r); continue; }
             const out = await translateChunked(r.upload_id, ai, String(r.lang), r.rev, () => stillCurrent(r));
             if (out === STALE_JOB) { await dropPending(r); continue; }
+            if (out === TRANSIENT_JOB) continue;   // read failed transiently: still pending next tick (07:07)
             if (!out) {
                 const attemptKey = `${r.upload_id}|${r.lang}|${r.rev}`;
                 const tries = (translateAttempts.get(attemptKey) || 0) + 1;
