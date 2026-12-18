@@ -319,6 +319,11 @@ function createUploads({ s, media, config, log = console, events = null, sharing
                 catch { throw new UploadError(412, 'share.changed', 'This upload\'s sharing changed while it was being prepared; refresh and try again.'); }
                 const fresh = await sharing.shareOf('video', row.id);
                 if (!fresh) throw new UploadError(502, 'upload.share_failed', 'Sharing could not be prepared for this upload; nothing changed.');
+                // Revision proof: the SDK register is idempotent -- a raced registration
+                // can SUCCEED by returning the winner's row. Only a row still at
+                // revision 1 is the one this call just created; anything higher is
+                // somebody else's to adopt, so the form is stale either way.
+                if (Number(fresh.revision) !== 1) throw new UploadError(412, 'share.changed', 'This upload\'s sharing changed while it was being prepared; refresh and try again.');
                 if (fresh.audience !== sawAudience) throw new UploadError(412, 'share.changed', 'This upload\'s sharing changed while it was being prepared; refresh and try again.');
                 const revPart = input.audienceRev != null ? String(input.audienceRev).split(':')[1] : '';
                 const rev = /^\d+$/.test(revPart || '') ? revPart : String(fresh.revision);

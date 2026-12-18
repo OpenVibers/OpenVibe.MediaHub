@@ -247,6 +247,21 @@ const { boot, check, done } = require('./helpers/boot');
             finally { t.ctx.sharing.register = realRegister; }
             assert.ok(raceErr2 && raceErr2.status === 412, `a same-audience raced registration still refuses the stale form (got ${raceErr2 && raceErr2.code})`);
             assert.strictEqual((await share('video', raced2.id)).audience, 'private', 'the stale transition did not land on the winner revision');
+            // Idempotent-register race: the SDK register SUCCEEDS by returning the
+            // winner row (no throw) -- revision proof rejects it anyway.
+            const raced3 = raced2;
+            await t.ctx.s.db.exec("UPDATE video_uploads SET status = 'ready' WHERE id = $1", [raced3.id]);
+            await t.ctx.s.db.exec("DELETE FROM shares WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [String(raced3.id)]);
+            t.ctx.sharing.register = async () => {
+                await realRegister(requester(owner), 'video', raced3.id, 'private');
+                await t.ctx.sharing.update(requester(owner), 'video', raced3.id, { audience: 'private' }, { ifMatch: '"1"' });
+            };
+            let raceErr3 = null;
+            try { await t.ctx.videoUploads.update(raced3, { visibility: 'unlisted', actor: { subject: owner.subject } }); }
+            catch (e) { raceErr3 = e; }
+            finally { t.ctx.sharing.register = realRegister; }
+            assert.ok(raceErr3 && raceErr3.status === 412, `an idempotent raced registration still refuses the stale form (got ${raceErr3 && raceErr3.code})`);
+            assert.strictEqual((await share('video', raced3.id)).audience, 'private', 'the stale transition did not land on the winner revision');
         });
 
         await check('owner pages include the saved choices and apply controls', async () => {
