@@ -597,9 +597,14 @@ function withSounds(segs, sounds) {
 
 function renderCaptionsVtt(segs) {
     const lines = ['WEBVTT', ''];
-    for (const s of segs) {
-        lines.push(`${vttTime(s.start)} --> ${vttTime(s.end)}`);
-        lines.push(cueText(s.text));
+    for (const s of segs || []) {
+        const from = Number(s.start != null ? s.start : s.from);
+        const to = Number(s.end != null ? s.end : s.to);
+        if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) continue;
+        const text = (typeof s.translation === 'string' && s.translation.trim()) ? s.translation : s.text;
+        if (!cueText(text)) continue;
+        lines.push(`${vttTime(from)} --> ${vttTime(to)}`);
+        lines.push(cueText(text));
         lines.push('');
     }
     return lines.join('\n');

@@ -448,7 +448,10 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
         if (own || who.staff) return true;
         if (row.state !== 'active' || row.status !== 'ready') return false;
         if (ctx.sharing) {
-            const share = await ctx.sharing.shareOf('video', row.id).catch(() => null);
+            // A lookup FAILURE fails closed (Review 7): only a proven-absent share row may
+            // fall back to the legacy column; an error must never read as "public".
+            let share;
+            try { share = await ctx.sharing.shareOf('video', row.id); } catch { return false; }
             if (share) return await ctx.sharing.canView(req.viewer, 'video', row.id).catch(() => false);
         }
         return up.canSee(row, who);
@@ -548,7 +551,11 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
         const ai = ready ? await ctx.videoAi.forUpload(row) : null;
         // Done, or asked again for a summary with its first run's captions and chapters kept (ai-edit.js).
         const aiDone = Boolean(ai && (ai.status === 'done' || (Array.isArray(ai.segments) && ai.segments.length)));
-        const tracks = aiDone ? html`${ai.segments.length ? html`<track kind="captions" label="Captions (AI)" src="/u/${row.id}/captions.vtt" default>` : ''}${ai.chapters.length ? html`<track kind="chapters" src="/u/${row.id}/chapters.vtt">` : ''}` : '';
+        const captionLangs = aiDone && ai.segments.length && ctx.videoAi && ctx.videoAi.captionLangs && ready
+            ? await ctx.videoAi.captionLangs(row.id, ai).catch(() => [])
+            : [];
+        const langLabel = (l) => { try { return new Intl.DisplayNames(['en'], { type: 'language' }).of(l) || l; } catch { return l; } };
+        const tracks = aiDone ? html`${ai.segments.length ? html`<track kind="captions" label="Captions (AI)" src="/u/${row.id}/captions.vtt" default>` : ''}${captionLangs.filter((l) => cleanLang(l) && langBase(l) !== langBase(ai.language || 'en')).map((l) => html`<track kind="captions" srclang="${l}" label="Captions (${langLabel(l)})" src="/u/${row.id}/captions.vtt?lang=${encodeURIComponent(l)}">`)}${ai.chapters.length ? html`<track kind="chapters" src="/u/${row.id}/chapters.vtt">` : ''}` : '';
         // The page's one address: /watch?v=<watch id> (its /u/<id> redirects here until an id exists).
         const watchPath = row.watch_id ? `/watch?v=${row.watch_id}` : `/u/${row.id}`;
         // Relative ?t=-90s (plan-dvr §2.1, M54): an upload has no stream start, so only the relative
@@ -667,6 +674,7 @@ ${own && currentAudience === 'people' ? html`<label class="ovv-field"><span>Who 
 <button class="ovv-btn ovv-btn--primary" type="submit">Save changes</button>
 </form>
 ${aiSummary && aiSummary !== row.description ? html`<form class="ovv-owner-ai" method="post" action="/u/${row.id}/manage"><input type="hidden" name="description" value="${aiSummary}"><p class="ovv-fine"><span class="ovv-ai-chip">AI summary</span> ${aiSummary}</p><button class="ovv-btn ovv-btn--small" type="submit">Use it as the description</button></form>` : ''}
+${aiDone && ai.segments && ai.segments.length ? html`<form class="ovv-owner-form" method="post" action="/u/${row.id}/captions/translate"><label class="ovv-field"><span>Translate the captions</span><input name="lang" type="text" size="10" maxlength="35" placeholder="es" required></label><p class="ovv-fine">Queue a translation of this video's captions (for example <code>es</code> or <code>pt-BR</code>). It runs in the background and the translated track joins the captions menu once it is ready.</p><button class="ovv-btn ovv-btn--small" type="submit">Queue translation</button></form>` : ''}
 ${studio ? html`<p class="ovv-owner-studio">${studio}</p>` : ''}
 ${cutsOn ? cutPanel(row, cuts, cutBusy, reel) : ''}
 </details>` : '';
@@ -745,13 +753,94 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
         const ai = await ctx.videoAi.forUpload(row);
         return ai && (ai.status === 'done' || (Array.isArray(ai.segments) && ai.segments.length)) ? { row, ai } : null;
     }
+    // Canonical capped tags via ai-edit (Review 6); the regex is the never-crashes fallback.
+    const cleanLang = (v) => (ctx.videoAi && ctx.videoAi.canonicalLang ? ctx.videoAi.canonicalLang(v) : (/^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$/.test(String(v || '')) ? String(v) : null));
+    const langBase = (v) => String(v || '').split('-')[0].toLowerCase();
+    /** ONE final authority read for an upload track (21:53, 22:21, 23:30): re-read AFTER
+     *  the AI read/fetch, and the same fresh row + share read decides BOTH whether bytes
+     *  serve and whether they may be shared-cached -- a revocation that lands while
+     *  forUpload/translationsFor are in flight must not ship guest bytes on the entry-time
+     *  allow, and the cache label must never come from a different (staler or later) read
+     *  than the serve decision. Public serves anyone and is cacheable only anonymously;
+     *  link serves anyone with the link but is never cacheable; people/private serves only
+     *  a signed-in viewer canView admits; a failed lookup fails closed for everyone but
+     *  the owner/staff. `mine` (owner or staff on the FRESH row) gates paid-work enqueue. */
+    async function trackDecision(req, row) {
+        const deny = { serve: false, cacheable: false, mine: false };
+        const fresh = row && row.id ? await up.byId(row.id).catch(() => null) : null;
+        if (!fresh || fresh.state === 'removed') return deny;
+        const who = whoOf(req);
+        const mine = Boolean(who.requester && fresh.owner === who.requester) || who.staff;
+        if (mine) return { serve: true, cacheable: false, mine };
+        if (fresh.state !== 'active' || fresh.status !== 'ready') return deny;
+        if (ctx.sharing) {
+            let share;
+            try { share = await ctx.sharing.shareOf('video', fresh.id); } catch { return deny; }
+            if (share) {
+                if (share.audience === 'public') return { serve: true, cacheable: !signedIn(req), mine };
+                if (share.audience === 'link') return { serve: true, cacheable: false, mine };
+                const serve = Boolean(signedIn(req) && await ctx.sharing.canView(req.viewer, 'video', fresh.id).catch(() => false));
+                return { serve, cacheable: false, mine };
+            }
+        }
+        const serve = up.canSee(fresh, who);
+        return { serve, cacheable: serve && !signedIn(req) && fresh.visibility === 'public', mine };
+    }
     r.get('/u/:id/captions.vtt', async (req, res) => {
         const x = await aiOf(req);
-        return x && x.ai.segments.length ? sendVtt(res, renderCaptionsVtt(x.ai.segments)) : notFoundVtt(req, res);
+        if (!x || !x.ai.segments.length) return notFoundVtt(req, res);
+        const lang = cleanLang(req.query && req.query.lang);
+        const sourceBase = langBase(x.ai.language || 'en');
+        if (!lang || langBase(lang) === sourceBase) {
+            const decided = await trackDecision(req, x.row);
+            if (!decided.serve) return notFoundVtt(req, res);
+            return sendVtt(res, renderCaptionsVtt(x.ai.segments), !decided.cacheable);
+        }
+        // A GET never queues generation (00:25): translation is paid work, so a cold
+        // language answers 404 here however authorized the reader is -- generation is
+        // queued only by the explicit owner/staff POST below, and the sweep rechecks
+        // authority + revision before spending. Warm rows still serve as before.
+        const pre = await trackDecision(req, x.row);
+        if (!pre.serve) return notFoundVtt(req, res);
+        const segs = ctx.videoAi && ctx.videoAi.translationsFor ? await ctx.videoAi.translationsFor(x.row, x.ai, lang, { mayQueue: false }).catch(() => null) : null;
+        if (!segs || !segs.length) return notFoundVtt(req, res);
+        const decided = await trackDecision(req, x.row);
+        if (!decided.serve) return notFoundVtt(req, res);
+        return sendVtt(res, renderCaptionsVtt(segs), !decided.cacheable);
+    });
+    // The explicit translation ask (00:25): only the upload's owner or staff may queue
+    // generation, on the final decision's say-so; everyone else gets the plain 404.
+    r.post('/u/:id/captions/translate', mustSignIn('here', 'Sign in to translate captions.'), async (req, res) => {
+        const x = await aiOf(req);
+        if (!x || !x.ai.segments.length) return notFoundVtt(req, res);
+        const decided = await trackDecision(req, x.row);
+        if (!decided.serve || !decided.mine || !signedIn(req)) return notFoundVtt(req, res);
+        // Every session-authenticated write here takes the same-origin guard (01:31), not
+        // just form bodies: a cross-site page riding this session must not spend AI budget
+        // as the owner. The owner's panel form (urlencoded/multipart) additionally lands
+        // back on the watch page; programmatic same-origin callers keep the JSON answers.
+        if (!sameSite(req, res, `/u/${x.row.id}`)) return undefined;
+        const formPost = Boolean(req.is && (req.is('application/x-www-form-urlencoded') || req.is('multipart/form-data')));
+        const lang = cleanLang((req.query && req.query.lang) || (req.body && req.body.lang));
+        if (!lang || langBase(lang) === langBase(x.ai.language || 'en')) {
+            if (formPost) return page(req, res, { title: 'Not queued', body: html`<h1>Not queued</h1><p>A translation language is required, and it must differ from the captions language.</p><p><a href="/u/${x.row.id}">Back to the video</a></p>` }, 422);
+            return res.status(400).json({ error: 'a translation language is required' });
+        }
+        const segs = ctx.videoAi && ctx.videoAi.translationsFor ? await ctx.videoAi.translationsFor(x.row, x.ai, lang, { mayQueue: true }).catch(() => null) : null;
+        // null means no job was queued (AI off, or the queue refused the row): never call that queued.
+        if (!segs) {
+            if (formPost) return page(req, res, { title: 'Not queued', body: html`<h1>Not queued</h1><p>Translation is unavailable right now, so nothing was queued.</p><p><a href="/u/${x.row.id}">Back to the video</a></p>` }, 503);
+            return res.status(503).json({ error: 'translation unavailable' });
+        }
+        if (formPost) return res.redirect(303, `/u/${x.row.id}`);
+        return segs.length ? res.json({ ready: true, lang }) : res.status(202).json({ queued: true, lang });
     });
     r.get('/u/:id/chapters.vtt', async (req, res) => {
         const x = await aiOf(req);
-        return x && x.ai.chapters.length ? sendVtt(res, renderChaptersVtt(x.ai.chapters.map((c) => ({ offset_seconds: c.start, description: c.title })), x.row.duration_seconds)) : notFoundVtt(req, res);
+        if (!x || !x.ai.chapters.length) return notFoundVtt(req, res);
+        const decided = await trackDecision(req, x.row);
+        if (!decided.serve) return notFoundVtt(req, res);
+        return sendVtt(res, renderChaptersVtt(x.ai.chapters.map((c) => ({ offset_seconds: c.start, description: c.title })), x.row.duration_seconds), !decided.cacheable);
     });
 
     const commentFailure = (req, res, row, err) => page(req, res, { title: 'Comment not sent',
