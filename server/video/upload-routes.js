@@ -888,10 +888,13 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
             // Audience revision guard (02:29): a form built before a concurrent privacy
             // change must not undo it. Stale token -> metadata saves, audience does not.
             let audStale = false;
-            if (b.aud_rev !== undefined && (b.visibility !== undefined || b.audience !== undefined)) {
-                const cur = ctx.sharing ? await ctx.sharing.shareOf('video', row.id).catch(() => null) : null;
-                const curToken = cur ? `${cur.audience}:${cur.revision}` : `legacy:${row.visibility}`;
-                audStale = String(b.aud_rev) !== curToken;
+            if (b.visibility !== undefined || b.audience !== undefined) {
+                if (b.aud_rev === undefined) audStale = true;   // no revision, no audience change (02:58)
+                else {
+                    const cur = ctx.sharing ? await ctx.sharing.shareOf('video', row.id).catch(() => null) : null;
+                    const curToken = cur ? `${cur.audience}:${cur.revision}` : `legacy:${row.visibility}`;
+                    audStale = String(b.aud_rev) !== curToken;
+                }
             }
             // Separate saves (02:37): metadata first, then the audience under its
             // revision -- a ShareError from the atomic audience write means the
@@ -899,7 +902,7 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
             await up.update(row, { title: b.title === undefined ? undefined : b.title, description: b.description });
             if (!audStale && (b.visibility !== undefined || b.audience !== undefined)) {
                 try {
-                    await up.update(row, { visibility: b.visibility, audience: b.audience, audienceRev: b.aud_rev });
+                    await up.update(row, { visibility: b.visibility, audience: b.audience, audienceRev: b.aud_rev, actor: { subject: String(who.requester || '').replace(/^user:/, ''), staff: who.staff } });
                 } catch (aerr) {
                     if (aerr instanceof ShareError && (aerr.code === 'share.audience_changed' || aerr.code === 'share.changed' || aerr.status === 412)) audStale = true;
                     else throw aerr;

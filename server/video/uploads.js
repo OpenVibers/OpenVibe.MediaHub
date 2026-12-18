@@ -294,7 +294,9 @@ function createUploads({ s, media, config, log = console, events = null, sharing
             // runs every hook (visibility column, Media, Search) -- a direct SQL
             // write here would skip them all. Mismatch = share.changed (412).
             const rev = String(input.audienceRev).split(':')[1];
-            await sharing.update({ subject: row.owner.slice(5) }, 'video', row.id, { audience }, { ifMatch: `"${rev}"` });
+            // The AUTHENTICATED actor, not the owner (02:58): a staff operator's
+            // Sharing limits (narrow-only) must apply to their write.
+            await sharing.update(input.actor || { subject: row.owner.slice(5) }, 'video', row.id, { audience }, { ifMatch: `"${rev}"` });
         }
         else if (audience && registered) await sharing.setAudience({ subject: row.owner.slice(5) }, 'video', row.id, audience);
         else if (audience) {

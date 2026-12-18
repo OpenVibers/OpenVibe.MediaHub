@@ -148,6 +148,56 @@ const { boot, check, done } = require('./helpers/boot');
             assert.strictEqual(t.media.vods.get(Number(after.media_vod_id)).visibility, 'private', 'Media was never told to widen it back');
         });
 
+        await check('audience writes need the revision, run as the actor, and lose revision races cleanly (02:58)', async () => {
+            const managePost = (path, user, form) => new Promise((resolve, reject) => {
+                const url = new URL(t.base + path);
+                const body = Buffer.from(new URLSearchParams(form).toString());
+                const req = http.request({ hostname: url.hostname, port: url.port, path: url.pathname, method: 'POST',
+                    headers: { Host: 'openvibe.video', Cookie: t.signIn(user), 'Content-Type': 'application/x-www-form-urlencoded', 'Content-Length': body.length, 'Sec-Fetch-Site': 'same-origin' } }, (res) => {
+                    const parts = []; res.on('data', (c) => parts.push(c));
+                    res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, text: Buffer.concat(parts).toString('utf8') }));
+                });
+                req.on('error', reject); req.write(body); req.end();
+            });
+            const formToken = async (row) => {
+                let page = await hostGet('openvibe.video', `/u/${row.id}`, owner);
+                if (page.status === 301) page = await hostGet('openvibe.video', page.headers.location, owner);
+                assert.strictEqual(page.status, 200, page.text.slice(0, 300));
+                return /name="aud_rev" value="([^"]+)"/.exec(page.text)?.[1];
+            };
+            const readyVideo = async () => { const row = await video(owner, 'public'); await t.ctx.s.db.exec("UPDATE video_uploads SET status = 'ready' WHERE id = $1", [row.id]); return row; };
+
+            // Fresh token: the authoritative write lands with every hook.
+            const fresh = await readyVideo();
+            const okPost = await managePost(`/u/${fresh.id}/manage`, owner, { title: 'Fresh Title', audience: 'private', aud_rev: await formToken(fresh) });
+            assert.strictEqual(okPost.status, 303, okPost.text.slice(0, 300));
+            assert.ok(!String(okPost.headers.location).includes('aud=stale'), 'a current revision saves cleanly');
+            assert.strictEqual((await share('video', fresh.id)).audience, 'private', 'the audience moved through Sharing');
+            assert.strictEqual((await t.ctx.videoUploads.byId(fresh.id)).visibility, 'private', 'the visibility hook followed');
+            assert.strictEqual(t.media.vods.get(Number(fresh.media_vod_id)).visibility, 'private', 'the Media hook followed');
+
+            // Missing revision: metadata only, audience untouched.
+            const noRev = await readyVideo();
+            await t.ctx.sharing.setAudience({ subject: owner.subject }, 'video', noRev.id, 'private');
+            const noRevPost = await managePost(`/u/${noRev.id}/manage`, owner, { title: 'No Token Title', visibility: 'public' });
+            assert.ok(String(noRevPost.headers.location).includes('aud=stale'), 'a missing revision is a stale audience save');
+            assert.strictEqual((await share('video', noRev.id)).audience, 'private', 'no revision, no audience change');
+            assert.strictEqual((await t.ctx.videoUploads.byId(noRev.id)).title, 'No Token Title', 'metadata still saved');
+
+            // Race during the write: the revision moves between the handler check and
+            // the Sharing update; the write loses and the metadata-first split holds.
+            const raced = await readyVideo();
+            const raceToken = await formToken(raced);
+            const realSharingUpdate = t.ctx.sharing.update;
+            t.ctx.sharing.update = async (...a) => { await t.ctx.sharing.setAudience({ subject: owner.subject }, 'video', raced.id, 'private'); return realSharingUpdate(...a); };
+            try {
+                const racePost = await managePost(`/u/${raced.id}/manage`, owner, { title: 'Race Title', visibility: 'public', aud_rev: raceToken });
+                assert.ok(String(racePost.headers.location).includes('aud=stale'), 'a lost revision race reports stale');
+            } finally { t.ctx.sharing.update = realSharingUpdate; }
+            assert.strictEqual((await share('video', raced.id)).audience, 'private', 'the racing flip stands; the stale write did not land');
+            assert.strictEqual((await t.ctx.videoUploads.byId(raced.id)).title, 'Race Title', 'metadata saved before the audience lost');
+        });
+
         await check('owner pages include the saved choices and apply controls', async () => {
             const pics = await hostGet('openvibe.pics', '/mine', owner);
             assert.strictEqual(pics.status, 200, pics.text.slice(0, 200));
