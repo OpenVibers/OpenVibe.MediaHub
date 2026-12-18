@@ -124,13 +124,14 @@ function startLive() {
     // Live's answer since T4 step 5: playback_url is the playlist, file_url the file.
     const hlsFirstVod = { ...secondVod, id: 105, title: 'Playlist first', playback_url: 'https://openvibe.media/o/med_105/master.m3u8',
         hls_url: 'https://openvibe.media/o/med_105/master.m3u8', file_url: 'https://openvibe.media/v/105' };
-    const state = { down: false, chatDown: false, commentPosts: [] };
+    const state = { down: false, chatDown: false, commentPosts: [], detailSlowMs: 0 };
     const server = http.createServer(async (req, res) => {
         const url = new URL(req.url, 'http://x');
         const json = (status, body) => {
             const text = JSON.stringify(body);
-            res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(text) });
-            res.end(text);
+            const send = () => { res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(text) }); res.end(text); };
+            if (state.detailSlowMs && /^\/api\/(vods|clips)\/\d+/.test(url.pathname)) return setTimeout(send, state.detailSlowMs);
+            return send();
         };
         if (state.down) return json(503, { error: 'Live is down' });
 
@@ -801,6 +802,22 @@ function countOccurrences(haystack, needle) {
         const immediateText = immediate.text.replace(/&amp;/g, '&');
         assert.ok(!immediateText.includes(titleLoc) && !immediateText.includes(`/u/${id}</loc>`) && !(row.watch_id && immediateText.includes(`/watch?v=${row.watch_id}</loc>`)), 'the revoked upload (title, thumbnail and entry) is gone on the very next request');
         assert.ok(/max-age=0/.test(immediate.headers['cache-control'] || ''), 'the sitemap answer revalidates instead of advertising an hour at the edge');
+        // The same revocation while a rebuild is already in flight: the answer must not be the joined
+        // pre-revocation build (re-check 17:06). Slow detail calls park the build in enrichment, past
+        // its Sharing verdicts, when the flip lands.
+        await db.query("UPDATE shares SET audience = 'public' WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [String(id)]);
+        await expire();
+        assert.ok(await pollFor(titleLoc), 'public again: the upload is back in the sitemap');
+        live.setDetailSlowMs(4000);
+        try {
+            await expire();
+            await db.query("UPDATE shares SET audience = 'people' WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [String(id)]);
+            const inflight = await getVideo('/sitemap.xml');
+            const inflightText = inflight.text.replace(/&amp;/g, '&');
+            assert.ok(!inflightText.includes(titleLoc) && !inflightText.includes(`/u/${id}</loc>`), 'a request joining the pre-revocation build does not serve its answer');
+        } finally {
+            live.setDetailSlowMs(0);
+        }
     });
 
     await check('a category page lists its recordings from Search, with the thumbnails Live has', async () => {
