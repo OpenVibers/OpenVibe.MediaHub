@@ -2617,7 +2617,16 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
                 const at = it.watch_id ? `/watch?v=${it.watch_id}` : `${it.kind === 'clip' ? '/c/' : '/v/'}${Number(it.id)}`;
                 return { loc: `${base}${at}`, lastmod: day(it.created_at), ...(video ? { videos: [video], images: [video.thumbnail_loc] } : {}) };
             }),
-            ...uploaded.map((x) => ({ loc: `${base}${x.watch_id ? `/watch?v=${x.watch_id}` : `/u/${x.id}`}`, lastmod: day(x.updated_at) })),
+            ...uploaded.map((x) => {
+                const thumb = httpsUrl(x.thumbnail_url);
+                const mediaId = Number(x.media_vod_id);
+                const file = Number.isSafeInteger(mediaId) && mediaId > 0 ? crawlFile(`https://openvibe.media/v/${mediaId}`) : null;
+                const behind = /^[A-Za-z0-9_]{1,32}$/.test(String(x.owner_username || '')) ? { uploader: x.owner_username, uploader_info: `${base}/@${x.owner_username}` } : {};
+                const seeker = thumb && file ? { thumbnail_loc: thumb, title: x.title || 'Video', description: x.description || factualDescription('vod', { duration_seconds: x.duration_seconds, created_at: x.created_at, username: x.owner_username }), content_loc: file, duration: x.duration_seconds, publication_date: isoTime(x.ready_at || x.created_at), ...behind } : null;
+                const entry = { loc: `${base}${x.watch_id ? `/watch?v=${x.watch_id}` : `/u/${x.id}`}`, lastmod: day(x.updated_at) };
+                if (seeker) { entry.videos = [seeker]; entry.images = [seeker.thumbnail_loc]; }
+                return entry;
+            }),
             ...[...channels].map(([u, d]) => ({ loc: `${base}/@${u}`, lastmod: d })),
         ].map((u) => (u.lastmod ? u : { ...u, lastmod: undefined }));
         // Chapter moments of the newest recordings and clips (M50): fresh reads decide (listed-public

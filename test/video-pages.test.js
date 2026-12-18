@@ -742,6 +742,35 @@ function countOccurrences(haystack, needle) {
         assert.ok(noStartRel.text.includes('<link rel="canonical" href="https://openvibe.video/c/209">'), 'and keeps the plain canonical');
     });
 
+    await check('an uploaded video carries a video entry in the sitemap, like recordings and clips (M52)', async () => {
+        const kim = t.network.addUser('kim');
+        const cookie = t.signIn(kim);
+        const sameSite = { Cookie: cookie, Origin: 'https://openvibe.video', 'Sec-Fetch-Site': 'same-origin' };
+        const make = async (title) => {
+            const start = await request(t.base, '/api/v1/videos', 'openvibe.video', { method: 'POST', body: JSON.stringify({ title, size: 10, content_type: 'video/mp4', name: 'v.mp4', visibility: 'public' }), headers: sameSite });
+            assert.strictEqual(start.status, 201, start.text);
+            const id = JSON.parse(start.text).upload.id;
+            await request(t.base, `/api/v1/videos/${id}/parts/1`, 'openvibe.video', { method: 'PUT', body: Buffer.alloc(10, 1), headers: { ...sameSite, 'Content-Type': 'application/octet-stream' } });
+            await request(t.base, `/api/v1/videos/${id}/complete`, 'openvibe.video', { method: 'POST', headers: sameSite });
+            const db = t.ctx.s.db;
+            for (let i = 0; i < 80; i++) { const row = await db.maybe('SELECT status, thumbnail_url FROM video_uploads WHERE id = $1', [id]); if (row && row.status === 'ready' && row.thumbnail_url) break; await new Promise((r) => setTimeout(r, 50)); }
+            return id;
+        };
+        const db = t.ctx.s.db;
+        const withVideo = await make('Sitemap upload');
+        const bare = await make('Sitemap bare');
+        await db.query('UPDATE video_uploads SET thumbnail_url = NULL WHERE id = $1', [bare]);
+        const row = await db.maybe('SELECT * FROM video_uploads WHERE id = $1', [withVideo]);
+        const map = (await getVideo('/sitemap.xml')).text;
+        const entryOf = (watchId, id) => map.split('<url>').find((u) => u.includes((watchId ? `/watch?v=${watchId}` : `/u/${id}`).replace('&', '&amp;'))) || '';
+        const entry = entryOf(row.watch_id, withVideo);
+        assert.ok(entry.includes('<video:thumbnail_loc>'), 'the upload entry carries a video thumbnail');
+        assert.ok(entry.includes(`<video:content_loc>https://openvibe.media/v/${row.media_vod_id}?raw=1</video:content_loc>`), 'and the Media file as its content');
+        assert.ok(entry.includes('<video:title>Sitemap upload</video:title>'), 'and its title');
+        const bareEntry = entryOf((await db.maybe('SELECT watch_id FROM video_uploads WHERE id = $1', [bare])).watch_id, bare);
+        assert.ok(!bareEntry.includes('<video:'), 'a thumbnail-less upload stays a plain entry');
+    });
+
     await check('a category page lists its recordings from Search, with the thumbnails Live has', async () => {
         const r = await getVideo('/category/gaming');
         assert.strictEqual(r.status, 200);
