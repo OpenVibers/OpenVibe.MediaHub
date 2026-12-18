@@ -38,6 +38,16 @@ function startLive() {
                 { vod_id: 6027, start_sec: 0, duration_sec: 678, stream_offset_sec: 28 },
                 { vod_id: 6028, start_sec: 678, duration_sec: 1221 },
             ] } },
+        6029: { id: 6029, stream_id: 2795, title: 'BIRD DRAMA (no parts list)', duration_seconds: 1899, created_at: '2026-10-26T20:54:07.000Z',
+            stream_started_at: '2026-10-26 20:53:39', stream_ended_at: '2026-10-26 21:26:00', stream_offset_sec: 28,
+            playback_url: 'https://openvibe.media/v/6029', file_url: 'https://openvibe.media/v/6029', file_path: 'vod_6029.mp4',
+            visibility: 'public', username: 'Maticus', display_name: 'Maticus',
+            recording: { id: 'med_REC3', vod_id: 6029, joined: true, duration_seconds: 1899, start_sec: 0 } },
+        6030: { id: 6030, stream_id: 2795, title: 'BIRD DRAMA (parts not a list)', duration_seconds: 1899, created_at: '2026-10-26T20:54:07.000Z',
+            stream_started_at: '2026-10-26 20:53:39', stream_ended_at: '2026-10-26 21:26:00', stream_offset_sec: 28,
+            playback_url: 'https://openvibe.media/v/6030', file_url: 'https://openvibe.media/v/6030', file_path: 'vod_6030.mp4',
+            visibility: 'public', username: 'Maticus', display_name: 'Maticus',
+            recording: { id: 'med_REC4', vod_id: 6030, joined: true, duration_seconds: 1899, start_sec: 0, parts: 'nope' } },
     };
     const at = (sec) => new Date(Date.parse('2026-10-26T20:53:39Z') + sec * 1000).toISOString();
     const messages = [
@@ -153,6 +163,15 @@ function vreq(base, path, { method = 'GET', cookie, form } = {}) {
         const page = (await vreq(t.base, '/v/6027')).text;
         assert.ok(page.includes('in part one'), 'chat replay keeps the verified part');
         assert.ok(!page.includes('in part two'), 'and drops messages from the unverified part');
+    });
+
+    await check('a joined recording with missing or non-array parts maps nothing: zero verified parts (re-check 16:50)', async () => {
+        for (const id of [6029, 6030]) {
+            const vtt = await vreq(t.base, `/v/${id}/chapters.vtt`);
+            assert.strictEqual(vtt.status, 404, `vod ${id}: no chapter is placed without verified parts`);
+            const page = (await vreq(t.base, `/v/${id}`)).text;
+            assert.ok(!page.includes('in part one') && !page.includes('in part two'), `vod ${id}: chat replay maps no message without verified parts`);
+        }
     });
 
     await t.close();

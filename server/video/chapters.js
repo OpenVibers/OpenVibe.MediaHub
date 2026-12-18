@@ -93,12 +93,14 @@ function streamEventTitle(ev) {
  * and never falls back to single-part math (re-check 16:23). */
 function joinedPartsOf(vod) {
     const rec = vod && vod.recording;
-    if (!rec || !rec.joined || String(rec.vod_id) !== String(vod.id) || !Array.isArray(rec.parts)) return null;
-    const parts = rec.parts
+    if (!rec || !rec.joined || String(rec.vod_id) !== String(vod.id)) return null;
+    // Known joined (re-check 16:50): a missing or non-array parts list is zero verified parts,
+    // never a single-part fallback. The one validator chapters and the chat replay both map through.
+    const raw = Array.isArray(rec.parts) ? rec.parts : [];
+    return raw
         .filter((p) => p && p.stream_offset_sec != null && p.start_sec != null && Number.isFinite(Number(p.stream_offset_sec)) && Number.isFinite(Number(p.start_sec)) && Number(p.duration_sec) > 0)
         .map((p) => ({ streamOffset: Number(p.stream_offset_sec), startSec: Number(p.start_sec), duration: Number(p.duration_sec) }))
         .sort((a, b) => a.streamOffset - b.streamOffset);
-    return parts;
 }
 
 /** A stream-time second as this recording's own time (part 2 of a stream starts later in its stream).
@@ -280,5 +282,5 @@ function clipChaptersOf(list, clip) {
 
 module.exports = {
     moments, chapterTitle, chapters, streamEventTitle, rundownChaptersOf, eventChaptersOf,
-    mergeChapters, chapterSourceNote, resolveChapters, normalizeStored, clipChaptersOf, clipWindowOf,
+    mergeChapters, chapterSourceNote, resolveChapters, normalizeStored, clipChaptersOf, clipWindowOf, joinedPartsOf,
 };
