@@ -901,7 +901,7 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
                 try {
                     await up.update(row, { visibility: b.visibility, audience: b.audience, audienceRev: b.aud_rev });
                 } catch (aerr) {
-                    if (aerr instanceof ShareError && aerr.code === 'share.audience_changed') audStale = true;
+                    if (aerr instanceof ShareError && (aerr.code === 'share.audience_changed' || aerr.code === 'share.changed' || aerr.status === 412)) audStale = true;
                     else throw aerr;
                 }
             }

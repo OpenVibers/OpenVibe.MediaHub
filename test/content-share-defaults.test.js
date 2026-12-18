@@ -117,6 +117,37 @@ const { boot, check, done } = require('./helpers/boot');
             }
         });
 
+        await check('a stale manage form saves metadata only and cannot undo a concurrent privacy change (02:47)', async () => {
+            const row = await video(owner, 'public');
+            await t.ctx.s.db.exec("UPDATE video_uploads SET status = 'ready' WHERE id = $1", [row.id]);
+            const path = `/u/${row.id}`;
+            let page = await hostGet('openvibe.video', path, owner);
+            if (page.status === 301) page = await hostGet('openvibe.video', page.headers.location, owner);
+            assert.strictEqual(page.status, 200, page.text.slice(0, 300));
+            const token = /name="aud_rev" value="([^"]+)"/.exec(page.text)?.[1];
+            assert.ok(token, 'the manage form carries its audience revision');
+            // The owner narrows it in another tab; the first tab's form is now stale.
+            await t.ctx.sharing.setAudience({ subject: owner.subject }, 'video', row.id, 'private');
+            assert.strictEqual((await share('video', row.id)).audience, 'private');
+            const post = await new Promise((resolve, reject) => {
+                const url = new URL(t.base + `${path}/manage`);
+                const body = Buffer.from(new URLSearchParams({ title: 'Renamed Via Post', visibility: 'public', aud_rev: token }).toString());
+                const req = http.request({ hostname: url.hostname, port: url.port, path: url.pathname, method: 'POST',
+                    headers: { Host: 'openvibe.video', Cookie: t.signIn(owner), 'Content-Type': 'application/x-www-form-urlencoded', 'Content-Length': body.length, 'Sec-Fetch-Site': 'same-origin' } }, (res) => {
+                    const parts = []; res.on('data', (c) => parts.push(c));
+                    res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, text: Buffer.concat(parts).toString('utf8') }));
+                });
+                req.on('error', reject); req.write(body); req.end();
+            });
+            assert.strictEqual(post.status, 303, post.text.slice(0, 300));
+            assert.ok(String(post.headers.location).includes('aud=stale'), 'the stale audience save says so');
+            assert.strictEqual((await share('video', row.id)).audience, 'private', 'the stale Public choice did not undo the Private flip');
+            const after = await t.ctx.videoUploads.byId(row.id);
+            assert.strictEqual(after.visibility, 'private', 'the visibility column follows the surviving audience');
+            assert.strictEqual(after.title, 'Renamed Via Post', 'the metadata still saved');
+            assert.strictEqual(t.media.vods.get(Number(after.media_vod_id)).visibility, 'private', 'Media was never told to widen it back');
+        });
+
         await check('owner pages include the saved choices and apply controls', async () => {
             const pics = await hostGet('openvibe.pics', '/mine', owner);
             assert.strictEqual(pics.status, 200, pics.text.slice(0, 200));
