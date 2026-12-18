@@ -2127,14 +2127,18 @@ ${more || ''}
         // revocation and would keep exposing part timings. The window is clipWindowOf's, the one
         // playback window: end_time and duration disagreeing takes the earlier stop, and an
         // unmappable window lists nothing.
-        const freshSourceVod = clip.vod_id && live.isId(String(clip.vod_id))
-            ? await live.currentVod(Number(clip.vod_id)).then((d) => (d && d.vod) || null).catch(() => null)
-            : null;
-        // The clip's own visibility is rechecked fresh too (22:03): a clip unlisted since the
-        // catalog copy was warmed lists no part timings, whatever the source still says.
+        // One fresh resolution for window, source and links (23:20): the clip is re-read
+        // fresh, and only a clip still pointing at the SAME recording this page's links name
+        // lists parts -- a re-pointed clip omits the list rather than mixing the new clip's
+        // window with the old source's parts. The clip's own visibility is part of the same
+        // fresh read: unlisted since the catalog copy was warmed lists nothing.
         const freshClipData = live.currentClip ? await live.currentClip(id).catch(() => null) : null;
         const freshClip = freshClipData && freshClipData.clip;
-        const partsWin = clipWindowOf(freshClip || clip);
+        const sameSource = Boolean(freshClip && clip.vod_id && Number(freshClip.vod_id) === Number(clip.vod_id));
+        const freshSourceVod = sameSource && live.isId(String(freshClip.vod_id))
+            ? await live.currentVod(Number(freshClip.vod_id)).then((d) => (d && d.vod) || null).catch(() => null)
+            : null;
+        const partsWin = freshClip ? clipWindowOf(freshClip) : null;
         const spannedParts = freshClip && freshClip.visibility === 'public' && freshSourceVod && freshSourceVod.visibility === 'public' && partsWin
             ? verifiedPartsOf(freshSourceVod).map((p, i) => ({ p, n: Number.isSafeInteger(p.index) ? p.index + 1 : i + 1 })).filter(({ p }) => p.start + p.duration > partsWin.start && p.start < partsWin.stop)
             : [];

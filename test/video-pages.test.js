@@ -124,7 +124,7 @@ function startLive() {
     // Live's answer since T4 step 5: playback_url is the playlist, file_url the file.
     const hlsFirstVod = { ...secondVod, id: 105, title: 'Playlist first', playback_url: 'https://openvibe.media/o/med_105/master.m3u8',
         hls_url: 'https://openvibe.media/o/med_105/master.m3u8', file_url: 'https://openvibe.media/v/105' };
-    const state = { down: false, chatDown: false, commentPosts: [], detailSlowMs: 0, clip210Unlisted: false };
+    const state = { down: false, chatDown: false, commentPosts: [], detailSlowMs: 0, clip210Unlisted: false, clip210VodId: 0 };
     const server = http.createServer(async (req, res) => {
         const url = new URL(req.url, 'http://x');
         const json = (status, body) => {
@@ -255,7 +255,7 @@ function startLive() {
         const clipDetail = /^\/api\/clips\/(\d+)$/.exec(p);
         if (clipDetail) {
             if (clipDetail[1] === '201') return json(200, { clip: publicClip });
-            if (clipDetail[1] === '210') return json(200, { clip: { ...publicClip, id: 210, vod_id: 6025, title: 'Across the join', start_time: 600, end_time: 750, duration_seconds: 150, ...(state.clip210Unlisted ? { visibility: 'unlisted' } : {}) } });
+            if (clipDetail[1] === '210') return json(200, { clip: { ...publicClip, id: 210, vod_id: 6025, title: 'Across the join', start_time: 600, end_time: 750, duration_seconds: 150, ...(state.clip210Unlisted ? { visibility: 'unlisted' } : {}), ...(state.clip210VodId ? { vod_id: state.clip210VodId } : {}) } });
             if (clipDetail[1] === '212') return json(200, { clip: { ...publicClip, id: 212, vod_id: 6027, title: 'Across a skipped part', start_time: 50, end_time: 250, duration_seconds: 200 } });
             if (clipDetail[1] === '211') return json(200, { clip: { ...publicClip, id: 211, vod_id: 6025, title: 'Disagreeing window', start_time: 600, end_time: 5000, duration_seconds: 50 } });
             if (clipDetail[1] === '206') return json(200, { clip: { ...publicClip, id: 206, vod_id: 102, title: 'A clip from an unlisted recording' } });
@@ -304,6 +304,7 @@ function startLive() {
             setVod101Private: (v) => { state.vod101Private = v; },
             setVod6025Private: (v) => { state.vod6025Private = v; },
             setClip210Unlisted: (v) => { state.clip210Unlisted = v; },
+            setClip210VodId: (v) => { state.clip210VodId = v; },
             setDetailSlowMs: (v) => { state.detailSlowMs = v; },
             setWithRevokedClip: (v) => { state.withRevokedClip = v; },
             setChatDown: (v) => { state.chatDown = v; },
@@ -1266,6 +1267,14 @@ function countOccurrences(haystack, needle) {
         const skipped = (await getVideo('/c/212')).text;
         assert.ok(skipped.includes('Part 1') && skipped.includes('Part 3'), 'verified parts keep their original numbers');
         assert.ok(!skipped.includes('Part 2'), 'the skipped middle part is not renumbered into Part 2');
+        // Re-pointed clip (23:20): the fresh clip names a different (public) recording than
+        // the catalog clip this page links to -- window, source and links would disagree, so
+        // the parts list is omitted rather than mixed.
+        live.setClip210VodId(6027);
+        try {
+            const repointed = (await getVideo('/c/210')).text;
+            assert.ok(!repointed.includes('ovv-about-parts'), 'a clip re-pointed at another recording lists no parts from either');
+        } finally { live.setClip210VodId(0); }
     });
 
     await t.close();
