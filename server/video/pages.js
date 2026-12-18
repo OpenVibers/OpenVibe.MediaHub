@@ -1027,7 +1027,11 @@ function createVideoRoutes(ctx) {
             ? `Resumed ${parts.length - 1}× after a restart${tail}`
             : `Recorded in ${parts.length} parts${tail}`;
     }
+<<<<<<< HEAD
     /** A joined recording's verified parts (plan-continuity, M65): Live's parts list through the same
+=======
+    /** A joined recording's verified parts (plan-continuity): Live's parts list through the same
+>>>>>>> 4b26fe8 (A clip lists the source parts it spans (M69))
      * strict timings chapters map through -- nonblank, finite, nonnegative stream offset and video
      * start, finite positive duration (a blank reads as 0 to Number(), so refused explicitly) --
      * sorted by video time. Display only: links use the part's own start_sec, never a translation. */
@@ -2104,6 +2108,14 @@ ${more || ''}
                     ? html`<p class="ovv-source"><i class="ovg-fill" data-ov-icon="film" aria-hidden="true"></i> Cut from a stream recording that is not public any more.</p>`
                     : html`<p class="ovv-source">Cut from <a href="${fullRecording}">${sourceTitle || 'the recording it came from'}</a>${clipAt ? html` at ${clipAt}` : ''}${sourceWho ? html` · <span${markAttr({ username: clip.source_streamer_username })}>${sourceWho}</span>'s stream` : ''}</p>`;
         const facts = watchFacts(publicViewsOf(clip), clip.created_at, clip.duration_seconds != null ? clip.duration_seconds : clip.duration, clip.visibility, ownerWatched);
+        // The source parts this clip spans (M69): a clip cut across a join of a joined recording names
+        // the verified parts its window overlaps, linked to the source at each part's start.
+        const clipStart = Number(clip.start_time);
+        const clipEnd = Number(clip.end_time);
+        const spannedParts = sourceVod && sourceVod !== 'down' && Number.isFinite(clipStart)
+            ? verifiedPartsOf(sourceVod).map((p, i) => ({ p, n: i + 1 })).filter(({ p }) => p.start + p.duration > clipStart && (!Number.isFinite(clipEnd) || p.start < clipEnd))
+            : [];
+        const sourcePartsList = spannedParts.length && sourceHref ? html`<div class="ovv-about-parts"><h3>Source parts</h3>${spannedParts.map(({ p, n }) => html`<a href="${sourceHref}${sourceHref.includes('?') ? '&' : '?'}t=${Math.round(p.start * 1000) / 1000}">Part ${n} · ${clock(p.start)} · ${durationWords(p.duration)}</a>`)}</div>` : '';
 
         const nextAttr = up.nextUrl ? html` data-ovv-next="${up.nextUrl}"` : '';
         const viewAttr = html` data-ovv-view="${livePublic}/api/views/clip/${id}"`;
@@ -2167,7 +2179,7 @@ ${channelRow(clip.source_streamer_username || clip.username, clip.source_streame
 </div>
 </div>
 ${manageable ? ownerPanel('clip', id, clip) : ''}
-${watchAbout({ related: clip.title, facts, description: clip.description || clip.ai_overview || attribution, source: clipCredit, madeBy, madeByUser: clip.username, ai: clip.ai_overview, tags: Array.isArray(clip.tags) ? clip.tags : [] })}
+${watchAbout({ related: clip.title, facts, description: clip.description || clip.ai_overview || attribution, source: clipCredit, madeBy, madeByUser: clip.username, ai: clip.ai_overview, parts: sourcePartsList, tags: Array.isArray(clip.tags) ? clip.tags : [] })}
 <section class="ovv-panel ovv-comments">${commentsHtml}</section>
 </div>
 <aside class="ovv-col ovv-col--side">
