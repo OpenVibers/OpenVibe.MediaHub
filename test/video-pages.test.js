@@ -242,7 +242,7 @@ function startLive() {
                     try { who = JSON.parse(Buffer.from(String(req.headers.authorization || '').split(' ')[1].split('.')[1] || '', 'base64url').toString('utf8')).username || null; } catch { who = null; }
                     if (who !== 'streamer') return json(404, { error: 'not found' });
                 }
-                return json(200, { vod: publicVod, clips: [clipListItem] });
+                return json(200, { vod: state.vod101UpdatedAt ? { ...publicVod, updated_at: state.vod101UpdatedAt } : publicVod, clips: [clipListItem] });
             }
             if (vodDetail[1] === '102') return json(200, { vod: unlistedVod, clips: [] });
             if (vodDetail[1] === '104') return json(200, { vod: secondVod, clips: [] });
@@ -299,6 +299,7 @@ function startLive() {
             url: `http://127.0.0.1:${server.address().port}`,
             setDown: (v) => { state.down = v; },
             setVod101Private: (v) => { state.vod101Private = v; },
+            setVod101UpdatedAt: (v) => { state.vod101UpdatedAt = v; },
             setClip201Unlisted: (v) => { state.clip201Unlisted = v; },
             setClip201VodId: (v) => { state.clip201VodId = v; },
             setClip201Start: (v) => { state.clip201Start = v; },
@@ -1256,6 +1257,15 @@ function countOccurrences(haystack, needle) {
             try {
                 assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 404, 'trimmed during the fetch: bytes from the old window do not serve');
             } finally { t.ctx.media.clipCaptionsText = realClipText; live.setClip201Start(0); }
+            // Exact source revision (00:36): the source RECORDING is edited during the fetch
+            // (same clip, same window, both public) -- its updated-at moves, so the delivered
+            // bytes no longer match the revision they were fetched against: refuse.
+            live.setVod101UpdatedAt('2026-10-12T10:00:00.000Z');
+            t.ctx.media.clipCaptionsText = async (...a) => { live.setVod101UpdatedAt('2026-10-12T11:00:00.000Z'); return realClipText(...a); };
+            try {
+                assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 404, 'source edited during the fetch: bytes from the old source revision do not serve');
+            } finally { t.ctx.media.clipCaptionsText = realClipText; live.setVod101UpdatedAt(null); }
+            assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 200, 'revision stable again: the translation serves');
             // Viewer-aware source authority (22:03): the SOURCE owner keeps the borrowed
             // track while the source is private -- the anonymous 404 must not deny them.
             live.setVod101Private(true);
