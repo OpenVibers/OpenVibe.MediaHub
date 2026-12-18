@@ -457,6 +457,24 @@ function mountDownloads(r, deps) {
                 { name: `${base_}.transcript.vtt`, data: renderCaptionsVtt(segs) },
                 { name: `${base_}.transcript.json`, data: transcriptFormats.json(meta, segs) });
         }
+        // Stored translations (M37, 20:53): the same current authorized inventory the per-file
+        // routes serve -- entries probed as the viewer, segments from Media as the viewer; a
+        // revoked inventory simply leaves them out of the ZIP.
+        try {
+            const asViewer = async (fn) => {
+                if (!(req.viewer && req.viewer.kind === 'user' && req.viewer.subject)) return fn(null);
+                try { return await asPerson(req, res, (token) => fn(token)); } catch { return fn(null); }
+            };
+            const entries = await asViewer((token) => translationEntriesFor({ media, videoAi }, kind, item, token));
+            for (const e of entries || []) {
+                const tsegs = await asViewer((token) => translatedSegments({ media, videoAi }, kind, id, e.lang, token));
+                if (!tsegs || !tsegs.length) continue;
+                files.push({ name: `${base_}.transcript.${e.lang}.txt`, data: transcriptFormats.txt(meta, tsegs) },
+                    { name: `${base_}.transcript.${e.lang}.srt`, data: transcriptFormats.srt(meta, tsegs) },
+                    { name: `${base_}.transcript.${e.lang}.vtt`, data: renderCaptionsVtt(tsegs) },
+                    { name: `${base_}.transcript.${e.lang}.json`, data: transcriptFormats.json(meta, tsegs) });
+            }
+        } catch { /* translations are best-effort in the ZIP; the source transcript stands */ }
         if (kind === 'vod') {
             const [rows, chs] = await Promise.all([chatRows(item), chapterList(req, res, id, item, own, kind, source)]);
             if (rows.length) {

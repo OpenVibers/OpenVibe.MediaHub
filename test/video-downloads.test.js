@@ -382,6 +382,24 @@ function unzip(buf) {
             const menu = page.text.slice(page.text.indexOf('<details class="ovv-dl"'), page.text.indexOf('</details>', page.text.indexOf('<details class="ovv-dl"')));
             assert.ok(menu.includes('href="/v/6026/download/transcript.es.vtt"'), 'the menu lists the Spanish transcript');
             assert.ok(menu.includes('Transcript (Spanish)'), 'the menu names the language');
+            const zres = await t.get('/v/6026/download/all.zip');
+            assert.strictEqual(zres.status, 200, `the ZIP downloads (${zres.status})`);
+            const zfiles = unzip(zres.buffer);
+            assert.ok(Object.keys(zfiles).some((n) => n.endsWith('.transcript.es.vtt')), 'the ZIP carries the Spanish transcript');
+            assert.ok(Object.keys(zfiles).some((n) => n.endsWith('.transcript.es.srt')), '...in every format');
+            assert.ok(zfiles[Object.keys(zfiles).find((n) => n.endsWith('.transcript.es.vtt'))].includes('Qué pasa, chicos'), 'the zipped Spanish VTT carries the translation');
+            // Revoked inventory (20:53): the same probe the routes use comes back empty --
+            // the ZIP drops the translations but keeps the source transcript.
+            t.ctx.videoAi.objectCaptionLangs = async () => [];
+            const zres2 = await t.get('/v/6026/download/all.zip');
+            assert.strictEqual(zres2.status, 200);
+            const znames2 = Object.keys(unzip(zres2.buffer));
+            assert.ok(!znames2.some((n) => n.includes('.transcript.es.')), 'revoked inventory: no translated transcripts in the ZIP');
+            assert.ok(znames2.some((n) => n.endsWith('.transcript.vtt')), 'the source transcript still zips');
+            t.ctx.videoAi.objectCaptionLangs = async (objectId, token) => {
+                probeTokens.push(token || null);
+                return [{ lang: 'en', source_lang: 'en' }, { lang: 'es', source_lang: 'en' }];
+            };
 
             // Real tenant boundary on the stub: the media-hub tenant cannot resolve the live-owned
             // object (the old service-token resolver silently failed here in production).
