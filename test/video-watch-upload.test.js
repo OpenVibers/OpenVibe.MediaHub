@@ -890,7 +890,9 @@ const VERSE = 'Got some ashwagandha. Got me some magnesium. Got me some daba. Go
         const otherPath = `/watch?v=${await watchOf(kimOther)}`;
         const rel = await vreq(t.base, `${otherPath}&t=-5s`);
         assert.strictEqual(rel.status, 302, 'a relative t= redirects instead of rendering');
-        assert.strictEqual(rel.headers.location, `${otherPath}&t=295`, 'five seconds before the upload\'s own end (duration 300)');
+        assert.strictEqual(rel.headers.location, `${otherPath}&t=295`, 'five seconds before the upload\'s own end (duration 300), the canonical v kept once');
+        const followed = await vreq(t.base, rel.headers.location);
+        assert.strictEqual(followed.status, 200, 'following the redirect lands on the watch page (no doubled v for /watch to reject)');
         const numeric = await vreq(t.base, `${otherPath}&t=10`);
         assert.strictEqual(numeric.status, 200, 'plain seconds are never redirected');
         const wall = await vreq(t.base, `${otherPath}&t=2026-10-12T09%3A30%3A10Z`);
