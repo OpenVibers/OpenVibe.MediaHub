@@ -770,21 +770,29 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
             if (!decided.serve) return notFoundVtt(req, res);
             return sendVtt(res, renderCaptionsVtt(x.ai.segments), !decided.cacheable);
         }
-        // A GET never spends AI budget synchronously (Reviews 7-8): only an explicit,
-        // OWNER-authorized ask (the upload's owner or staff) ENQUEUES the cold translation —
-        // the ai-edit sweep rechecks authority + revision before spending; until then this
-        // language answers a plain 404. Other signed-in viewers never queue spend.
-        // The pre-fetch decision gates the enqueue itself (23:30): authority revoked before
-        // this read queues no paid work. A revocation DURING the fetch is caught by the
-        // post-fetch decision below, which alone governs serve + cache at send.
+        // A GET never queues generation (00:25): translation is paid work, so a cold
+        // language answers 404 here however authorized the reader is -- generation is
+        // queued only by the explicit owner/staff POST below, and the sweep rechecks
+        // authority + revision before spending. Warm rows still serve as before.
         const pre = await trackDecision(req, x.row);
         if (!pre.serve) return notFoundVtt(req, res);
-        const mayQueue = Boolean(pre.mine && signedIn(req));
-        const segs = ctx.videoAi && ctx.videoAi.translationsFor ? await ctx.videoAi.translationsFor(x.row, x.ai, lang, { mayQueue }).catch(() => null) : null;
+        const segs = ctx.videoAi && ctx.videoAi.translationsFor ? await ctx.videoAi.translationsFor(x.row, x.ai, lang, { mayQueue: false }).catch(() => null) : null;
         if (!segs || !segs.length) return notFoundVtt(req, res);
         const decided = await trackDecision(req, x.row);
         if (!decided.serve) return notFoundVtt(req, res);
         return sendVtt(res, renderCaptionsVtt(segs), !decided.cacheable);
+    });
+    // The explicit translation ask (00:25): only the upload's owner or staff may queue
+    // generation, on the final decision's say-so; everyone else gets the plain 404.
+    r.post('/u/:id/captions/translate', async (req, res) => {
+        const x = await aiOf(req);
+        if (!x || !x.ai.segments.length) return notFoundVtt(req, res);
+        const decided = await trackDecision(req, x.row);
+        if (!decided.serve || !decided.mine || !signedIn(req)) return notFoundVtt(req, res);
+        const lang = cleanLang((req.query && req.query.lang) || (req.body && req.body.lang));
+        if (!lang || langBase(lang) === langBase(x.ai.language || 'en')) return res.status(400).json({ error: 'a translation language is required' });
+        const segs = ctx.videoAi && ctx.videoAi.translationsFor ? await ctx.videoAi.translationsFor(x.row, x.ai, lang, { mayQueue: true }).catch(() => null) : null;
+        return segs && segs.length ? res.json({ ready: true, lang }) : res.status(202).json({ queued: true, lang });
     });
     r.get('/u/:id/chapters.vtt', async (req, res) => {
         const x = await aiOf(req);

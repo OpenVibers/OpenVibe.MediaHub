@@ -181,11 +181,17 @@ const VERSE = 'Got some ashwagandha. Got me some magnesium. Got me some daba. Go
         // A signed-in NON-owner queues nothing (Review 8: queueing is owner-authorized).
         assert.strictEqual((await vreq(t.base, `/u/${main}/captions.vtt?lang=es`, { cookie: samCookie })).status, 404, 'a non-owner signed-in ask serves nothing');
         assert.ok(!(await db.maybe('SELECT 1 AS x FROM video_upload_captions WHERE upload_id = $1 AND lang = $2', [main, 'es'])), 'a non-owner queued no spend');
-        // The OWNER's ask ENQUEUES it: the GET itself spends nothing and 404s until drained.
-        assert.strictEqual((await vreq(t.base, `/u/${main}/captions.vtt?lang=es`, { cookie: kimCookie })).status, 404, 'the owner enqueueing GET serves nothing yet');
+        // Even the OWNER's cold GET queues nothing (00:25): generation is paid work and a
+        // read never asks for it. Only the explicit POST does.
+        assert.strictEqual((await vreq(t.base, `/u/${main}/captions.vtt?lang=es`, { cookie: kimCookie })).status, 404, 'the owner cold GET serves nothing');
         assert.strictEqual(translateCalls, 0, 'the GET spent no AI budget synchronously');
+        assert.ok(!(await db.maybe('SELECT 1 AS x FROM video_upload_captions WHERE upload_id = $1 AND lang = $2', [main, 'es'])), 'the owner GET queued no row');
+        // A non-owner POST queues nothing either; the owner's POST queues the pending row.
+        assert.strictEqual((await vreq(t.base, `/u/${main}/captions/translate?lang=es`, { method: 'POST', cookie: samCookie })).status, 404, 'a non-owner POST ask is refused');
+        assert.ok(!(await db.maybe('SELECT 1 AS x FROM video_upload_captions WHERE upload_id = $1 AND lang = $2', [main, 'es'])), 'the non-owner POST queued no row');
+        assert.strictEqual((await vreq(t.base, `/u/${main}/captions/translate?lang=es`, { method: 'POST', cookie: kimCookie })).status, 202, 'the owner POST ask queues generation');
         const pending = await db.maybe("SELECT state FROM video_upload_captions WHERE upload_id = $1 AND lang = $2", [main, 'es']);
-        assert.strictEqual(pending && pending.state, 'pending', 'a pending translation is queued');
+        assert.strictEqual(pending && pending.state, 'pending', 'a pending translation is queued by the explicit ask');
         await completePending(main, 'es');
         // A person-authorized read of the warm row is still private, no-store.
         const es = await vreq(t.base, `/u/${main}/captions.vtt?lang=es`, { cookie: samCookie });
@@ -205,7 +211,9 @@ const VERSE = 'Got some ashwagandha. Got me some magnesium. Got me some daba. Go
             [kimPrivate, JSON.stringify([{ start: 0, end: 5, text: 'diary words' }])]);
         assert.strictEqual((await vreq(t.base, `/u/${kimPrivate}/captions.vtt?lang=es`)).status, 404, 'a stranger gets no private translation');
         assert.ok(!(await db.maybe('SELECT 1 AS x FROM video_upload_captions WHERE upload_id = $1 AND lang = $2', [kimPrivate, 'es'])), 'the stranger queued nothing');
-        assert.strictEqual((await vreq(t.base, `/u/${kimPrivate}/captions.vtt?lang=es`, { cookie: kimCookie })).status, 404, 'the owner cold ask enqueues, then 404s');
+        assert.strictEqual((await vreq(t.base, `/u/${kimPrivate}/captions.vtt?lang=es`, { cookie: kimCookie })).status, 404, 'the owner cold GET queues nothing, then 404s');
+        assert.ok(!(await db.maybe('SELECT 1 AS x FROM video_upload_captions WHERE upload_id = $1 AND lang = $2', [kimPrivate, 'es'])), 'the private owner GET queued no row');
+        assert.strictEqual((await vreq(t.base, `/u/${kimPrivate}/captions/translate?lang=es`, { method: 'POST', cookie: kimCookie })).status, 202, 'the private owner POST ask queues it');
         await completePending(kimPrivate, 'es');
         const own = await vreq(t.base, `/u/${kimPrivate}/captions.vtt?lang=es`, { cookie: kimCookie });
         assert.strictEqual(own.status, 200, 'the owner gets the private translation once drained');
