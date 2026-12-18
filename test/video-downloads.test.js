@@ -297,6 +297,8 @@ function unzip(buf) {
             assert.ok(!page.text.includes('/v/6026?t=871.5'), 'no full-recording link built from the cached source');
             assert.ok(!page.text.includes('ovv-full-rec'), 'no full-recording button while the current source is unreadable');
             assert.ok(!page.text.includes('/c/505/download/video'), 'no download offers while the linked source is unreadable');
+            const partOf = /"isPartOf"\s*:\s*\{\s*"@type"\s*:\s*"VideoObject"\s*,\s*"url"\s*:\s*"([^"]+)"/.exec(page.text);
+            assert.ok(partOf && partOf[1].endsWith('/v/6030'), `JSON-LD partOf follows the current source, not the cached read (${partOf && partOf[1]})`);
         } finally { live.clips[505].vod_id = 6026; }
     });
 
@@ -397,6 +399,21 @@ function unzip(buf) {
         } finally { thumbHold = null; release(); live.clips[505].vod_id = 6026; }
     });
 
+    await check('source object replaced mid-assembly behind the same legacy id: the old object\'s archive is not sent (08:21)', async () => {
+        let release;
+        let enteredResolve;
+        thumbHold = { wait: new Promise((r) => { release = r; }), entered: () => enteredResolve && enteredResolve() };
+        const entered = new Promise((r) => { enteredResolve = r; });
+        const pending = t.get('/c/505/download/all.zip');
+        const origObjectId = live.vods[6026].object_id;
+        try {
+            await entered;   // assembly under way on the original source object
+            live.vods[6026].object_id = 'med_01M37V0D6026ABJECT00000002';   // same legacy id 6026, a replacement object
+            release();
+            assert.strictEqual((await pending).status, 404, 'bytes built from the replaced object are refused');
+        } finally { thumbHold = null; release(); live.vods[6026].object_id = origObjectId; }
+    });
+
     await check('an unlisted recording: files and ZIP download with the link, never shared-cached (re-check)', async () => {
         const txt = await t.get('/v/6031/download/transcript.txt');
         assert.strictEqual(txt.status, 200, `an unlisted transcript downloads (${txt.status})`);
@@ -414,6 +431,35 @@ function unzip(buf) {
         assert.strictEqual((await t.get('/v/6026/download/secrets.txt')).status, 404);
         assert.strictEqual((await t.get('/v/6026/download/..%2Fetc')).status, 404);
         assert.strictEqual((await t.get('/v/99999/download/info.json')).status, 404);
+    });
+
+    await check('a clip: its translations ride the Download menu like a recording\'s (08:21)', async () => {
+        // Clip 506's first page render is this one, so its catalog read carries the object
+        // and transcript set here (the 60 s catalog cache would otherwise hide them).
+        const clipObj = 'med_01M37V0DC506ABJECT00000001';
+        live.clips[506].object_id = clipObj;
+        live.clips[506].ai_transcript_json = [{ start: 0, end: 2, text: 'Hello from the unlisted clip' }];
+        t.media.seedCaptions('c', 506, 'es', 'WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nHola desde el clip\n');
+        const realLangs = t.ctx.videoAi && t.ctx.videoAi.objectCaptionLangs;
+        t.ctx.videoAi = t.ctx.videoAi || {};
+        t.ctx.videoAi.objectCaptionLangs = async (objectId) => {
+            assert.strictEqual(objectId, clipObj, 'the clip probe asks for the clip payload\'s object');
+            return [{ lang: 'en', source_lang: 'en' }, { lang: 'es', source_lang: 'en' }];
+        };
+        try {
+            const page = await t.get('/c/506');
+            assert.strictEqual(page.status, 200);
+            const menu = page.text.slice(page.text.indexOf('<details class="ovv-dl"'), page.text.indexOf('</details>', page.text.indexOf('<details class="ovv-dl"')));
+            assert.ok(menu.includes('href="/c/506/download/transcript.es.vtt"'), 'the clip menu lists the Spanish transcript');
+            assert.ok(menu.includes('Transcript (Spanish)'), 'the clip menu names the language');
+            const vtt = await t.get('/c/506/download/transcript.es.vtt');
+            assert.strictEqual(vtt.status, 200, `the clip Spanish VTT downloads (${vtt.status})`);
+            assert.ok(vtt.text.includes('Hola desde el clip'), 'the clip VTT carries the translation');
+        } finally {
+            if (realLangs) t.ctx.videoAi.objectCaptionLangs = realLangs; else delete t.ctx.videoAi.objectCaptionLangs;
+            delete live.clips[506].object_id;
+            delete live.clips[506].ai_transcript_json;
+        }
     });
 
     await check('a clip: chapter downloads rebased from its source recording, in the menu and the zip (M40)', async () => {

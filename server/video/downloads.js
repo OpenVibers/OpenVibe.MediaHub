@@ -535,9 +535,12 @@ function mountDownloads(r, deps) {
             // Bound to the exact build (07:52): a recheck that merely still PASSES while the
             // clip was re-pointed or re-trimmed mid-assembly would ship the old source's
             // bytes. Identity + source + window must match, or the response is refused.
+            // Canonical object ids, not legacy ones (08:21): a replacement object behind the
+            // same legacy id is a different build, and its bytes must not ship as the first.
+            const objectKeyOf = (x) => (x && x.object_id ? String(x.object_id) : x ? `legacy:${x.id}` : '');
             const buildKeyOf = (f) => {
                 const win = kind === 'clip' ? clipWindowOf(f.item) : null;
-                return [kind, String(f.item.id), f.source ? String(f.source.id) : '',
+                return [kind, objectKeyOf(f.item), objectKeyOf(f.source),
                     win ? `${win.start}:${win.stop}` : String(f.item.duration_seconds ?? f.item.duration ?? ''),
                     f.item.visibility || '', f.source ? (f.source.visibility || '') : ''].join('|');
             };
