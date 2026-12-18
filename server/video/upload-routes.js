@@ -654,7 +654,6 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
         // box with the facts, the words and the AI summary; chapters and the transcript beside the player; More from the
         // channel and related videos down the side. Edit opens the panel under the player: title, description, who can see
         // it, the AI's edited copies and Studio.
-        const staffOnly = manage && !own;
         // Likes (11-18): an upload is liked like a recording, by its number.
         const likes = ready && likeButton && likesOf ? await likesOf(req, 'upload', row.seq).catch(() => null) : null;
         const aiSummary = aiDone && ai.overview && !isFactsOverview(ai.overview) ? String(ai.overview).trim() : '';
@@ -673,21 +672,6 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
         const livePublic = String((ctx.config.video && ctx.config.video.livePublicUrl) || 'https://openvibe.live').replace(/\/+$/, '');
         const relatedRows = ready ? await relatedTo(row, moreRows, 8).catch(() => []) : [];
         const sideCards = (id, title, rows, link) => (rows.length ? html`<section class="ovv-panel ovv-also" aria-labelledby="${id}"><header class="ovv-panel-head"><h2 id="${id}">${title}</h2>${link || ''}</header><div class="ovv-grid ovv-grid--side ovv-rail">${rows.map(uploadCard)}</div></section>` : '');
-        const ownerBar = manage ? html`<div class="ovv-ownerbar${staffOnly ? ' is-staff' : ''}" role="group" aria-label="${staffOnly ? 'Staff tools on this video' : 'Your video'}">${staffOnly
-            ? html`<span class="ovv-ownerbar-who is-staff"><i class="ovg-fill" data-ov-icon="key" aria-hidden="true"></i> As staff${channel ? html` · <span${markAttr({ username: channel })}>@${channel}</span>'s video` : ''}</span>`
-            : html`<span class="ovv-ownerbar-who"><i class="ovg-fill" data-ov-icon="user" aria-hidden="true"></i> Your video</span>`}<a class="ovv-vis-link" href="#manage" data-ovv-open="manage" title="Change who can see it">${visibilityBadge(row.visibility)}</a><span class="ovv-ownerbar-tools">${editButton('video')}${deleteAction({ action: `/u/${row.id}`, what: 'video' })}</span></div>` : '';
-        const studio = own && ready && row.state === 'active' && studioVideoEdit ? html`<a class="ovv-btn" href="${studioEditUrl(row)}"><i class="ovg-fill" data-ov-icon="scissors" aria-hidden="true"></i> Trim and cover in Studio</a>` : '';
-        const ownerPanel = manage ? html`<details class="ovv-panel ovv-owner" id="manage"${req.query.edit === '1' ? raw(' open') : ''}><summary><h2 id="h-owner"><i class="ovg-fill" data-ov-icon="pencil" aria-hidden="true"></i> Edit this video</h2><span class="ovv-fine">Title, description, who can see it</span></summary>
-<form class="ovv-owner-form" method="post" action="/u/${row.id}/manage">
-<label class="ovv-field"><span>Title</span><input name="title" type="text" maxlength="120" value="${row.title}" required></label>
-<label class="ovv-field"><span>Description</span><textarea name="description" rows="4" maxlength="5000" placeholder="What is it about? Words people search for help them find it.">${row.description}</textarea></label>
-${own && currentAudience === 'people' ? html`<label class="ovv-field"><span>Who can see it</span><select name="audience">${audienceOptions(currentAudience)}</select></label>` : visibilityChoices(VIS.includes(row.visibility) ? row.visibility : 'public')}
-<button class="ovv-btn ovv-btn--primary" type="submit">Save changes</button>
-</form>
-${aiSummary && aiSummary !== row.description ? html`<form class="ovv-owner-ai" method="post" action="/u/${row.id}/manage"><input type="hidden" name="description" value="${aiSummary}"><p class="ovv-fine"><span class="ovv-ai-chip">AI summary</span> ${aiSummary}</p><button class="ovv-btn ovv-btn--small" type="submit">Use it as the description</button></form>` : ''}
-${studio ? html`<p class="ovv-owner-studio">${studio}</p>` : ''}
-${cutsOn ? cutPanel(row, cuts, cutBusy, reel) : ''}
-</details>` : '';
         // Fresh row + audience right before the public metadata goes out (21:44): a revocation
         // that landed while this page rendered (thread, channel rows, related lookups above)
         // must not leave an indexable VideoObject, an og:image or a shared-cacheable page.
@@ -712,15 +696,37 @@ ${cutsOn ? cutPanel(row, cuts, cutBusy, reel) : ''}
         // people" viewer (audience 'people', not manage) still watches — canView re-checks
         // their membership now, failing closed — while the page stays noindex/no-store
         // because listedNow is false for every audience but 'public'.
+        // Management is derived from the FRESH row too (02:17): the owner/staff
+        // bits above were computed from the row as first read, so an ownership
+        // change mid-render would otherwise carry the old owner's controls --
+        // and page access -- into this response.
+        const ownNow = Boolean(freshRow && who.requester && freshRow.owner === who.requester);
+        const manageNow = ownNow || who.staff;
+        const staffOnly = manageNow && !ownNow;
         let mayWatchNow = false;
         if (freshRow && freshRow.state !== 'removed') {
-            if (manage) mayWatchNow = true;
+            if (manageNow) mayWatchNow = true;
             else if (freshRow.state === 'active' && freshRow.status === 'ready') {
                 if (audienceNow === 'public' || audienceNow === 'link') mayWatchNow = true;
                 else if (audienceNow === 'people' && ctx.sharing) mayWatchNow = await ctx.sharing.canView(req.viewer, 'video', freshRow.id).catch(() => false);
             }
         }
         if (!mayWatchNow) return notFound(req, res);
+        const ownerBar = manageNow ? html`<div class="ovv-ownerbar${staffOnly ? ' is-staff' : ''}" role="group" aria-label="${staffOnly ? 'Staff tools on this video' : 'Your video'}">${staffOnly
+            ? html`<span class="ovv-ownerbar-who is-staff"><i class="ovg-fill" data-ov-icon="key" aria-hidden="true"></i> As staff${channel ? html` · <span${markAttr({ username: channel })}>@${channel}</span>'s video` : ''}</span>`
+            : html`<span class="ovv-ownerbar-who"><i class="ovg-fill" data-ov-icon="user" aria-hidden="true"></i> Your video</span>`}<a class="ovv-vis-link" href="#manage" data-ovv-open="manage" title="Change who can see it">${visibilityBadge(row.visibility)}</a><span class="ovv-ownerbar-tools">${editButton('video')}${deleteAction({ action: `/u/${row.id}`, what: 'video' })}</span></div>` : '';
+        const studio = ownNow && ready && row.state === 'active' && studioVideoEdit ? html`<a class="ovv-btn" href="${studioEditUrl(row)}"><i class="ovg-fill" data-ov-icon="scissors" aria-hidden="true"></i> Trim and cover in Studio</a>` : '';
+        const ownerPanel = manageNow ? html`<details class="ovv-panel ovv-owner" id="manage"${req.query.edit === '1' ? raw(' open') : ''}><summary><h2 id="h-owner"><i class="ovg-fill" data-ov-icon="pencil" aria-hidden="true"></i> Edit this video</h2><span class="ovv-fine">Title, description, who can see it</span></summary>
+<form class="ovv-owner-form" method="post" action="/u/${row.id}/manage">
+<label class="ovv-field"><span>Title</span><input name="title" type="text" maxlength="120" value="${row.title}" required></label>
+<label class="ovv-field"><span>Description</span><textarea name="description" rows="4" maxlength="5000" placeholder="What is it about? Words people search for help them find it.">${row.description}</textarea></label>
+${ownNow && audienceNow === 'people' ? html`<label class="ovv-field"><span>Who can see it</span><select name="audience">${audienceOptions(audienceNow)}</select></label>` : visibilityChoices(VIS.includes(row.visibility) ? row.visibility : 'public')}
+<button class="ovv-btn ovv-btn--primary" type="submit">Save changes</button>
+</form>
+${aiSummary && aiSummary !== row.description ? html`<form class="ovv-owner-ai" method="post" action="/u/${row.id}/manage"><input type="hidden" name="description" value="${aiSummary}"><p class="ovv-fine"><span class="ovv-ai-chip">AI summary</span> ${aiSummary}</p><button class="ovv-btn ovv-btn--small" type="submit">Use it as the description</button></form>` : ''}
+${studio ? html`<p class="ovv-owner-studio">${studio}</p>` : ''}
+${cutsOn && ownNow ? cutPanel(row, cuts, cutBusy, reel) : ''}
+</details>` : '';
         return page(req, res, {
             index: listedNow, noindex: !listedNow,
             ...(listedNow ? {} : { cache: cache.htmlHeaders({ private: true }) }),
