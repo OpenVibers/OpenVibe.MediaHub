@@ -692,6 +692,7 @@ function countOccurrences(haystack, needle) {
         assert.ok(map, 'the rebuilt sitemap carries the moments once the lookups answer');
         assert.ok(elapsed < 3500, `the stale answer stayed within its enrichment budget (${elapsed}ms)`);
         assert.ok(map.includes('<loc>https://openvibe.video/v/101?t=10</loc>'), 'the public recording\'s chapter moment is in the sitemap');
+        assert.ok(/\/v\/101\?t=10<\/loc><lastmod>[^<]*<\/lastmod><image:image><image:loc>https:\/\/openvibe\.media\/t\/101\.jpg<\/image:loc><\/image:image>/.test(map), 'the moment entry carries the recording\'s thumbnail, like its own entry does (M64)');
         assert.ok(map.includes('<loc>https://openvibe.video/c/201?t=5</loc>'), 'the public clip\'s rebased moment is in the sitemap');
         assert.ok(!map.includes('/v/102?t='), 'no moment from the unlisted recording, chapters or not');
         assert.ok(!map.includes('/c/203?t='), 'no moment from the private clip');
@@ -852,15 +853,17 @@ function countOccurrences(haystack, needle) {
             + '<video:content_loc>https://openvibe.media/v/101?raw=1</video:content_loc><video:duration>45</video:duration><video:view_count>100</video:view_count>'
             + '<video:publication_date>2026-10-12T10:00:00.000Z</video:publication_date><video:uploader info="https://openvibe.video/@streamer">streamer</video:uploader></video:video></url>'), map);
         assert.ok(map.includes('<loc>https://openvibe.video/c/201</loc><lastmod>2026-10-12</lastmod></url>'), 'a clip without a thumbnail has no video entry');
-        // Every entry with a video thumbnail carries that thumbnail as <image:image> on the same entry (SEO-17), and
-        // an entry with nothing to show carries no image either.
+        // Every entry with a video thumbnail carries that thumbnail as <image:image> on the same entry (SEO-17); a
+        // chapter-moment entry may carry the item's thumbnail without a <video:video> of its own (M64); any other
+        // entry with nothing to show carries no image either.
         const entries = [...map.matchAll(/<url>([\s\S]*?)<\/url>/g)].map((m) => m[1]);
         assert.ok(entries.some((body) => body.includes('<video:thumbnail_loc>')));
         for (const body of entries) {
             const thumb = /<video:thumbnail_loc>([^<]+)<\/video:thumbnail_loc>/.exec(body);
             const image = /<image:image><image:loc>([^<]+)<\/image:loc><\/image:image>/.exec(body);
+            const loc = /<loc>([^<]+)<\/loc>/.exec(body);
             if (thumb) assert.deepStrictEqual(image && image[1], thumb[1], `the image is the video's own thumbnail: ${body.slice(0, 160)}`);
-            else assert.strictEqual(image, null, `no image without a thumbnail: ${body.slice(0, 160)}`);
+            else if (image) assert.ok(loc && /\?t=\d/.test(loc[1]) && /^https:/.test(image[1]), `an image without a video entry only rides a chapter-moment entry, https: ${body.slice(0, 160)}`);
         }
     });
 
