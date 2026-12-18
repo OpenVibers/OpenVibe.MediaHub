@@ -202,7 +202,16 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
     async function translationsFor(row, ai, lang, opts = {}) {
         const canon = canonicalLang(lang);
         if (!canon) return null;
-        const rev = transcriptRev(ai);
+        // The authoritative revision is computed INSIDE this call, from the stored AI row
+        // (01:44) -- never from the caller's snapshot: a slow ask carrying an old transcript
+        // revision must neither overwrite a newer pending job nor claim queued for a
+        // revision that is no longer current. No stored row, no job.
+        let rev;
+        try {
+            const cur = await s.db.maybe('SELECT segments, language FROM video_upload_ai WHERE upload_id = $1', [row.id]);
+            if (!cur) return null;
+            rev = transcriptRev({ segments: parse(cur.segments, []), language: cur.language });
+        } catch { return null; }
         try {
             const hit = await s.db.maybe("SELECT segments FROM video_upload_captions WHERE upload_id = $1 AND lang = $2 AND rev = $3 AND state = 'done'", [row.id, canon, rev]);
             if (hit) return parse(hit.segments, []);
@@ -216,7 +225,15 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
                 [row.id, canon, rev, s.iso()],
             );
         } catch { return null; /* the queue did not take the job: say so, never claim queued */ }
-        return [];   // queued: a pending row exists now, but nothing is ready to serve yet
+        // Report only what the write actually left behind (01:44): pending at the current
+        // revision is queued, done at it is ready, anything else is rejected -- a lost race
+        // against a newer revision must not surface as a successful queueing.
+        try {
+            const left = await s.db.maybe('SELECT segments, state, rev FROM video_upload_captions WHERE upload_id = $1 AND lang = $2', [row.id, canon]);
+            if (!left || left.rev !== rev) return null;
+            if (left.state === 'done') return parse(left.segments, []);
+            return left.state === 'pending' ? [] : null;
+        } catch { return null; }
     }
 
     /** Translate one upload's segments into lang through ai.translate (chunked at the
