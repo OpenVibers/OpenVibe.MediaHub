@@ -298,6 +298,65 @@ const VERSE = 'Got some ashwagandha. Got me some magnesium. Got me some daba. Go
             await dropShare();
             await db.query("UPDATE video_uploads SET visibility = 'public' WHERE id = $1", [kimOther]);
         }
+        // Revoked to PRIVATE before rendering (22:03): the final authorization decides the
+        // response itself -- the guest gets the plain 404, never the rendered page; the
+        // owner still sees their own page, unindexed.
+        let revCalls = 0;
+        t.ctx.sharing.shareOf = async (...a) => {
+            revCalls++;
+            const share = await realShareOf2(...a).catch(() => undefined);
+            return revCalls > 2 && share ? { ...share, audience: 'private' } : share;
+        };
+        try {
+            await dropShare();
+            await t.ctx.sharing.register(`user:${kim.subject}`, 'video', kimOther, 'public');
+            assert.strictEqual((await vreq(t.base, otherPath)).status, 404, 'revoked to private mid-render: the guest gets no page at all');
+            const ownerPage = await vreq(t.base, otherPath, { cookie: kimCookie });
+            assert.strictEqual(ownerPage.status, 200, 'the owner still sees their own page');
+            assert.ok(ownerPage.text.includes('<meta name="robots" content="noindex">'), 'the owner page stays unindexed');
+            assert.ok(!/[\s\S]*VideoObject/.test(ownerPage.text.split('application/ld+json').slice(1).join('')), 'no VideoObject for the owner either while unlisted');
+        } finally {
+            t.ctx.sharing.shareOf = realShareOf2;
+            await dropShare();
+            await db.query("UPDATE video_uploads SET visibility = 'public' WHERE id = $1", [kimOther]);
+        }
+    });
+
+    await check('relative ?t= on an uploaded watch page redirects to the plain second (M54)', async () => {
+        const otherPath = `/watch?v=${await watchOf(kimOther)}`;
+        const rel = await vreq(t.base, `${otherPath}&t=-5s`);
+        assert.strictEqual(rel.status, 302, 'a relative t= redirects instead of rendering');
+        assert.strictEqual(rel.headers.location, `${otherPath}&t=295`, 'five seconds before the upload\'s own end (duration 300)');
+        const numeric = await vreq(t.base, `${otherPath}&t=10`);
+        assert.strictEqual(numeric.status, 200, 'plain seconds are never redirected');
+        const wall = await vreq(t.base, `${otherPath}&t=2026-10-12T09%3A30%3A10Z`);
+        assert.strictEqual(wall.status, 200, 'a wall-clock date stays on the plain page (an upload has no stream start)');
+        await db.query('UPDATE video_uploads SET duration_seconds = 0 WHERE id = $1', [kimOther]);
+        const noDur = await vreq(t.base, `${otherPath}&t=-5s`);
+        assert.strictEqual(noDur.status, 200, 'a duration-less upload never redirects');
+        await db.query('UPDATE video_uploads SET duration_seconds = 300 WHERE id = $1', [kimOther]);
+    });
+
+    await check('relative ?t= on the /u/:id fallback address (no watch id yet) redirects the same way (M63)', async () => {
+        const savedWatch = await watchOf(kimOther);
+        const savedMedia = (await db.maybe('SELECT media_vod_id FROM video_uploads WHERE id = $1', [kimOther])).media_vod_id;
+        const fallback = `/u/${kimOther}`;
+        // No watch id and no Media VOD to resolve one from: /u/:id renders here instead of 301ing.
+        await db.query('UPDATE video_uploads SET watch_id = NULL, media_vod_id = NULL WHERE id = $1', [kimOther]);
+        try {
+            const rel = await vreq(t.base, `${fallback}?t=-5s`);
+            assert.strictEqual(rel.status, 302, 'a relative t= redirects on the fallback address too');
+            assert.strictEqual(rel.headers.location, `${fallback}?t=295`, 'five seconds before the upload\'s own end (duration 300), no v parameter invented');
+            const numeric = await vreq(t.base, `${fallback}?t=10`);
+            assert.strictEqual(numeric.status, 200, 'plain seconds are never redirected');
+            const wall = await vreq(t.base, `${fallback}?t=2026-10-12T09%3A30%3A10Z`);
+            assert.strictEqual(wall.status, 200, 'a wall-clock date stays on the plain page (an upload has no stream start)');
+            await db.query('UPDATE video_uploads SET duration_seconds = 0 WHERE id = $1', [kimOther]);
+            const noDur = await vreq(t.base, `${fallback}?t=-5s`);
+            assert.strictEqual(noDur.status, 200, 'a duration-less upload never redirects');
+        } finally {
+            await db.query('UPDATE video_uploads SET duration_seconds = 300, watch_id = $2, media_vod_id = $3 WHERE id = $1', [kimOther, savedWatch, savedMedia]);
+        }
     });
 
     await t.close();

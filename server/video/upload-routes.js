@@ -538,6 +538,20 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
         // Done, or asked again for a summary with its first run's captions and chapters kept (ai-edit.js).
         const aiDone = Boolean(ai && (ai.status === 'done' || (Array.isArray(ai.segments) && ai.segments.length)));
         const tracks = aiDone ? html`${ai.segments.length ? html`<track kind="captions" label="Captions (AI)" src="/u/${row.id}/captions.vtt" default>` : ''}${ai.chapters.length ? html`<track kind="chapters" src="/u/${row.id}/chapters.vtt">` : ''}` : '';
+        // The page's one address: /watch?v=<watch id> (its /u/<id> redirects here until an id exists).
+        const watchPath = row.watch_id ? `/watch?v=${row.watch_id}` : `/u/${row.id}`;
+        // Relative ?t=-90s (plan-dvr §2.1, M54): an upload has no stream start, so only the relative
+        // form maps -- to seconds before its own end -- before any view is counted or anything renders.
+        // Plain seconds stay untouched (the player reads them itself); a wall-clock date stays on the
+        // plain page, unmappable here exactly as on a clip with no window.
+        const relT = /^-((?:\d+(?:\.\d+)?))s$/.exec(String((req.query || {}).t || '').trim());
+        const relDur = Number(row.duration_seconds);
+        if (relT && ready && Number.isFinite(relDur) && relDur > 0) {
+            const q = new URLSearchParams(req.query);
+            q.delete('v');   // the watch path already carries ?v=; the copied query must not repeat it
+            q.set('t', String(Math.min(relDur, Math.max(0, Math.round((relDur - Number(relT[1])) * 1000) / 1000))));
+            return res.redirect(302, `${watchPath}${watchPath.includes('?') ? '&' : '?'}${q.toString()}`);
+        }
         if (ready && !own) await up.view(row);
         // Listed = ready and effectively Everyone-accessible right now (re-check): the sharing row
         // decides when there is one (fail-closed in the helper), else the legacy bit. This one
@@ -556,8 +570,6 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
             views: Number(row.views) || 0,
         });
         const thumb = httpsUrl(row.thumbnail_url);
-        // The page's one address: /watch?v=<watch id> (its /u/<id> redirects here until an id exists).
-        const watchPath = row.watch_id ? `/watch?v=${row.watch_id}` : `/u/${row.id}`;
         const commentsHtml = await uploadThread(req, row, watchPath);
         if (row.status === 'processing') res.set('Refresh', '15');   // the page reloads itself until Media is done
         // Playlists (kind upload, by seq): a ready video anyone else may watch can be saved, and ?list= plays the next one.
@@ -656,7 +668,22 @@ ${cutsOn ? cutPanel(row, cuts, cutBusy, reel) : ''}
         // must not leave an indexable VideoObject, an og:image or a shared-cacheable page.
         // Fail closed: a row that cannot be re-read lists nothing.
         const freshRow = await up.byId(row.id).catch(() => null);
-        const listedNow = Boolean(freshRow && freshRow.state === 'active' && freshRow.status === 'ready' && await effectivePublic(freshRow));
+        const effNow = freshRow ? await effectivePublic(freshRow) : false;
+        const listedNow = Boolean(freshRow && freshRow.state === 'active' && freshRow.status === 'ready' && effNow);
+        // The final authorization decides the response itself (22:03): a guest whose access
+        // was revoked mid-render gets the plain 404, never this rendered page. Link
+        // audiences still watch (unlisted, unindexed above); the owner/staff keep their page.
+        // Decided by the CURRENT audience (share row over legacy bit), fail-closed when the
+        // lookup itself fails -- exactly the entry gate's rule, re-applied at the end.
+        let audienceNow = null;
+        if (freshRow) {
+            if (ctx.sharing) {
+                const sNow = await ctx.sharing.shareOf('video', freshRow.id).catch(() => undefined);
+                audienceNow = sNow === undefined ? null : (sNow ? sNow.audience : (freshRow.visibility === 'unlisted' ? 'link' : freshRow.visibility));
+            } else audienceNow = freshRow.visibility === 'unlisted' ? 'link' : freshRow.visibility;
+        }
+        const mayWatchNow = Boolean(freshRow && (manage || audienceNow === 'public' || audienceNow === 'link'));
+        if (!mayWatchNow) return notFound(req, res);
         return page(req, res, {
             index: listedNow, noindex: !listedNow,
             ...(listedNow ? {} : { cache: cache.htmlHeaders({ private: true }) }),
