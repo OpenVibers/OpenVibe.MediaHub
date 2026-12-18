@@ -2884,7 +2884,7 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
                         return { loc, lastmod: day(vod.updated_at || vod.created_at), ...(thumb ? { images: [thumb] } : {}) };
                     });
                 }
-                const { rows: foundRows, thumbnail_url, vod_id: sourceVodId, window: clipWin } = await clipMomentRows(live, job.id, deadline);
+                const { rows: foundRows, thumbnail_url, vod_id: sourceVodId, window: clipWin } = await clipMomentRows(live, job.id, deadline, storedChaptersOf);
                 const rows = foundRows.slice(0, 200);
                 const at = job.it.watch_id ? `/watch?v=${job.it.watch_id}` : `/c/${job.id}`;
                 const cut = at.includes('?') ? '&' : '?';

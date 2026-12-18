@@ -213,6 +213,7 @@ function startLive() {
                     try { who = JSON.parse(Buffer.from(String(req.headers.authorization || '').split(' ')[1].split('.')[1] || '', 'base64url').toString('utf8')).username || null; } catch { who = null; }
                     if (who !== 'streamer') return json(404, { error: 'not found' });
                 }
+                if (state.vod101NoMemories) return json(200, { memories: [] });
                 return json(200, { memories: [{ offset_seconds: state.vod101ChapterAt ? state.vod101ChapterAt : 10, description: 'Intro & setup' }, { offset_seconds: 30, description: 'The <main> part' }] });
             }
             return json(200, { memories: [] });
@@ -306,6 +307,7 @@ function startLive() {
             setClip201Auto: (v) => { state.clip201Auto = v; },
             setClip201WatchId: (v) => { state.clip201WatchId = v; },
             setVod101ChapterAt: (v) => { state.vod101ChapterAt = v; },
+            setVod101NoMemories: (v) => { state.vod101NoMemories = v; },
             setClipFeedThumb: (v) => { state.clipFeedThumb = v; },
             setChatDown: (v) => { state.chatDown = v; },
             commentPosts: state.commentPosts,
@@ -797,6 +799,31 @@ function countOccurrences(haystack, needle) {
             assert.ok(watched.includes('/watch?v=w201new&t=5'), 'the rebuilt link uses the current watch address');
             assert.ok(!watched.includes('/c/201?t=5'), 'the old numbered link is gone');
         } finally { live.setClip201WatchId(null); }
+        // Creator-only chapters at COLD build (00:58): automatic memories gone and only
+        // saved creator chapters exist -- the cold rebuild must seed the clip's moment
+        // candidates (serve-time rebuilds only run for seeded checks).
+        live.setVod101NoMemories(true);
+        try {
+            const expire = async () => { const realNow = Date.now; Date.now = () => realNow() + 11 * 60 * 1000; try { await getVideo('/sitemap.xml'); } finally { Date.now = realNow; } };
+            const pollFor = async (needle) => { for (let i = 0; i < 80; i++) { const text = (await getVideo('/sitemap.xml')).text.replace(/&amp;/g, '&'); if (text.includes(needle)) return text; await new Promise((r) => setTimeout(r, 300)); } return null; };
+            await expire();
+            let goneMap = null;
+            for (let i = 0; i < 80 && !goneMap; i++) {
+                const text = (await getVideo('/sitemap.xml')).text.replace(/&amp;/g, '&');
+                if (!text.includes('/c/201?t=')) goneMap = text;
+                else await new Promise((r) => setTimeout(r, 300));
+            }
+            assert.ok(goneMap, 'no automatic chapters and none saved: the clip moments are gone after the cold rebuild');
+            const saverCold = t.network.addUser('bossCold', { role: 'admin' });
+            const coldHeaders = { Cookie: t.signIn(saverCold), Origin: 'https://openvibe.video', 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/x-www-form-urlencoded' };
+            const savedCold = await request(t.base, '/v/101/chapters', 'openvibe.video', { method: 'POST', headers: coldHeaders, body: new URLSearchParams({ chapters_text: '0:00 Saved opener\n0:12 Saved twelve' }).toString() });
+            assert.strictEqual(savedCold.status, 302, `creator chapters saved for the cold build (${savedCold.status})`);
+            await expire();
+            const coldBuilt = await pollFor('/c/201?t=7');
+            assert.ok(coldBuilt, 'creator-only chapters seed clip moments at cold build');
+            assert.ok(coldBuilt.includes('/v/101?t=12'), 'and the recording moment at cold build');
+            await request(t.base, '/v/101/chapters', 'openvibe.video', { method: 'POST', headers: coldHeaders, body: new URLSearchParams({ chapters_text: '' }).toString() });
+        } finally { live.setVod101NoMemories(false); }
         // Creator-edited chapters (00:45): saved chapters are the current chapter source
         // for BOTH the recording's moments and the clip's rebased links.
         const saver = t.network.addUser('boss', { role: 'admin' });   // staff may edit chapters; the fake VOD carries no creator subject
@@ -962,22 +989,40 @@ function countOccurrences(haystack, needle) {
         await request(t.base, `/api/v1/videos/${idB}/parts/1`, 'openvibe.video', { method: 'PUT', body: Buffer.alloc(10, 1), headers: { ...sameSiteB, 'Content-Type': 'application/octet-stream' } });
         await request(t.base, `/api/v1/videos/${idB}/complete`, 'openvibe.video', { method: 'POST', headers: sameSiteB });
         for (let i = 0; i < 80; i++) { const rowB = await db.maybe('SELECT status, thumbnail_url FROM video_uploads WHERE id = $1', [idB]); if (rowB && rowB.status === 'ready' && rowB.thumbnail_url) break; await new Promise((r) => setTimeout(r, 50)); }
-        live.setDetailSlowMs(4000);
         const cuts = t.ctx.videoCuts;
         assert.ok(cuts && cuts.effectivePublic, 'the cuts service is reachable from the test');
         const realEffective = cuts.effectivePublic;
-        let delayed = false;
+        // Explicit barrier (00:58): the gate promise proves a verifying request is INSIDE
+        // its audience check before the pinned snapshot is asserted -- no sleep race. Only
+        // the FIRST effectivePublic call parks (01:31): the expire request's own pinned
+        // verification takes that park, so expire() is started without awaiting it (its
+        // answer is the pinned snapshot once released), later verifications pass through,
+        // and the entry wait is timed so a path that never checks fails instead of hanging.
+        let releaseGate;
+        let enteredGate;
+        const gateEntered = new Promise((r) => { enteredGate = r; });
+        const gate = new Promise((r) => { releaseGate = r; });
+        let gateUsed = false;
+        let expiring = null;
         try {
-            await expire();   // stale answer, background rebuild starts: verdicts fast (both uploads public), enrichment crawls
-            cuts.effectivePublic = async (row) => { delayed = true; await new Promise((r) => setTimeout(r, 2500)); return realEffective(row); };
+            cuts.effectivePublic = async (row) => {
+                if (!gateUsed) { gateUsed = true; enteredGate(); await gate; }
+                return realEffective(row);
+            };
+            expiring = expire().catch(() => null);   // parks inside its pinned verification
+            const entered = await Promise.race([gateEntered.then(() => true), new Promise((r) => setTimeout(() => r(false), 15000))]);
+            assert.ok(entered, 'a verifying request reached the gate');
             const during = await getVideo('/sitemap.xml');
             const duringText = during.text.replace(/&amp;/g, '&');
-            assert.ok(delayed, 'the verification really was slow');
             assert.ok(duringText.includes(titleLoc), 'the pinned snapshot (with the first upload) is served');
             assert.ok(!duringText.includes('Sitemap second'), 'though the newer build (with the second upload) published during the check');
+            releaseGate();
+            await expiring;
         } finally {
+            releaseGate();
             cuts.effectivePublic = realEffective;
             live.setDetailSlowMs(0);
+            if (expiring) await expiring;
         }
         const afterText = (await pollFor('Sitemap second')) || '';
         assert.ok(afterText.includes('Sitemap second'), 'the next request serves the newer snapshot');

@@ -264,7 +264,7 @@ function clipChaptersOf(list, clip) {
  * rows its watch page lists. Used where only an id is at hand (the sitemap; the sweep's own copy
  * lands with its branch). Returns [] on any doubt.
  */
-async function clipMomentRows(live, clipId, deadline = 0) {
+async function clipMomentRows(live, clipId, deadline = 0, storedOf = null) {
     // Between-step deadline checks (re-check): a caller on a clock (the sitemap's cold build) passes
     // one; work already in flight stops at the next step instead of running its whole chain out.
     const stale = () => deadline && Date.now() > deadline;
@@ -278,7 +278,11 @@ async function clipMomentRows(live, clipId, deadline = 0) {
         const sourceVod = sourceData && sourceData.vod;
         if (!sourceVod || sourceVod.visibility !== 'public') return { rows: [], thumbnail_url: null, preview_url: null, username: null, vod_id: null };
         if (stale()) return { rows: [], thumbnail_url: null, preview_url: null, username: null, vod_id: null };
-        const resolved = await resolveChapters({ id: String(vodId), vod: sourceVod, live, chat: { streamEvents: async () => [] }, own: false, asPerson: null, stored: null }).catch(() => null);
+        // Creator-saved chapters are the current chapter source too (00:58): a clip whose
+        // source carries ONLY creator chapters must still seed bounded moment candidates
+        // at build, or serve-time rebuilds have no check entry to rebuild from.
+        const stored = storedOf ? await storedOf(vodId).catch(() => null) : null;
+        const resolved = await resolveChapters({ id: String(vodId), vod: sourceVod, live, chat: { streamEvents: async () => [] }, own: false, asPerson: null, stored }).catch(() => null);
         // Thumbnail, preview and uploader ride along from this fresh read (re-check): a caller must
         // never fall back to the cached catalog copy of the clip, which can be minutes stale.
         return { rows: clipChaptersOf(resolved && resolved.chapters, clip), thumbnail_url: clip.thumbnail_url || null, preview_url: clip.preview_url || null, username: clip.username || null, vod_id: vodId, window: clipWindowOf(clip) };
