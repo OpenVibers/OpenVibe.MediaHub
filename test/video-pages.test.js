@@ -125,7 +125,7 @@ function startLive() {
     // Live's answer since T4 step 5: playback_url is the playlist, file_url the file.
     const hlsFirstVod = { ...secondVod, id: 105, title: 'Playlist first', playback_url: 'https://openvibe.media/o/med_105/master.m3u8',
         hls_url: 'https://openvibe.media/o/med_105/master.m3u8', file_url: 'https://openvibe.media/v/105' };
-    const state = { down: false, chatDown: false, commentPosts: [], detailSlowMs: 0, vod101Private: false, vod101Unlisted: false, vod101Visibility: null, clip210Unlisted: false, clip210VodId: 0, clip201Visibility: null, clip201Window: null, clip201Gone: false, clip201Title: null, warmCache: false, warm: new Map() };
+    const state = { down: false, chatDown: false, commentPosts: [], detailSlowMs: 0, vod101Private: false, vod101Unlisted: false, vod101Visibility: null, clip210Unlisted: false, clip210VodId: 0, clip201Visibility: null, clip201Window: null, clip201Gone: false, clip201Title: null, clip201Detached: false, clip201AltVersion: false, warmCache: false, warm: new Map() };
     const server = http.createServer(async (req, res) => {
         const url = new URL(req.url, 'http://x');
         let captureKey = null;
@@ -276,7 +276,7 @@ function startLive() {
         if (clipDetail) {
             if (clipDetail[1] === '201') {
                 if (state.clip201Gone) return json(404, { error: 'not found' });
-                return json(200, { clip: { ...publicClip, ...(state.clip201Visibility ? { visibility: state.clip201Visibility } : {}), ...(state.clip201Window ? { start_time: state.clip201Window[0], end_time: state.clip201Window[1] } : {}), ...(state.clip201Title ? { title: state.clip201Title } : {}) } });
+                return json(200, { clip: { ...publicClip, ...(state.clip201Visibility ? { visibility: state.clip201Visibility } : {}), ...(state.clip201Window ? { start_time: state.clip201Window[0], end_time: state.clip201Window[1] } : {}), ...(state.clip201Title ? { title: state.clip201Title } : {}), ...(state.clip201Detached ? { vod_id: null } : {}), ...(state.clip201AltVersion ? { playback_url: 'https://openvibe.media/c/201-alt', file_url: 'https://openvibe.media/c/201-alt.mp4', hls_url: 'https://openvibe.media/o/med_201alt/master.m3u8' } : {}) } });
             }
             if (clipDetail[1] === '210') return json(200, { clip: { ...publicClip, id: 210, vod_id: 6025, title: 'Across the join', start_time: 600, end_time: 750, duration_seconds: 150, ...(state.clip210Unlisted ? { visibility: 'unlisted' } : {}), ...(state.clip210VodId ? { vod_id: state.clip210VodId } : {}) } });
             if (clipDetail[1] === '212') return json(200, { clip: { ...publicClip, id: 212, vod_id: 6027, title: 'Across a skipped part', start_time: 50, end_time: 250, duration_seconds: 200 } });
@@ -333,6 +333,8 @@ function startLive() {
             setClip201Visibility: (v) => { state.clip201Visibility = v; },
             setClip201Gone: (v) => { state.clip201Gone = v; },
             setClip201Title: (v) => { state.clip201Title = v; },
+            setClip201Detached: (v) => { state.clip201Detached = v; },
+            setClip201AltVersion: (v) => { state.clip201AltVersion = v; },
             setClip201Window: (v) => { state.clip201Window = v; },
             setDetailSlowMs: (v) => { state.detailSlowMs = v; },
             setWarmCache: (v) => { state.warmCache = v; if (!v) state.warm.clear(); },
@@ -1585,6 +1587,34 @@ function countOccurrences(haystack, needle) {
             const page = await pending;
             assert.ok(page.text.includes('Renamed mid-render'), 'the final title ships, not the entry copy');
         } finally { live.setClip201Title(null); live.setDetailSlowMs(0); }
+    });
+
+    await check('detaching the clip mid-render clears the prior recording link, parts and credit (10:49)', async () => {
+        const normal = await getVideo('/c/201');
+        assert.ok(normal.text.includes('ovv-full-rec'), 'baseline: the full-recording link renders');
+        live.setDetailSlowMs(400);
+        try {
+            const pending = getVideo('/c/201');
+            await new Promise((r) => setTimeout(r, 900));
+            live.setClip201Detached(true);   // final read: vod_id cleared
+            const page = await pending;
+            assert.strictEqual(page.status, 200, 'the detached clip itself still renders');
+            assert.ok(!page.text.includes('ovv-full-rec'), 'no full-recording link after detach');
+            assert.ok(!page.text.includes('ovv-about-parts'), 'no source parts after detach');
+            assert.ok(!page.text.includes('href="/v/101"') && !page.text.includes('href="/watch?v='), 'no link to the prior recording');
+        } finally { live.setClip201Detached(false); live.setDetailSlowMs(0); }
+    });
+
+    await check('a version change mid-render recomputes the HLS pairing from the final clip (10:49)', async () => {
+        live.setDetailSlowMs(400);
+        try {
+            const pending = getVideo('/c/201');
+            await new Promise((r) => setTimeout(r, 900));
+            live.setClip201AltVersion(true);   // final read: a different media file + playlist
+            const page = await pending;
+            assert.ok(page.text.includes('201-alt.mp4'), 'the final MP4 ships');
+            assert.ok(page.text.includes('med_201alt/master.m3u8'), 'the HLS URL is recomputed from the final version, not the entry one');
+        } finally { live.setClip201AltVersion(false); live.setDetailSlowMs(0); }
     });
 
     await t.close();

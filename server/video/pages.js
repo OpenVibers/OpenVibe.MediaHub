@@ -2289,9 +2289,9 @@ ${more || ''}
         try { creatorSubject = clip.username && live.isUsername(clip.username) ? await subjectOf(clip.username) : null; } catch { creatorSubject = null; }
         if (creatorSubject && !/^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(creatorSubject))) creatorSubject = null;
         const viewsRefAttr = html` data-ovv-kind="clip" data-ovv-id="${id}"${creatorSubject ? html` data-ovv-subject="${creatorSubject}"` : ''}`;
-        const hlsAttr = hlsAttrs(clip);
-        const segs = transcriptSegments(clip);
-        const translations = downloadsOk && segs.length ? await translationEntriesFor({ media: ctx.media, videoAi: ctx.videoAi }, 'clip', clip, await viewerTokenFor(req, res)) : [];
+        let hlsAttr = hlsAttrs(clip);
+        let segs = transcriptSegments(clip);
+        let translations = downloadsOk && segs.length ? await translationEntriesFor({ media: ctx.media, videoAi: ctx.videoAi }, 'clip', clip, await viewerTokenFor(req, res)) : [];
         const moreItems = [];
         if (clip.source_streamer_username) moreItems.push({ href: `${livePublic}/@${clip.source_streamer_username}`, icon: 'live', label: 'Channel on OpenVibe.Live', hint: 'Live streams and chat' });
         if (threadUrl) moreItems.push({ href: threadUrl, icon: 'chat', label: 'Discuss on OpenVibe.Community' });
@@ -2349,14 +2349,29 @@ ${more || ''}
         // and a revoked/rebound source loses its link, credit, parts and structured link.
         if (!finalClip) { notFound(req, res); return undefined; }
         if (finalClip.visibility === 'private' && !mayManage(req, 'clip', finalClip)) { notFound(req, res); return undefined; }
+        // Capture the ENTRY binding before reassignment (10:49): detaching clears vod_id on
+        // the final clip, so cleanup keyed on the final clip would leave the prior
+        // recording's title, link and parts standing. Borrowed fields clear whenever the
+        // entry binding is denied or changed -- detach and re-point alike.
+        const entryVodId = clip.vod_id;
+        const entryFile = fileOf(clip);
         clip = finalClip;
         watchPath = clip.watch_id ? `/watch?v=${clip.watch_id}` : `/c/${id}`;
         facts = watchFacts(publicViewsOf(clip), clip.created_at, clip.duration_seconds != null ? clip.duration_seconds : clip.duration, clip.visibility, ownerWatched);
-        if (!finalSourcePublicNow && clip.vod_id) {
+        if (!finalSourcePublicNow && entryVodId) {
             sourceHref = null;
             fullRecording = null;
             sourcePartsList = '';
             clipCredit = html`<p class="ovv-source"><i class="ovg-fill" data-ov-icon="film" aria-hidden="true"></i> Cut from a stream recording that is not public any more.</p>`;
+        }
+        // Version pairing (10:49): the final title/MP4 must not ship with the earlier
+        // version's HLS URL or transcript. A changed media file recomputes both pure
+        // derivations from the final clip; translations (fetched for the entry version)
+        // are omitted rather than mispaired.
+        if (fileOf(clip) !== entryFile) {
+            hlsAttr = hlsAttrs(clip);
+            segs = transcriptSegments(clip);
+            translations = [];
         }
         clipChapters = clipChaptersOf(clipChapterRows, clip);
         const side = companion({ kind: 'clip', id, watchId: clip.watch_id || null, chat: null, chapters: clipChapters, transcript: segs, long: false, downloads: !cutting && downloadsOk });
