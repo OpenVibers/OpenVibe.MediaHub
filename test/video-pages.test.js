@@ -253,6 +253,7 @@ function startLive() {
             if (clipDetail[1] === '201') return json(200, { clip: publicClip });
             if (clipDetail[1] === '204') return json(200, { clip: windowClip });
             if (clipDetail[1] === '205') return json(200, { clip: disagreeClip });
+            if (clipDetail[1] === '209') return json(200, { clip: { ...publicClip, id: 209, start_time: 1, end_time: 3, duration_seconds: 2, title: 'A clip over the words' } });
             if (clipDetail[1] === '203') {
                 let who = null;
                 try { who = JSON.parse(Buffer.from(String(req.headers.authorization || '').replace(/^Bearer /, '').split('.')[1] || '', 'base64url').toString('utf8')).username || null; } catch { who = null; }
@@ -612,6 +613,28 @@ function countOccurrences(haystack, needle) {
         assert.ok(String(r.headers['content-type']).includes('text/vtt'));
         assert.strictEqual(r.text, 'WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nHi &amp; bye &lt;tag&gt; here\n\n00:00:01.000 --> 00:00:02.500\n[laughter]\n\n00:00:02.000 --> 00:00:04.000\nSecond line done\n',
             'the laugh sits between the lines; a cue that is not a bracketed tag, or runs backwards, is dropped');
+    });
+
+    await check('a clip carries its source captions rebased to the clip window, under current access (M59)', async () => {
+        const r = await getVideo('/c/209/captions.vtt');
+        assert.strictEqual(r.status, 200, r.text.slice(0, 200));
+        assert.ok(r.text.includes('00:00:00.000 --> 00:00:01.000\nHi &amp; bye &lt;tag&gt; here'), 'the first cue clamped to the window and rebased');
+        assert.ok(r.text.includes('00:00:01.000 --> 00:00:02.000\nSecond line done'), 'the second cue rebased');
+        assert.ok(r.text.includes('[laughter]'), 'what was heard rides along, rebased');
+        assert.strictEqual((await getVideo('/c/201/captions.vtt')).status, 404, 'a clip outside every cue serves no track');
+        const page = await getVideo('/c/209');
+        assert.ok(page.text.includes('kind="captions"') && page.text.includes('src="/c/209/captions.vtt"'), 'the clip page carries the captions track');
+        live.setVod101Private(true);
+        try {
+            assert.strictEqual((await getVideo('/c/209/captions.vtt')).status, 404, 'a newly private source yields no clip captions to a guest');
+            const streamer = t.network.addUser('streamer');
+            const own = await request(t.base, '/c/209/captions.vtt', 'openvibe.video', { headers: { Cookie: t.signIn(streamer) } });
+            assert.strictEqual(own.status, 200, 'the source owner still reads them');
+            assert.ok(/private/.test(own.headers['cache-control'] || ''), 'owner-authorized bytes are private, no-store');
+        } finally {
+            live.setVod101Private(false);
+        }
+        assert.strictEqual((await getVideo('/c/209/captions.vtt')).status, 200, 'public again serves guests');
     });
 
     await check('chapters.vtt runs each moment to the next or the end', async () => {

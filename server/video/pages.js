@@ -1698,6 +1698,36 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         return sendVtt(res, renderCaptionsVtt(withSounds(segs, sounds)));
     });
 
+    r.get('/c/:id/captions.vtt', async (req, res) => {
+        const id = String(req.params.id || '');
+        if (!live.isId(id)) return notFoundVtt(req, res);
+        // A clip's own captions (M59): the source recording's transcript sliced to this clip's window
+        // and rebased (cues clamped at the edges), with what was heard riding along the same way.
+        // Current access for BOTH objects at serve time, exactly as the chapters track below.
+        const clip = await currentItem(req, res, 'clip', id);
+        if (!clip || !clip.vod_id || !live.isId(String(clip.vod_id))) return notFoundVtt(req, res);
+        const sourceVod = await currentItem(req, res, 'vod', String(clip.vod_id));
+        if (!sourceVod) return notFoundVtt(req, res);
+        const win = clipWindowOf(clip);
+        if (!win) return notFoundVtt(req, res);
+        const rows = transcriptSegments(sourceVod).flatMap((s) => {
+            const from = Math.max(Number(s.start), win.start);
+            const to = Math.min(Number(s.end), win.stop);
+            return to > from ? [{ start: from - win.start, end: to - win.start, text: s.text }] : [];
+        });
+        if (!rows.length) return notFoundVtt(req, res);
+        let sounds = [];
+        try {
+            const out = await live.vodSounds(String(clip.vod_id));
+            sounds = soundCues(out && out.cues).flatMap((c) => {
+                const from = Math.max(c.start, win.start);
+                const to = Math.min(c.end, win.stop);
+                return to > from ? [{ start: from - win.start, end: to - win.start, text: c.text }] : [];
+            });
+        } catch { sounds = []; }
+        return sendVtt(res, renderCaptionsVtt(withSounds(rows, sounds)), restrictedBytes(req, clip, sourceVod));
+    });
+
     r.get('/c/:id/chapters.vtt', async (req, res) => {
         const id = String(req.params.id || '');
         if (!live.isId(id)) return notFoundVtt(req, res);
@@ -2016,11 +2046,18 @@ ${more || ''}
         // Chapters on the page follow current source access too (re-check 10:57): a fresh/as-viewer
         // read decides; when it fails the page simply carries no chapters (fail-soft, as when Live is down).
         let clipChapterRows = [];
+        let currentSource = null;
         if (clip.vod_id && live.isId(String(clip.vod_id))) {
-            const currentSource = await currentItem(req, res, 'vod', String(clip.vod_id));
+            currentSource = await currentItem(req, res, 'vod', String(clip.vod_id));
             if (currentSource) clipChapterRows = await resolveChapters({ id: String(clip.vod_id), vod: currentSource, live, chat, own: signedIn(req), asPerson: signedIn(req) ? (fn) => asPerson(req, res, fn) : null, stored: await storedChaptersOf(clip.vod_id) }).then((r) => r.chapters).catch(() => []);
         }
         const clipChapters = clipChaptersOf(clipChapterRows, clip);
+        // The clip's captions track (M59): present when a source cue overlaps this clip's window --
+        // the same rows /c/:id/captions.vtt serves.
+        const clipWin = clipWindowOf(clip);
+        const clipCaptionRows = currentSource && clipWin
+            ? transcriptSegments(currentSource).filter((x) => Number(x.end) > clipWin.start && Number(x.start) < clipWin.stop)
+            : [];
         const side = companion({ kind: 'clip', id, watchId: clip.watch_id || null, chat: null, chapters: clipChapters, transcript: segs, long: false });
         const likes = await likesOf(req, 'clip', id);
 
@@ -2045,7 +2082,7 @@ ${more || ''}
 <div class="ovv-stage">
 ${savedNotice(req)}${req.query.made === '1' ? notice('Your clip was made. It is credited to you on OpenVibe.Live and here.', 'ok') : ''}${ownOnly ? notice('Private: only you (and OpenVibe staff) can see this clip.', 'info') : ''}
 ${cutting ? html`<div class="ovv-player-wrap ovv-cutting" role="status" data-ovv-reload="8"><p><i class="ovg-fill" data-ov-icon="scissors" aria-hidden="true"></i> This clip is being cut. It plays here in a moment; the page checks again by itself.</p></div>`
-        : html`<div class="ovv-player-wrap"${labelsUi.attrs(labelsUi.inForce(clip), { owner: clip.username, opened: true })}><video class="ovv-player" data-ov-player${miniAttr(clip.title || 'Clip', clip.source_streamer_display_name || clip.display_name || clip.username, watchPath, fileOf(clip))} controls preload="metadata" playsinline${avatarAttr(clip.username, config.networkUrl)}${posterAttr(httpsUrl(clip.thumbnail_url))} src="${fileOf(clip) || ''}" data-ovv-video${viewsRefAttr}${nextAttr}${viewAttr}${hlsAttr}>${clipChapters.length && !ownOnly ? html`<track kind="chapters" src="/c/${id}/chapters.vtt">` : ''}</video></div>`}
+        : html`<div class="ovv-player-wrap"${labelsUi.attrs(labelsUi.inForce(clip), { owner: clip.username, opened: true })}><video class="ovv-player" data-ov-player${miniAttr(clip.title || 'Clip', clip.source_streamer_display_name || clip.display_name || clip.username, watchPath, fileOf(clip))} controls preload="metadata" playsinline${avatarAttr(clip.username, config.networkUrl)}${posterAttr(httpsUrl(clip.thumbnail_url))} src="${fileOf(clip) || ''}" data-ovv-video${viewsRefAttr}${nextAttr}${viewAttr}${hlsAttr}>${clipCaptionRows.length && !ownOnly ? html`<track kind="captions" label="Transcript (AI)" src="/c/${id}/captions.vtt" default>` : ''}${clipChapters.length && !ownOnly ? html`<track kind="chapters" src="/c/${id}/chapters.vtt">` : ''}</video></div>`}
 <div class="ovv-head">
 ${titleLine(aiClip ? 'AI clip' : 'Clip', clip.title || 'Clip')}
 ${labelsUi.chips(labelsUi.inForce(clip))}
