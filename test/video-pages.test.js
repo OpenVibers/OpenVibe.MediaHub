@@ -732,15 +732,14 @@ function countOccurrences(haystack, needle) {
         assert.strictEqual(lying.headers.location, '/c/208?t=3', 'relative counts from the window stop, not the lying duration');
         const lyingWall = await getVideo('/c/208?t=2026-10-12T09%3A30%3A20Z');
         assert.strictEqual(lyingWall.status, 200, 'a wall-clock beyond the window does not redirect, whatever the duration field says');
-        // No mappable window (re-check 16:23): a clip with no valid start_time leaves a wall-clock
-        // link on the plain page instead of falling back to source offset 0; relative still counts
-        // from the clip's own length.
+        // No mappable window (re-check 16:50): a clip with no valid start_time leaves both seek
+        // forms on the plain page instead of falling back to source offset 0 or an unverified end.
         const noStartWall = await getVideo('/c/209?t=2026-10-12T09%3A30%3A05Z');
         assert.strictEqual(noStartWall.status, 200, 'a wall-clock on an unmappable clip does not redirect');
         assert.ok(noStartWall.text.includes('<link rel="canonical" href="https://openvibe.video/c/209">'), 'and keeps the plain canonical');
         const noStartRel = await getVideo('/c/209?t=-5s');
-        assert.strictEqual(noStartRel.status, 302);
-        assert.strictEqual(noStartRel.headers.location, '/c/209?t=5', 'relative counts from the clip length, needing no window');
+        assert.strictEqual(noStartRel.status, 200, 'a relative seek with no window does not redirect either (re-check 16:50)');
+        assert.ok(noStartRel.text.includes('<link rel="canonical" href="https://openvibe.video/c/209">'), 'and keeps the plain canonical');
     });
 
     await check('a category page lists its recordings from Search, with the thumbnails Live has', async () => {
