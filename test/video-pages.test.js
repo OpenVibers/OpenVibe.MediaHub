@@ -253,7 +253,7 @@ function startLive() {
         }
         const clipDetail = /^\/api\/clips\/(\d+)$/.exec(p);
         if (clipDetail) {
-            if (clipDetail[1] === '201') return json(200, { clip: { ...publicClip, ...(state.clip201VodId ? { vod_id: state.clip201VodId } : {}), ...(state.clip201Thumb ? { thumbnail_url: state.clip201Thumb } : {}) } });
+            if (clipDetail[1] === '201') return json(200, { clip: { ...publicClip, ...(state.clip201VodId ? { vod_id: state.clip201VodId } : {}), ...(state.clip201Thumb ? { thumbnail_url: state.clip201Thumb } : {}), ...(state.clip201Start ? { start_time: state.clip201Start } : {}), ...(state.clip201Auto ? { auto_generated: true } : {}) } });
             if (clipDetail[1] === '206') return json(200, { clip: { ...publicClip, id: 206, vod_id: 102, title: 'A clip from an unlisted recording' } });
             if (clipDetail[1] === '207') return json(200, { clip: { ...publicClip, id: 207, start_time: 3600, end_time: 3610, duration_seconds: 10, title: 'A late clip' } });
             if (clipDetail[1] === '208') return json(200, { clip: { ...publicClip, id: 208, start_time: 5, end_time: 13, duration_seconds: 100, title: 'A clip whose duration lies' } });
@@ -302,6 +302,8 @@ function startLive() {
             setWithRevokedClip: (v) => { state.withRevokedClip = v; },
             setClip201Thumb: (v) => { state.clip201Thumb = v; },
             setClip201VodId: (v) => { state.clip201VodId = v; },
+            setClip201Start: (v) => { state.clip201Start = v; },
+            setClip201Auto: (v) => { state.clip201Auto = v; },
             setClipFeedThumb: (v) => { state.clipFeedThumb = v; },
             setChatDown: (v) => { state.chatDown = v; },
             commentPosts: state.commentPosts,
@@ -759,6 +761,23 @@ function countOccurrences(haystack, needle) {
             assert.ok(repointed.includes('/v/101?t=10'), 'the recording moment of the original source stands');
         } finally { live.setClip201VodId(0); }
         assert.ok((await getVideo('/sitemap.xml')).text.replace(/&amp;/g, '&').includes('/c/201?t=5'), 'pointed back at its source, the moment serves again');
+        // Same-source trim (23:42): the clip is trimmed in place (same source, new window) --
+        // the warmed snapshot's rebased offsets no longer describe the clip, so its moments
+        // drop from this serve while the recording's moment stands.
+        live.setClip201Start(8);
+        try {
+            const trimmed = (await getVideo('/sitemap.xml')).text.replace(/&amp;/g, '&');
+            assert.ok(!trimmed.includes('/c/201?t=5'), 'a same-source trim drops the stale-offset moments');
+            assert.ok(trimmed.includes('/v/101?t=10'), 'the recording moment of the source stands');
+        } finally { live.setClip201Start(0); }
+        assert.ok((await getVideo('/sitemap.xml')).text.replace(/&amp;/g, '&').includes('/c/201?t=5'), 'window restored: moments serve again');
+        // Auto-generated flip (23:42): AI clips stay out of search -- a clip that became
+        // auto-generated loses its warmed moments at serve time.
+        live.setClip201Auto(true);
+        try {
+            const auto = (await getVideo('/sitemap.xml')).text.replace(/&amp;/g, '&');
+            assert.ok(!auto.includes('/c/201?t=5'), 'a clip that became auto-generated loses its moments');
+        } finally { live.setClip201Auto(false); }
         // Deadline (21:44): detail reads that stall past the serve deadline drop their moments
         // instead of holding the sitemap open.
         live.setDetailSlowMs(3000);

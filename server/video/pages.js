@@ -2694,6 +2694,13 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
                             // still point at that recording, and that recording must still be public.
                             const srcId = Number(c.sourceId);
                             if (!Number.isSafeInteger(srcId) || srcId <= 0 || Number(clip.vod_id) !== srcId) return;
+                            // The window the offsets were rebased through must be the window now
+                            // (23:42): a same-source trim shifts every clip-relative offset, so the
+                            // warmed moments drop instead of pointing at the wrong moments. AI
+                            // clips stay out of search: a clip that became auto-generated drops too.
+                            if (clip.auto_generated) return;
+                            const freshWin = clipWindowOf(clip);
+                            if (c.winStart === undefined || !freshWin || freshWin.start !== c.winStart || freshWin.stop !== c.winStop) return;
                             freshThumbs.set(`clip:${c.id}`, clip.thumbnail_url || null);
                             if (Date.now() > deadlineAt) return;
                             const sd = await live.currentVod(srcId).catch(() => null);
@@ -2841,7 +2848,7 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
                         return { loc, lastmod: day(vod.updated_at || vod.created_at), ...(thumb ? { images: [thumb] } : {}) };
                     });
                 }
-                const { rows: foundRows, thumbnail_url, vod_id: sourceVodId } = await clipMomentRows(live, job.id, deadline);
+                const { rows: foundRows, thumbnail_url, vod_id: sourceVodId, window: clipWin } = await clipMomentRows(live, job.id, deadline);
                 const rows = foundRows.slice(0, 200);
                 const at = job.it.watch_id ? `/watch?v=${job.it.watch_id}` : `/c/${job.id}`;
                 const cut = at.includes('?') ? '&' : '?';
@@ -2851,7 +2858,7 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
                 // entry keeps the one accurate video entry; the moment carries the fresh thumbnail.
                 return rows.map((row) => {
                     const loc = `${base}${at}${cut}t=${row.offset_seconds}`;
-                    momentChecks.set(loc, { kind: 'clip', id: job.id, sourceId: Number(sourceVodId) });
+                    momentChecks.set(loc, { kind: 'clip', id: job.id, sourceId: Number(sourceVodId), winStart: clipWin ? clipWin.start : undefined, winStop: clipWin ? clipWin.stop : undefined });
                     return { loc, lastmod: day(job.it.updated_at || job.it.created_at), ...(thumb ? { images: [thumb] } : {}) };
                 });
             };

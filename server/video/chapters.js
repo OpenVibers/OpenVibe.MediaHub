@@ -281,7 +281,7 @@ async function clipMomentRows(live, clipId, deadline = 0) {
         const resolved = await resolveChapters({ id: String(vodId), vod: sourceVod, live, chat: { streamEvents: async () => [] }, own: false, asPerson: null, stored: null }).catch(() => null);
         // Thumbnail, preview and uploader ride along from this fresh read (re-check): a caller must
         // never fall back to the cached catalog copy of the clip, which can be minutes stale.
-        return { rows: clipChaptersOf(resolved && resolved.chapters, clip), thumbnail_url: clip.thumbnail_url || null, preview_url: clip.preview_url || null, username: clip.username || null, vod_id: vodId };
+        return { rows: clipChaptersOf(resolved && resolved.chapters, clip), thumbnail_url: clip.thumbnail_url || null, preview_url: clip.preview_url || null, username: clip.username || null, vod_id: vodId, window: clipWindowOf(clip) };
     } catch { return { rows: [], thumbnail_url: null, preview_url: null, username: null, vod_id: null }; }
 }
 
