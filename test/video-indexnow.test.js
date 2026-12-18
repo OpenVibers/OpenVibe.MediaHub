@@ -111,6 +111,24 @@ function request(base, path, host) {
         ], 'moments ride beside their watch page; a failed memories read loses only the moments');
     });
 
+    await check('a recording made private during the memories read announces nothing and is not remembered (21:39)', async () => {
+        const feeds = { vods: [item('vod', 101, 'streamer')], clips: [] };
+        const live = fakeLive(feeds);
+        const indexnow = fakeIndexNow();
+        const v = createVideoIndexNow({ config, live, indexnow, log: quiet });
+        assert.deepStrictEqual(await v.sweep(), { pinged: 0 }, 'prime');
+        feeds.vods.unshift(item('vod', 104, 'streamer'));
+        live.vodMemories = async () => { live.privateIds.add('v104'); return { memories: [{ offset_seconds: 10, description: 'Moment' }] }; };
+        assert.deepStrictEqual(await v.sweep(), { pinged: 0 }, 'revoked during enrichment: nothing dispatched');
+        assert.deepStrictEqual(indexnow.pinged, [], 'no watch, moment or channel URL for the revoked recording');
+        live.privateIds.delete('v104');
+        live.vodMemories = async () => ({ memories: [{ offset_seconds: 10, description: 'Moment' }] });
+        assert.deepStrictEqual(await v.sweep(), { pinged: 1 }, 'not marked seen: re-publication announces');
+        assert.deepStrictEqual(indexnow.pinged, [
+            'https://openvibe.video/v/104', 'https://openvibe.video/v/104?t=10', 'https://openvibe.video/@streamer', 'https://openvibe.video/sitemap.xml',
+        ]);
+    });
+
     await check('without a key nothing is read and nothing starts', async () => {
         const live = fakeLive({ vods: [], clips: [] });
         const v = createVideoIndexNow({ config, live, indexnow: fakeIndexNow(false), log: quiet });

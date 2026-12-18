@@ -33,6 +33,7 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
                 return { pinged: 0, skipped: 'feed' };
             }
             const urls = [];
+            const pending = [];
             let fresh = 0;
             for (const it of pages.flatMap((p) => (p && Array.isArray(p.items) ? p.items : []))) {
                 const id = Number(it && it.id);
@@ -48,20 +49,32 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
                     : it.kind === 'vod' && live.currentVod ? await live.currentVod(id).catch(() => null) : null;
                 const freshItem = freshData && (it.kind === 'clip' ? freshData.clip : freshData.vod);
                 if (!freshItem || freshItem.visibility !== 'public') continue;
-                seen.add(path);
-                fresh++;
-                urls.push(`${base}${path}`);
+                const itemUrls = [`${base}${path}`];
                 if (it.kind === 'vod' && live.vodMemories) {
                     try {
                         const mem = await live.vodMemories(id);
                         for (const m of (mem && Array.isArray(mem.memories) ? mem.memories : []).slice(0, 200)) {
                             const off = Number(m && m.offset_seconds);
-                            if (Number.isFinite(off) && off >= 0) urls.push(`${base}${path}${path.includes('?') ? '&' : '?'}t=${off}`);
+                            if (Number.isFinite(off) && off >= 0) itemUrls.push(`${base}${path}${path.includes('?') ? '&' : '?'}t=${off}`);
                         }
                     } catch { /* moments are best-effort; the watch page announcement above stands */ }
                 }
                 const u = it.channel && it.channel.username;
-                if (u && USERNAME_RE.test(u)) urls.push(`${base}/@${u}`);
+                if (u && USERNAME_RE.test(u)) itemUrls.push(`${base}/@${u}`);
+                pending.push({ path, itemUrls, kind: it.kind, id });
+            }
+            // Rechecked again right before dispatch (21:39): the memories read above is a
+            // dependent await long enough for the recording to go private mid-sweep -- such
+            // an item announces nothing now and is not marked seen, so re-publication (or a
+            // later sweep's fresh public read) still announces it.
+            for (const cand of pending) {
+                const again = cand.kind === 'clip' && live.currentClip ? await live.currentClip(cand.id).catch(() => null)
+                    : cand.kind === 'vod' && live.currentVod ? await live.currentVod(cand.id).catch(() => null) : null;
+                const againItem = again && (cand.kind === 'clip' ? again.clip : again.vod);
+                if (!againItem || againItem.visibility !== 'public') continue;
+                seen.add(cand.path);
+                fresh++;
+                urls.push(...cand.itemUrls);
             }
             primed = true;
             while (seen.size > maxRemembered) seen.delete(seen.values().next().value);
