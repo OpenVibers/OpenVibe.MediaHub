@@ -867,7 +867,24 @@ function countOccurrences(haystack, needle) {
     });
 
     await check('the sitemap carries a video entry for each listed recording and clip', async () => {
-        const map = (await getVideo('/sitemap.xml')).text;
+        // Isolation from the M64 check above: its thumbnail overrides are cleared, but a built
+        // sitemap snapshot can still carry the clip thumbnail it rebuilt with. Expire the caches
+        // and poll until a rebuilt snapshot answers, so the baseline below sees baseline fixtures.
+        live.setClip201Thumb(null);
+        live.setClipFeedThumb(null);
+        const nowRealIsolation = Date.now;
+        try {
+            Date.now = () => nowRealIsolation() + 22 * 60 * 1000;
+            await getVideo('/sitemap.xml');
+        } finally { Date.now = nowRealIsolation; }
+        let map = '';
+        for (let i = 0; i < 50 && !map; i++) {
+            const text = (await getVideo('/sitemap.xml')).text;
+            const entry = text.split('<url>').find((u) => u.includes('<loc>https://openvibe.video/c/201</loc>')) || '';
+            if (entry && !entry.includes('<image:image>') && !entry.includes('<video:video>')) map = text;
+            else await new Promise((r) => setTimeout(r, 300));
+        }
+        assert.ok(map, 'a rebuilt sitemap without the M64 thumbnail overrides');
         assert.ok(map.includes('xmlns:video="http://www.google.com/schemas/sitemap-video/1.1"'));
         assert.ok(map.includes('xmlns:image="http://www.google.com/schemas/sitemap-image/1.1"'));
         assert.ok(!map.includes('<video:live>'), 'recordings and clips are not currently live');
