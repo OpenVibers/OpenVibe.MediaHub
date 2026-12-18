@@ -1041,7 +1041,11 @@ function createVideoRoutes(ctx) {
                 const streamOffset = num(p.stream_offset_sec);
                 const start = num(p.start_sec);
                 const duration = num(p.duration_sec);
-                return streamOffset != null && streamOffset >= 0 && start != null && start >= 0 && duration != null && duration > 0 ? { start, duration } : null;
+                // The producer's gap reason for this part (plan-continuity), whitelisted: a reason
+                // outside the known words stays blank rather than being invented or echoed raw.
+                const why = String(p.why || p.reason || '').trim().toLowerCase();
+                const reason = why === 'restart' || why === 'network' || why === 'away' ? why : '';
+                return streamOffset != null && streamOffset >= 0 && start != null && start >= 0 && duration != null && duration > 0 ? { start, duration, streamOffset, reason } : null;
             })
             .filter(Boolean)
             .sort((a, b) => a.start - b.start);
@@ -1947,7 +1951,14 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         const liveChannel = `${livePublic}/@${vod.username}`;
         const facts = watchFacts(publicViewsOf(vod), streamDate(vod.stream_started_at) || vod.created_at, vod.duration_seconds, vod.visibility, ownerWatched, resumedFactOf(vod));
         const joinedParts = verifiedPartsOf(vod);
-        const partsList = joinedParts.length >= 2 ? html`<div class="ovv-about-parts"><h3>Parts</h3>${joinedParts.map((p, i) => html`<a href="${watchPath}${watchPath.includes('?') ? '&' : '?'}t=${Math.round(p.start * 1000) / 1000}">Part ${i + 1} · ${clock(p.start)} · ${durationWords(p.duration)}</a>`)}</div>` : '';
+        // Between verified parts, a positive stream gap gets a quiet row of its own (M72, plan-continuity):
+        // how long the broadcast was away, and why when the producer said. Display only, never a link.
+        const partsList = joinedParts.length >= 2 ? html`<div class="ovv-about-parts"><h3>Parts</h3>${joinedParts.map((p, i) => {
+            const prev = joinedParts[i - 1];
+            const gapSec = prev ? p.streamOffset - (prev.streamOffset + prev.duration) : 0;
+            const gapRow = prev && Number.isFinite(gapSec) && gapSec > 0 ? html`<span class="ovv-about-part-gap">Gap · ${durationWords(gapSec)}${p.reason ? html` · ${p.reason}` : ''}</span>` : '';
+            return html`${gapRow}<a href="${watchPath}${watchPath.includes('?') ? '&' : '?'}t=${Math.round(p.start * 1000) / 1000}">Part ${i + 1} · ${clock(p.start)} · ${durationWords(p.duration)}</a>`;
+        })}</div>` : '';
 
         const nextAttr = up.nextUrl ? html` data-ovv-next="${up.nextUrl}"` : '';
         const viewAttr = html` data-ovv-view="${livePublic}/api/views/vod/${id}"`;

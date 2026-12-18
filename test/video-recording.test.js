@@ -229,6 +229,10 @@ function vreq(base, path, { method = 'GET', cookie, form } = {}) {
         assert.ok(page.includes('ovv-about-parts'), 'the parts list renders for the joined recording');
         assert.ok(page.includes('Part 1') && page.includes('Part 2'), 'both verified parts are listed');
         assert.ok(page.includes('href="/v/6025?t=678"'), 'part 2 links to its video-time start');
+        assert.ok(page.includes('ovv-about-part-gap') && page.includes('Gap · 3 seconds'), 'the 3-second stream gap between the parts is listed (M72)');
+        assert.ok(!page.includes('Gap · 3 seconds · restart'), 'no reason is claimed without a producer reason');
+        const restarted = (await vreq(t.base, '/v/6030')).text;
+        assert.ok(restarted.includes('Gap · 3 seconds · restart'), 'a producer-confirmed restart reason rides its gap row');
         const partial = (await vreq(t.base, '/v/6037')).text;
         assert.ok(partial.includes('Part 2') && !partial.includes('Part 3'), 'a blank-offset part is never listed');
         assert.ok(partial.includes('href="/v/6037?t=678.5"'), 'a fractional part start is linked exactly, never floored (re-check)');
