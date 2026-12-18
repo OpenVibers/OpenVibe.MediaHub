@@ -14,7 +14,7 @@
  */
 const { USERNAME_RE } = require('./live-client');
 
-function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs = 10 * 60_000, limit = 50, maxRemembered = 5000 }) {
+function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs = 10 * 60_000, limit = 50, maxRemembered = 5000, recheckDelayMs = 10_500 }) {
     const base = config.video.url.replace(/\/$/, '');
     const seen = new Set();
     let primed = false;
@@ -63,10 +63,13 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
                 if (u && USERNAME_RE.test(u)) itemUrls.push(`${base}/@${u}`);
                 pending.push({ path, itemUrls, kind: it.kind, id });
             }
-            // Rechecked again right before dispatch (21:39): the memories read above is a
-            // dependent await long enough for the recording to go private mid-sweep -- such
-            // an item announces nothing now and is not marked seen, so re-publication (or a
-            // later sweep's fresh public read) still announces it.
+            // Rechecked again right before dispatch (21:39, 23:21): the memories read above is a
+            // dependent await long enough for the recording to go private mid-sweep, and a
+            // repeat detail read can still be served from Live's ten-second shared cache --
+            // so the recheck waits that window out first, then reads fresh. The recheck is a
+            // plain detail read: it records no view. Such an item announces nothing now and
+            // is not marked seen, so re-publication still announces it on a later sweep.
+            if (pending.length && recheckDelayMs > 0) await new Promise((r) => setTimeout(r, recheckDelayMs));
             for (const cand of pending) {
                 const again = cand.kind === 'clip' && live.currentClip ? await live.currentClip(cand.id).catch(() => null)
                     : cand.kind === 'vod' && live.currentVod ? await live.currentVod(cand.id).catch(() => null) : null;

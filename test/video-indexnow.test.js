@@ -47,7 +47,7 @@ function request(base, path, host) {
         const feeds = { vods: [item('vod', 101, 'streamer')], clips: [item('clip', 201, 'clipper')] };
         const live = fakeLive(feeds);
         const indexnow = fakeIndexNow();
-        const v = createVideoIndexNow({ config, live, indexnow, log: quiet });
+        const v = createVideoIndexNow({ config, live, indexnow, log: quiet, recheckDelayMs: 0 });
         assert.deepStrictEqual(await v.sweep(), { pinged: 0 });
         assert.deepStrictEqual(indexnow.pinged, [], 'what was already there is not announced');
 
@@ -69,7 +69,7 @@ function request(base, path, host) {
         const feeds = { vods: [item('vod', 101, 'streamer')], clips: [] };
         const live = fakeLive(feeds);
         const indexnow = fakeIndexNow();
-        const v = createVideoIndexNow({ config, live, indexnow, log: quiet });
+        const v = createVideoIndexNow({ config, live, indexnow, log: quiet, recheckDelayMs: 0 });
         assert.deepStrictEqual(await v.sweep(), { pinged: 0 }, 'prime');
         feeds.vods.unshift(item('vod', 103, 'streamer'));
         live.privateIds.add('v103');
@@ -84,7 +84,7 @@ function request(base, path, host) {
         const feeds = { vods: [item('vod', 101, 'streamer')], clips: [] };
         const live = fakeLive(feeds);
         const indexnow = fakeIndexNow();
-        const v = createVideoIndexNow({ config, live, indexnow, log: quiet });
+        const v = createVideoIndexNow({ config, live, indexnow, log: quiet, recheckDelayMs: 0 });
         live.down = true;
         assert.deepStrictEqual(await v.sweep(), { pinged: 0, skipped: 'feed' });
         live.down = false;
@@ -100,7 +100,7 @@ function request(base, path, host) {
             throw new Error('memories down');
         };
         const indexnow = fakeIndexNow();
-        const v = createVideoIndexNow({ config, live, indexnow, log: quiet });
+        const v = createVideoIndexNow({ config, live, indexnow, log: quiet, recheckDelayMs: 0 });
         assert.deepStrictEqual(await v.sweep(), { pinged: 0 }, 'priming announces nothing, moments included');
         feeds.vods.unshift(item('vod', 103, 'streamer'), item('vod', 102, 'streamer'));
         assert.deepStrictEqual(await v.sweep(), { pinged: 2 });
@@ -115,7 +115,7 @@ function request(base, path, host) {
         const feeds = { vods: [item('vod', 101, 'streamer')], clips: [] };
         const live = fakeLive(feeds);
         const indexnow = fakeIndexNow();
-        const v = createVideoIndexNow({ config, live, indexnow, log: quiet });
+        const v = createVideoIndexNow({ config, live, indexnow, log: quiet, recheckDelayMs: 0 });
         assert.deepStrictEqual(await v.sweep(), { pinged: 0 }, 'prime');
         feeds.vods.unshift(item('vod', 104, 'streamer'));
         live.vodMemories = async () => { live.privateIds.add('v104'); return { memories: [{ offset_seconds: 10, description: 'Moment' }] }; };
@@ -129,9 +129,37 @@ function request(base, path, host) {
         ]);
     });
 
+    await check('a revocation inside Live\'s ten-second cache does not dispatch; the boundary crossing is authoritative (23:21)', async () => {
+        const feeds = { vods: [item('vod', 101, 'streamer')], clips: [] };
+        const live = fakeLive(feeds);
+        const backing = { visibility: 'public' };
+        const cache = new Map();
+        const cached = (key, load) => {
+            const hit = cache.get(key);
+            if (hit && Date.now() - hit.at < 10_000) return hit.value;
+            const value = load();
+            cache.set(key, { at: Date.now(), value });
+            return value;
+        };
+        live.currentVod = async (id) => cached(`v:${id}`, () => ({ vod: { id: Number(id), visibility: backing.visibility } }));
+        live.vodMemories = async () => ({ memories: [{ offset_seconds: 10, description: 'Moment' }] });
+        const indexnow = fakeIndexNow();
+        const v = createVideoIndexNow({ config, live, indexnow, log: quiet, recheckDelayMs: 600 });
+        assert.deepStrictEqual(await v.sweep(), { pinged: 0 }, 'prime');
+        feeds.vods.unshift(item('vod', 104, 'streamer'));
+        await live.currentVod(104);
+        cache.get('v:104').at = Date.now() - 9_400;
+        backing.visibility = 'private';
+        assert.deepStrictEqual(await v.sweep(), { pinged: 0 }, 'eligibility reads the cached public copy; the recheck past the ten-second boundary refuses');
+        assert.deepStrictEqual(indexnow.pinged, []);
+        backing.visibility = 'public';
+        cache.get('v:104').at = Date.now() - 10_500;
+        assert.deepStrictEqual(await v.sweep(), { pinged: 1 }, 'not remembered while revoked: re-publication announces');
+    });
+
     await check('without a key nothing is read and nothing starts', async () => {
         const live = fakeLive({ vods: [], clips: [] });
-        const v = createVideoIndexNow({ config, live, indexnow: fakeIndexNow(false), log: quiet });
+        const v = createVideoIndexNow({ config, live, indexnow: fakeIndexNow(false), log: quiet, recheckDelayMs: 0 });
         assert.deepStrictEqual(await v.sweep(), { pinged: 0 });
         assert.strictEqual(v.start(), false);
         assert.strictEqual(live.calls, 0);
@@ -141,7 +169,7 @@ function request(base, path, host) {
         const feeds = { vods: [], clips: [] };
         for (let i = 1; i <= 30; i++) feeds.vods.push(item('vod', i, 'streamer'));
         const indexnow = fakeIndexNow();
-        const v = createVideoIndexNow({ config, live: fakeLive(feeds), indexnow, log: quiet, maxRemembered: 10 });
+        const v = createVideoIndexNow({ config, live: fakeLive(feeds), indexnow, log: quiet, maxRemembered: 10, recheckDelayMs: 0 });
         await v.sweep();
         feeds.vods = [item('vod', 31, 'streamer')];
         assert.deepStrictEqual(await v.sweep(), { pinged: 1 });
