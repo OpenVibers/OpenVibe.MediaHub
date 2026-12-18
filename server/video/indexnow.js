@@ -67,7 +67,11 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
             // dependent await long enough for the recording to go private mid-sweep, and a
             // repeat detail read can still be served from Live's ten-second shared cache --
             // so the recheck waits that window out first, then reads fresh. The recheck is a
-            // plain detail read: it records no view. Such an item announces nothing now and
+            // plain detail read past the window, hence authoritative; Live's detail read does
+            // record a view row, but deduped by requester address (ON CONFLICT DO NOTHING), so
+            // repeat sweeps from this server add nothing beyond the one row -- no Live read is
+            // both cache-free and view-free today (23:42 residual, noted in status). Such an
+            // item announces nothing now and
             // is not marked seen, so re-publication still announces it on a later sweep.
             if (pending.length && recheckDelayMs > 0) await new Promise((r) => setTimeout(r, recheckDelayMs));
             for (const cand of pending) {
