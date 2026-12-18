@@ -75,6 +75,15 @@ function startLive() {
                 { vod_id: 6037, start_sec: 678, duration_sec: 1221, stream_offset_sec: '' },
                 { vod_id: 6038, start_sec: 1899, duration_sec: 100, stream_offset_sec: -50 },
             ] } },
+        6037: { id: 6037, stream_id: 2795, title: 'BIRD DRAMA (two verified parts and a blank-offset third)', duration_seconds: 1899, created_at: '2026-10-26T20:54:07.000Z',
+            stream_started_at: '2026-10-26 20:53:39', stream_ended_at: '2026-10-26 21:26:00', stream_offset_sec: 28,
+            playback_url: 'https://openvibe.media/v/6037', file_url: 'https://openvibe.media/v/6037', file_path: 'vod_6037.mp4',
+            visibility: 'public', username: 'Maticus', display_name: 'Maticus',
+            recording: { id: 'med_REC37', vod_id: 6037, joined: true, duration_seconds: 1899, start_sec: 0, parts: [
+                { vod_id: 6037, start_sec: 0, duration_sec: 678, stream_offset_sec: 28 },
+                { vod_id: 6038, start_sec: 678.5, duration_sec: 1221, stream_offset_sec: 709 },
+                { vod_id: 6039, start_sec: 1899, duration_sec: 100, stream_offset_sec: '' },
+            ] } },
     };
     const at = (sec) => new Date(Date.parse('2026-10-26T20:53:39Z') + sec * 1000).toISOString();
     const messages = [
@@ -213,6 +222,18 @@ function vreq(base, path, { method = 'GET', cookie, form } = {}) {
         assert.ok(!broken.includes('Resumed') && !broken.includes('Recorded in'), 'with only one verified part, nothing is claimed');
         const invalid = (await vreq(t.base, '/v/6036')).text;
         assert.ok(!invalid.includes('Resumed') && !invalid.includes('Recorded in'), 'blank and negative offsets never verify a part, so nothing is claimed');
+    });
+
+    await check('a joined recording lists its verified parts in About, linked by video time (M65)', async () => {
+        const page = (await vreq(t.base, '/v/6025')).text;
+        assert.ok(page.includes('ovv-about-parts'), 'the parts list renders for the joined recording');
+        assert.ok(page.includes('Part 1') && page.includes('Part 2'), 'both verified parts are listed');
+        assert.ok(page.includes('href="/v/6025?t=678"'), 'part 2 links to its video-time start');
+        const partial = (await vreq(t.base, '/v/6037')).text;
+        assert.ok(partial.includes('Part 2') && !partial.includes('Part 3'), 'a blank-offset part is never listed');
+        assert.ok(partial.includes('href="/v/6037?t=678.5"'), 'a fractional part start is linked exactly, never floored (re-check)');
+        const notJoined = (await vreq(t.base, '/v/6026')).text;
+        assert.ok(!notJoined.includes('ovv-about-parts'), 'a part page whose recording names another VOD lists no parts');
     });
 
     await t.close();

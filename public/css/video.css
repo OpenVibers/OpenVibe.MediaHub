@@ -890,6 +890,7 @@ html[data-ov-motion=off] .ovv-stat:hover{transform: none}
 .ovv-watch .ovv-about-rest { display: grid; gap: 10px; padding-top: 10px; }
 .ovv-watch .ovv-about-rest h3 { margin: 0; font-size: .88rem; }
 .ovv-watch .ovv-about-chapters { display: grid; gap: 4px; }
+.ovv-watch .ovv-about-parts { display: grid; gap: 4px; }
 .ovv-watch .ovv-about-rest .ovv-about-text { line-height: 1.55; }
 .ovv-watch .ovv-about-source .ovv-source { margin: 5px 0 0; font-size: .82rem; }
 .ovv-watch .ovv-about::details-content { height: 0; overflow: hidden; interpolate-size: allow-keywords; transition: content-visibility .25s allow-discrete, height .25s ease; }
