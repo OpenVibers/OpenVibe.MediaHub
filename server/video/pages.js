@@ -968,7 +968,7 @@ function createVideoRoutes(ctx) {
             : html`<span class="ovv-ownerbar-who"><i class="ovg-fill" data-ov-icon="user" aria-hidden="true"></i> Your ${what}</span>`;
         return html`<div class="ovv-ownerbar${staff ? ' is-staff' : ''}" role="group" aria-label="${staff ? `Staff tools on this ${what}` : `Your ${what}`}">${who}${visibilityBadge(item.visibility)}<span class="ovv-ownerbar-tools">${editButton(what)}${deleteAction({ action: `/${kind === 'vod' ? 'v' : 'c'}/${id}`, what })}</span></div>`;
     };
-    const watchFacts = (views, date, duration, visibility, watched = null) => {
+    const watchFacts = (views, date, duration, visibility, watched = null, resumed = null) => {
         const count = Math.max(0, Number(views) || 0);
         const watchedCount = watched == null ? null : Math.max(0, Number(watched) || 0);
         const stamp = date instanceof Date ? date.getTime() : Date.parse(String(date || ''));
@@ -978,8 +978,39 @@ function createVideoRoutes(ctx) {
         const age = days == null ? '' : days === 0 ? 'today' : days < 7 ? `${days} ${days === 1 ? 'day' : 'days'} ago` : days < 35 ? `${weeks} ${weeks === 1 ? 'week' : 'weeks'} ago` : days < 365 ? `${months} ${months === 1 ? 'month' : 'months'} ago` : dayLabel(date);
         const seconds = Math.max(0, Math.floor(Number(duration) || 0));
         const length = seconds ? seconds < 60 ? `${seconds} s` : seconds < 3600 ? `${Math.round(seconds / 60)} min` : `${Math.floor(seconds / 3600)} h ${Math.round((seconds % 3600) / 60)} min` : '';
-        return html`<span>${count.toLocaleString('en-US')} ${count === 1 ? 'view' : 'views'}</span>${watchedCount != null ? html`<span>· ${watchedCount.toLocaleString('en-US')} watched</span>` : ''}${age ? html`<span>· ${age}</span>` : ''}${visibilityBadge(visibility)}${length ? html`<span>· ${length}</span>` : ''}`;
+        return html`<span>${count.toLocaleString('en-US')} ${count === 1 ? 'view' : 'views'}</span>${watchedCount != null ? html`<span>· ${watchedCount.toLocaleString('en-US')} watched</span>` : ''}${age ? html`<span>· ${age}</span>` : ''}${visibilityBadge(visibility)}${length ? html`<span>· ${length}</span>` : ''}${resumed ? html`<span>· ${resumed}</span>` : ''}`;
     };
+    /** A joined recording's own account of its parts (plan-continuity): null unless Live's parts
+     * list verifies at least two parts (the same checks chapters map through: nonblank, finite,
+     * nonnegative offsets and a finite positive duration -- a blank reads as 0 to Number(), so it
+     * must be refused explicitly); the gap is the stream time between parts, left out of the video.
+     * Wording stays neutral ("Recorded in N parts") unless the producer's own reason on every
+     * later part confirms a restart: a part boundary alone also happens on reconnects and manual
+     * joins, and proves nothing about why the recording split. Display only -- no seek from it. */
+    function resumedFactOf(vod) {
+        const rec = vod && vod.recording;
+        if (!rec || !rec.joined || String(rec.vod_id) !== String(vod.id) || !Array.isArray(rec.parts)) return null;
+        const num = (v) => (v != null && String(v).trim() !== '' && Number.isFinite(Number(v)) ? Number(v) : null);
+        const parts = rec.parts
+            .map((p) => {
+                if (!p) return null;
+                const streamOffset = num(p.stream_offset_sec);
+                const start = num(p.start_sec);
+                const duration = num(p.duration_sec);
+                if (streamOffset == null || streamOffset < 0 || start == null || start < 0 || duration == null || duration <= 0) return null;
+                const why = String(p.why || p.reason || '').trim().toLowerCase();
+                return { streamOffset, duration, restart: p.restart === true || why === 'restart' };
+            })
+            .filter(Boolean)
+            .sort((a, b) => a.streamOffset - b.streamOffset);
+        if (parts.length < 2) return null;
+        let gap = 0;
+        for (let i = 1; i < parts.length; i++) gap += Math.max(0, parts[i].streamOffset - (parts[i - 1].streamOffset + parts[i - 1].duration));
+        const tail = gap > 0 ? ` · ${Math.round(gap)} s gap` : '';
+        return parts.slice(1).every((p) => p.restart)
+            ? `Resumed ${parts.length - 1}× after a restart${tail}`
+            : `Recorded in ${parts.length} parts${tail}`;
+    }
     // The public count under the player: Media's public views (Live's read carries counts from Media when it has
     // them), with Live's old view_count only as the fallback. The owner's own "N watched" asks Media real=1 with the
     // person's own Network token; anyone else's page never asks.
@@ -1879,7 +1910,7 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         const unlisted = vod.visibility === 'unlisted';
         const channelName = vod.display_name || vod.username || null;
         const liveChannel = `${livePublic}/@${vod.username}`;
-        const facts = watchFacts(publicViewsOf(vod), streamDate(vod.stream_started_at) || vod.created_at, vod.duration_seconds, vod.visibility, ownerWatched);
+        const facts = watchFacts(publicViewsOf(vod), streamDate(vod.stream_started_at) || vod.created_at, vod.duration_seconds, vod.visibility, ownerWatched, resumedFactOf(vod));
 
         const nextAttr = up.nextUrl ? html` data-ovv-next="${up.nextUrl}"` : '';
         const viewAttr = html` data-ovv-view="${livePublic}/api/views/vod/${id}"`;

@@ -50,6 +50,31 @@ function startLive() {
             recording: { id: 'med_REC8', vod_id: 6025, joined: true, duration_seconds: 1899, start_sec: 678, parts: [
                 { vod_id: 6034, start_sec: 678, duration_sec: 1221, stream_offset_sec: -5 },
             ] } },
+        6028: { id: 6028, stream_id: 2795, title: 'BIRD DRAMA (one verified part)', duration_seconds: 1899, created_at: '2026-10-26T20:54:07.000Z',
+            stream_started_at: '2026-10-26 20:53:39', stream_ended_at: '2026-10-26 21:26:00', stream_offset_sec: 28,
+            playback_url: 'https://openvibe.media/v/6028', file_url: 'https://openvibe.media/v/6028', file_path: 'vod_6028.mp4',
+            visibility: 'public', username: 'Maticus', display_name: 'Maticus',
+            recording: { id: 'med_REC9', vod_id: 6028, joined: true, duration_seconds: 1899, start_sec: 0, parts: [
+                { vod_id: 6028, start_sec: 0, duration_sec: 678, stream_offset_sec: 28 },
+                { vod_id: 6029, start_sec: 678, duration_sec: 1221 },
+            ] } },
+        6030: { id: 6030, stream_id: 2795, title: 'BIRD DRAMA (producer-confirmed restart)', duration_seconds: 1899, created_at: '2026-10-26T20:54:07.000Z',
+            stream_started_at: '2026-10-26 20:53:39', stream_ended_at: '2026-10-26 21:26:00', stream_offset_sec: 28,
+            playback_url: 'https://openvibe.media/v/6030', file_url: 'https://openvibe.media/v/6030', file_path: 'vod_6030.mp4',
+            visibility: 'public', username: 'Maticus', display_name: 'Maticus',
+            recording: { id: 'med_RECR', vod_id: 6030, joined: true, duration_seconds: 1899, start_sec: 0, parts: [
+                { vod_id: 6030, start_sec: 0, duration_sec: 678, stream_offset_sec: 28 },
+                { vod_id: 6032, start_sec: 678, duration_sec: 1221, stream_offset_sec: 709, why: 'restart' },
+            ] } },
+        6036: { id: 6036, stream_id: 2795, title: 'BIRD DRAMA (blank and negative offsets)', duration_seconds: 1899, created_at: '2026-10-26T20:54:07.000Z',
+            stream_started_at: '2026-10-26 20:53:39', stream_ended_at: '2026-10-26 21:26:00', stream_offset_sec: 28,
+            playback_url: 'https://openvibe.media/v/6036', file_url: 'https://openvibe.media/v/6036', file_path: 'vod_6036.mp4',
+            visibility: 'public', username: 'Maticus', display_name: 'Maticus',
+            recording: { id: 'med_RECB', vod_id: 6036, joined: true, duration_seconds: 1899, start_sec: 0, parts: [
+                { vod_id: 6036, start_sec: 0, duration_sec: 678, stream_offset_sec: 28 },
+                { vod_id: 6037, start_sec: 678, duration_sec: 1221, stream_offset_sec: '' },
+                { vod_id: 6038, start_sec: 1899, duration_sec: 100, stream_offset_sec: -50 },
+            ] } },
     };
     const at = (sec) => new Date(Date.parse('2026-10-26T20:53:39Z') + sec * 1000).toISOString();
     const messages = [
@@ -174,6 +199,20 @@ function vreq(base, path, { method = 'GET', cookie, form } = {}) {
         const before2 = await vreq(t.base, '/v/6025/clip', { method: 'POST', cookie: samCookie, form: { start: '2026-10-26T20:00:00Z', end: '2026-10-26T21:05:48Z' } });
         assert.ok(before2.text.includes('before the stream started'), 'a date before the stream start is refused');
         assert.strictEqual(clipCalls(), before + 1, 'and still nothing sent');
+    });
+
+    await check('the joined recording\'s facts name its parts and the gap left out, neutral unless the producer confirms a restart (M61)', async () => {
+        const page = (await vreq(t.base, '/v/6025')).text;
+        assert.ok(page.includes('Recorded in 2 parts'), 'a boundary with no producer reason stays neutral');
+        assert.ok(!page.includes('Resumed'), 'a reconnect or manual join is not called a restart');
+        assert.ok(page.includes('3 s gap'), 'the 3 s between parts (709 - (28 + 678)) is named');
+        const restarted = (await vreq(t.base, '/v/6030')).text;
+        assert.ok(restarted.includes('Resumed 1× after a restart'), 'a producer-confirmed restart is named as one');
+        assert.ok(restarted.includes('3 s gap'), 'its gap is named too');
+        const broken = (await vreq(t.base, '/v/6028')).text;
+        assert.ok(!broken.includes('Resumed') && !broken.includes('Recorded in'), 'with only one verified part, nothing is claimed');
+        const invalid = (await vreq(t.base, '/v/6036')).text;
+        assert.ok(!invalid.includes('Resumed') && !invalid.includes('Recorded in'), 'blank and negative offsets never verify a part, so nothing is claimed');
     });
 
     await t.close();
