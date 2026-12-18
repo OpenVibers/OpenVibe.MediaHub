@@ -255,6 +255,21 @@ function parseVtt(text) {
     return segs.length ? segs : null;
 }
 
+/** The one canonical language validator for downloads (05:45): AI's own canonicalTag when
+ *  wired, else the same Intl rule. The menu, the ZIP and the direct route all speak through
+ *  it, so a stored script+region tag (zh-Hant-TW) the menu offers is never 404'd by the
+ *  direct route's older one-subtag shape. */
+function canonicalLang(deps, v) {
+    const ct = deps && deps.videoAi && deps.videoAi.canonicalTag;
+    if (typeof ct === 'function') { try { return ct(v); } catch { return null; } }
+    const raw = String(v || '').trim();
+    if (!raw || raw.length > 35) return null;
+    try {
+        const [c] = Intl.getCanonicalLocales(raw);
+        return c && /^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/.test(c) ? c : null;
+    } catch { return null; }
+}
+
 /**
  * Stored NON-source caption languages for an item (M37): resolve its Media object by legacy
  * ref, read AI's inventory. [{ lang, name }] (name = display name); [] on any failure.
@@ -269,14 +284,20 @@ async function translationEntriesFor(deps, kind, item, token = null) {
         const objectId = item && /^med_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(item.object_id || '')) ? String(item.object_id) : null;
         if (!objectId) return [];
         const entries = await videoAi.objectCaptionLangs(objectId, token);
-        const sourceBase = (entries.map((e) => e && e.source_lang).find(Boolean) || '').split('-')[0].toLowerCase();
-        return (entries || [])
-            .filter((e) => e && e.lang && (!sourceBase || e.lang.split('-')[0].toLowerCase() !== sourceBase))
-            .map((e) => {
-                let name = String(e.lang).split('-')[0].toUpperCase();
-                try { name = new Intl.DisplayNames(['en'], { type: 'language' }).of(e.lang); } catch { /* keep the tag */ }
-                return { lang: e.lang, name };
-            });
+        // Full canonical tags (05:45): the source is its exact tag, so a stored variant
+        // (en-GB beside an en source) is a translation of its own, never shadowed.
+        const sourceLang = canonicalLang(deps, (entries || []).map((e) => e && e.source_lang).find(Boolean));
+        const seen = new Set();
+        const out = [];
+        for (const e of entries || []) {
+            const lang = canonicalLang(deps, e && e.lang);
+            if (!lang || lang === sourceLang || seen.has(lang)) continue;
+            seen.add(lang);
+            let name = lang.split('-')[0].toUpperCase();
+            try { name = new Intl.DisplayNames(['en'], { type: 'language' }).of(lang); } catch { /* keep the tag */ }
+            out.push({ lang, name });
+        }
+        return out;
     } catch { return []; }
 }
 
@@ -503,7 +524,7 @@ function mountDownloads(r, deps) {
         return async (req, res) => {
             const id = String(req.params.id || '');
             const file = String(req.params.file || '');
-            const trMatch = /^transcript\.([a-z]{2,3}(?:-[A-Za-z0-9]{2,8})?)\.(txt|srt|vtt|json)$/.exec(file);
+            const trMatch = /^transcript\.([a-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3})\.(txt|srt|vtt|json)$/.exec(file);
             if (!live.isId(id) || (!allowed.has(file) && !trMatch)) return notFound(req, res);
             const found = await load(req, res, kind, id);
             if (!found) return notFound(req, res);
@@ -548,7 +569,8 @@ function mountDownloads(r, deps) {
                 if (trMatch) {
                     // A stored translation (M37): only a language AI holds for this object, served in
                     // the existing formats; anything else is a plain 404 — never the source relabelled.
-                    const lang = trMatch[1];
+                    const lang = canonicalLang({ videoAi }, trMatch[1]);
+                    if (!lang) return missing(res);
                     // As the viewer when signed in (their token rides to Media/AI, which enforce the
                     // audience); anonymously the service probe serves public items only.
                     const asViewer = async (fn) => {
@@ -597,7 +619,7 @@ function mountDownloads(r, deps) {
 }
 
 module.exports = {
-    mountDownloads, downloadMenu, translationEntriesFor, translatedSegments, parseVtt, decodeVttEntities,
+    mountDownloads, downloadMenu, translationEntriesFor, translatedSegments, parseVtt, decodeVttEntities, canonicalLang,
     fileBase, disposition, clockLabel, srtTime, csvCell, zip, crc32, sizeLabel,
     transcriptFormats, chatFormats, chapterFormats, infoJson, CHAPTER_TXT_HELP,
 };

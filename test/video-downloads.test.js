@@ -353,13 +353,14 @@ function unzip(buf) {
             content_hash: 'x', owner_subject: 'user:Maticus', filename: 'vod6026.webm', created_at: '2026-10-26T10:00:00.000Z',
         });
         t.media.seedCaptions('v', 6026, 'es', 'WEBVTT\n\n00:00:11.000 --> 00:00:14.500\nQué pasa, chicos\n\n00:00:20.000 --> 00:00:22.000\nFish &amp; chips &lt;3\n');
+        t.media.seedCaptions('v', 6026, 'zh-Hant-TW', 'WEBVTT\n\n00:00:11.000 --> 00:00:14.500\n大家好\n');
         const probeTokens = [];
         const realLangs = t.ctx.videoAi && t.ctx.videoAi.objectCaptionLangs;
         t.ctx.videoAi = t.ctx.videoAi || {};
         t.ctx.videoAi.objectCaptionLangs = async (objectId, token) => {
             probeTokens.push(token || null);
             assert.ok(['med_01M37V0D6026ABJECT00000001', 'med_01M37V0D6030ABJECT00000003'].includes(objectId), `the probe asks for the payload's object (${objectId})`);
-            return [{ lang: 'en', source_lang: 'en' }, { lang: 'es', source_lang: 'en' }];
+            return [{ lang: 'en', source_lang: 'en' }, { lang: 'es', source_lang: 'en' }, { lang: 'zh-Hant-TW', source_lang: 'en' }];
         };
         try {
             const vtt = await t.get('/v/6026/download/transcript.es.vtt');
@@ -388,6 +389,13 @@ function unzip(buf) {
             assert.ok(Object.keys(zfiles).some((n) => n.endsWith('.transcript.es.vtt')), 'the ZIP carries the Spanish transcript');
             assert.ok(Object.keys(zfiles).some((n) => n.endsWith('.transcript.es.srt')), '...in every format');
             assert.ok(zfiles[Object.keys(zfiles).find((n) => n.endsWith('.transcript.es.vtt'))].includes('Qué pasa, chicos'), 'the zipped Spanish VTT carries the translation');
+            // Script+region tags (05:45): the menu and ZIP offer zh-Hant-TW, so the direct
+            // route must serve it too -- one canonical validator on every path.
+            assert.ok(menu.includes('href="/v/6026/download/transcript.zh-Hant-TW.vtt"'), 'the menu lists the zh-Hant-TW transcript');
+            const zh = await t.get('/v/6026/download/transcript.zh-Hant-TW.vtt');
+            assert.strictEqual(zh.status, 200, `the zh-Hant-TW VTT downloads (${zh.status})`);
+            assert.ok(zh.text.includes('大家好'), 'the direct zh-Hant-TW download carries the translation');
+            assert.ok(Object.keys(zfiles).some((n) => n.endsWith('.transcript.zh-Hant-TW.vtt')), 'the ZIP carries the zh-Hant-TW transcript');
             // Revoked inventory (20:53): the same probe the routes use comes back empty --
             // the ZIP drops the translations but keeps the source transcript.
             t.ctx.videoAi.objectCaptionLangs = async () => [];
