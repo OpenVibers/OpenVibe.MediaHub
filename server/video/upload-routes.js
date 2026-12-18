@@ -678,18 +678,27 @@ ${aiDone && ai.segments && ai.segments.length ? html`<form class="ovv-owner-form
 ${studio ? html`<p class="ovv-owner-studio">${studio}</p>` : ''}
 ${cutsOn ? cutPanel(row, cuts, cutBusy, reel) : ''}
 </details>` : '';
-        // Listed AND currently Everyone-accessible (re-check): effPublic fails closed on a lookup error,
-        // so a legacy-public upload under a restricted share gets no moment page either.
-        const moment = listed && effPublic ? momentAt(chapterList, req.query.t, lines) : null;
+        // One final decision for moment, index and cache (10:06): re-read the upload and its
+        // authoritative share right before sending -- an upload that went public -> unlisted
+        // during the lookups above must not ship an indexable moment page (or a public cache
+        // label) on the entry-time reads. Listed AND currently Everyone-accessible:
+        // effectivePublic fails closed on a lookup error, so a legacy-public upload under a
+        // restricted share gets no moment page either.
+        const freshRow = await up.byId(row.id).catch(() => null);
+        const freshListed = Boolean(freshRow && freshRow.state === 'active' && freshRow.status === 'ready' && freshRow.visibility === 'public');
+        const freshEffPublic = freshListed && ctx.videoCuts && ctx.videoCuts.effectivePublic
+            ? await ctx.videoCuts.effectivePublic(freshRow).catch(() => false) : freshListed;
+        const finalListed = freshListed && freshEffPublic;
+        const moment = finalListed ? momentAt(chapterList, req.query.t, lines) : null;
         return page(req, res, {
-            index: listed, noindex: !listed,
-            ...(listed ? {} : { cache: cache.htmlHeaders({ private: true }) }),
+            index: finalListed, noindex: !finalListed,
+            ...(finalListed ? {} : { cache: cache.htmlHeaders({ private: true }) }),
             title: moment ? `${moment.title} — ${row.title}` : row.title,
             styles: ['kit.css', 'thread.css', 'thread-inline.css'],
             localStyles: [],
             description: moment ? (moment.excerpt ? `${moment.title}: ${moment.excerpt}` : moment.title) : about,
             canonical: moment ? `${ctx.config.video.url}${watchPath}${watchPath.includes('?') ? '&' : '?'}t=${moment.start}` : `${ctx.config.video.url}${watchPath}`,
-            ...(listed && thumb ? { image: thumb, ogType: 'video.other' } : {}),
+            ...(finalListed && thumb ? { image: thumb, ogType: 'video.other' } : {}),
             sharedScripts: ready ? ['ov-thread.js'] : [],
             scripts: ready ? ['js/video.js', 'js/comments.js'] : [],
             player: !!(ready && vod),

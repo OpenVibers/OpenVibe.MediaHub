@@ -2319,23 +2319,26 @@ ${more || ''}
         // link would fall back to source offset 0 (a plausible but wrong seek), and a relative seek
         // has no verified end to count back from.
         if (clipWin && seekRedirect(req, res, watchPath, seekOffset(req.query.t, currentSource ? currentSource.stream_started_at : null, clipWin.stop - clipWin.start, clipWin.start))) return;
-        // Final authority (21:39): re-read the current clip and its bound source right before
-        // emission -- a source that went private, or a clip re-pointed to another source,
-        // during rendering must not ship borrowed chapters or a moment page on entry reads.
-        if (clip.vod_id || moment) {
-            const freshClip = await currentItem(req, res, 'clip', id).catch(() => null);
-            const repointed = !freshClip || String(freshClip.vod_id || '') !== String(clip.vod_id || '');
-            const freshSource = clip.vod_id && !repointed ? await currentItem(req, res, 'vod', String(clip.vod_id)).catch(() => null) : null;
-            if (!freshClip || repointed || (clip.vod_id && (!freshSource || freshSource.visibility !== 'public'))) {
-                clipChapterRows = [];
-                moment = null;
-            }
+        // Final authority (21:39, 10:06): re-read the current clip and its bound source right
+        // before emission -- the final clip must still be public (the moment/index decision),
+        // still bound to the same source, and still the same window the borrowed chapters
+        // were resolved against. A source that went private, a clip made unlisted, a
+        // re-point, or a window edit during rendering must not ship on the entry-time reads.
+        const finalClip = await currentItem(req, res, 'clip', id).catch(() => null);
+        const windowKeyOf = (c) => JSON.stringify([Number(c && c.start_time) || 0, Number(c && c.end_time) || 0, Number(c && c.duration_seconds) || 0]);
+        const repointed = Boolean(clip.vod_id) && (!finalClip || String(finalClip.vod_id || '') !== String(clip.vod_id));
+        const windowChanged = !finalClip || windowKeyOf(finalClip) !== windowKeyOf(clip);
+        const finalSource = clip.vod_id && finalClip && !repointed ? await currentItem(req, res, 'vod', String(clip.vod_id)).catch(() => null) : null;
+        if (!finalClip || repointed || windowChanged || (clip.vod_id && (!finalSource || finalSource.visibility !== 'public'))) {
+            clipChapterRows = [];
         }
+        if (!finalClip || finalClip.visibility !== 'public') moment = null;
+        const finalUnlisted = unlisted || !finalClip || finalClip.visibility !== 'public';
         clipChapters = clipChaptersOf(clipChapterRows, clip);
         const side = companion({ kind: 'clip', id, watchId: clip.watch_id || null, chat: null, chapters: clipChapters, transcript: segs, long: false, downloads: !cutting && downloadsOk });
         return page(req, res, {
-            index: !unlisted && !ownOnly && !aiClip,
-            noindex: unlisted || ownOnly || aiClip,
+            index: !finalUnlisted && !ownOnly && !aiClip,
+            noindex: finalUnlisted || ownOnly || aiClip,
             ...(ownOnly ? { cache: cache.htmlHeaders({ private: true }) } : {}),
             title: moment ? `${moment.title} — ${watchTitle(clip.title || 'Clip', clip.source_streamer_username, clip.created_at)}` : watchTitle(clip.title || 'Clip', clip.source_streamer_username, clip.created_at),
             styles: ['kit.css', 'thread.css', 'thread-inline.css'],

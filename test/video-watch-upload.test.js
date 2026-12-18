@@ -354,6 +354,37 @@ const VERSE = 'Got some ashwagandha. Got me some magnesium. Got me some daba. Go
         const unlisted = await vreq(t.base, `${path}&t=30`, { cookie: samCookie });
         assert.ok(!unlisted.text.includes('class="ovv-moment"'), 'an unlisted upload gets no moment page');
     });
+    await check('an upload made unlisted during rendering ships no indexable moment (10:06)', async () => {
+        await t.ctx.sharing.register(`user:${kim.subject}`, 'video', kimOther, 'public');
+        await db.query("UPDATE video_uploads SET visibility = 'public' WHERE id = $1", [kimOther]);
+        const baseline = await vreq(t.base, `/u/${kimOther}?t=30`);
+        assert.ok(baseline.text.includes('class="ovv-moment"'), 'baseline: the upload moment renders while public');
+        const realEff = t.ctx.videoCuts.effectivePublic;
+        let effCalls = 0;
+        t.ctx.videoCuts.effectivePublic = async (row) => {
+            const r = await realEff(row);
+            effCalls++;
+            if (effCalls === 1) {
+                // The entry decision read public; the upload goes unlisted right after, while
+                // the related/channel lookups are still running. One final decision must govern.
+                await db.query("UPDATE video_uploads SET visibility = 'unlisted' WHERE id = $1", [kimOther]);
+                await db.query("UPDATE shares SET audience = 'link' WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [kimOther]);
+            }
+            return r;
+        };
+        try {
+            const page = await vreq(t.base, `/u/${kimOther}?t=30`);
+            assert.ok(!page.text.includes('class="ovv-moment"'), 'no moment page when the upload goes unlisted during rendering');
+            assert.ok(page.text.includes('<meta name="robots" content="noindex">'), 'noindex on the final decision');
+            assert.ok(/private/.test(page.headers['cache-control'] || ''), 'private cache on the final decision');
+            assert.ok(!/<link rel="canonical"[^>]*\?t=/.test(page.text), 'the canonical carries no moment address');
+        } finally {
+            t.ctx.videoCuts.effectivePublic = realEff;
+            await db.query("UPDATE video_uploads SET visibility = 'public' WHERE id = $1", [kimOther]);
+            await db.query("DELETE FROM shares WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [kimOther]);
+        }
+    });
+
     await check('clip the best moment (M41): the top-scored highlight as a one-tap clip for a signed-in viewer', async () => {
         await db.query('UPDATE video_uploads SET duration_seconds = 300 WHERE id = $1', [kimOther]);
         await db.query(`INSERT INTO video_upload_ai (upload_id, status, attempts, overview, chapters, segments, highlights, language, updated_at)

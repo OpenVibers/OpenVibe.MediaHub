@@ -125,7 +125,7 @@ function startLive() {
     // Live's answer since T4 step 5: playback_url is the playlist, file_url the file.
     const hlsFirstVod = { ...secondVod, id: 105, title: 'Playlist first', playback_url: 'https://openvibe.media/o/med_105/master.m3u8',
         hls_url: 'https://openvibe.media/o/med_105/master.m3u8', file_url: 'https://openvibe.media/v/105' };
-    const state = { down: false, chatDown: false, commentPosts: [], detailSlowMs: 0, vod101Private: false, vod101Unlisted: false, vod101Visibility: null, clip210Unlisted: false, clip210VodId: 0, warmCache: false, warm: new Map() };
+    const state = { down: false, chatDown: false, commentPosts: [], detailSlowMs: 0, vod101Private: false, vod101Unlisted: false, vod101Visibility: null, clip210Unlisted: false, clip210VodId: 0, clip201Visibility: null, clip201Window: null, warmCache: false, warm: new Map() };
     const server = http.createServer(async (req, res) => {
         const url = new URL(req.url, 'http://x');
         let captureKey = null;
@@ -274,7 +274,7 @@ function startLive() {
         }
         const clipDetail = /^\/api\/clips\/(\d+)$/.exec(p);
         if (clipDetail) {
-            if (clipDetail[1] === '201') return json(200, { clip: publicClip });
+            if (clipDetail[1] === '201') return json(200, { clip: { ...publicClip, ...(state.clip201Visibility ? { visibility: state.clip201Visibility } : {}), ...(state.clip201Window ? { start_time: state.clip201Window[0], end_time: state.clip201Window[1] } : {}) } });
             if (clipDetail[1] === '210') return json(200, { clip: { ...publicClip, id: 210, vod_id: 6025, title: 'Across the join', start_time: 600, end_time: 750, duration_seconds: 150, ...(state.clip210Unlisted ? { visibility: 'unlisted' } : {}), ...(state.clip210VodId ? { vod_id: state.clip210VodId } : {}) } });
             if (clipDetail[1] === '212') return json(200, { clip: { ...publicClip, id: 212, vod_id: 6027, title: 'Across a skipped part', start_time: 50, end_time: 250, duration_seconds: 200 } });
             if (clipDetail[1] === '211') return json(200, { clip: { ...publicClip, id: 211, vod_id: 6025, title: 'Disagreeing window', start_time: 600, end_time: 5000, duration_seconds: 50 } });
@@ -327,6 +327,8 @@ function startLive() {
             setVod6025Private: (v) => { state.vod6025Private = v; },
             setClip210Unlisted: (v) => { state.clip210Unlisted = v; },
             setClip210VodId: (v) => { state.clip210VodId = v; },
+            setClip201Visibility: (v) => { state.clip201Visibility = v; },
+            setClip201Window: (v) => { state.clip201Window = v; },
             setDetailSlowMs: (v) => { state.detailSlowMs = v; },
             setWarmCache: (v) => { state.warmCache = v; if (!v) state.warm.clear(); },
             setFreshUnsupported: (v) => { state.freshUnsupported = v; },
@@ -1485,6 +1487,28 @@ function countOccurrences(haystack, needle) {
             live.setVod101Private(false);
             live.setDetailSlowMs(0);
         }
+    });
+
+    await check('a clip made unlisted or re-windowed during rendering loses its moment and borrowed chapters (10:06)', async () => {
+        const normal = await getVideo('/c/201?t=5');
+        assert.ok(normal.text.includes('class="ovv-moment"'), 'baseline: the clip moment renders');
+        live.setDetailSlowMs(400);
+        try {
+            const pending = getVideo('/c/201?t=5');
+            await new Promise((r) => setTimeout(r, 900));
+            live.setClip201Visibility('unlisted');
+            const page = await pending;
+            assert.ok(!page.text.includes('class="ovv-moment"'), 'no indexable moment when the clip goes unlisted mid-render');
+            assert.ok(page.text.includes('<meta name="robots" content="noindex">'), 'noindex on the final decision');
+        } finally { live.setClip201Visibility(null); live.setDetailSlowMs(0); }
+        live.setDetailSlowMs(400);
+        try {
+            const pending = getVideo('/c/201');
+            await new Promise((r) => setTimeout(r, 900));
+            live.setClip201Window([8, 15]);
+            const page = await pending;
+            assert.ok(!page.text.includes('<track kind="chapters"'), 'borrowed chapters drop when the clip window changes mid-render');
+        } finally { live.setClip201Window(null); live.setDetailSlowMs(0); }
     });
 
     await t.close();
