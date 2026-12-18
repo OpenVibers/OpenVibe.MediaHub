@@ -15,11 +15,21 @@ const { createAiEdit } = require('../server/video/ai-edit');
     const ais = new Map();     // upload id -> ai row (the drain's JOIN stand-in)
     const uploadStates = new Map();   // upload id -> { status, state, ai } drain-recheck knobs
     let failInsert = false;   // knob: the queue write itself fails (01:44)
+    let flipArm = null;       // knob: land a newer revision between read and write (01:52)
     const db = {
         maybe: async (sql, [id, lang, rev]) => {
             if (/FROM video_upload_ai/.test(sql)) {
+                if (flipArm && !flipArm.done) {
+                    // Interleaving (01:52): this read returns the A snapshot, then B lands
+                    // (newer AI row + its own pending job) before the caller's write.
+                    flipArm.done = true;
+                    const snap = { segments: flipArm.snapshot.segments, language: flipArm.snapshot.language, updated_at: flipArm.snapshot.updated_at };
+                    ais.set(flipArm.id, flipArm.current);
+                    cache.set(`${flipArm.id}|${flipArm.lang}`, { segments: '[]', rev: flipArm.currentRev, state: 'pending' });
+                    return snap;
+                }
                 const aiRow = ais.get(id);
-                return aiRow ? { segments: aiRow.segments, language: aiRow.language } : null;
+                return aiRow ? { segments: aiRow.segments, language: aiRow.language, updated_at: aiRow.updated_at } : null;
             }
             if (/SELECT segments, state, rev/.test(sql)) return cache.get(`${id}|${lang}`) || null;
             const h = cache.get(`${id}|${lang}`);
@@ -29,6 +39,10 @@ const { createAiEdit } = require('../server/video/ai-edit');
             if (/^INSERT INTO video_upload_captions/.test(sql)) {
                 if (failInsert) throw new Error('forced insert failure');
                 const [id, lang, rev] = params;
+                // The conditional SELECT half: no row is produced unless the AI row's
+                // stamp still matches the one the revision was computed from.
+                const aiRow = ais.get(id);
+                if (!aiRow || aiRow.updated_at !== params[4]) return;
                 const cur = cache.get(`${id}|${lang}`);
                 if (!cur || cur.rev !== rev) cache.set(`${id}|${lang}`, { segments: '[]', rev, state: 'pending' });
                 return;
@@ -198,6 +212,17 @@ const { createAiEdit } = require('../server/video/ai-edit');
     assert.ok(!cache.has('vup_3|de'), 'no row was left behind by the failed write');
     assert.strictEqual(await aiEdit.translationsFor({ id: 'vup_missing' }, ai, 'es', { mayQueue: true }), null, 'no stored AI row, no job');
     assert.ok(!cache.has('vup_missing|es'), 'nothing queued for a missing upload');
+
+    // The interleaving itself (01:52): A reads revision A, B becomes current and queues,
+    // then A's conditional write lands -- it must write NOTHING (stamp no longer current),
+    // report rejected, and leave B's pending job exactly as B left it.
+    ais.set('vup_4', { ...ai, updated_at: 't1' });
+    flipArm = { id: 'vup_4', lang: 'es', done: false, snapshot: { ...ai, updated_at: 't1' }, current: { ...ai2, updated_at: 't2' }, currentRev: rev2 };
+    const racedAsk = await aiEdit.translationsFor({ id: 'vup_4' }, ai, 'es', { mayQueue: true });
+    flipArm = null;
+    assert.strictEqual(racedAsk, null, 'the losing interleaved ask reports rejected, not queued');
+    assert.strictEqual(cache.get('vup_4|es').rev, rev2, 'the newer pending job was not overwritten by the losing ask');
+    assert.strictEqual(cache.get('vup_4|es').state, 'pending', 'the newer job is still pending for the drain');
 
     console.log('video-captions-translate: canonical tags, revision versioning, GET queues never spends, bounded drain, warm serve, disabled');
 })().catch((e) => { console.error(e); process.exit(1); });
