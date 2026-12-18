@@ -101,7 +101,7 @@ function joinedPartsOf(vod) {
     // verified parts. Chapters and the chat replay both map through this one harness.
     const strictNum = (v) => (v == null || (typeof v === 'string' && v.trim() === '') ? NaN : Number(v));
     return raw
-        .filter((p) => p && Number.isFinite(strictNum(p.stream_offset_sec)) && strictNum(p.stream_offset_sec) >= 0 && Number.isFinite(strictNum(p.start_sec)) && strictNum(p.start_sec) >= 0 && strictNum(p.duration_sec) > 0)
+        .filter((p) => p && Number.isFinite(strictNum(p.stream_offset_sec)) && strictNum(p.stream_offset_sec) >= 0 && Number.isFinite(strictNum(p.start_sec)) && strictNum(p.start_sec) >= 0 && Number.isFinite(strictNum(p.duration_sec)) && strictNum(p.duration_sec) > 0)
         .map((p) => ({ streamOffset: strictNum(p.stream_offset_sec), startSec: strictNum(p.start_sec), duration: strictNum(p.duration_sec) }))
         .sort((a, b) => a.streamOffset - b.streamOffset);
 }
