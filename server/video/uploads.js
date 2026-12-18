@@ -307,10 +307,16 @@ function createUploads({ s, media, config, log = console, events = null, sharing
             // outside the verified staff policy (a staff widening is refused here too).
             // Only with no Sharing configured at all does the old direct column write stand.
             if (sharing) {
-                try { await sharing.register(row.owner, 'video', row.id, audienceOf(row.visibility)); }
-                catch { /* a raced registration: the re-read below is the row that counts */ }
+                // Bind the transition to the audience the form actually saw (03:37): if
+                // registration raced another writer, that writer's row is NOT ours to
+                // silently adopt -- a different audience there means the form is stale
+                // and must refresh, never a fresh-revision swap under the stale intent.
+                const sawAudience = audienceOf(row.visibility);
+                try { await sharing.register(row.owner, 'video', row.id, sawAudience); }
+                catch { /* a raced registration: the re-read below decides */ }
                 const fresh = await sharing.shareOf('video', row.id);
                 if (!fresh) throw new UploadError(502, 'upload.share_failed', 'Sharing could not be prepared for this upload; nothing changed.');
+                if (fresh.audience !== sawAudience) throw new UploadError(412, 'share.changed', 'This upload\'s sharing changed while it was being prepared; refresh and try again.');
                 const revPart = input.audienceRev != null ? String(input.audienceRev).split(':')[1] : '';
                 const rev = /^\d+$/.test(revPart || '') ? revPart : String(fresh.revision);
                 await sharing.update(input.actor || { subject: row.owner.slice(5) }, 'video', row.id, { audience }, { ifMatch: `"${rev}"` });

@@ -215,6 +215,25 @@ const { boot, check, done } = require('./helpers/boot');
             assert.strictEqual(t.media.vods.get(Number(updated.media_vod_id)).visibility, 'public', 'the Media hook followed');
         });
 
+        await check('a registration race refuses the stale form instead of adopting the racer revision (03:37)', async () => {
+            const raced = await video(owner, 'private');
+            await t.ctx.s.db.exec("UPDATE video_uploads SET status = 'ready' WHERE id = $1", [raced.id]);
+            await t.ctx.s.db.exec("DELETE FROM shares WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [String(raced.id)]);
+            // The race lands INSIDE the legacy branch: another writer registers the upload
+            // at PUBLIC between the branch's share check and its own register call.
+            const realRegister = t.ctx.sharing.register;
+            t.ctx.sharing.register = async () => {
+                await realRegister(requester(owner), 'video', raced.id, 'public');
+                throw Object.assign(new Error('Sharing already registered'), { status: 409, code: 'share.exists' });
+            };
+            let raceErr = null;
+            try { await t.ctx.videoUploads.update(raced, { visibility: 'unlisted', actor: { subject: owner.subject } }); }
+            catch (e) { raceErr = e; }
+            finally { t.ctx.sharing.register = realRegister; }
+            assert.ok(raceErr && raceErr.status === 412, `the stale form is refused for a refresh (got ${raceErr && raceErr.code})`);
+            assert.strictEqual((await share('video', raced.id)).audience, 'public', 'the racer audience stands; the stale write did not land');
+        });
+
         await check('owner pages include the saved choices and apply controls', async () => {
             const pics = await hostGet('openvibe.pics', '/mine', owner);
             assert.strictEqual(pics.status, 200, pics.text.slice(0, 200));
