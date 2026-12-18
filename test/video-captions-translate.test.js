@@ -35,14 +35,13 @@ const { createAiEdit } = require('../server/video/ai-edit');
             const h = cache.get(`${id}|${lang}`);
             return h && h.state === 'done' && (rev === undefined || h.rev === rev) ? h : null;
         },
+        // Locked tx (02:08): the handle reads the CURRENT AI row under the lock, so the
+        // flip interleaving lands before the recheck and the stale ask aborts.
+        tx: async (fn) => fn(db),
         query: async (sql, params) => {
             if (/^INSERT INTO video_upload_captions/.test(sql)) {
                 if (failInsert) throw new Error('forced insert failure');
                 const [id, lang, rev] = params;
-                // The conditional SELECT half: no row is produced unless the AI row's
-                // stamp still matches the one the revision was computed from.
-                const aiRow = ais.get(id);
-                if (!aiRow || aiRow.updated_at !== params[4]) return;
                 const cur = cache.get(`${id}|${lang}`);
                 if (!cur || cur.rev !== rev) cache.set(`${id}|${lang}`, { segments: '[]', rev, state: 'pending' });
                 return;

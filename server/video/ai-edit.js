@@ -207,12 +207,10 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
         // revision must neither overwrite a newer pending job nor claim queued for a
         // revision that is no longer current. No stored row, no job.
         let rev;
-        let stamp;
         try {
             const cur = await s.db.maybe('SELECT segments, language, updated_at FROM video_upload_ai WHERE upload_id = $1', [row.id]);
             if (!cur) return null;
             rev = transcriptRev({ segments: parse(cur.segments, []), language: cur.language });
-            stamp = cur.updated_at;
         } catch { return null; }
         try {
             const hit = await s.db.maybe("SELECT segments FROM video_upload_captions WHERE upload_id = $1 AND lang = $2 AND rev = $3 AND state = 'done'", [row.id, canon, rev]);
@@ -220,18 +218,27 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
         } catch { /* cache read failed; queue below still applies */ }
         if (!enabled || !opts.mayQueue || !ai || !Array.isArray(ai.segments) || !ai.segments.length) return null;
         try {
-            // Conditional on the revision being STILL current in the same atomic write
-            // (01:52): the SELECT half only produces a row while the AI row's stamp is the
-            // one the revision was computed from -- if a newer analysis landed meanwhile
-            // (and queued its own job), this insert writes nothing and the verify below
-            // reports the rejection instead of overwriting the newer job.
-            await s.db.query(
-                `INSERT INTO video_upload_captions (upload_id, lang, rev, segments, created_at, state)
-                 SELECT $1, $2, $3, '[]', $4, 'pending' FROM video_upload_ai WHERE upload_id = $1 AND updated_at = $5
-                 ON CONFLICT (upload_id, lang) DO UPDATE SET rev = EXCLUDED.rev, segments = '[]', created_at = EXCLUDED.created_at, state = 'pending'
-                 WHERE video_upload_captions.rev <> EXCLUDED.rev`,
-                [row.id, canon, rev, s.iso(), stamp],
-            );
+            // Locked recheck through the write (01:52, hardened 02:08): the AI row is
+            // taken FOR UPDATE and its revision recomputed under the lock, so a newer
+            // analysis (whose UPDATE waits on this lock, or already landed) can never
+            // be overtaken by this older ask -- on real PostgreSQL the INSERT..SELECT
+            // stamp check alone lost that race after the conflict wait, replacing the
+            // newer pending revision. A changed revision aborts the job (rejected);
+            // the next ask re-reads the current revision.
+            const queued = await s.db.tx(async (t) => {
+                const locked = await t.maybe('SELECT segments, language, updated_at FROM video_upload_ai WHERE upload_id = $1 FOR UPDATE', [row.id]);
+                if (!locked) return false;
+                if (transcriptRev({ segments: parse(locked.segments, []), language: locked.language }) !== rev) return false;
+                await t.query(
+                    `INSERT INTO video_upload_captions (upload_id, lang, rev, segments, created_at, state)
+                     VALUES ($1, $2, $3, '[]', $4, 'pending')
+                     ON CONFLICT (upload_id, lang) DO UPDATE SET rev = EXCLUDED.rev, segments = '[]', created_at = EXCLUDED.created_at, state = 'pending'
+                     WHERE video_upload_captions.rev <> EXCLUDED.rev`,
+                    [row.id, canon, rev, s.iso()],
+                );
+                return true;
+            });
+            if (!queued) return null;
         } catch { return null; /* the queue did not take the job: say so, never claim queued */ }
         // Report only what the write actually left behind (01:44): pending at the current
         // revision is queued, done at it is ready, anything else is rejected -- a lost race
