@@ -9,14 +9,18 @@
  * Clip-part addresses its VideoObject carries), resolving the clip and its source fresh — the feed item itself
  * carries neither — best-effort per item like a recording's own moments. A restart remembers afresh, so a page published while the process was down reaches the
  * engines through the sitemap instead of a ping. A sweep that cannot read both feeds pings nothing and remembers
- * nothing, so a Live outage never primes the memory with half a feed.
+ * nothing, so a Live outage never primes the memory with half a feed. Eligibility is decided twice: a fresh read
+ * while the sweep enriches each item, then — after a pause longer than Live's ten-second shared read cache — an
+ * authoritative re-read of the clip and its source (or the recording) right before anything is submitted, so a
+ * source revoked moments ago is never announced from Live's cached answer. Only items that pass the second read
+ * are remembered.
  *
  * Off without a key (INDEXNOW_KEY): start() does nothing and sweep() reads nothing.
  */
 const { USERNAME_RE } = require('./live-client');
 const { clipChaptersOf, resolveChapters } = require('./chapters');
 
-function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs = 10 * 60_000, limit = 50, maxRemembered = 5000, s = null }) {
+function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs = 10 * 60_000, limit = 50, maxRemembered = 5000, s = null, recheckDelayMs = 10_500 }) {
     const base = config.video.url.replace(/\/$/, '');
     const seen = new Set();
     let primed = false;
@@ -47,6 +51,7 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
                 return { pinged: 0, skipped: 'feed' };
             }
             const urls = [];
+            const pending = [];
             let fresh = 0;
             for (const it of pages.flatMap((p) => (p && Array.isArray(p.items) ? p.items : []))) {
                 const id = Number(it && it.id);
@@ -59,12 +64,13 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
                 // a revoked clip/recording (or a missing source) announces nothing, watch page
                 // included, and is not remembered -- re-publication still announces later.
                 let eligible = false;
+                let vodId = 0;
                 let momentRows = [];
                 try {
                     if (it.kind === 'clip') {
                         const clipData = live.currentClip ? await live.currentClip(id).catch(() => null) : null;
                         const clip = clipData && clipData.clip;
-                        const vodId = clip && Number(clip.vod_id);
+                        vodId = clip && Number(clip.vod_id);
                         if (clip && clip.visibility === 'public' && !clip.auto_generated && Number.isSafeInteger(vodId) && vodId > 0 && live.currentVod) {
                             const sourceData = await live.currentVod(vodId).catch(() => null);
                             const sourceVod = sourceData && sourceData.vod;
@@ -80,22 +86,47 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
                     }
                 } catch { eligible = false; }
                 if (!eligible) continue;
-                seen.add(path);
-                fresh++;
-                urls.push(`${base}${path}`);
+                const itemUrls = [`${base}${path}`];
                 if (it.kind === 'clip') {
-                    for (const row of momentRows) urls.push(`${base}${path}${path.includes('?') ? '&' : '?'}t=${row.offset_seconds}`);
+                    for (const row of momentRows) itemUrls.push(`${base}${path}${path.includes('?') ? '&' : '?'}t=${row.offset_seconds}`);
                 } else if (it.kind === 'vod' && live.vodMemories) {
                     try {
                         const mem = await live.vodMemories(id);
                         for (const m of (mem && Array.isArray(mem.memories) ? mem.memories : []).slice(0, 200)) {
                             const off = Number(m && m.offset_seconds);
-                            if (Number.isFinite(off) && off >= 0) urls.push(`${base}${path}${path.includes('?') ? '&' : '?'}t=${off}`);
+                            if (Number.isFinite(off) && off >= 0) itemUrls.push(`${base}${path}${path.includes('?') ? '&' : '?'}t=${off}`);
                         }
                     } catch { /* moments are best-effort; the watch page announcement above stands */ }
                 }
                 const u = it.channel && it.channel.username;
-                if (u && USERNAME_RE.test(u)) urls.push(`${base}/@${u}`);
+                if (u && USERNAME_RE.test(u)) itemUrls.push(`${base}/@${u}`);
+                pending.push({ path, itemUrls, kind: it.kind, id, vodId });
+            }
+            // Authoritative re-read before submitting (21:38): the eligibility reads above are fresh to
+            // MediaHub but Live may answer them from its ten-second shared cache, so a source revoked
+            // just before the sweep could still look public. Wait out that window, re-read the clip and
+            // its source (or the recording) fresh, and submit only what is still public right now.
+            // Items that fail here are not remembered, so re-publication announces on a later sweep.
+            if (pending.length && recheckDelayMs > 0) await new Promise((r) => setTimeout(r, recheckDelayMs));
+            for (const cand of pending) {
+                let ok = false;
+                try {
+                    if (cand.kind === 'clip') {
+                        const clipData = live.currentClip ? await live.currentClip(cand.id).catch(() => null) : null;
+                        const clip = clipData && clipData.clip;
+                        if (clip && clip.visibility === 'public' && !clip.auto_generated && live.currentVod) {
+                            const sourceData = await live.currentVod(cand.vodId).catch(() => null);
+                            ok = Boolean(sourceData && sourceData.vod && sourceData.vod.visibility === 'public');
+                        }
+                    } else if (live.currentVod) {
+                        const vodData = await live.currentVod(cand.id).catch(() => null);
+                        ok = Boolean(vodData && vodData.vod && vodData.vod.visibility === 'public');
+                    }
+                } catch { ok = false; }
+                if (!ok) continue;
+                seen.add(cand.path);
+                fresh++;
+                urls.push(...cand.itemUrls);
             }
             primed = true;
             while (seen.size > maxRemembered) seen.delete(seen.values().next().value);
