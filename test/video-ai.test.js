@@ -200,6 +200,39 @@ const OUTPUT = {
         } finally { delete fakeIndexNow.ping; }
     });
 
+    await check('IndexNow (01:52): a watch-address change mid-announce restarts on the new list instead of resuming at the old offset', async () => {
+        pinged.length = 0;
+        mode = 'done';
+        let posts = 0;
+        let flipped = false;
+        let restartId = null;
+        fakeIndexNow.ping = async (urls) => {
+            posts++;
+            pinged.push(...urls);
+            if (!flipped) {
+                flipped = true;
+                // The address changes while the first POST is in flight (and it fails
+                // retryably): the retry must restart on the new list, not resume the
+                // old slice.
+                await t.ctx.s.db.query('UPDATE video_uploads SET watch_id = $1 WHERE id = $2', ['watchnew001', restartId]);
+                return { sent: 0, status: 500 };
+            }
+            return { sent: urls.length, status: 200 };
+        };
+        try {
+            const start5 = await vreq(t.base, '/api/v1/videos', { method: 'POST', json: { title: 'Restart coast', size: 10, content_type: 'video/mp4', name: 'rs.mp4', visibility: 'public' }, cookie: kimCookie });
+            restartId = start5.json().upload.id;
+            await vreq(t.base, `/api/v1/videos/${restartId}/parts/1`, { method: 'PUT', body: Buffer.alloc(10, 1), cookie: kimCookie });
+            await vreq(t.base, `/api/v1/videos/${restartId}/complete`, { method: 'POST', cookie: kimCookie });
+            for (let i = 0; i < 20 && !(await vreq(t.base, `/u/${restartId}`, { cookie: kimCookie })).text.includes('data-ovv-video'); i++) await new Promise((r) => setTimeout(r, 50));
+            await t.ctx.videoAi.sweep();
+            assert.strictEqual(posts, 2, 'the failed first POST, then one restarted POST on the new list');
+            assert.ok(pinged.some((u) => u.includes('watch?v=watchnew001')), 'the restarted chunk rides the current canonical address');
+            assert.ok(pinged.filter((u) => u.includes('watch?v=watchnew001')).length >= 1, 'new-address URLs present');
+            assert.strictEqual((await t.ctx.videoAi.forUpload({ id: restartId })).announce_state, 'done', 'the restarted announcement completes and persists');
+        } finally { delete fakeIndexNow.ping; }
+    });
+
     await check('the page: captions and chapters tracks, the transcript, the chapters, the summary and the owner\'s button', async () => {
         const page = await vreq(t.base, `/u/${id}`, { cookie: kimCookie });
         assert.ok(page.text.includes(`<track kind="captions" label="Captions (AI)" src="/u/${id}/captions.vtt" default>`));

@@ -292,6 +292,9 @@ function request(base, path, host) {
         assert.deepStrictEqual(await v.sweep(), { pinged: 1 });
         assert.ok(pinged.includes('https://openvibe.video/watch?v=w971current&t=10'), 'moments ride the verified canonical URL');
         assert.ok(!pinged.some((u) => u.includes('w971retired')), 'never the retired feed watch ID');
+        const announced = pinged.length;
+        assert.deepStrictEqual(await v.sweep(), { pinged: 0 }, 'the next sweep dedupes by verified identity (feed path remembered too, 01:52)');
+        assert.strictEqual(pinged.length, announced, 'nothing submitted twice');
     });
 
     await check('a permanent refusal backs off across sweeps instead of re-POSTing (01:44)', async () => {
@@ -308,6 +311,23 @@ function request(base, path, host) {
         assert.strictEqual(posts, 1, 'one POST, then the permanent refusal stops the retries');
         assert.strictEqual((await v.sweep()).pinged, 0, 'still nothing on the next sweep');
         assert.strictEqual(posts, 1, 'backed off: the next sweep does not re-POST either');
+    });
+
+    await check('a permanent refusal backs off under BOTH feed and verified identities (01:52)', async () => {
+        const feeds = { vods: [{ kind: 'vod', id: 989, watch_id: 'w989', title: 'vod 989', channel: { username: 'user989' } }], clips: [] };
+        const live = fakeLive(feeds);
+        live.currentVod = async (id) => ({ vod: { id: Number(id), visibility: 'public', watch_id: `w${Number(id)}current` } });
+        let posts = 0;
+        const indexnow = { enabled: true, pinged: [],
+            ping: async () => { posts++; return { sent: 0, status: 400 }; },
+            pingSoon: () => 0 };
+        const v = createVideoIndexNow({ config, live, indexnow, log: quiet, recheckDelayMs: 0 });
+        assert.deepStrictEqual(await v.sweep(), { pinged: 0 }, 'prime');
+        feeds.vods.unshift({ kind: 'vod', id: 990, watch_id: 'w990retired', title: 'vod 990', channel: { username: 'user990' } });
+        assert.strictEqual((await v.sweep()).pinged, 0, 'nothing announced');
+        assert.strictEqual(posts, 1, 'one POST before the permanent refusal backs off');
+        assert.strictEqual((await v.sweep()).pinged, 0, 'still nothing next sweep');
+        assert.strictEqual(posts, 1, 'backed off under the feed identity too -- the feed keeps serving the retired ID, the block still applies');
     });
 
     await check('without a key nothing is read and nothing starts', async () => {

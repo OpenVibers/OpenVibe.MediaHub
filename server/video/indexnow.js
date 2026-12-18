@@ -196,19 +196,22 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
                 return false;
             };
             for (const cand of pending) {
+                const feedPath = cand.path;   // before approveUrls canonicalizes it (01:52)
                 const finalUrls = await approveUrls(cand);
                 if (!finalUrls) continue;
                 let allSent = true;
                 for (let i = 0; i < finalUrls.length && allSent; i += 100) {
                     const r = await sendChunk(cand, finalUrls.slice(i, i + 100));
                     if (r === 'permanent') {
-                        // Backed off across sweeps (01:44): a permanent refusal (bad key,
-                        // retired address the feed keeps serving) must not be re-POSTed
-                        // every ten minutes -- exponential pause, a day at most.
-                        const prev = permBlock.get(cand.path);
+                        // Backed off across sweeps (01:44), keyed by BOTH identities (01:52):
+                        // the eligibility check sees the feed path, the send proved the
+                        // verified one -- either key must find the block next sweep.
+                        const prev = permBlock.get(feedPath) || permBlock.get(cand.path);
                         const tries = (prev ? prev.tries : 0) + 1;
                         const delay = Math.min(24 * 3600_000, permanentBackoffMs * 2 ** (tries - 1));
-                        permBlock.set(cand.path, { until: Date.now() + delay, tries });
+                        const entry = { until: Date.now() + delay, tries };
+                        permBlock.set(feedPath, entry);
+                        if (cand.path !== feedPath) permBlock.set(cand.path, entry);
                         allSent = false;
                         break;
                     }
@@ -217,7 +220,12 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
                 }
                 // Remembered only once EVERY chunk was accepted (01:10): a failed or revoked
                 // remainder retries whole next sweep instead of stranding its tail.
-                if (allSent) { permBlock.delete(cand.path); seen.add(cand.path); fresh++; }
+                if (allSent) {
+                    permBlock.delete(feedPath); permBlock.delete(cand.path);
+                    seen.add(cand.path);
+                    if (feedPath !== cand.path) seen.add(feedPath);   // dedupe by verified identity (01:52)
+                    fresh++;
+                }
             }
             if (sentAny) {
                 const sm = [`${base}/sitemap.xml`];

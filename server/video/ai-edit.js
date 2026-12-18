@@ -151,6 +151,7 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
             let current = await publicNow();
             if (!current) return false;
             let all = urlsOf(current);
+            let snapshotKey = all.join('\n');
             // One POST's verdict: accepted (the real client's {sent} covers it, a cooldown
             // skip already went out inside the window, a fake's count covers it, or no
             // verdict came back), permanent (4xx other than 429: stop, the sweep backs the
@@ -167,17 +168,28 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
                 }
                 return 'ok';
             };
+            let restarts = 0;
             for (let i = 0; i < all.length; i += 100) {
                 let sent = false;
                 let permanent = false;
-                for (let attempt = 0; attempt < 3 && !sent && !permanent; attempt++) {
-                    // Re-proved before every actual POST (01:10), and the URLs are rebuilt
-                    // from that fresh row (01:44): a watch-address change after enrichment
-                    // is submitted canonically, never as the retired ID. The client itself
-                    // never retries blind (retries: 0 in server/app.js).
+                let restarted = false;
+                for (let attempt = 0; attempt < 3 && !sent && !permanent && !restarted; attempt++) {
+                    // Re-proved before every actual POST (01:10). The URLs are rebuilt from
+                    // that fresh row (01:44), but if the rebuilt list differs from the
+                    // snapshot this announce started with, the announce RESTARTS from chunk
+                    // zero on the new list (01:52) -- resuming at the old offset into a
+                    // changed URL/chapter set would skip or repeat the wrong slice. The
+                    // client itself never retries blind (retries: 0 in server/app.js).
                     if (i > 0 || attempt > 0) {
                         current = await publicNow(); if (!current) return false;
-                        all = urlsOf(current);
+                        const rebuilt = urlsOf(current);
+                        if (rebuilt.join('\n') !== snapshotKey) {
+                            if (++restarts > 2) return false;
+                            all = rebuilt;
+                            snapshotKey = all.join('\n');
+                            restarted = true;
+                            break;
+                        }
                     }
                     const chunk = all.slice(i, i + 100);
                     if (indexnow.ping) {
@@ -189,6 +201,7 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
                         else log.warn('[Video IndexNow] ping attempt was not accepted');
                     } else { indexnow.pingSoon(chunk); sent = true; }
                 }
+                if (restarted) { i = -100; continue; }
                 if (permanent) return 'permanent';
                 if (!sent) return false;
             }
