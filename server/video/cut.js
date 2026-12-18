@@ -198,6 +198,12 @@ function createCuts({ s, media, uploads, videoAi = null, sharing = null, config,
         return mediaBase ? `${mediaBase}${u.pathname}${u.search}` : signed.data.url;
     }
 
+    /** Inside the source-size limit `request` enforces (413 cut.too_long). Shared with the pages that offer
+     *  a clip (the best-moment button, a transcript line), so they never offer what the POST would refuse. */
+    function sourceEligible(row) {
+        return !(Number(row && row.duration_seconds) > cfg.maxSourceSeconds);
+    }
+
     async function request(row, who, mode, opts = {}) {
         if (!enabled) throw new UploadError(503, 'cut.off', 'The video editor is not available here.');
         if (!MODES[mode]) throw new UploadError(422, 'cut.mode', 'Choose a trim, pauses, tight or highlights.');
@@ -211,7 +217,7 @@ function createCuts({ s, media, uploads, videoAi = null, sharing = null, config,
         }
         if (row.status !== 'ready' || row.state !== 'active') throw new UploadError(409, 'cut.not_ready', 'The video has to be ready (and not hidden) first.');
         if (row.edited_from) throw new UploadError(409, 'cut.is_copy', 'This is already an edited copy: cut the original instead.');
-        if (Number(row.duration_seconds) > cfg.maxSourceSeconds) throw new UploadError(413, 'cut.too_long', `The cut takes videos up to ${Math.round(cfg.maxSourceSeconds / 3600)} hours.`);
+        if (!sourceEligible(row)) throw new UploadError(413, 'cut.too_long', `The cut takes videos up to ${Math.round(cfg.maxSourceSeconds / 3600)} hours.`);
         let plan = null;
         let cover = null;
         let resultTitle = null;
@@ -453,7 +459,7 @@ function createCuts({ s, media, uploads, videoAi = null, sharing = null, config,
     }
 
     return {
-        enabled, MODES, request, sweep, recover, kick, byId, effectivePublic,
+        enabled, MODES, request, sweep, recover, kick, byId, effectivePublic, sourceEligible,
         forUpload: async (row) => (await s.db.many('SELECT c.*, r.watch_id AS result_watch_id FROM video_cuts c LEFT JOIN video_uploads r ON r.id = c.result_upload_id WHERE c.upload_id = $1 ORDER BY c.created_at DESC LIMIT 10', [row.id]))
             .map((c) => ({ ...c, ranges: typeof c.ranges === 'string' ? JSON.parse(c.ranges) : c.ranges })),
         highlightsPlan: async (row) => planHighlights(videoAi ? await videoAi.forUpload(row) : null, Number(row.duration_seconds)),
