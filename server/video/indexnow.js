@@ -13,7 +13,10 @@
  * while the sweep enriches each item, then — after a pause longer than Live's ten-second shared read cache — an
  * authoritative re-read of the clip and its source (or the recording) right before anything is submitted, so a
  * source revoked moments ago is never announced from Live's cached answer. Only items that pass the second read
- * are remembered.
+ * are remembered. The send decision is also bound to the chapter revision that produced the URLs (a second
+ * fresh resolve must reproduce them -- an independent chapter edit moves no VOD timestamp), eligibility is
+ * rechecked before every actual transport POST (chunk or retry), and an item is remembered only once every
+ * chunk has been accepted.
  *
  * Off without a key (INDEXNOW_KEY): start() does nothing and sweep() reads nothing.
  */
@@ -107,8 +110,28 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
             // its source (or the recording) fresh, and submit only what is still public right now.
             // Items that fail here are not remembered, so re-publication announces on a later sweep.
             if (pending.length && recheckDelayMs > 0) await new Promise((r) => setTimeout(r, recheckDelayMs));
+            // Every chapter source fresh (00:59): memories, agent steps and the Rundown episode
+            // all bypass this client's cache for send-time work.
+            const liveNow = { ...live,
+                ...(live.vodMemoriesFresh ? { vodMemories: (vid) => live.vodMemoriesFresh(vid) } : {}),
+                ...(live.agentStepsFresh ? { agentSteps: (vid) => live.agentStepsFresh(vid) } : {}),
+                ...(live.rundownEpisodeFresh ? { rundownEpisode: (sid) => live.rundownEpisodeFresh(sid) } : {}) };
+            // One send attempt's verdict: the real client answers {sent, status} (sent 0 is a
+            // failure; a cooldown skip means the URL already went out inside the window), test
+            // fakes answer a count or nothing. An unrecognised shape counts as accepted.
+            const sendAccepted = (r, n) => {
+                if (typeof r === 'number') return r >= n;
+                if (r && typeof r === 'object') {
+                    if (typeof r.sent === 'number') return r.sent >= n || r.skipped === 'cooldown';
+                    return true;
+                }
+                return true;
+            };
+            const rowsKey = (rows) => JSON.stringify((rows || []).map((row) => [row.offset_seconds, row.description || '']));
+            const offsetsKey = (list) => JSON.stringify(list || []);
             for (const cand of pending) {
                 let ok = false;
+                let proof = null;
                 try {
                     if (cand.kind === 'clip') {
                         const clipData = live.currentClip ? await live.currentClip(cand.id).catch(() => null) : null;
@@ -127,16 +150,16 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
                             const sourceData = await live.currentVod(Number(clip.vod_id)).catch(() => null);
                             const sourceVod = sourceData && sourceData.vod;
                             if (sourceVod && sourceVod.visibility === 'public') {
-                                // Every chapter source fresh (00:59): memories, agent steps and
-                                // the Rundown episode all bypass this client's cache here.
-                                const liveNow = { ...live,
-                                    ...(live.vodMemoriesFresh ? { vodMemories: (vid) => live.vodMemoriesFresh(vid) } : {}),
-                                    ...(live.agentStepsFresh ? { agentSteps: (vid) => live.agentStepsFresh(vid) } : {}),
-                                    ...(live.rundownEpisodeFresh ? { rundownEpisode: (sid) => live.rundownEpisodeFresh(sid) } : {}) };
+                                const resolveNow = async (clipArg, sourceArg) => resolveChapters({ id: String(Number(clipArg.vod_id)), vod: sourceArg, live: liveNow, chat: { streamEvents: async () => [] }, own: false, asPerson: null, stored: await storedChaptersOf(Number(clipArg.vod_id)) }).catch(() => null);
                                 // Resolve, then REVALIDATE clip+source+revision (00:59): a trim
                                 // or source edit DURING the lookup must not ship offsets from
                                 // the pre-lookup window. One retry on the current pair; still
                                 // moving -> skip this send unremembered, next sweep retries.
+                                // The chapter revision binds too (01:10): the source timestamp
+                                // cannot see an independent chapter edit (creator chapters saved
+                                // on this service, or memories/agent edits that leave the VOD row
+                                // untouched), so a second fresh resolve must reproduce the exact
+                                // rows before anything is submitted.
                                 let clipNow = clip;
                                 let sourceNow = sourceVod;
                                 let rowsNow = [];
@@ -144,7 +167,7 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
                                 for (let attempt = 0; attempt < 2 && !stable; attempt++) {
                                     const winAt = clipWindowOf(clipNow);
                                     const revAt = String(sourceNow.updated_at || '');
-                                    const resolvedNow = await resolveChapters({ id: String(Number(clipNow.vod_id)), vod: sourceNow, live: liveNow, chat: { streamEvents: async () => [] }, own: false, asPerson: null, stored: await storedChaptersOf(Number(clipNow.vod_id)) }).catch(() => null);
+                                    const resolvedNow = await resolveNow(clipNow, sourceNow);
                                     rowsNow = clipChaptersOf(resolvedNow && resolvedNow.chapters, clipNow).slice(0, 200);
                                     const clipCheck = await live.currentClip(cand.id).catch(() => null);
                                     const clip2 = clipCheck && clipCheck.clip;
@@ -154,6 +177,12 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
                                     stable = Boolean(clip2 && clip2.visibility === 'public' && !clip2.auto_generated
                                         && Number(clip2.vod_id) === cand.vodId && win2 && winAt && win2.start === winAt.start && win2.stop === winAt.stop
                                         && src2 && src2.visibility === 'public' && String(src2.updated_at || '') === revAt);
+                                    if (stable) {
+                                        const resolvedAgain = await resolveNow(clipNow, sourceNow);
+                                        const rowsAgain = clipChaptersOf(resolvedAgain && resolvedAgain.chapters, clipNow).slice(0, 200);
+                                        stable = rowsKey(rowsAgain) === rowsKey(rowsNow);
+                                        if (stable) rowsNow = rowsAgain;
+                                    }
                                     if (!stable) { clipNow = clip2 || clipNow; sourceNow = src2 || sourceNow; rowsNow = []; }
                                 }
                                 if (stable && rowsNow.length) {
@@ -161,33 +190,123 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
                                     cand.itemUrls = [`${base}${cand.path}`,
                                         ...rowsNow.map((row) => `${base}${cand.path}${cand.path.includes('?') ? '&' : '?'}t=${row.offset_seconds}`),
                                         ...(cand.channelUrl ? [cand.channelUrl] : [])];
+                                    const winNow = clipWindowOf(clipNow);
+                                    proof = { rows: rowsKey(rowsNow), winStart: winNow.start, winStop: winNow.stop, revAt: String(sourceNow.updated_at || '') };
                                 } else if (stable && !cand.hadMoments) {
                                     // No moments at eligibility either: the page URL alone is
                                     // the announcement, and it did not move.
                                     ok = true;
+                                    const winNow = clipWindowOf(clipNow);
+                                    proof = { rows: rowsKey(rowsNow), winStart: winNow.start, winStop: winNow.stop, revAt: String(sourceNow.updated_at || '') };
                                 }
                             }
                         }
                     } else if (live.currentVod) {
-                        const vodData = await live.currentVod(cand.id).catch(() => null);
-                        ok = Boolean(vodData && vodData.vod && vodData.vod.visibility === 'public');
+                        // VOD send-time (01:10): the moment URLs are rebuilt from a FRESH
+                        // memories read and bound to that revision -- the visibility recheck
+                        // alone cannot see an independent chapter edit, and the eligibility
+                        // offsets may ride this client's cached memories copy. Two agreeing
+                        // fresh reads (public around both) are the send decision; an item that
+                        // never settles is skipped unremembered for the next sweep.
+                        const memRead = live.vodMemoriesFresh || live.vodMemories;
+                        const readOffsets = async () => {
+                            if (!memRead) return [];
+                            const mem = await memRead(cand.id).catch(() => null);
+                            if (!mem) return null;
+                            return (Array.isArray(mem.memories) ? mem.memories : []).slice(0, 200)
+                                .map((m) => Number(m && m.offset_seconds))
+                                .filter((off) => Number.isFinite(off) && off >= 0);
+                        };
+                        let stableV = false;
+                        let offs = [];
+                        for (let attempt = 0; attempt < 2 && !stableV; attempt++) {
+                            const d1 = await live.currentVod(cand.id).catch(() => null);
+                            if (!(d1 && d1.vod && d1.vod.visibility === 'public')) break;
+                            offs = await readOffsets();
+                            const d2 = await live.currentVod(cand.id).catch(() => null);
+                            const offs2 = offs === null ? null : await readOffsets();
+                            stableV = Boolean(d2 && d2.vod && d2.vod.visibility === 'public' && offs !== null && offsetsKey(offs2) === offsetsKey(offs));
+                        }
+                        if (stableV) {
+                            ok = true;
+                            proof = { offsets: offsetsKey(offs) };
+                            cand.itemUrls = [`${base}${cand.path}`,
+                                ...offs.map((off) => `${base}${cand.path}${cand.path.includes('?') ? '&' : '?'}t=${off}`),
+                                ...(cand.channelUrl ? [cand.channelUrl] : [])];
+                        }
                     }
                 } catch { ok = false; }
                 if (!ok) continue;
-                seen.add(cand.path);
-                fresh++;
-                // Sent NOW, per entry (00:49): the validation above is the last word before
-                // this send -- no queue entry, no transport chunks straddling a later
-                // revocation. The sitemap rides its own final ping below.
-                if (indexnow.ping) void indexnow.ping(cand.itemUrls).catch((err) => log.warn(`[Video IndexNow] ping failed: ${(err && err.message) || err}`));
-                else indexnow.pingSoon(cand.itemUrls);
+                // Rechecked before every actual transport send (01:10): clip, source, window
+                // and the chapter revision that produced these URLs must all still match the
+                // proof the send decision was bound to. A VOD re-proves its fresh memories
+                // offsets the same way.
+                const recheckSend = async () => {
+                    try {
+                        if (cand.kind === 'clip') {
+                            const clipData = live.currentClip ? await live.currentClip(cand.id).catch(() => null) : null;
+                            const clip = clipData && clipData.clip;
+                            if (!clip || clip.visibility !== 'public' || clip.auto_generated || Number(clip.vod_id) !== cand.vodId) return false;
+                            const win = clipWindowOf(clip);
+                            if (!win || win.start !== proof.winStart || win.stop !== proof.winStop) return false;
+                            const sourceData = live.currentVod ? await live.currentVod(Number(clip.vod_id)).catch(() => null) : null;
+                            const sourceVod = sourceData && sourceData.vod;
+                            if (!sourceVod || sourceVod.visibility !== 'public' || String(sourceVod.updated_at || '') !== proof.revAt) return false;
+                            const resolved = await resolveChapters({ id: String(Number(clip.vod_id)), vod: sourceVod, live: liveNow, chat: { streamEvents: async () => [] }, own: false, asPerson: null, stored: await storedChaptersOf(Number(clip.vod_id)) }).catch(() => null);
+                            return rowsKey(clipChaptersOf(resolved && resolved.chapters, clip).slice(0, 200)) === proof.rows;
+                        }
+                        const vodData = await live.currentVod(cand.id).catch(() => null);
+                        if (!(vodData && vodData.vod && vodData.vod.visibility === 'public')) return false;
+                        if (!proof || proof.offsets == null) return true;
+                        const memRead = live.vodMemoriesFresh || live.vodMemories;
+                        if (!memRead) return offsetsKey([]) === proof.offsets;
+                        const mem = await memRead(cand.id).catch(() => null);
+                        if (!mem) return false;
+                        const offs = (Array.isArray(mem.memories) ? mem.memories : []).slice(0, 200)
+                            .map((m) => Number(m && m.offset_seconds)).filter((o) => Number.isFinite(o) && o >= 0);
+                        return offsetsKey(offs) === proof.offsets;
+                    } catch { return false; }
+                };
+                if (!indexnow.ping) {
+                    // No immediate-send form on this client: the queued batch is the only send
+                    // to govern, and the validation above is its last word. Remembered as before.
+                    seen.add(cand.path);
+                    fresh++;
+                    indexnow.pingSoon(cand.itemUrls);
+                    continue;
+                }
+                // Sent in transport-sized chunks (01:10), each rechecked immediately before it
+                // goes out and retried only behind a fresh recheck; the item is remembered only
+                // once EVERY chunk has been accepted, so a failed or revoked remainder retries
+                // whole on the next sweep instead of stranding its tail.
+                const chunks = [];
+                for (let i = 0; i < cand.itemUrls.length; i += 100) chunks.push(cand.itemUrls.slice(i, i + 100));
+                let allSent = true;
+                for (let ci = 0; ci < chunks.length && allSent; ci++) {
+                    let sentChunk = false;
+                    for (let attempt = 0; attempt < 3 && !sentChunk; attempt++) {
+                        // The first chunk's first attempt rides the validation that just
+                        // ran (no await intervenes); later chunks and every retry re-prove.
+                        if (attempt > 0 || ci > 0) {
+                            if (!await recheckSend()) { allSent = false; break; }
+                        }
+                        try {
+                            const r = await indexnow.ping(chunks[ci]);
+                            sentChunk = sendAccepted(r, chunks[ci].length);
+                        } catch { sentChunk = false; }
+                        if (!sentChunk) log.warn(`[Video IndexNow] ping attempt ${attempt + 1} for ${cand.path} was not accepted`);
+                    }
+                    if (!sentChunk) allSent = false;
+                }
+                if (allSent) { seen.add(cand.path); fresh++; }
             }
             primed = true;
             while (seen.size > maxRemembered) seen.delete(seen.values().next().value);
             if (fresh > 0) {
                 const sm = [`${base}/sitemap.xml`];
-                if (indexnow.ping) void indexnow.ping(sm).catch((err) => log.warn(`[Video IndexNow] ping failed: ${(err && err.message) || err}`));
-                else indexnow.pingSoon(sm);
+                if (indexnow.ping) {
+                    try { await indexnow.ping(sm); } catch (err) { log.warn(`[Video IndexNow] ping failed: ${(err && err.message) || err}`); }
+                } else indexnow.pingSoon(sm);
             }
             return { pinged: fresh };
         } finally { running = false; }

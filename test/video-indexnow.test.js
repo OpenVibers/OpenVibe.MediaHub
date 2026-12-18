@@ -297,6 +297,67 @@ function request(base, path, host) {
         assert.ok(!pinged.includes('https://openvibe.video/watch?v=w701'), 'the second entry is rechecked at its send and refused');
     });
 
+    await check('creator chapters edited during send validation bind the send to the NEW revision (01:10)', async () => {
+        const feeds = { vods: [], clips: [{ kind: 'clip', id: 700, watch_id: 'w700', title: 'clip 700', channel: { username: 'clipper' } }] };
+        const live = fakeLive(feeds);
+        live.currentClip = async (id) => ({ clip: { id: Number(id), vod_id: 101, start_time: 5, end_time: 15, duration_seconds: 10, visibility: 'public' } });
+        live.currentVod = async (id) => ({ vod: { id: Number(id), duration_seconds: 600, visibility: 'public' } });
+        live.vodMemories = async () => ({ memories: [] });
+        live.agentSteps = async () => null;
+        live.isId = (x) => /^\d+$/.test(String(x || ''));
+        // Stored creator chapters: the eligibility resolve and the send-time first resolve see
+        // the old row (chapter at 12s); the revision re-resolve and everything after see the
+        // editor's new row (14s). The VOD timestamp never moves -- only the chapter revision
+        // binding can refuse the stale t=7 and submit the current t=9.
+        let storedReads = 0;
+        const s = { db: { maybe: async () => {
+            storedReads++;
+            const off = storedReads <= 2 ? 12 : 14;
+            return { chapters: JSON.stringify([{ offset_seconds: off, description: 'Saved moment' }]) };
+        } } };
+        const indexnow = fakeIndexNow();
+        const v = createVideoIndexNow({ config, live, indexnow, log: quiet, s, recheckDelayMs: 0 });
+        assert.deepStrictEqual(await v.sweep(), { pinged: 0 }, 'prime');
+        feeds.clips.unshift({ kind: 'clip', id: 701, watch_id: 'w701', title: 'clip 701', channel: { username: 'clipper' } });
+        assert.deepStrictEqual(await v.sweep(), { pinged: 1 }, 'the settled new revision announces');
+        assert.ok(indexnow.pinged.includes('https://openvibe.video/watch?v=w701&t=9'), 'the offset comes from the current chapter revision (14-5)');
+        assert.ok(!indexnow.pinged.includes('https://openvibe.video/watch?v=w701&t=7'), 'never the pre-edit offset (12-5) the first resolve started with');
+    });
+
+    await check('a failed chunk retries only behind a recheck, and an uncompleted item is not remembered (01:10)', async () => {
+        const feeds = { vods: [], clips: [{ kind: 'clip', id: 700, watch_id: 'w700', title: 'clip 700', channel: { username: 'clipper' } }] };
+        const live = fakeLive(feeds);
+        let sourcePrivate = false;
+        live.currentClip = async (id) => ({ clip: { id: Number(id), vod_id: 101, start_time: 0, end_time: 600, duration_seconds: 600, visibility: 'public' } });
+        live.currentVod = async (id) => ({ vod: { id: Number(id), duration_seconds: 600, visibility: sourcePrivate ? 'private' : 'public' } });
+        live.vodMemories = async () => ({ memories: Array.from({ length: 200 }, (_, i) => ({ offset_seconds: i * 3, description: `m${i}` })) });
+        live.agentSteps = async () => null;
+        live.isId = (x) => /^\d+$/.test(String(x || ''));
+        const pinged = [];
+        const postSizes = [];
+        let posts = 0;
+        let failFirst = true;
+        const indexnow = { enabled: true, pinged,
+            ping: async (urls) => {
+                posts++; postSizes.push(urls.length);
+                if (failFirst && posts === 1) { failFirst = false; sourcePrivate = true; return { sent: 0, status: 500 }; }
+                pinged.push(...urls); return { sent: urls.length, status: 200 };
+            },
+            pingSoon: (urls) => { pinged.push(...urls); return urls.length; } };
+        const v = createVideoIndexNow({ config, live, indexnow, log: quiet, recheckDelayMs: 0 });
+        assert.deepStrictEqual(await v.sweep(), { pinged: 0 }, 'prime');
+        feeds.clips.unshift({ kind: 'clip', id: 701, watch_id: 'w701', title: 'clip 701', channel: { username: 'clipper' } });
+        assert.deepStrictEqual(await v.sweep(), { pinged: 0 }, 'the retry recheck sees the revocation: nothing is announced');
+        assert.strictEqual(posts, 1, 'exactly one transport attempt happened -- the retry never left without its recheck');
+        assert.deepStrictEqual(pinged, [], 'no chunk was accepted');
+        sourcePrivate = false;
+        postSizes.length = 0;
+        assert.deepStrictEqual(await v.sweep(), { pinged: 1 }, 'not remembered while uncompleted: the next sweep announces whole');
+        assert.ok(postSizes.length >= 2 && postSizes.every((n) => n <= 100), 'every actual POST carries at most one transport chunk');
+        assert.ok(pinged.includes('https://openvibe.video/watch?v=w701&t=0'), 'the moments ride beside the watch page');
+        assert.ok(pinged.includes('https://openvibe.video/sitemap.xml'), 'the sitemap rides its own final ping');
+    });
+
     await check('without a key nothing is read and nothing starts', async () => {
         const live = fakeLive({ vods: [], clips: [] });
         const v = createVideoIndexNow({ config, live, indexnow: fakeIndexNow(false), log: quiet });
