@@ -981,6 +981,9 @@ function createVideoRoutes(ctx) {
                 ? await asPerson(req, res, (token) => (kind === 'vod' ? live.vodAs(token, id) : live.clipAs(token, id)))
                 : await (kind === 'vod' ? live.currentVod(id) : live.currentClip(id));
             let item = data && (kind === 'vod' ? data.vod : data.clip);
+            if (item && data && data._freshProof === true) {
+                try { Object.defineProperty(item, '_freshProof', { value: true, enumerable: false }); } catch { /* proof rides the wrapper only */ }
+            }
             if (!item && signedIn(req)) {
                 // The subject-verified owner view (the watch page's own gate): a renamed owner
                 // whose current name no longer matches the stored row still passes here.
@@ -2387,9 +2390,18 @@ ${more || ''}
         // entry-time source map must not redirect or render timing after a trim,
         // re-point or access loss landed during rendering. An unverifiable pair falls
         // back to elapsed/plain time only.
-        const pairVerified = Boolean(finalClip && finalSourcePublicNow && !repointed && sameWindow(clipWin, finalWindow));
+        // Freshness proof is part of the pair (re-check): if Live ignored the fresh
+        // request, matching fields on a cached read prove nothing about the present.
+        const pairVerified = Boolean(finalClip && finalSourcePublicNow && !repointed && sameWindow(clipWin, finalWindow)
+            && finalClip._freshProof === true && (!finalSource || finalSource._freshProof === true));
         const finalWin = pairVerified ? finalWindow : null;
-        if (finalWin && seekRedirect(req, res, watchPath, seekOffset(req.query.t, finalSource ? finalSource.stream_started_at : null, finalWin.stop - finalWin.start, finalWin.start, finalSource ? seekPartsOf(finalSource) : null))) return;
+        // Relative/plain seeks resolve from the final clip window alone -- an authorized
+        // clip with an unlisted source still seeks; only wall-clock conversion and the
+        // copy map need the verified pair.
+        const relWin = finalClip ? clipWindowOf(clip) : null;
+        if (relWin && seekRedirect(req, res, watchPath, finalWin && finalSource
+            ? seekOffset(req.query.t, finalSource.stream_started_at, finalWin.stop - finalWin.start, finalWin.start, seekPartsOf(finalSource))
+            : seekOffset(req.query.t, null, relWin.stop - relWin.start, relWin.start, null))) return;
         const clipCopyMap = finalWin && finalSource ? copyTimeMap(finalSource, finalWin.start, finalWin.stop) : null;
         watchPath = clip.watch_id ? `/watch?v=${clip.watch_id}` : `/c/${id}`;
         facts = watchFacts(publicViewsOf(clip), clip.created_at, clip.duration_seconds != null ? clip.duration_seconds : clip.duration, clip.visibility, ownerWatched);

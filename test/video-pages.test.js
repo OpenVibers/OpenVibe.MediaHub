@@ -1592,6 +1592,23 @@ function countOccurrences(haystack, needle) {
             live.setClip210VodId(0);
             live.setDetailSlowMs(0);
         }
+        live.setFreshUnsupported(true);
+        try {
+            const unproven = await getVideo('/c/210?t=2026-10-26T21%3A05%3A50.000Z');
+            assert.strictEqual(unproven.status, 200, 'without freshness proof on the final reads the wall-clock seek does not convert');
+            assert.ok(!unproven.text.includes('data-ovv-copy-time-map='), 'and the copy map is elapsed-only');
+            const rel = await getVideo('/c/210?t=-5s');
+            assert.strictEqual(rel.status, 302, 'a relative seek still resolves from the clip window alone');
+            assert.ok(String(rel.headers.location).includes('t=145'), `relative seek lands 5s before the clip end (${rel.headers.location})`);
+        } finally { live.setFreshUnsupported(false); }
+        live.setVod101Visibility('unlisted');
+        try {
+            const relUnlisted = await getVideo('/c/201?t=-5s');
+            assert.strictEqual(relUnlisted.status, 302, 'an unlisted source does not block a clip-relative seek');
+            assert.ok(String(relUnlisted.headers.location).includes('t=5'), `relative seek lands in the window (${relUnlisted.headers.location})`);
+            const wallUnlisted = await getVideo('/c/201?t=2026-10-26T21%3A05%3A50.000Z');
+            assert.strictEqual(wallUnlisted.status, 200, 'a wall-clock seek still needs the verified pair');
+        } finally { live.setVod101Visibility(null); }
     });
 
     await check('a source revoked during rendering emits no borrowed chapters (21:39)', async () => {
