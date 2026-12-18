@@ -319,15 +319,14 @@ function createUploads({ s, media, config, log = console, events = null, sharing
                 catch { throw new UploadError(412, 'share.changed', 'This upload\'s sharing changed while it was being prepared; refresh and try again.'); }
                 const fresh = await sharing.shareOf('video', row.id);
                 if (!fresh) throw new UploadError(502, 'upload.share_failed', 'Sharing could not be prepared for this upload; nothing changed.');
-                // Revision proof: the SDK register is idempotent -- a raced registration
-                // can SUCCEED by returning the winner's row. Only a row still at
-                // revision 1 is the one this call just created; anything higher is
-                // somebody else's to adopt, so the form is stale either way.
-                if (Number(fresh.revision) !== 1) throw new UploadError(412, 'share.changed', 'This upload\'s sharing changed while it was being prepared; refresh and try again.');
                 if (fresh.audience !== sawAudience) throw new UploadError(412, 'share.changed', 'This upload\'s sharing changed while it was being prepared; refresh and try again.');
-                const revPart = input.audienceRev != null ? String(input.audienceRev).split(':')[1] : '';
-                const rev = /^\d+$/.test(revPart || '') ? revPart : String(fresh.revision);
-                await sharing.update(input.actor || { subject: row.owner.slice(5) }, 'video', row.id, { audience }, { ifMatch: `"${rev}"` });
+                // No creation receipt exists: the SDK register is idempotent, so a row
+                // another request just created at the same audience and revision 1 is
+                // indistinguishable from ours. Stop after initialization (05:44): this
+                // edit asks for a fresh one, which then takes the registered path with
+                // its atomic revision. An unchanged audience needs no write at all, so
+                // metadata saves on a legacy row still land.
+                if (audience !== sawAudience) throw new UploadError(412, 'share.changed', 'Sharing was prepared for this upload; refresh and try again.');
             } else {
                 patch.visibility = visibilityOf(audience);
                 await media.vodUpdate(row.media_vod_id, { visibility: patch.visibility });
