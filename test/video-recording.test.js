@@ -133,7 +133,13 @@ function startLive() {
         req.on('end', () => {
             calls.push({ method: req.method, path: url.pathname + url.search, who: usernameOf(req.headers.authorization), body: raw ? JSON.parse(raw) : null });
             const v = /^\/api\/vods\/(\d+)$/.exec(url.pathname);
-            if (v && req.method === 'GET') return vods[v[1]] ? json(200, { vod: vods[v[1]], clips: [] }) : json(404, { error: 'not found' });
+            if (v && req.method === 'GET') {
+                const vod = vods[v[1]];
+                if (!vod) return json(404, { error: 'not found' });
+                // Live stamps its fresh authority read; chapter VTT deliberately refuses an unstamped detail.
+                if (url.searchParams.get('fresh') === '1') res.setHeader('x-ov-fresh-read', '1');
+                return json(200, { vod, clips: [] });
+            }
             if (url.pathname === '/api/chat/2795/replay') return json(200, { messages });
             if (url.pathname === '/api/rundown/e/2795') return json(200, { episode: { chapters: [{ sec: 100, title: 'Part one topic' }, { sec: 707.5, title: 'In the gap' }, { sec: 800, title: 'Part two topic' }] } });
             if (url.pathname === '/api/chat/2795/events') return json(200, { events: [{ kind: 'device', device: 'phone', timestamp: at(900) }, { kind: 'device', device: 'tablet', timestamp: at(707.5) }] });
