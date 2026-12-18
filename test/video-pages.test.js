@@ -533,12 +533,15 @@ function countOccurrences(haystack, needle) {
         assert.ok(fracLd && fracLd.startOffset === 5.5 && fracLd.endOffset === 15.25, 'fractional Clip offsets stay exact, never floored');
         assert.strictEqual(graphOf((await getVideo('/c/213')).text).find((x) => x['@type'] === 'Clip'), undefined, 'a clip with no mappable window carries no Clip node');
         const unlistedPage = (await getVideo('/c/214')).text;
-        assert.ok(graphOf(unlistedPage).find((x) => x['@type'] === 'VideoObject'), 'an unlisted clip keeps its VideoObject node');
+        const unlistedLd = graphOf(unlistedPage).find((x) => x['@type'] === 'VideoObject');
+        assert.ok(unlistedLd, 'an unlisted clip keeps its VideoObject node');
         assert.strictEqual(graphOf(unlistedPage).find((x) => x['@type'] === 'Clip'), undefined, 'an unlisted clip carries no Clip node (20:41)');
+        assert.strictEqual(unlistedLd.isPartOf, undefined, 'an unlisted clip claims no source recording either');
         live.setVod101Private(true);
         try {
             const revokedPage = (await getVideo('/c/201')).text;
             assert.strictEqual(graphOf(revokedPage).find((x) => x['@type'] === 'Clip'), undefined, 'a source that becomes private after warm-up drops the Clip node (fresh read)');
+            assert.strictEqual(graphOf(revokedPage).find((x) => x['@type'] === 'VideoObject').isPartOf, undefined, 'and the VideoObject drops its source link too, not just the Clip node');
         } finally { live.setVod101Private(false); }
         assert.strictEqual(cld.duration, 'PT10S');
         assert.ok(r.text.includes('src="https://openvibe.media/c/201"'), 'the clip playback url');
