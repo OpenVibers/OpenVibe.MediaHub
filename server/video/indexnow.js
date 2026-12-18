@@ -83,19 +83,48 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
             };
             primed = true;
             let sentAny = false;
-            const sendUrls = (all) => {
-                sentAny = true;
-                if (indexnow.ping) void indexnow.ping(all).catch((err) => log.warn(`[Video IndexNow] ping failed: ${(err && err.message) || err}`));
-                else indexnow.pingSoon(all);
+            // Accepted = the real client's {sent} covers the POST (a cooldown skip already
+            // went out inside the window), a fake's count covers it, or no verdict came back.
+            const sendAccepted = (r, n) => {
+                if (typeof r === 'number') return r >= n;
+                if (r && typeof r === 'object') {
+                    if (typeof r.sent === 'number') return r.sent >= n || r.skipped === 'cooldown';
+                    return true;
+                }
+                return true;
+            };
+            // One transport POST, governed (01:10): current public eligibility is re-proved
+            // before EVERY attempt -- first try, later chunk, or retry -- and the client never
+            // retries blind inside a call (retries: 0 in server/app.js), so this loop is the
+            // only retry there is and no POST leaves without the check in front of it.
+            const sendChunk = async (cand, chunk) => {
+                for (let attempt = 0; attempt < 3; attempt++) {
+                    if (!await stillPublic(cand)) return false;
+                    if (!indexnow.ping) { indexnow.pingSoon(chunk); return true; }
+                    let accepted = false;
+                    try { accepted = sendAccepted(await indexnow.ping(chunk), chunk.length); }
+                    catch { accepted = false; }
+                    if (accepted) return true;
+                    log.warn(`[Video IndexNow] ping attempt ${attempt + 1} for ${cand.path} was not accepted`);
+                }
+                return false;
             };
             for (const cand of pending) {
-                for (let i = 0; i < cand.itemUrls.length; i += 100) {
-                    if (!await stillPublic(cand)) break;
-                    if (i === 0) { seen.add(cand.path); fresh++; }
-                    sendUrls(cand.itemUrls.slice(i, i + 100));
+                let allSent = true;
+                for (let i = 0; i < cand.itemUrls.length && allSent; i += 100) {
+                    allSent = await sendChunk(cand, cand.itemUrls.slice(i, i + 100));
+                    if (allSent) sentAny = true;
                 }
+                // Remembered only once EVERY chunk was accepted (01:10): a failed or revoked
+                // remainder retries whole next sweep instead of stranding its tail.
+                if (allSent) { seen.add(cand.path); fresh++; }
             }
-            if (sentAny) sendUrls([`${base}/sitemap.xml`]);
+            if (sentAny) {
+                const sm = [`${base}/sitemap.xml`];
+                if (indexnow.ping) {
+                    try { await indexnow.ping(sm); } catch (err) { log.warn(`[Video IndexNow] ping failed: ${(err && err.message) || err}`); }
+                } else indexnow.pingSoon(sm);
+            }
             while (seen.size > maxRemembered) seen.delete(seen.values().next().value);
             return { pinged: fresh };
         } finally { running = false; }

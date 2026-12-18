@@ -178,6 +178,66 @@ function request(base, path, host) {
         assert.ok(postSizes.length > 2 && postSizes.every((n) => n <= 100), 'every actual POST carries at most 100 URLs (one transport chunk)');
     });
 
+    await check('a failed POST retries only behind a recheck, and an uncompleted item is not remembered (01:10)', async () => {
+        const feeds = { vods: [], clips: [] };
+        const live = fakeLive(feeds);
+        live.vodMemories = async () => ({ memories: Array.from({ length: 200 }, (_, i) => ({ offset_seconds: i, description: `m${i}` })) });
+        const pinged = [];
+        const postSizes = [];
+        let posts = 0;
+        let failFirst = true;
+        const indexnow = { enabled: true, pinged,
+            ping: async (urls) => {
+                posts++; postSizes.push(urls.length);
+                if (failFirst && posts === 1) { failFirst = false; live.privateIds.add('v901'); return { sent: 0, status: 500 }; }
+                pinged.push(...urls); return { sent: urls.length, status: 200 };
+            },
+            pingSoon: (urls) => { pinged.push(...urls); return urls.length; } };
+        const v = createVideoIndexNow({ config, live, indexnow, log: quiet, recheckDelayMs: 0 });
+        assert.deepStrictEqual(await v.sweep(), { pinged: 0 }, 'prime');
+        feeds.vods.unshift({ kind: 'vod', id: 901, watch_id: 'w901', title: 'vod 901', channel: { username: 'user901' } });
+        const r1 = await v.sweep();
+        assert.strictEqual(r1.pinged, 0, 'the retry recheck sees the revocation: nothing is announced');
+        assert.strictEqual(posts, 1, 'exactly one transport attempt -- the retry never left without its recheck');
+        assert.deepStrictEqual(pinged, [], 'no chunk was accepted');
+        live.privateIds.delete('v901');
+        postSizes.length = 0;
+        const r2 = await v.sweep();
+        assert.strictEqual(r2.pinged, 1, 'not remembered while uncompleted: the next sweep announces whole');
+        assert.deepStrictEqual(postSizes, [100, 100, 2, 1], 'chunks of at most 100, sitemap last on its own');
+        assert.ok(pinged.includes('https://openvibe.video/watch?v=w901&t=199'), 'the tail moment rides the last chunk');
+        assert.ok(pinged.includes('https://openvibe.video/sitemap.xml'), 'the sitemap rides the surviving send');
+    });
+
+    await check('a chunk that keeps failing leaves the item unremembered for the next sweep (01:10)', async () => {
+        const feeds = { vods: [], clips: [] };
+        const live = fakeLive(feeds);
+        live.vodMemories = async () => ({ memories: Array.from({ length: 200 }, (_, i) => ({ offset_seconds: i, description: `m${i}` })) });
+        const pinged = [];
+        let midAttempts = 0;
+        let failMid = true;
+        const indexnow = { enabled: true, pinged,
+            ping: async (urls) => {
+                // The second chunk (its first URL is the t=99 moment) is refused while failMid holds.
+                if (failMid && urls.length === 100 && urls[0].endsWith('&t=99')) { midAttempts++; return { sent: 0, status: 500 }; }
+                pinged.push(...urls); return { sent: urls.length, status: 200 };
+            },
+            pingSoon: (urls) => { pinged.push(...urls); return urls.length; } };
+        const v = createVideoIndexNow({ config, live, indexnow, log: quiet, recheckDelayMs: 0 });
+        assert.deepStrictEqual(await v.sweep(), { pinged: 0 }, 'prime');
+        feeds.vods.unshift({ kind: 'vod', id: 902, watch_id: 'w902', title: 'vod 902', channel: { username: 'user902' } });
+        const r1 = await v.sweep();
+        assert.strictEqual(r1.pinged, 0, 'the item is not fully announced while a chunk keeps failing');
+        assert.strictEqual(midAttempts, 3, 'the failing chunk was attempted three times, rechecked before each');
+        assert.ok(pinged.includes('https://openvibe.video/watch?v=w902&t=98'), 'the first chunk did go out');
+        assert.ok(!pinged.includes('https://openvibe.video/watch?v=w902&t=199'), 'the tail never sent');
+        failMid = false;
+        pinged.length = 0;
+        const r2 = await v.sweep();
+        assert.strictEqual(r2.pinged, 1, 'unremembered: the next sweep announces the item whole');
+        assert.ok(pinged.includes('https://openvibe.video/watch?v=w902&t=199'), 'the tail moment announces now');
+    });
+
     await check('without a key nothing is read and nothing starts', async () => {
         const live = fakeLive({ vods: [], clips: [] });
         const v = createVideoIndexNow({ config, live, indexnow: fakeIndexNow(false), log: quiet, recheckDelayMs: 0 });

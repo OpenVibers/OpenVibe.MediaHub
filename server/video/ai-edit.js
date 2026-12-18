@@ -148,11 +148,29 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
             let current = await publicNow();
             if (!current) return;
             const all = urlsOf(current);
+            // Accepted = the real client's {sent} covers the chunk (a cooldown skip already
+            // went out inside the window), a fake's count covers it, or no verdict came back.
+            const accepted = (r, n) => {
+                if (typeof r === 'number') return r >= n;
+                if (r && typeof r === 'object') return typeof r.sent === 'number' ? r.sent >= n || r.skipped === 'cooldown' : true;
+                return true;
+            };
             for (let i = 0; i < all.length; i += 100) {
-                if (i > 0) { current = await publicNow(); if (!current) return; }
                 const chunk = all.slice(i, i + 100);
-                if (indexnow.ping) void indexnow.ping(chunk).catch((err) => log.warn(`[Video IndexNow] ping failed: ${(err && err.message) || err}`));
-                else indexnow.pingSoon(chunk);
+                let sent = false;
+                for (let attempt = 0; attempt < 3 && !sent; attempt++) {
+                    // Re-proved before every actual POST (01:10): later chunks and every retry
+                    // re-read the row and the Sharing audience; the first chunk's first attempt
+                    // rides the check just above. The client itself never retries blind
+                    // (retries: 0 in server/app.js), so this loop is the only retry there is.
+                    if (i > 0 || attempt > 0) { current = await publicNow(); if (!current) return; }
+                    if (indexnow.ping) {
+                        try { sent = accepted(await indexnow.ping(chunk), chunk.length); }
+                        catch { sent = false; }
+                        if (!sent) log.warn('[Video IndexNow] ping attempt was not accepted');
+                    } else { indexnow.pingSoon(chunk); sent = true; }
+                }
+                if (!sent) return;
             }
         } catch { /* announcing is best-effort */ }
     }

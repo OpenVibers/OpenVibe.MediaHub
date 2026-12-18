@@ -91,7 +91,10 @@ async function createApp(opts = {}) {
     // Created before the AI edit so a finished public upload can announce its page and moments (M46).
     const indexnow = opts.indexnow || (() => {
         const warn = (...a) => (log.warn || console.warn)(...a);
-        try { return createIndexNow({ host: config.video.url, key: config.video.indexnowKey, fetch: fetchImpl, log: warn }); } catch (err) {
+        // retries: 0 -- the senders that govern eligibility (the IndexNow sweep and the AI-edit
+        // announce) recheck before every attempt themselves; a blind transport retry inside the
+        // client would re-POST a revoked page after the recheck already passed.
+        try { return createIndexNow({ host: config.video.url, key: config.video.indexnowKey, fetch: fetchImpl, log: warn, retries: 0 }); } catch (err) {
             warn(`[MediaHub] ${err.message} — IndexNow is off until INDEXNOW_KEY is fixed`);
             return createIndexNow({ host: config.video.url, key: '', fetch: fetchImpl, log: warn });
         }
