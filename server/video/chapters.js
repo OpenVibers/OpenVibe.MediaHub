@@ -88,7 +88,9 @@ function streamEventTitle(ev) {
 
 /** A joined recording's parts (Live's recording.parts, the same whole-recording check the chat
  * replay maps through): each part's stream offset, its length and where it starts in the video,
- * the gaps between parts left out. Null for a single-part recording. */
+ * the gaps between parts left out. Null for a single-part recording; a joined recording yields
+ * only its verified parts (possibly none), so a second in an unverified part has no video moment
+ * and never falls back to single-part math (re-check 16:23). */
 function joinedPartsOf(vod) {
     const rec = vod && vod.recording;
     if (!rec || !rec.joined || String(rec.vod_id) !== String(vod.id) || !Array.isArray(rec.parts)) return null;
@@ -96,7 +98,7 @@ function joinedPartsOf(vod) {
         .filter((p) => p && p.stream_offset_sec != null && p.start_sec != null && Number.isFinite(Number(p.stream_offset_sec)) && Number.isFinite(Number(p.start_sec)) && Number(p.duration_sec) > 0)
         .map((p) => ({ streamOffset: Number(p.stream_offset_sec), startSec: Number(p.start_sec), duration: Number(p.duration_sec) }))
         .sort((a, b) => a.streamOffset - b.streamOffset);
-    return parts.length > 1 ? parts : null;
+    return parts;
 }
 
 /** A stream-time second as this recording's own time (part 2 of a stream starts later in its stream).

@@ -30,6 +30,14 @@ function startLive() {
         6026: { id: 6026, stream_id: 2795, title: 'BIRD DRAMA (Part 2)', duration_seconds: 1221, created_at: '2026-10-26T21:05:28.000Z', part: 2,
             playback_url: 'https://openvibe.media/v/6026', file_url: 'https://openvibe.media/v/6026', visibility: 'public', username: 'Maticus', display_name: 'Maticus',
             recording: { ...recording, start_sec: 678 } },
+        6027: { id: 6027, stream_id: 2795, title: 'BIRD DRAMA (broken join)', duration_seconds: 1899, created_at: '2026-10-26T20:54:07.000Z',
+            stream_started_at: '2026-10-26 20:53:39', stream_ended_at: '2026-10-26 21:26:00', stream_offset_sec: 28,
+            playback_url: 'https://openvibe.media/v/6027', file_url: 'https://openvibe.media/v/6027', file_path: 'vod_6027.mp4',
+            visibility: 'public', username: 'Maticus', display_name: 'Maticus',
+            recording: { id: 'med_REC2', vod_id: 6027, joined: true, duration_seconds: 1899, start_sec: 0, parts: [
+                { vod_id: 6027, start_sec: 0, duration_sec: 678, stream_offset_sec: 28 },
+                { vod_id: 6028, start_sec: 678, duration_sec: 1221 },
+            ] } },
     };
     const at = (sec) => new Date(Date.parse('2026-10-26T20:53:39Z') + sec * 1000).toISOString();
     const messages = [
@@ -135,6 +143,16 @@ function vreq(base, path, { method = 'GET', cookie, form } = {}) {
         assert.ok(r.text.includes('00:12:49.000') && r.text.includes('Part two topic'), 'the part-two topic remapped past the gap (678 + 800 - 709), not at stream-offset math');
         assert.ok(!r.text.includes('In the gap') && !r.text.includes('Switched to tablet'), 'boundaries inside the gap are dropped, never placed');
         assert.ok(r.text.includes('00:14:29.000') && r.text.includes('Switched to phone'), 'the part-two device event at its video moment (678 + 900 - 709)');
+    });
+
+    await check('a joined recording with one unverified part maps only the verified part (re-check 16:23)', async () => {
+        const vtt = await vreq(t.base, '/v/6027/chapters.vtt');
+        assert.strictEqual(vtt.status, 200, vtt.text.slice(0, 200));
+        assert.ok(vtt.text.includes('00:01:12.000') && vtt.text.includes('Part one topic'), 'the verified part-one topic lands at its video moment');
+        assert.ok(!vtt.text.includes('Part two topic') && !vtt.text.includes('Switched to phone'), 'boundaries in the unverified part are dropped, not placed by single-part math');
+        const page = (await vreq(t.base, '/v/6027')).text;
+        assert.ok(page.includes('in part one'), 'chat replay keeps the verified part');
+        assert.ok(!page.includes('in part two'), 'and drops messages from the unverified part');
     });
 
     await t.close();
