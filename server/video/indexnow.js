@@ -304,9 +304,13 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
                             if (rowsKey(clipChaptersOf(resolved && resolved.chapters, first.clip).slice(0, 200)) !== proof.rows) return false;
                             return Boolean(await readPair());
                         }
-                        const vodData = await live.currentVod(cand.id).catch(() => null);
-                        if (!(vodData && vodData.vod && vodData.vod.visibility === 'public')) return false;
-                        if ('watch_id' in vodData.vod && (vodData.vod.watch_id ? `/watch?v=${vodData.vod.watch_id}` : `/v/${cand.id}`) !== cand.path) return false;
+                        const vodOkNow = async () => {
+                            const d = await live.currentVod(cand.id).catch(() => null);
+                            const vod = d && d.vod;
+                            if (!vod || vod.visibility !== 'public') return false;
+                            return !('watch_id' in vod) || (vod.watch_id ? `/watch?v=${vod.watch_id}` : `/v/${cand.id}`) === cand.path;
+                        };
+                        if (!await vodOkNow()) return false;
                         if (!proof || proof.offsets == null) return true;
                         const memRead = live.vodMemoriesFresh || live.vodMemories;
                         if (!memRead) return offsetsKey([]) === proof.offsets;
@@ -314,7 +318,11 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
                         if (!mem) return false;
                         const offs = (Array.isArray(mem.memories) ? mem.memories : []).slice(0, 200)
                             .map((m) => Number(m && m.offset_seconds)).filter((o) => Number.isFinite(o) && o >= 0);
-                        return offsetsKey(offs) === proof.offsets;
+                        if (offsetsKey(offs) !== proof.offsets) return false;
+                        // The public/canonical guard is LAST (01:42): a revocation or
+                        // watch-address move during the moments wait is decided here,
+                        // after that final await, before this POST goes out.
+                        return vodOkNow();
                     } catch { return false; }
                 };
                 if (!indexnow.ping) {

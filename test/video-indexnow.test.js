@@ -443,6 +443,37 @@ function request(base, path, host) {
         assert.strictEqual(posts, 1, 'exactly one POST -- a permanent refusal spends no retries');
     });
 
+    await check('a revocation during the send-time moments read stops the POST (01:42)', async () => {
+        const feeds = { vods: [{ kind: 'vod', id: 979, watch_id: 'w979', title: 'vod 979', channel: { username: 'user979' } }], clips: [] };
+        const live = fakeLive(feeds);
+        let sourcePrivate = false;
+        live.currentVod = async (id) => ({ vod: { id: Number(id), visibility: sourcePrivate ? 'private' : 'public' } });
+        let memCalls = 0;
+        live.vodMemories = async () => {
+            memCalls++;
+            // Call 1 = eligibility, 2-3 = the validation pair, 4 = the send-time recheck's
+            // moments read: the source goes private DURING that read. The guard that opens
+            // the recheck still sees public; only a final guard after the await refuses.
+            if (memCalls === 4) sourcePrivate = true;
+            return { memories: [{ offset_seconds: 10, description: 'Moment' }] };
+        };
+        const pinged = [];
+        let posts = 0;
+        const indexnow = { enabled: true, pinged,
+            ping: async (urls) => { posts++; pinged.push(...urls); return { sent: urls.length, status: 200 }; },
+            pingSoon: (urls) => { pinged.push(...urls); return urls.length; } };
+        const v = createVideoIndexNow({ config, live, indexnow, log: quiet, recheckDelayMs: 0 });
+        assert.deepStrictEqual(await v.sweep(), { pinged: 0 }, 'prime');
+        feeds.vods.unshift({ kind: 'vod', id: 980, watch_id: 'w980', title: 'vod 980', channel: { username: 'user980' } });
+        const r1 = await v.sweep();
+        assert.strictEqual(r1.pinged, 0, 'nothing announced: the final guard saw the revocation');
+        assert.strictEqual(posts, 0, 'no POST left the process');
+        sourcePrivate = false;
+        const r2 = await v.sweep();
+        assert.strictEqual(r2.pinged, 1, 'unremembered: re-publication announces on the next sweep');
+        assert.ok(pinged.includes('https://openvibe.video/watch?v=w980&t=10'), 'the watch page and moment announce once public again');
+    });
+
     await check('without a key nothing is read and nothing starts', async () => {
         const live = fakeLive({ vods: [], clips: [] });
         const v = createVideoIndexNow({ config, live, indexnow: fakeIndexNow(false), log: quiet });
