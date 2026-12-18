@@ -1805,7 +1805,23 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
      *  from a non-public source only while they may still read that source themselves.
      *  Cacheable (revalidating, never fresh) only for an anonymous read of a clip and source
      *  that are both public right now; every other served track is private, no-store. */
-    async function clipTrackDecision(req, res, id) {
+    /** The revision a track fetch is bound to (00:25): the clip's source, its updated-at
+     *  stamp and its playback window, as read when the bytes were fetched. The final
+     *  decision must approve THIS revision -- a clip re-pointed or trimmed during the
+     *  fetch must not ship the previous source's bytes under the new source's authority. */
+    const clipExpectOf = (clip) => {
+        const w = clipWindowOf(clip);
+        return { vodId: clip && clip.vod_id, updatedAt: (clip && clip.updated_at) || null, start: w ? w.start : null, stop: w ? w.stop : null };
+    };
+    const clipBound = (clip, expect) => {
+        if (!expect || !clip) return true;
+        if (Number(clip.vod_id) !== Number(expect.vodId)) return false;
+        if (expect.updatedAt != null && String(clip.updated_at || '') !== String(expect.updatedAt)) return false;
+        if (expect.start == null) return true;
+        const w = clipWindowOf(clip);
+        return Boolean(w && w.start === expect.start && w.stop === expect.stop);
+    };
+    async function clipTrackDecision(req, res, id, expect) {
         // Viewer-aware first (22:03): an anonymous 404 (a private clip, a private source)
         // must not deny the signed-in owner -- ownView answers for them. Both objects are
         // rechecked: the clip in the viewer's view AND its source (public, or the viewer's
@@ -1817,7 +1833,7 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         };
         if (signedIn(req)) {
             const ownClip = await ownView(req, res, 'clip', id).catch(() => null);
-            if (ownClip && ownClip.clip) {
+            if (ownClip && ownClip.clip && clipBound(ownClip.clip, expect)) {
                 const srcOk = await srcPublicOf(ownClip.clip.vod_id)
                     || Boolean(ownClip.clip.vod_id && await ownView(req, res, 'vod', String(ownClip.clip.vod_id)).catch(() => null));
                 return { serve: srcOk, cacheable: false };
@@ -1825,7 +1841,7 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         }
         const again = await live.currentClip(id).catch(() => null);
         const clip = again && again.clip;
-        if (!clip || clip.visibility !== 'public' || !live.isId(String(clip.vod_id))) return { serve: false, cacheable: false };
+        if (!clip || clip.visibility !== 'public' || !live.isId(String(clip.vod_id)) || !clipBound(clip, expect)) return { serve: false, cacheable: false };
         if (await srcPublicOf(clip.vod_id)) return { serve: true, cacheable: !signedIn(req) };
         if (signedIn(req)) {
             const srcOwn = await ownView(req, res, 'vod', String(clip.vod_id)).catch(() => null);
@@ -1869,13 +1885,13 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
                 if (!entries.some((e) => e.lang === reqLang) || !ctx.media || !ctx.media.clipCaptionsText) return notFoundVtt(req, res);
                 const text = await ctx.media.clipCaptionsText(id, reqLang, await viewerTokenFor(req, res));
                 if (!text) return notFoundVtt(req, res);
-                const decided = await clipTrackDecision(req, res, id);
+                const decided = await clipTrackDecision(req, res, id, clipExpectOf(data.clip));
                 return decided.serve ? sendVtt(res, text, !decided.cacheable) : notFoundVtt(req, res);
             }
         }
         const segs = transcriptSegments(data.clip);
         if (!segs.length) return notFoundVtt(req, res);
-        const decided = await clipTrackDecision(req, res, id);
+        const decided = await clipTrackDecision(req, res, id, clipExpectOf(data.clip));
         return decided.serve ? sendVtt(res, renderCaptionsVtt(segs), !decided.cacheable) : notFoundVtt(req, res);
     });
 

@@ -254,7 +254,7 @@ function startLive() {
         }
         const clipDetail = /^\/api\/clips\/(\d+)$/.exec(p);
         if (clipDetail) {
-            if (clipDetail[1] === '201') return json(200, { clip: state.clip201Unlisted ? { ...publicClip, visibility: 'unlisted' } : publicClip });
+            if (clipDetail[1] === '201') return json(200, { clip: { ...publicClip, ...(state.clip201Unlisted ? { visibility: 'unlisted' } : {}), ...(state.clip201VodId ? { vod_id: state.clip201VodId } : {}), ...(state.clip201Start ? { start_time: state.clip201Start } : {}) } });
             if (clipDetail[1] === '206') return json(200, { clip: { ...publicClip, id: 206, vod_id: 102, title: 'A clip from an unlisted recording' } });
             if (clipDetail[1] === '207') return json(200, { clip: { ...publicClip, id: 207, start_time: 3600, end_time: 3610, duration_seconds: 10, title: 'A late clip' } });
             if (clipDetail[1] === '208') return json(200, { clip: { ...publicClip, id: 208, start_time: 5, end_time: 13, duration_seconds: 100, title: 'A clip whose duration lies' } });
@@ -300,6 +300,8 @@ function startLive() {
             setDown: (v) => { state.down = v; },
             setVod101Private: (v) => { state.vod101Private = v; },
             setClip201Unlisted: (v) => { state.clip201Unlisted = v; },
+            setClip201VodId: (v) => { state.clip201VodId = v; },
+            setClip201Start: (v) => { state.clip201Start = v; },
             setDetailSlowMs: (v) => { state.detailSlowMs = v; },
             setWithRevokedClip: (v) => { state.withRevokedClip = v; },
             setChatDown: (v) => { state.chatDown = v; },
@@ -1241,6 +1243,19 @@ function countOccurrences(haystack, needle) {
                 const maker2 = t.network.addUser('clipper');
                 assert.strictEqual((await request(t.base, '/c/201/captions.vtt?lang=es', 'openvibe.video', { headers: { Cookie: t.signIn(maker2) } })).status, 404, 'the maker too: borrowed-source authority rechecked after the fetch');
             } finally { t.ctx.media.clipCaptionsText = realClipText; live.setVod101Private(false); }
+            // Bound to the fetched revision (00:25): the clip is re-pointed at another
+            // public recording DURING the translation fetch -- both sources are public, so
+            // an unbound final check would approve and ship the previous source's bytes.
+            t.ctx.media.clipCaptionsText = async (...a) => { live.setClip201VodId(104); return realClipText(...a); };
+            try {
+                assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 404, 're-pointed during the fetch: previous source bytes do not serve under the new source');
+            } finally { t.ctx.media.clipCaptionsText = realClipText; live.setClip201VodId(0); }
+            assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 200, 'pointed back at its source, the translation serves again');
+            // Same binding for a same-source trim during the fetch (window moved).
+            t.ctx.media.clipCaptionsText = async (...a) => { live.setClip201Start(8); return realClipText(...a); };
+            try {
+                assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 404, 'trimmed during the fetch: bytes from the old window do not serve');
+            } finally { t.ctx.media.clipCaptionsText = realClipText; live.setClip201Start(0); }
             // Viewer-aware source authority (22:03): the SOURCE owner keeps the borrowed
             // track while the source is private -- the anonymous 404 must not deny them.
             live.setVod101Private(true);
