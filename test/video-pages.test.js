@@ -131,7 +131,7 @@ function startLive() {
         let freshReq = false;
         const json = (status, body) => {
             const text = JSON.stringify(body);
-            res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(text), ...(freshReq ? { 'Cache-Control': 'no-store' } : {}) });
+            res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(text), ...(freshReq ? { 'Cache-Control': 'no-store', 'x-ov-fresh-read': '1' } : {}) });
             res.end(text);
         };
         if (state.down) return json(503, { error: 'Live is down' });

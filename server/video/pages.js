@@ -1800,15 +1800,14 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         if (signedIn(req)) {
             let own = await ownView(req, res, 'vod', id).catch(() => null);
             if (!own || !own.vod) own = await ownView(req, res, 'vod', id, { subjectEditor: true }).catch(() => null);
-            // The owner check itself is the authenticated fresh read above (vodAs ?fresh=1);
-            // until corrected Live #1509 is deployed its answer may still come from the warm
-            // shared cache, so owner serving is held on the no-store proof (00:46).
-            const freshOk = live.freshLastReadNoStore ? live.freshLastReadNoStore() === true : false;
-            if (own && own.vod) return { serve: freshOk, cacheable: false };
+            // The owner check is the authenticated fresh read above (vodAs ?fresh=1) and
+            // must carry ITS proof on that exact response (01:09): until corrected Live
+            // #1509 is deployed the answer may still come from the warm shared cache.
+            if (own && own.vod) return { serve: own._freshProof === true, cacheable: false };
         }
         const again = await live.currentVod(id).catch(() => null);
         const vod = again && again.vod;
-        if (!vod) return { serve: false, cacheable: false };
+        if (!vod || again._freshProof !== true) return { serve: false, cacheable: false };
         // Unlisted serves anyone with the link, like public -- but only public is ever
         // shared-cacheable (main's restrictedBytes rule); private refuses here.
         if (vod.visibility === 'public') return { serve: true, cacheable: !signedIn(req) };

@@ -32,7 +32,7 @@ function startLive() {
         const who = usernameOf(req.headers.authorization);
         const subjectId = subjectOf(req.headers.authorization);
         const freshReq = String(url.searchParams.get('fresh') || '') === '1';
-        const json = (status, body) => { const t = JSON.stringify(body); res.writeHead(status, { 'Content-Type': 'application/json', ...(freshReq ? { 'Cache-Control': 'no-store' } : {}) }); res.end(t); };
+        const json = (status, body) => { const t = JSON.stringify(body); res.writeHead(status, { 'Content-Type': 'application/json', ...(freshReq ? { 'Cache-Control': 'no-store', 'x-ov-fresh-read': '1' } : {}) }); res.end(t); };
         let raw = '';
         req.on('data', (c) => { raw += c; });
         req.on('end', () => {

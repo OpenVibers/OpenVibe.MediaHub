@@ -48,7 +48,7 @@ class LiveUnavailableError extends Error {
 
 function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console } = {}) {
     const cache = new Map();   // url → { at, value }
-    let lastFreshNoStore = null;   // did the last fresh read's response carry Cache-Control: no-store?
+    // (freshness proof rides on each fresh response itself, below -- never a shared marker)
 
     function hit(key) {
         const entry = cache.get(key);
@@ -117,10 +117,8 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
             return unavailable(url, err && err.name);
         }
 
-        if (fresh) {
-            const cc = res.headers && typeof res.headers.get === 'function' ? String(res.headers.get('cache-control') || '') : '';
-            lastFreshNoStore = cc.includes('no-store');
-        }
+        const freshProof = fresh && res.headers && typeof res.headers.get === 'function'
+            ? String(res.headers.get('x-ov-fresh-read') || '') === '1' : false;
         if (res.status === 404) return null;
         if (!res.ok) {
             if (fresh) throw new LiveUnavailableError(`OpenVibe.Live answered ${res.status}; try again in a minute.`);
@@ -133,6 +131,9 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
         } catch {
             if (fresh) throw new LiveUnavailableError('OpenVibe.Live did not answer with JSON.');
             return unavailable(url, 'not JSON');
+        }
+        if (fresh && body && typeof body === 'object') {
+            Object.defineProperty(body, '_freshProof', { value: freshProof === true, enumerable: false });
         }
         return fresh ? body : remember(url, body);
     }
@@ -162,11 +163,12 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
             log.warn('[OpenVibe.Video] Live did not answer an owner call', err && err.name);
             throw new LiveUnavailableError('OpenVibe.Live did not answer; try again in a minute.');
         }
-        if (path.includes('fresh=1')) {
-            const cc = res.headers && typeof res.headers.get === 'function' ? String(res.headers.get('cache-control') || '') : '';
-            lastFreshNoStore = cc.includes('no-store');
-        }
+        const freshProofP = path.includes('fresh=1') && res.headers && typeof res.headers.get === 'function'
+            ? String(res.headers.get('x-ov-fresh-read') || '') === '1' : false;
         const data = await res.json().catch(() => null);
+        if (path.includes('fresh=1') && data && typeof data === 'object') {
+            Object.defineProperty(data, '_freshProof', { value: freshProofP === true, enumerable: false });
+        }
         if (res.ok) return data || {};
         if (res.status >= 400 && res.status < 500) {
             throw new LiveRefusedError(res.status, (data && typeof data.error === 'string' && data.error.slice(0, 200)) || 'OpenVibe.Live refused that.');
@@ -192,8 +194,6 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
         settled: () => Promise.all([...refreshing.values()]),
         forgetItem,
         /** The person's own view of one item (a private one they own or may moderate included); null when Live says 404. */
-        /** Whether the last fresh read's answer proved Live honours ?fresh=1 (no-store). */
-        freshLastReadNoStore: () => lastFreshNoStore,
         async vodAs(token, id) {
             // Authenticated authority read (00:46): ?fresh=1 as the person -- Live bypasses
             // its shared-read cache, records no view, and still applies the person's access.
