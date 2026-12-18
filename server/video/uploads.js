@@ -301,11 +301,23 @@ function createUploads({ s, media, config, log = console, events = null, sharing
             await sharing.update(input.actor || { subject: row.owner.slice(5) }, 'video', row.id, { audience }, { ifMatch: `"${rev}"` });
         }
         else if (audience) {
-            // Imports and older rows can predate share.v1. Keep their visibility change working,
-            // then give them a share row for future edits and reads.
-            patch.visibility = visibilityOf(audience);
-            await media.vodUpdate(row.media_vod_id, { visibility: patch.visibility });
-            if (sharing) await sharing.register(row.owner, 'video', row.id, audience);
+            // Imports and older rows can predate share.v1 (03:27): register at the CURRENT
+            // audience first, then take the same authoritative actor + atomic-revision
+            // write as registered uploads -- a legacy row must not change audience
+            // outside the verified staff policy (a staff widening is refused here too).
+            // Only with no Sharing configured at all does the old direct column write stand.
+            if (sharing) {
+                try { await sharing.register(row.owner, 'video', row.id, audienceOf(row.visibility)); }
+                catch { /* a raced registration: the re-read below is the row that counts */ }
+                const fresh = await sharing.shareOf('video', row.id);
+                if (!fresh) throw new UploadError(502, 'upload.share_failed', 'Sharing could not be prepared for this upload; nothing changed.');
+                const revPart = input.audienceRev != null ? String(input.audienceRev).split(':')[1] : '';
+                const rev = /^\d+$/.test(revPart || '') ? revPart : String(fresh.revision);
+                await sharing.update(input.actor || { subject: row.owner.slice(5) }, 'video', row.id, { audience }, { ifMatch: `"${rev}"` });
+            } else {
+                patch.visibility = visibilityOf(audience);
+                await media.vodUpdate(row.media_vod_id, { visibility: patch.visibility });
+            }
         }
         return await maybePublished(Object.keys(patch).length ? await patchRow(row.id, patch) : await byId(row.id));
     }

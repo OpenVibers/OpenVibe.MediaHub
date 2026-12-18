@@ -198,6 +198,23 @@ const { boot, check, done } = require('./helpers/boot');
             assert.strictEqual((await t.ctx.videoUploads.byId(raced.id)).title, 'Race Title', 'metadata saved before the audience lost');
         });
 
+        await check('an unregistered legacy upload takes the same staff policy and atomic write (03:27)', async () => {
+            const legacyRow = await video(owner, 'private');
+            await t.ctx.s.db.exec("UPDATE video_uploads SET status = 'ready' WHERE id = $1", [legacyRow.id]);
+            await t.ctx.s.db.exec("DELETE FROM shares WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [String(legacyRow.id)]);
+            assert.ok(!(await share('video', legacyRow.id)), 'the legacy row has no share row');
+            let staffErr = null;
+            try { await t.ctx.videoUploads.update(legacyRow, { visibility: 'public', actor: { subject: other.subject, staff: true } }); }
+            catch (e) { staffErr = e; }
+            assert.ok(staffErr, `a staff widening of an unregistered legacy upload is refused by the same verified policy (got ${staffErr && (staffErr.code || staffErr.message)})`);
+            assert.strictEqual((await share('video', legacyRow.id)).audience, 'private', 'still private after the refused widening');
+            assert.strictEqual((await t.ctx.videoUploads.byId(legacyRow.id)).visibility, 'private', 'the column did not move either');
+            const updated = await t.ctx.videoUploads.update(legacyRow, { visibility: 'public', actor: { subject: owner.subject } });
+            assert.strictEqual((await share('video', legacyRow.id)).audience, 'public', 'the owner edit registers, then writes through Sharing');
+            assert.strictEqual(updated.visibility, 'public', 'the visibility hook followed');
+            assert.strictEqual(t.media.vods.get(Number(updated.media_vod_id)).visibility, 'public', 'the Media hook followed');
+        });
+
         await check('owner pages include the saved choices and apply controls', async () => {
             const pics = await hostGet('openvibe.pics', '/mine', owner);
             assert.strictEqual(pics.status, 200, pics.text.slice(0, 200));
