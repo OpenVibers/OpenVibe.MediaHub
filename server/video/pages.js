@@ -1027,11 +1027,7 @@ function createVideoRoutes(ctx) {
             ? `Resumed ${parts.length - 1}× after a restart${tail}`
             : `Recorded in ${parts.length} parts${tail}`;
     }
-<<<<<<< HEAD
     /** A joined recording's verified parts (plan-continuity, M65): Live's parts list through the same
-=======
-    /** A joined recording's verified parts (plan-continuity): Live's parts list through the same
->>>>>>> 4b26fe8 (A clip lists the source parts it spans (M69))
      * strict timings chapters map through -- nonblank, finite, nonnegative stream offset and video
      * start, finite positive duration (a blank reads as 0 to Number(), so refused explicitly) --
      * sorted by video time. Display only: links use the part's own start_sec, never a translation. */
