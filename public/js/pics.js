@@ -7,6 +7,26 @@
 (function () {
     'use strict';
 
+    // Views (12-17, M12): this picture page records its open, and the owner's own count opens the views sheet.
+    // Guarded so it does nothing when ov-views.js is missing.
+    function viewsHook() {
+        var api = window.OpenVibeViews;
+        if (!api) return;
+        var art = document.querySelector('.ovp-picture[data-ov-page-open]');
+        if (!art) return;
+        var parts = String(art.getAttribute('data-ov-page-open')).split(':');
+        if (parts.length !== 3) return;
+        var ref = { service: parts[0], kind: parts[1], id: parts[2] };
+        if (typeof api.open === 'function') { try { api.open(ref); } catch (e) { /* counting is optional */ } }
+        var countEl = document.querySelector('[data-ov-view-count]');
+        if (countEl && typeof api.countEl === 'function') {
+            try { api.countEl(countEl, ref, { views: Number(countEl.getAttribute('data-ov-views')) || 0, real: JSON.parse(countEl.getAttribute('data-ov-views-real') || 'null') }); } catch (e) { /* counting is optional */ }
+        }
+    }
+    // Pics' deferred page script can run before the deferred Shared asset.
+    if (window.OpenVibeViews) viewsHook();
+    else document.addEventListener('DOMContentLoaded', viewsHook, { once: true });
+
     function el(tag, props, children) {
         var node = document.createElement(tag);
         Object.keys(props || {}).forEach(function (k) {

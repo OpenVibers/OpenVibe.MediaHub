@@ -41,6 +41,23 @@ async function browse(s, query) {
         ORDER BY ${order} LIMIT $3 OFFSET $4`, [o.q, o.tag, o.limit + 1, o.offset, new Date(s.now() - 86400000).toISOString()]);
     return { rows: rows.slice(0, o.limit), next: rows.length > o.limit ? String(o.offset + o.limit) : null, ...o };
 }
+/** At render, the same gallery predicate proves which exact objects still carry a public ref. */
+async function publicViewRefs(s, rows) {
+    const ids = rows.filter((row) => row.object_id).map((row) => row.id);
+    if (!ids.length) return new Map();
+    const current = await s.db.many(`SELECT i.id, i.object_id FROM pics_images i WHERE i.id = ANY($1::text[]) AND ${PUBLIC}`, [ids])
+        .catch(() => []);
+    const found = new Map(current.map((row) => [row.id, row.object_id]));
+    return new Map(rows.filter((row) => row.object_id && found.get(row.id) === row.object_id).map((row) => [row.id, row.object_id]));
+}
+/** Owner and revision in one current local snapshot, on the same explicitly public picture/object. */
+async function pictureViewSnapshot(s, row) {
+    if (!row.object_id) return null;
+    return s.db.maybe(`SELECT i.owner, sh.owner_subject, sh.revision FROM pics_images i
+        JOIN shares sh ON sh.service = 'mediahub' AND sh.kind = 'picture' AND sh.resource_id = i.id
+        WHERE i.id = $1 AND i.object_id = $2 AND i.listed = true AND i.state = 'active'
+          AND i.audience = 'public' AND sh.audience = 'public'`, [row.id, row.object_id]).catch(() => null);
+}
 async function counts(s, id) {
     return s.db.maybe(`SELECT (SELECT count(*)::int FROM pics_likes WHERE image_id = $1) AS likes,
         (SELECT count(*)::int FROM pics_views WHERE image_id = $1) AS views`, [id]);
@@ -64,7 +81,7 @@ const compact = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(n >= 1e7 ? 0 : 1)}M` : n
 const glyph = (name, size = 14) => raw(`<span class="ovp-gc-ic" aria-hidden="true">${glyphs.svg(name, { size })}</span>`);
 const count = (n, one, many, name) => html`<span class="ovp-gc-n" title="${n} ${n === 1 ? one : many}">${glyph(name)}<span aria-hidden="true">${compact(n)}</span><span class="ovp-sr">${n} ${n === 1 ? one : many}</span></span>`;
 // The picture is a link too (a second way in, out of the tab order); the title is the card's one link a keyboard meets.
-const card = (pics, row) => html`<article class="ovp-gallery-card"${labelsUi.attrs(labelsUi.inForce(row), { owner: row.owner })}><a class="ovp-gc-pic" href="/i/${row.slug}" tabindex="-1"><img src="/i/${row.slug}/thumb.webp" alt="${pics.altOf(row)}" width="${row.width}" height="${row.height}" loading="lazy" decoding="async"></a>
+const card = (pics, row) => html`<article class="ovp-gallery-card"${row.public_view_ref ? html` data-ov-view="media:object:${row.public_view_ref}"` : ''}${labelsUi.attrs(labelsUi.inForce(row), { owner: row.owner })}><a class="ovp-gc-pic" href="/i/${row.slug}" tabindex="-1"><img src="/i/${row.slug}/thumb.webp" alt="${pics.altOf(row)}" width="${row.width}" height="${row.height}" loading="lazy" decoding="async"></a>
 <div class="ovp-gc-body"><h3 class="ovp-gc-title"><a href="/i/${row.slug}">${row.title || 'Untitled picture'}</a></h3>
 <p class="ovp-gc-meta"><span class="ovp-gc-by">${row.author_name || 'OpenVibe member'}</span>${count(Number(row.views || 0), 'view', 'views', 'eye')}${count(Number(row.likes || 0), 'like', 'likes', 'heart')}</p>
 ${tags(row).length ? html`<p class="ovp-gc-tags">${tags(row).map((t) => html`<a class="ovp-tag" href="/?tag=${encodeURIComponent(t)}">#${t}</a>`)}</p>` : ''}</div></article>`;
@@ -82,4 +99,4 @@ ${!result.rows.length ? raw(`<div class="ovp-gallery-empty">${result.q || result
     : kit.empty({ icon: 'image', title: 'The gallery is waiting for its first picture', text: 'Upload a picture, then choose Publish to gallery on its page. Until you do, it stays out of the gallery.', action: { href: '/mine', label: 'Your pictures', icon: 'image' } })}</div>`) : ''}
 ${result.next ? html`<a class="ovp-btn" data-gallery-next href="${href(result.sort, result.next)}">More pictures</a>` : ''}<p role="status" data-gallery-status></p></section>`;
 }
-module.exports = { PUBLIC, isPublic, tags, parseTags, options, browse, counts, publish, wire, cards, render };
+module.exports = { PUBLIC, isPublic, tags, parseTags, options, browse, publicViewRefs, pictureViewSnapshot, counts, publish, wire, cards, render };

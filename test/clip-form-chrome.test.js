@@ -44,7 +44,7 @@ const madeClip = {
     created_at: '2026-10-12T10:00:00.000Z', thumbnail_url: null, playback_url: 'https://openvibe.media/v/501',
     file_url: 'https://openvibe.media/v/501', visibility: 'public', username: 'samclip', display_name: 'Sam',
 };
-const jsonResponse = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+const jsonResponse = (body, status = 200, extra = {}) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...extra } });
 
 /** The page's own assets, fetched from the local test server by Host, carrying method/body/cookie (as in video-chapters-chrome, extended for posts). */
 function localVideoAsset(port, url, method = 'GET', body = null, headers = {}) {
@@ -71,8 +71,11 @@ function localVideoAsset(port, url, method = 'GET', body = null, headers = {}) {
         const u = new URL(String(url));
         if (u.hostname === 'live.test' || u.hostname === 'chat.test') {
             const p = u.pathname;
-            if (p === '/api/vods/501') return jsonResponse({ vod, clips: [] });
-            if (p === '/api/clips/701') return jsonResponse({ clip: madeClip });
+            // Real Live answers a fresh authority read with the proof header (00:58);
+            // the wall-clock copy map gates on it, exactly as in production.
+            const freshHdr = u.searchParams.get('fresh') === '1' ? { 'x-ov-fresh-read': '1' } : {};
+            if (p === '/api/vods/501') return jsonResponse({ vod, clips: [] }, 200, freshHdr);
+            if (p === '/api/clips/701') return jsonResponse({ clip: madeClip }, 200, freshHdr);
             if (p === '/api/vods/clips' && (opts.method || 'GET') === 'POST') {
                 captured.push(JSON.parse(opts.body));
                 return jsonResponse({ clip: madeClip });
@@ -161,6 +164,47 @@ function localVideoAsset(port, url, method = 'GET', body = null, headers = {}) {
         });
         await page.waitForURL((u) => u.pathname === '/c/701' && u.searchParams.get('made') === '1', { timeout: 15000, waitUntil: 'commit' });
         assert.deepStrictEqual(captured, [{ vod_id: 501, start_time: 100, end_time: 130 }], 'Live received the converted stream seconds');
+        // Copy link at time (M71): with a wall-clock base the copied link is ?t=<ISO> at the exact position.
+        await page.waitForLoadState('domcontentloaded');
+        await page.waitForSelector('.ovv-player');
+        await page.waitForSelector('[data-ovv-copy-time]', { state: 'attached' });
+        await page.evaluate(() => {
+            const v = document.querySelector('.ovv-player');
+            Object.defineProperty(v, 'currentTime', { configurable: true, get: () => 65.5 });
+            window.__copiedLink = null;
+            try { Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: (t) => { window.__copiedLink = t; return Promise.resolve(); } } }); }
+            catch { navigator.clipboard.writeText = (t) => { window.__copiedLink = t; return Promise.resolve(); }; }
+            document.querySelector('[data-ovv-copy-time]').click();
+        });
+        await page.waitForFunction(() => window.__copiedLink);
+        assert.ok((await page.evaluate(() => window.__copiedLink || '')).includes('t=2026-10-12T09%3A32%3A45.500Z'), 'the copied link is wall-clock at the exact position');
+        // No wall-clock map (an upload's button): elapsed seconds, never a 1970 timestamp (20:41).
+        await page.evaluate(() => {
+            const b = document.querySelector('[data-ovv-copy-time]');
+            b.removeAttribute('data-ovv-copy-time-map');
+            window.__copiedLink = null;
+            b.click();
+        });
+        await page.waitForFunction(() => window.__copiedLink);
+        const plainLink = await page.evaluate(() => window.__copiedLink || '');
+        assert.ok(plainLink.includes('t=65') && !plainLink.includes('1970'), 'without a wall-clock map the copied link is elapsed seconds');
+        // Bounded verified ranges (20:53): outside the range copies elapsed seconds; inside, wall-clock.
+        await page.evaluate(() => {
+            const b = document.querySelector('[data-ovv-copy-time]');
+            window.__copiedLink = null;
+            b.setAttribute('data-ovv-copy-time-map', `0:60000:${Date.UTC(2026, 9, 12, 9, 30, 0)}`);
+            b.click();
+        });
+        await page.waitForFunction(() => window.__copiedLink);
+        assert.ok((await page.evaluate(() => window.__copiedLink || '')).includes('t=65'), 'outside the bounded range the copied link is elapsed seconds');
+        await page.evaluate(() => {
+            const b = document.querySelector('[data-ovv-copy-time]');
+            window.__copiedLink = null;
+            b.setAttribute('data-ovv-copy-time-map', `0:120000:${Date.UTC(2026, 9, 12, 9, 30, 0)}`);
+            b.click();
+        });
+        await page.waitForFunction(() => window.__copiedLink);
+        assert.ok((await page.evaluate(() => window.__copiedLink || '')).includes('t=2026-10-12T09%3A31%3A05.500Z'), 'inside the bounded range the copied link is wall-clock');
         process.stdout.write('clip-form-chrome: typed ISO dates submit in Chrome and land on the made clip\n');
         await ctx.close();
     } finally {
