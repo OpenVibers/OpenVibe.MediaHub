@@ -276,7 +276,7 @@ function startLive() {
         if (clipDetail) {
             if (clipDetail[1] === '201') {
                 if (state.clip201Gone) return json(404, { error: 'not found' });
-                return json(200, { clip: { ...publicClip, ...(state.clip201Visibility ? { visibility: state.clip201Visibility } : {}), ...(state.clip201Window ? { start_time: state.clip201Window[0], end_time: state.clip201Window[1] } : {}), ...(state.clip201Title ? { title: state.clip201Title } : {}), ...(state.clip201Detached ? { vod_id: null } : {}), ...(state.clip201AltVersion ? { playback_url: 'https://openvibe.media/c/201-alt', file_url: 'https://openvibe.media/c/201-alt.mp4', hls_url: 'https://openvibe.media/o/med_201alt/master.m3u8' } : {}), ...(state.clip201AltHls ? { hls_url: 'https://openvibe.media/o/med_201new/master.m3u8' } : {}), ...(state.clip201AltTranscript ? { ai_transcript_json: [{ start: 4, end: 8, text: 'CURRENT-TEXT' }] } : {}) } });
+                return json(200, { clip: { ...publicClip, ...(state.clip201Visibility ? { visibility: state.clip201Visibility } : {}), ...(state.clip201Window ? { start_time: state.clip201Window[0], end_time: state.clip201Window[1] } : {}), ...(state.clip201Title ? { title: state.clip201Title } : {}), ...(state.clip201Detached ? { vod_id: null } : {}), ...(state.clip201AltVersion ? { playback_url: 'https://openvibe.media/c/201-alt', file_url: 'https://openvibe.media/c/201-alt.mp4', hls_url: 'https://openvibe.media/o/med_201alt/master.m3u8' } : {}), ...(state.clip201AltHls ? { hls_url: 'https://openvibe.media/o/med_201new/master.m3u8' } : {}), ...(state.clip201ObjectId ? { object_id: state.clip201ObjectId } : {}), ...(state.clip201AltTranscript ? { ai_transcript_json: [{ start: 4, end: 8, text: 'CURRENT-TEXT' }] } : {}) } });
             }
             if (clipDetail[1] === '210') return json(200, { clip: { ...publicClip, id: 210, vod_id: 6025, title: 'Across the join', start_time: 600, end_time: 750, duration_seconds: 150, ...(state.clip210Unlisted ? { visibility: 'unlisted' } : {}), ...(state.clip210VodId ? { vod_id: state.clip210VodId } : {}) } });
             if (clipDetail[1] === '212') return json(200, { clip: { ...publicClip, id: 212, vod_id: 6027, title: 'Across a skipped part', start_time: 50, end_time: 250, duration_seconds: 200 } });
@@ -337,6 +337,7 @@ function startLive() {
             setClip201AltVersion: (v) => { state.clip201AltVersion = v; },
             setClip201AltHls: (v) => { state.clip201AltHls = v; },
             setClip201AltTranscript: (v) => { state.clip201AltTranscript = v; },
+            setClip201ObjectId: (v) => { state.clip201ObjectId = v; },
             setClip201Window: (v) => { state.clip201Window = v; },
             setDetailSlowMs: (v) => { state.detailSlowMs = v; },
             setWarmCache: (v) => { state.warmCache = v; if (!v) state.warm.clear(); },
@@ -1641,6 +1642,41 @@ function countOccurrences(haystack, needle) {
         } finally { live.setClip201AltTranscript(false); live.setDetailSlowMs(0); }
     });
 
+    await check('an object-only clip replacement cannot reuse the prior translation menu', async () => {
+        const first = 'med_' + 'A'.repeat(26);
+        const replacement = 'med_' + 'B'.repeat(26);
+        const originalLangs = t.ctx.videoAi.objectCaptionLangs;
+        const probes = [];
+        let swapDuringInventory = false;
+        live.setClip201ObjectId(first);
+        live.setClip201AltTranscript(true);
+        t.ctx.videoAi.objectCaptionLangs = async (objectId) => {
+            probes.push(objectId);
+            if (objectId === first && swapDuringInventory) live.setClip201ObjectId(replacement);
+            return [{ lang: 'en', source_lang: 'en' }, { lang: objectId === first ? 'es' : 'de', source_lang: 'en' }];
+        };
+        try {
+            const oldTrack = '/c/201/download/transcript.es.vtt';
+            const baseline = await getVideo('/c/201');
+            assert.ok(baseline.text.includes(oldTrack), 'baseline offers the first object’s stored translation');
+
+            swapDuringInventory = true;
+            const swapped = await getVideo('/c/201');
+            assert.strictEqual(swapped.status, 200);
+            assert.ok(swapped.text.includes('CURRENT-TEXT'), 'the unchanged source transcript stays readable');
+            assert.ok(!swapped.text.includes(oldTrack), 'no prior inventory when only the canonical object changes');
+            assert.deepStrictEqual(probes, [first, first], 'the swap happened while reading the entry object inventory');
+
+            const next = await getVideo('/c/201');
+            assert.ok(next.text.includes('/c/201/download/transcript.de.vtt'), 'a stable replacement offers its own languages');
+            assert.ok(!next.text.includes(oldTrack));
+        } finally {
+            live.setClip201ObjectId(null);
+            live.setClip201AltTranscript(false);
+            t.ctx.videoAi.objectCaptionLangs = originalLangs;
+        }
+    });
+
     await check('a final trim re-derives the full-recording link; a denied source disables downloads (10:56)', async () => {
         live.setDetailSlowMs(400);
         try {
@@ -1648,8 +1684,10 @@ function countOccurrences(haystack, needle) {
             await new Promise((r) => setTimeout(r, 900));
             live.setClip201Window([8, 15]);
             const page = await pending;
-            assert.ok(page.text.includes('href="/v/101?t=8"'), 'the full-recording link seeks to the final window start');
-            assert.ok(!page.text.includes('href="/v/101?t=5"'), 'no stale entry-window seek');
+            assert.match(page.text, /class="ovv-btn ovv-full-rec" href="\/v\/101\?t=8"/, 'the tile seeks to the final window start');
+            assert.match(page.text, /class="ovv-btn ovv-more-full" href="\/v\/101\?t=8"/, 'the More action seeks to that same start');
+            assert.match(page.text, /class="ovv-source">Cut from <a href="\/v\/101\?t=8">A public recording<\/a> at 0:08/, 'the About credit links to and displays the final start');
+            assert.ok(!page.text.includes('href="/v/101?t=5"') && !page.text.includes('</a> at 0:05'), 'no stale entry-window seek or displayed time');
             assert.ok(!page.text.includes('ovv-about-parts'), 'no parts spanned on the entry window');
         } finally { live.setClip201Window(null); live.setDetailSlowMs(0); }
         const normal = await getVideo('/c/201');

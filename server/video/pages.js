@@ -2214,24 +2214,15 @@ ${more || ''}
             : null;
         const freshSourceVod = freshSourceData && freshSourceData.vod;
         const freshSupported = Boolean(freshClipData && freshClipData._freshProof === true && freshSourceData && freshSourceData._freshProof === true);
-        // ONE current authorized pair feeds the full-recording link, the credit, Source
-        // parts and JSON-LD (08:21): the freshness-proven reads when Live proves them,
-        // else the serve-time authorized pair above. Parts keep their proof+public gates.
+        // Source parts use the freshness-proven pair and keep its public gates;
+        // the credit and recording links use the final authorized source below.
         const pairClip = freshSupported && freshClip ? freshClip : clip;
         const pairSource = freshSupported && freshSourceVod ? freshSourceVod : currentSource;
 
-        // The comment thread, the playlist form, up next and the recording this clip was cut from are asked together.
-        // The source recording (the market outcomes: a clip credits its source video and links back to it): Live's own
-        // answer gives its title, its channel and the day it was streamed. 'down' when Live could not be asked, null
-        // when it says there is no such public recording.
-        const sourceAnswer = clip.vod_id && live.isId(String(clip.vod_id))
-            ? live.vod(String(clip.vod_id)).then((s) => (s && s.vod) || null).catch(() => 'down')
-            : Promise.resolve('none');
-        const [cm, saveForm, up, sourceVod, more, ownerWatched] = await Promise.all([
+        const [cm, saveForm, up, more, ownerWatched] = await Promise.all([
             Promise.resolve().then(() => liveThread(req, res, 'clip', id)).catch(() => null),
             playlistForm(req, 'clip', id),
             upNext(req, 'clip', id),
-            sourceAnswer,
             moreFromChannel(clip.username, clip.display_name, 'clip', id).catch(() => ''),
             ownerWatchedOf(req, res, 'clip', id, clip),
         ]);
@@ -2245,25 +2236,12 @@ ${more || ''}
         // A clip Media is still cutting (or failed to cut) has no file to play yet.
         const cutting = Boolean(clip.status) && clip.status !== 'ready';
         if (cutting) live.forgetItem('clip', id);
-        // The recording's watch page (its id, not its number), from the moment this clip starts.
-        // The full-recording link's source AND trim are the current ones (07:41): the cached
-        // source's URL paired with the fresh clip's timestamp seeks to the wrong recording.
-        let sourceHref = pairSource ? (pairSource.watch_id ? `/watch?v=${pairSource.watch_id}` : `/v/${pairSource.id}`) : null;
-        let fullRecording = sourceHref && pairClip ? `${sourceHref}${pairClip.start_time != null ? `${sourceHref.includes('?') ? '&' : '?'}t=${pairClip.start_time}` : ''}` : null;
+        const recordingPath = (vod) => vod.watch_id ? `/watch?v=${vod.watch_id}` : `/v/${vod.id}`;
+        const initialSourceHref = pairSource ? recordingPath(pairSource) : null;
         const sourceName = clip.source_streamer_display_name || clip.source_streamer_username || 'the streamer';
         const madeBy = clip.display_name || clip.username || 'an OpenVibe member';
         const attribution = clip.auto_generated ? `AI clip from ${sourceName}'s stream` : `Made by ${madeBy}`;
 
-        // The recording this clip was cut from: its title, its channel and the moment the clip starts in it.
-        // The credit pairs with the link (07:52): only a READABLE current source gets its
-        // title, name and start moment -- otherwise neither link nor old credit appears.
-        const sourceWho = pairSource ? (pairSource.display_name || pairSource.username) : null;
-        const sourceTitle = pairSource && pairSource.title ? String(pairSource.title) : null;
-        const clipAt = pairSource && (pairClip || clip).start_time != null ? clock(Number((pairClip || clip).start_time)) : null;
-        let clipCredit = !clip.vod_id ? ''
-            : !pairSource
-                ? html`<p class="ovv-source"><i class="ovg-fill" data-ov-icon="film" aria-hidden="true"></i> Cut from a stream recording${sourceVod === 'down' ? '. OpenVibe.Live did not answer just now, so its title is not shown' : ' that is not public any more'}.</p>`
-                : html`<p class="ovv-source">Cut from <a href="${fullRecording}">${sourceTitle || 'the recording it came from'}</a>${clipAt ? html` at ${clipAt}` : ''}${sourceWho ? html` · <span${markAttr({ username: clip.source_streamer_username })}>${sourceWho}</span>'s stream` : ''}</p>`;
         let facts = watchFacts(publicViewsOf(clip), clip.created_at, clip.duration_seconds != null ? clip.duration_seconds : clip.duration, clip.visibility, ownerWatched);
         // The source parts this clip spans (M69): a clip cut across a join of a joined recording names
         // the verified parts its window overlaps, linked to the source at each part's start. The source
@@ -2280,7 +2258,7 @@ ${more || ''}
         const spannedParts = freshSupported && pairClip && pairClip.visibility === 'public' && pairSource && pairSource.visibility === 'public' && partsWin
             ? verifiedPartsOf(pairSource).map((p, i) => ({ p, n: Number.isSafeInteger(p.index) ? p.index + 1 : i + 1 })).filter(({ p }) => p.start + p.duration > partsWin.start && p.start < partsWin.stop)
             : [];
-        let sourcePartsList = spannedParts.length && sourceHref ? html`<div class="ovv-about-parts"><h3>Source parts</h3>${spannedParts.map(({ p, n }) => html`<a href="${sourceHref}${sourceHref.includes('?') ? '&' : '?'}t=${Math.round(p.start * 1000) / 1000}">Part ${n} · ${clock(p.start)} · ${durationWords(p.duration)}</a>`)}</div>` : '';
+        let sourcePartsList = spannedParts.length && initialSourceHref ? html`<div class="ovv-about-parts"><h3>Source parts</h3>${spannedParts.map(({ p, n }) => html`<a href="${initialSourceHref}${initialSourceHref.includes('?') ? '&' : '?'}t=${Math.round(p.start * 1000) / 1000}">Part ${n} · ${clock(p.start)} · ${durationWords(p.duration)}</a>`)}</div>` : '';
 
         const nextAttr = up.nextUrl ? html` data-ovv-next="${up.nextUrl}"` : '';
         const viewAttr = html` data-ovv-view="${livePublic}/api/views/clip/${id}"`;
@@ -2325,9 +2303,10 @@ ${more || ''}
         // were resolved against. A source that went private, a clip made unlisted, a
         // re-point, or a window edit during rendering must not ship on the entry-time reads.
         const finalClip = await currentItem(req, res, 'clip', id).catch(() => null);
-        const windowKeyOf = (c) => JSON.stringify([Number(c && c.start_time) || 0, Number(c && c.end_time) || 0, Number(c && c.duration_seconds) || 0]);
+        const finalWindow = clipWindowOf(finalClip);
+        const sameWindow = (a, b) => (!a && !b) || !!(a && b && a.start === b.start && a.stop === b.stop);
         const repointed = Boolean(clip.vod_id) && (!finalClip || String(finalClip.vod_id || '') !== String(clip.vod_id));
-        const windowChanged = !finalClip || windowKeyOf(finalClip) !== windowKeyOf(clip);
+        const windowChanged = !sameWindow(clipWin, finalWindow);
         const finalSource = clip.vod_id && finalClip && !repointed ? await currentItem(req, res, 'vod', String(clip.vod_id)).catch(() => null) : null;
         // One final decision for the chapter track, the moment metadata (title,
         // description, canonical, strip), the index/cache labels and structured data
@@ -2354,37 +2333,37 @@ ${more || ''}
         // recording's title, link and parts standing. Borrowed fields clear whenever the
         // entry binding is denied or changed -- detach and re-point alike.
         const entryVodId = clip.vod_id;
+        const entryObjectId = String(clip.object_id || '');
         const entryFile = fileOf(clip);
-        const entryHls = clip.hls_url || '';
+        const entryHls = String(clip.hls_url || '');
         const entrySegsJson = JSON.stringify(segs);
         clip = finalClip;
         watchPath = clip.watch_id ? `/watch?v=${clip.watch_id}` : `/c/${id}`;
         facts = watchFacts(publicViewsOf(clip), clip.created_at, clip.duration_seconds != null ? clip.duration_seconds : clip.duration, clip.visibility, ownerWatched);
-        if (!finalSourcePublicNow && entryVodId) {
-            sourceHref = null;
-            fullRecording = null;
-            sourcePartsList = '';
-            downloadsOk = false;
-            clipCredit = html`<p class="ovv-source"><i class="ovg-fill" data-ov-icon="film" aria-hidden="true"></i> Cut from a stream recording that is not public any more.</p>`;
-        }
+        if (!finalSourcePublicNow && entryVodId) downloadsOk = false;
         // Identity, not only the MP4 (10:56): a stable file can hide a changed HLS URL,
         // transcript or caption inventory. Any identity change rebuilds the derived
         // pieces from the final row and discards the prior version's translations
         // (fetched for the entry object) rather than misparing them.
         const finalSegs = transcriptSegments(clip);
-        const identityChanged = fileOf(clip) !== entryFile || String(clip.hls_url || '') !== entryHls || JSON.stringify(finalSegs) !== entrySegsJson;
+        const identityChanged = String(clip.object_id || '') !== entryObjectId || fileOf(clip) !== entryFile
+            || String(clip.hls_url || '') !== entryHls || JSON.stringify(finalSegs) !== entrySegsJson;
         if (identityChanged) {
             hlsAttr = hlsAttrs(clip);
             segs = finalSegs;
             translations = [];
         }
-        // Trim with the source still allowed (10:56): links derive from the FINAL window
-        // -- full-recording seeks to the final start; source parts were spanned on the
-        // entry window, so they are omitted rather than shipped with stale offsets.
-        if (windowChanged && finalSourcePublicNow && sourceHref) {
-            fullRecording = clip.start_time != null ? `${sourceHref}${sourceHref.includes('?') ? '&' : '?'}t=${clip.start_time}` : sourceHref;
-            sourcePartsList = '';
-        }
+        // Both recording actions and the About credit share the final source URL and start.
+        // Never reuse the entry-time credit if the source was detached, rebound or denied.
+        const sourceHref = finalSourcePublicNow && finalSource ? recordingPath(finalSource) : null;
+        const fullRecording = sourceHref && finalWindow ? `${sourceHref}${sourceHref.includes('?') ? '&' : '?'}t=${finalWindow.start}` : sourceHref;
+        const sourceWho = sourceHref && (finalSource.display_name || finalSource.username);
+        const clipCredit = !clip.vod_id ? ''
+            : !sourceHref
+                ? html`<p class="ovv-source"><i class="ovg-fill" data-ov-icon="film" aria-hidden="true"></i> Cut from a stream recording that is not public any more.</p>`
+                : html`<p class="ovv-source">Cut from <a href="${fullRecording}">${finalSource.title || 'the recording it came from'}</a>${finalWindow ? html` at ${clock(finalWindow.start)}` : ''}${sourceWho ? html` · <span${markAttr({ username: finalSource.username })}>${sourceWho}</span>'s stream` : ''}</p>`;
+        // Parts were spanned on the verified entry window and path; don't ship old offsets or links.
+        if (!sourceHref || sourceHref !== initialSourceHref || !sameWindow(partsWin, finalWindow)) sourcePartsList = '';
         clipChapters = clipChaptersOf(clipChapterRows, clip);
         // The moment excerpt is transcript text: rebuild it from the final transcript
         // when the identity changed (10:56), so withdrawn text cannot ride the title,
