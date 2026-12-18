@@ -43,6 +43,7 @@ assert.strictEqual(streamToVodSeconds(joinedVod([{ stream_offset_sec: 28, start_
 assert.strictEqual(streamToVodSeconds(joinedVod([{ stream_offset_sec: 28, start_sec: 0, duration_sec: 678 }]), '  '), null, 'a whitespace timestamp maps nowhere');
 assert.strictEqual(streamToVodSeconds(joinedVod([{ stream_offset_sec: 28, start_sec: 0, duration_sec: 678 }]), false), null, 'a false timestamp maps nowhere');
 assert.strictEqual(streamToVodSeconds(joinedVod([{ stream_offset_sec: 28, start_sec: 0, duration_sec: 678 }]), 28), 0, 'the part start maps to a real zero');
+assert.strictEqual(streamToVodSeconds(joinedVod([{ stream_offset_sec: 100, start_sec: 300, duration_sec: 2 }]), 101.8), 301, 'rounding never moves a moment onto the part exclusive end');
 // Chapter sources beyond AI moments: Rundown topics, Task AA broadcast events, and their merge.
 const { mergeChapters, streamEventTitle, rundownChaptersOf, eventChaptersOf, clipChaptersOf, clipWindowOf, parseChaptersText } = require('../server/video/pages');
 assert.deepStrictEqual(rundownChaptersOf({ chapters: [{ sec: '', title: 'Blank' }, { sec: 100, title: 'Real topic' }] }, joinedVod([{ stream_offset_sec: 28, start_sec: 0, duration_sec: 678 }])), [{ offset_seconds: 72, description: 'Real topic' }], 'a blank Rundown timestamp drops instead of becoming a chapter at zero');

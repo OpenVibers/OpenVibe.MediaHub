@@ -127,7 +127,13 @@ function streamToVodSeconds(vod, sec) {
     const parts = joinedPartsOf(vod);
     if (parts) {
         const hit = parts.find((p) => n >= p.streamOffset && n < p.streamOffset + p.duration);
-        return hit ? Math.round(hit.startSec + n - hit.streamOffset) : null;
+        if (!hit) return null;
+        // Keep the mapped offset INSIDE the verified part (04:07): rounding 301.8 in a
+        // part ending at 302 must not land on the exclusive end itself.
+        const endExcl = hit.startSec + hit.duration;
+        const lo = Math.ceil(hit.startSec), hi = Math.ceil(endExcl) - 1;
+        const r = Math.round(hit.startSec + n - hit.streamOffset);
+        return lo <= hi ? Math.min(hi, Math.max(lo, r)) : r;
     }
     const off = Number(vod && vod.stream_offset_sec);
     return Math.round(n - (Number.isFinite(off) && off > 0 ? off : 0));
