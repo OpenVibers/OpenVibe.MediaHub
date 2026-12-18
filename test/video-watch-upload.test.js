@@ -28,7 +28,7 @@ function vreq(base, path, { method = 'GET', cookie, json, body, form } = {}) {
             res.on('end', () => {
                 if (res.statusCode === 301 && method === 'GET' && res.headers.location) { vreq(base, res.headers.location, { cookie }).then(resolve, reject); return; }
                 const text = Buffer.concat(chunks).toString('utf8');
-                resolve({ status: res.statusCode, text, json: () => JSON.parse(text) });
+                resolve({ status: res.statusCode, headers: res.headers, text, json: () => JSON.parse(text) });
             });
         });
         req.on('error', reject);
@@ -199,6 +199,21 @@ const VERSE = 'Got some ashwagandha. Got me some magnesium. Got me some daba. Go
         assert.ok(!(await vreq(t.base, otherPath, { cookie: samCookie })).text.includes('Clip the best moment'), 'a short highlight on an oversized source shows no clip button');
         await db.query('UPDATE video_uploads SET duration_seconds = 300 WHERE id = $1', [kimOther]);
         assert.ok((await vreq(t.base, otherPath, { cookie: samCookie })).text.includes('Clip the best moment'), 'back inside the limit, the button returns');
+    });
+
+    await check('relative ?t= on an uploaded watch page redirects to the plain second (M54)', async () => {
+        const otherPath = `/watch?v=${await watchOf(kimOther)}`;
+        const rel = await vreq(t.base, `${otherPath}&t=-5s`);
+        assert.strictEqual(rel.status, 302, 'a relative t= redirects instead of rendering');
+        assert.strictEqual(rel.headers.location, `${otherPath}&t=295`, 'five seconds before the upload\'s own end (duration 300)');
+        const numeric = await vreq(t.base, `${otherPath}&t=10`);
+        assert.strictEqual(numeric.status, 200, 'plain seconds are never redirected');
+        const wall = await vreq(t.base, `${otherPath}&t=2026-10-12T09%3A30%3A10Z`);
+        assert.strictEqual(wall.status, 200, 'a wall-clock date stays on the plain page (an upload has no stream start)');
+        await db.query('UPDATE video_uploads SET duration_seconds = 0 WHERE id = $1', [kimOther]);
+        const noDur = await vreq(t.base, `${otherPath}&t=-5s`);
+        assert.strictEqual(noDur.status, 200, 'a duration-less upload never redirects');
+        await db.query('UPDATE video_uploads SET duration_seconds = 300 WHERE id = $1', [kimOther]);
     });
 
     await t.close();
