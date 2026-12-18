@@ -43,13 +43,21 @@ function chapterName(title, i) {
 /** The AI's chapters → the rows the chapter list draws ({ offset_seconds, description }); a repeated name is numbered. */
 function chapterRows(list) {
     const seen = new Map();
-    return (Array.isArray(list) ? list : []).filter((c) => c && Number.isFinite(Number(c.start))).map((c, i) => {
+    return (Array.isArray(list) ? list : []).filter((c) => c && finiteScalar(c.start) != null).map((c, i) => {
         let name = chapterName(c.title, i);
         const n = (seen.get(name) || 0) + 1;
         seen.set(name, n);
         if (n > 1) name = `${name} (${n})`;
-        return { offset_seconds: Math.max(0, Math.floor(Number(c.start))), description: name };
+        return { offset_seconds: Math.max(0, Math.floor(finiteScalar(c.start))), description: name };
     });
+}
+/** A cue time only as a finite scalar (23:51): a boolean or array decoy-coerces through
+ *  Number() (true -> 1s, [5] -> 5s), so anything but a finite number or a numeric string
+ *  is not a time at all -- null, never a guessed second. */
+function finiteScalar(v) {
+    if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+    if (typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v))) return Number(v);
+    return null;
 }
 /**
  * The transcript as lines a person reads (11-18: one 133-second segment showed as "1 lines"): a long segment is split at
@@ -60,18 +68,34 @@ function transcriptLines(segments) {
     for (const g of Array.isArray(segments) ? segments : []) {
         const text = String((g && g.text) || '').replace(/\s+/g, ' ').trim();
         if (!text) continue;
-        const start = Math.max(0, Number(g.start) || 0);
-        const end = Number(g.end) > start ? Number(g.end) : start;
+        // Strict bounds (23:21): a blank or non-numeric start is not zero -- the cue is
+        // malformed and skipped whole rather than timed at 0 and offered a clip form.
+        const rawStart = finiteScalar(g.start);
+        if (rawStart == null || rawStart < 0) continue;
+        const start = rawStart;
+        // A known end rides along on the line (M44): without it a cue spoken 0-5s before a gap to 20s would
+        // clip as 0-20s. Split lines get their proportional end too; no known end, no end carried.
+        const endScalar = finiteScalar(g.end);
+        const knownEnd = endScalar != null && endScalar > start ? endScalar : null;
+        const end = knownEnd != null ? knownEnd : start;
         const parts = text.match(/[^.!?]+[.!?]+["')\]]*\s*|[^.!?]+$/g) || [text];
-        if (parts.length < 2 || end - start < 8) { out.push({ start, text }); continue; }
+        if (parts.length < 2 || end - start < 8) { out.push(knownEnd != null ? { start, text, end } : { start, text }); continue; }
         let at = 0, buf = '', from = 0;
         for (const part of parts) {
             if (!buf) from = at;
             buf = buf ? `${buf} ${part.trim()}` : part.trim();
             at += part.length;
-            if (buf.length >= 44) { out.push({ start: start + (end - start) * (from / text.length), text: buf }); buf = ''; }
+            if (buf.length >= 44) {
+                const lineStart = start + (end - start) * (from / text.length);
+                const lineEnd = Math.max(lineStart, start + (end - start) * (at / text.length));
+                out.push(knownEnd != null ? { start: lineStart, text: buf, end: lineEnd } : { start: lineStart, text: buf });
+                buf = '';
+            }
         }
-        if (buf) out.push({ start: start + (end - start) * (from / text.length), text: buf });
+        if (buf) {
+            const lineStart = start + (end - start) * (from / text.length);
+            out.push(knownEnd != null ? { start: lineStart, text: buf, end } : { start: lineStart, text: buf });
+        }
     }
     return out.slice(0, 5000);
 }
@@ -525,6 +549,20 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
         // Done, or asked again for a summary with its first run's captions and chapters kept (ai-edit.js).
         const aiDone = Boolean(ai && (ai.status === 'done' || (Array.isArray(ai.segments) && ai.segments.length)));
         const tracks = aiDone ? html`${ai.segments.length ? html`<track kind="captions" label="Captions (AI)" src="/u/${row.id}/captions.vtt" default>` : ''}${ai.chapters.length ? html`<track kind="chapters" src="/u/${row.id}/chapters.vtt">` : ''}` : '';
+        // The page's one address: /watch?v=<watch id> (its /u/<id> redirects here until an id exists).
+        const watchPath = row.watch_id ? `/watch?v=${row.watch_id}` : `/u/${row.id}`;
+        // Relative ?t=-90s (plan-dvr §2.1, M54): an upload has no stream start, so only the relative
+        // form maps -- to seconds before its own end -- before any view is counted or anything renders.
+        // Plain seconds stay untouched (the player reads them itself); a wall-clock date stays on the
+        // plain page, unmappable here exactly as on a clip with no window.
+        const relT = /^-((?:\d+(?:\.\d+)?))s$/.exec(String((req.query || {}).t || '').trim());
+        const relDur = Number(row.duration_seconds);
+        if (relT && ready && Number.isFinite(relDur) && relDur > 0) {
+            const q = new URLSearchParams(req.query);
+            q.delete('v');   // the watch path already carries ?v=; the copied query must not repeat it
+            q.set('t', String(Math.min(relDur, Math.max(0, Math.round((relDur - Number(relT[1])) * 1000) / 1000))));
+            return res.redirect(302, `${watchPath}${watchPath.includes('?') ? '&' : '?'}${q.toString()}`);
+        }
         if (ready && !own) await up.view(row);
         const listed = ready && row.state === 'active' && row.visibility === 'public';
         const channel = row.owner_username;
@@ -537,8 +575,6 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
             views: Number(row.views) || 0,
         });
         const thumb = httpsUrl(row.thumbnail_url);
-        // The page's one address: /watch?v=<watch id> (its /u/<id> redirects here until an id exists).
-        const watchPath = row.watch_id ? `/watch?v=${row.watch_id}` : `/u/${row.id}`;
         const commentsHtml = await uploadThread(req, row, watchPath);
         if (row.status === 'processing') res.set('Refresh', '15');   // the page reloads itself until Media is done
         // Playlists (kind upload, by seq): a ready video anyone else may watch can be saved, and ?list= plays the next one.
@@ -563,7 +599,7 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
             if (ctx.videoCuts.sourceEligible && !ctx.videoCuts.sourceEligible(row)) return null;
             const dur = Number(row.duration_seconds);
             const top = ai.highlights
-                .map((h) => ({ start: Math.max(0, Number(h.start)), end: Math.min(dur, Number(h.end)), score: Number(h.score) || 0 }))
+                .map((h) => ({ start: Math.max(0, finiteScalar(h.start) ?? NaN), end: Math.min(dur, finiteScalar(h.end) ?? NaN), score: Number(h.score) || 0 }))
                 .filter((h) => Number.isFinite(h.start) && Number.isFinite(h.end) && h.end - h.start >= 3 && h.start < dur)
                 .sort((a, b) => (b.score - a.score) || (a.start - b.start))[0];
             return top && top.end - top.start <= clipCap ? { start: top.start, end: top.end } : null;
@@ -608,6 +644,7 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
         const lines = aiDone ? transcriptLines(ai.segments) : [];
         const side = ready ? companion({ kind: 'upload', id: row.id, watchId: row.watch_id || null, chat: null, chapters: chapterList.length > 1 ? chapterList : [],
             transcript: lines, long: Number(row.duration_seconds) >= 3600, downloads: false,
+            lineClip: viewerClip && signedIn(req) && ctx.videoCuts.sourceEligible(row) && Number.isFinite(Number(row.duration_seconds)) && Number(row.duration_seconds) > 0 ? { action: `/u/${row.id}/clip`, cap: clipCap, duration: Number(row.duration_seconds) || null } : null,
             notes: { chapters: 'Made by AI from the video', transcript: 'Written by AI from the audio — it can be wrong' } }) : null;
         const channelRows = ready && channel ? await up.channel(channel, 49).catch(() => []) : [];
         const channelCount = channelRows.length + (channelRows.some((x) => x.id === row.id) || !listed ? 0 : 1);
