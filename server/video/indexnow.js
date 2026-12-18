@@ -119,13 +119,20 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
             // One send attempt's verdict: the real client answers {sent, status} (sent 0 is a
             // failure; a cooldown skip means the URL already went out inside the window), test
             // fakes answer a count or nothing. An unrecognised shape counts as accepted.
-            const sendAccepted = (r, n) => {
-                if (typeof r === 'number') return r >= n;
+            // One POST's verdict (01:31, as in the recording sweep): accepted, permanent
+            // (a 4xx refusal other than 429 -- retrying the same payload cannot change the
+            // answer), or retryable.
+            const sendVerdict = (r, n) => {
+                if (typeof r === 'number') return r >= n ? 'ok' : 'retry';
                 if (r && typeof r === 'object') {
-                    if (typeof r.sent === 'number') return r.sent >= n || r.skipped === 'cooldown';
-                    return true;
+                    if (typeof r.sent === 'number') {
+                        if (r.sent >= n || r.skipped === 'cooldown') return 'ok';
+                        const st = Number(r.status);
+                        return Number.isFinite(st) && st >= 400 && st < 500 && st !== 429 ? 'permanent' : 'retry';
+                    }
+                    return 'ok';
                 }
-                return true;
+                return 'ok';
             };
             const rowsKey = (rows) => JSON.stringify((rows || []).map((row) => [row.offset_seconds, row.description || '']));
             const offsetsKey = (list) => JSON.stringify(list || []);
@@ -205,17 +212,17 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
                                         rowsNow = [];
                                     }
                                 }
-                                if (stable && rowsNow.length) {
+                                if (stable && (rowsNow.length || !cand.hadMoments)) {
+                                    // The verified clip's own watch address wins (01:31): if
+                                    // it gained or changed a watch_id since the feed read,
+                                    // the announcement submits the current URL, and the item
+                                    // is remembered under it. A detail shape without the
+                                    // field at all keeps the feed path.
+                                    if ('watch_id' in clipNow) cand.path = clipNow.watch_id ? `/watch?v=${clipNow.watch_id}` : `/c/${cand.id}`;
                                     ok = true;
                                     cand.itemUrls = [`${base}${cand.path}`,
-                                        ...rowsNow.map((row) => `${base}${cand.path}${cand.path.includes('?') ? '&' : '?'}t=${row.offset_seconds}`),
+                                        ...(rowsNow.length ? rowsNow.map((row) => `${base}${cand.path}${cand.path.includes('?') ? '&' : '?'}t=${row.offset_seconds}`) : []),
                                         ...(cand.channelUrl ? [cand.channelUrl] : [])];
-                                    const winNow = clipWindowOf(clipNow);
-                                    proof = { rows: rowsKey(rowsNow), winStart: winNow.start, winStop: winNow.stop, revAt: String(sourceNow.updated_at || '') };
-                                } else if (stable && !cand.hadMoments) {
-                                    // No moments at eligibility either: the page URL alone is
-                                    // the announcement, and it did not move.
-                                    ok = true;
                                     const winNow = clipWindowOf(clipNow);
                                     proof = { rows: rowsKey(rowsNow), winStart: winNow.start, winStop: winNow.stop, revAt: String(sourceNow.updated_at || '') };
                                 }
@@ -238,20 +245,32 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
                                 .filter((off) => Number.isFinite(off) && off >= 0);
                         };
                         let stableV = false;
+                        let bareV = false;
                         let offs = [];
-                        for (let attempt = 0; attempt < 2 && !stableV; attempt++) {
+                        let finalVod = null;
+                        for (let attempt = 0; attempt < 2 && !stableV && !bareV; attempt++) {
                             const d1 = await live.currentVod(cand.id).catch(() => null);
                             if (!(d1 && d1.vod && d1.vod.visibility === 'public')) break;
                             offs = await readOffsets();
-                            const d2 = await live.currentVod(cand.id).catch(() => null);
                             const offs2 = offs === null ? null : await readOffsets();
-                            stableV = Boolean(d2 && d2.vod && d2.vod.visibility === 'public' && offs !== null && offsetsKey(offs2) === offsetsKey(offs));
+                            // The final access check comes AFTER the enrichment reads
+                            // (01:31): a revocation landing during the memories wait is
+                            // seen before anything is submitted.
+                            const dF = await live.currentVod(cand.id).catch(() => null);
+                            if (!(dF && dF.vod && dF.vod.visibility === 'public')) break;
+                            finalVod = dF.vod;
+                            if (offs !== null && offsetsKey(offs2) === offsetsKey(offs)) stableV = true;
+                            else if (offs === null && offs2 === null) bareV = true;
                         }
-                        if (stableV) {
+                        if (stableV || bareV) {
                             ok = true;
-                            proof = { offsets: offsetsKey(offs) };
+                            // The verified recording's own watch address (01:31), as for clips.
+                            if (finalVod && 'watch_id' in finalVod) cand.path = finalVod.watch_id ? `/watch?v=${finalVod.watch_id}` : `/v/${cand.id}`;
+                            // Moments unavailable (both reads failed) still announce the
+                            // bare public watch URL -- moments were always best-effort.
+                            proof = { offsets: bareV ? null : offsetsKey(offs) };
                             cand.itemUrls = [`${base}${cand.path}`,
-                                ...offs.map((off) => `${base}${cand.path}${cand.path.includes('?') ? '&' : '?'}t=${off}`),
+                                ...(bareV ? [] : offs.map((off) => `${base}${cand.path}${cand.path.includes('?') ? '&' : '?'}t=${off}`)),
                                 ...(cand.channelUrl ? [cand.channelUrl] : [])];
                         }
                     }
@@ -273,6 +292,7 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
                                 if (!clip || clip.visibility !== 'public' || clip.auto_generated || Number(clip.vod_id) !== cand.vodId) return null;
                                 const win = clipWindowOf(clip);
                                 if (!win || win.start !== proof.winStart || win.stop !== proof.winStop) return null;
+                                if ('watch_id' in clip && (clip.watch_id ? `/watch?v=${clip.watch_id}` : `/c/${cand.id}`) !== cand.path) return null;
                                 const sourceData = live.currentVod ? await live.currentVod(Number(clip.vod_id)).catch(() => null) : null;
                                 const sourceVod = sourceData && sourceData.vod;
                                 if (!sourceVod || sourceVod.visibility !== 'public' || String(sourceVod.updated_at || '') !== proof.revAt) return null;
@@ -286,6 +306,7 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
                         }
                         const vodData = await live.currentVod(cand.id).catch(() => null);
                         if (!(vodData && vodData.vod && vodData.vod.visibility === 'public')) return false;
+                        if ('watch_id' in vodData.vod && (vodData.vod.watch_id ? `/watch?v=${vodData.vod.watch_id}` : `/v/${cand.id}`) !== cand.path) return false;
                         if (!proof || proof.offsets == null) return true;
                         const memRead = live.vodMemoriesFresh || live.vodMemories;
                         if (!memRead) return offsetsKey([]) === proof.offsets;
@@ -317,11 +338,14 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
                         // Every attempt takes the final check, the first chunk's first
                         // attempt included (01:20): validation ending is not a send proof.
                         if (!await recheckSend()) { allSent = false; break; }
-                        try {
-                            const r = await indexnow.ping(chunks[ci]);
-                            sentChunk = sendAccepted(r, chunks[ci].length);
-                        } catch { sentChunk = false; }
-                        if (!sentChunk) log.warn(`[Video IndexNow] ping attempt ${attempt + 1} for ${cand.path} was not accepted`);
+                        let verdict = 'retry';
+                        try { verdict = sendVerdict(await indexnow.ping(chunks[ci]), chunks[ci].length); }
+                        catch { verdict = 'retry'; }
+                        if (verdict === 'ok') sentChunk = true;
+                        else if (verdict === 'permanent') {
+                            log.warn(`[Video IndexNow] ping for ${cand.path} permanently refused; not retrying`);
+                            break;
+                        } else log.warn(`[Video IndexNow] ping attempt ${attempt + 1} for ${cand.path} was not accepted`);
                     }
                     if (!sentChunk) allSent = false;
                 }

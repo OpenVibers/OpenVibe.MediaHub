@@ -385,6 +385,64 @@ function request(base, path, host) {
         assert.ok(!indexnow.pinged.includes('https://openvibe.video/watch?v=w901&t=5'), 'never the pre-trim offset the last lookup started with (10-5)');
     });
 
+    await check('the verified clip watch URL wins over the feed path (01:31)', async () => {
+        const feeds = { vods: [], clips: [{ kind: 'clip', id: 950, watch_id: 'w950old', title: 'clip 950', channel: { username: 'clipper' } }] };
+        const live = fakeLive(feeds);
+        const backing = { clip: { id: 950, vod_id: 101, watch_id: 'w950old', start_time: 5, end_time: 15, duration_seconds: 10, visibility: 'public' } };
+        let clipReads = 0;
+        live.currentClip = async (id) => {
+            clipReads++;
+            if (clipReads === 2) backing.clip = { ...backing.clip, watch_id: `w${backing.clip.id}new` };
+            return { clip: { ...backing.clip } };
+        };
+        live.currentVod = async (id) => ({ vod: { id: Number(id), duration_seconds: 45, visibility: 'public' } });
+        live.vodMemories = async () => ({ memories: [{ offset_seconds: 0, description: 'Cold open' }, { offset_seconds: 10, description: 'Intro setup' }] });
+        live.agentSteps = async () => null;
+        live.isId = (x) => /^\d+$/.test(String(x || ''));
+        const indexnow = fakeIndexNow();
+        const v = createVideoIndexNow({ config, live, indexnow, log: quiet, recheckDelayMs: 0 });
+        assert.deepStrictEqual(await v.sweep(), { pinged: 0 }, 'prime');
+        feeds.clips.unshift({ kind: 'clip', id: 951, watch_id: 'w951old', title: 'clip 951', channel: { username: 'clipper' } });
+        backing.clip = { id: 951, vod_id: 101, watch_id: 'w951old', start_time: 5, end_time: 15, duration_seconds: 10, visibility: 'public' };
+        clipReads = 0;
+        assert.deepStrictEqual(await v.sweep(), { pinged: 1 });
+        assert.ok(indexnow.pinged.includes('https://openvibe.video/watch?v=w951new&t=5'), 'moments ride the verified clip watch URL');
+        assert.ok(!indexnow.pinged.some((u) => u.includes('w951old')), 'never the stale feed watch URL');
+    });
+
+    await check('a recording whose memories stay unavailable still announces its bare watch URL (01:31)', async () => {
+        const feeds = { vods: [{ kind: 'vod', id: 959, watch_id: 'w959', title: 'vod 959', channel: { username: 'user959' } }], clips: [] };
+        const live = fakeLive(feeds);
+        live.vodMemories = async () => { throw new Error('memories down'); };
+        const indexnow = fakeIndexNow();
+        const v = createVideoIndexNow({ config, live, indexnow, log: quiet, recheckDelayMs: 0 });
+        assert.deepStrictEqual(await v.sweep(), { pinged: 0 }, 'prime');
+        feeds.vods.unshift({ kind: 'vod', id: 960, watch_id: 'w960', title: 'vod 960', channel: { username: 'user960' } });
+        assert.deepStrictEqual(await v.sweep(), { pinged: 1 }, 'the bare page announcement stands without moments');
+        assert.deepStrictEqual(indexnow.pinged, ['https://openvibe.video/watch?v=w960', 'https://openvibe.video/@user960', 'https://openvibe.video/sitemap.xml'], 'watch page and channel, no moment URLs');
+    });
+
+    await check('a permanent 400 is not retried (01:31)', async () => {
+        const feeds = { vods: [], clips: [] };
+        const live = fakeLive(feeds);
+        live.currentClip = async (id) => ({ clip: { id: Number(id), vod_id: 101, start_time: 5, end_time: 15, duration_seconds: 10, visibility: 'public' } });
+        live.currentVod = async (id) => ({ vod: { id: Number(id), duration_seconds: 600, visibility: 'public' } });
+        live.vodMemories = async () => ({ memories: [] });
+        live.agentSteps = async () => null;
+        live.isId = (x) => /^\d+$/.test(String(x || ''));
+        const pinged = [];
+        let posts = 0;
+        const indexnow = { enabled: true, pinged,
+            ping: async (urls) => { posts++; return { sent: 0, status: 400 }; },
+            pingSoon: (urls) => { pinged.push(...urls); return urls.length; } };
+        const v = createVideoIndexNow({ config, live, indexnow, log: quiet, recheckDelayMs: 0 });
+        assert.deepStrictEqual(await v.sweep(), { pinged: 0 }, 'prime');
+        feeds.clips.unshift({ kind: 'clip', id: 970, watch_id: 'w970', title: 'clip 970', channel: { username: 'clipper' } });
+        const r = await v.sweep();
+        assert.strictEqual(r.pinged, 0, 'nothing announced');
+        assert.strictEqual(posts, 1, 'exactly one POST -- a permanent refusal spends no retries');
+    });
+
     await check('without a key nothing is read and nothing starts', async () => {
         const live = fakeLive({ vods: [], clips: [] });
         const v = createVideoIndexNow({ config, live, indexnow: fakeIndexNow(false), log: quiet });
