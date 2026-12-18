@@ -1019,13 +1019,13 @@ ${ai ? html`<p class="ovv-about-text"><span class="ovv-ai-chip">AI summary</span
 <form class="ovv-owner-form" method="post" action="/v/${id}/clip">
 ${whole ? html`<input type="hidden" name="recording_time" value="1">` : ''}
 <div class="ovv-clip-times">
-<label class="ovv-field"><span>Start</span><input name="start" type="text" inputmode="numeric" placeholder="0:00" pattern="[0-9:.]{1,12}" required data-ovv-clip-start${dur ? html` data-ovv-clip-duration="${dur}"` : ''}></label>
-<label class="ovv-field"><span>End</span><input name="end" type="text" inputmode="numeric" placeholder="0:30" pattern="[0-9:.]{1,12}" required data-ovv-clip-end></label>
+<label class="ovv-field"><span>Start</span><input name="start" type="text" placeholder="0:00" required aria-describedby="ovv-clip-times-note" data-ovv-clip-start${dur ? html` data-ovv-clip-duration="${dur}"` : ''}></label>
+<label class="ovv-field"><span>End</span><input name="end" type="text" placeholder="0:30" required aria-describedby="ovv-clip-times-note" data-ovv-clip-end></label>
 </div>
 <p class="ovv-clip-now" hidden data-ovv-clip-now><button type="button" class="ovv-btn ovv-btn--small" data-ovv-clip-mark="start">Start here</button> <button type="button" class="ovv-btn ovv-btn--small" data-ovv-clip-mark="end">End here</button></p>
 <label class="ovv-field"><span>Title <span class="ovv-fine">(optional)</span></span><input name="title" type="text" maxlength="100" placeholder="Leave empty: AI names it" aria-describedby="ovv-clip-title-note"></label>
 <p class="ovv-fine" id="ovv-clip-title-note">With no title, AI names the clip from what happens and what is said in it, a minute or so after it is cut.</p>
-<p class="ovv-fine">Up to ${CLIP_MAX_SECONDS} seconds${dur ? `, within ${clock(dur)}` : ''}. Times are m:ss or h:mm:ss. It is cut on OpenVibe.Media and credited to you.</p>
+<p class="ovv-fine" id="ovv-clip-times-note">Up to ${CLIP_MAX_SECONDS} seconds${dur ? `, within ${clock(dur)}` : ''}. Times are m:ss, h:mm:ss, or a date like 2026-10-26T21:05:28Z. It is cut on OpenVibe.Media and credited to you.</p>
 <button class="ovv-btn ovv-btn--primary" type="submit">Make the clip</button>
 </form>` });
     }
@@ -2164,9 +2164,34 @@ ${more || ''}
         const back = `/v/${id}`;
         if (!sameSite(req, res, back)) return undefined;
         const b = req.body || {};
-        const start = parseClock(b.start);
-        const end = parseClock(b.end);
-        if (!Number.isFinite(start) || !Number.isFinite(end)) return fieldError(req, res, 'Write the start and end as m:ss (for example 1:05) or h:mm:ss.', back);
+        let start = parseClock(b.start);
+        let end = parseClock(b.end);
+        // Wall-clock dates (plan-dvr §2.1, M58): both fields as ISO dates convert through the stream's
+        // start, then the same bounds apply. Mixed forms are refused rather than guessed between; on a
+        // joined recording with recording_time the conversion would guess across gaps, so it is refused.
+        const startIso = /^\d{4}-\d{2}-\d{2}/.test(String(b.start || '').trim());
+        const endIso = /^\d{4}-\d{2}-\d{2}/.test(String(b.end || '').trim());
+        if (startIso || endIso) {
+            if (!startIso || !endIso) return fieldError(req, res, 'Write both times as dates, or both as m:ss.', back);
+            const found = await vodForRedirect(req, res, id);
+            if (!found) return undefined;
+            const vod = found.vod;
+            const streamStart = utcSeconds(vod && vod.stream_started_at);
+            if (!Number.isFinite(streamStart)) return fieldError(req, res, 'This recording has no stream start to convert dates from; write m:ss instead.', back);
+            const startWhen = utcSeconds(b.start);
+            const endWhen = utcSeconds(b.end);
+            if (!Number.isFinite(startWhen) || !Number.isFinite(endWhen)) return fieldError(req, res, 'Those dates could not be read; write m:ss (for example 1:05) instead.', back);
+            start = startWhen - streamStart;
+            end = endWhen - streamStart;
+            if (b.recording_time === '1') {
+                if (vod.recording && vod.recording.joined) return fieldError(req, res, 'Wall-clock dates cannot be used with recording time on a recording made in parts; write m:ss in the video’s own time.', back);
+                const off = Number(vod.stream_offset_sec) || 0;
+                start -= off;
+                end -= off;
+            }
+            if (start < 0) return fieldError(req, res, 'That date is before the stream started.', back);
+        }
+        if (!Number.isFinite(start) || !Number.isFinite(end)) return fieldError(req, res, 'Write the start and end as m:ss (for example 1:05), h:mm:ss, or as dates.', back);
         if (end - start < 1) return fieldError(req, res, 'The end has to come at least a second after the start.', back);
         if (end - start > CLIP_MAX_SECONDS) return fieldError(req, res, `A clip is at most ${CLIP_MAX_SECONDS} seconds.`, back);
         const title = String(b.title || '').trim().slice(0, 100);
