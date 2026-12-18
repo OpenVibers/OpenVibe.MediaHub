@@ -669,6 +669,15 @@ function countOccurrences(haystack, needle) {
         const sep = (at) => (at.includes('?') ? '&' : '?');
         assert.ok(map.includes(`<loc>https://openvibe.video${pubAt}${sep(pubAt)}t=30</loc>`), 'the public upload\'s chapter moment is in the sitemap');
         assert.ok(!map.includes(`${linkAt}${sep(linkAt)}t=`), 'a link-audience upload contributes no moments, legacy bit notwithstanding');
+        // Immediate revoke-serve (20:53): the cached XML was just built with the moment in it;
+        // demoting the share takes it out of the very next serve, no rebuild waited for.
+        await db.query("DELETE FROM shares WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [pubId]);
+        await t.ctx.sharing.register(`user:${kim.subject}`, 'video', pubId, 'link');
+        const revokedMap = (await getVideo('/sitemap.xml')).text.replace(/&amp;/g, '&');
+        assert.ok(!revokedMap.includes(`${pubAt}${sep(pubAt)}t=`), 'a moment revoked after the build leaves the next serve at once');
+        await db.query("DELETE FROM shares WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [pubId]);
+        const restoredMap = (await getVideo('/sitemap.xml')).text.replace(/&amp;/g, '&');
+        assert.ok(restoredMap.includes(`<loc>https://openvibe.video${pubAt}${sep(pubAt)}t=30</loc>`), 'public again: the moment is served again (cache untouched)');
     });
 
     await check('a category page lists its recordings from Search, with the thumbnails Live has', async () => {

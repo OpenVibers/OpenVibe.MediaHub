@@ -2479,12 +2479,30 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
         }
         return sitemapBuilding;
     }
+    // Upload chapter moments are rechecked at serve time (20:53): the cached XML keeps whatever
+    // the build saw, so a moment whose upload stopped being effectively public leaves the very
+    // next serve -- fail closed when the recheck itself cannot run. The cache stays untouched.
+    async function serveableSitemapXml(entry) {
+        if (!entry || !entry.momentUploadByLoc || !entry.momentUploadByLoc.size || !Array.isArray(entry.urls)) return entry && entry.xml;
+        const ids = [...new Set(entry.momentUploadByLoc.values())];
+        const pub = new Set();
+        try {
+            const rows = await ctx.s.db.many(`SELECT u.id, u.visibility, s.audience AS share_audience
+                FROM video_uploads u
+                LEFT JOIN shares s ON s.service = 'mediahub' AND s.kind = 'video' AND s.resource_id = u.id
+                WHERE u.id = ANY($1) AND u.status = 'ready' AND u.state = 'active'`, [ids]);
+            for (const r of rows || []) if (r.share_audience != null ? r.share_audience === 'public' : r.visibility === 'public') pub.add(String(r.id));
+        } catch { /* fail closed: unconfirmed uploads keep no moments */ }
+        if (ids.every((id) => pub.has(id))) return entry.xml;
+        return seo.sitemapXml(entry.urls.filter((u) => !entry.momentUploadByLoc.has(u.loc) || pub.has(entry.momentUploadByLoc.get(u.loc))));
+    }
     r.get('/sitemap.xml', async (req, res) => {
         if (!sitemapCache || Date.now() - sitemapCache.at >= SITEMAP_TTL_MS) {
             const next = rebuildSitemap();
             if (!sitemapCache) await next;
         }
-        return res.type('application/xml').set('Cache-Control', cache.htmlHeaders({ maxAge: 3600 })).send(sitemapCache.xml);
+        const xml = await serveableSitemapXml(sitemapCache);
+        return res.type('application/xml').set('Cache-Control', cache.htmlHeaders({ maxAge: 3600 })).send(xml);
     });
     async function buildSitemap() {
         const [{ vods, clips }, uploaded, shelf] = await Promise.all([catalog(), ctx.videoUploads.latest(500), shelves.shelves()]);
@@ -2525,6 +2543,7 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
         // Chapter moments of listed uploads (M49): the same addresses their Clip parts and moment pages
         // carry, so a moment published while the process was down still reaches crawlers through here.
         // The current effective audience decides per upload (share row over the legacy bit), fail closed.
+        const momentUploadByLoc = new Map();
         try {
             const rows = await ctx.s.db.many(`SELECT u.id, u.watch_id, u.visibility, u.updated_at, a.chapters AS chapters_json, s.audience AS share_audience
                 FROM video_uploads u
@@ -2542,11 +2561,13 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
                 for (const c of (Array.isArray(chapters) ? chapters : []).slice(0, 200)) {
                     const off = Number(c && (c.offset_seconds != null ? c.offset_seconds : c.start));
                     if (!Number.isFinite(off) || off < 0) continue;
-                    urls.push({ loc: `${base}${at}${cut}t=${off}`, lastmod: day(row.updated_at) });
+                    const loc = `${base}${at}${cut}t=${off}`;
+                    urls.push({ loc, lastmod: day(row.updated_at) });
+                    momentUploadByLoc.set(loc, String(row.id));
                 }
             }
         } catch { /* moments are best-effort discovery; the watch pages above stand */ }
-        sitemapCache = { at: Date.now(), xml: seo.sitemapXml(urls) };
+        sitemapCache = { at: Date.now(), xml: seo.sitemapXml(urls), urls, momentUploadByLoc };
         return sitemapCache;
     }
 
