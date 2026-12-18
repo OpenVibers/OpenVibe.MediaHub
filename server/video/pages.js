@@ -2200,16 +2200,19 @@ ${more || ''}
         const cutting = Boolean(clip.status) && clip.status !== 'ready';
         if (cutting) live.forgetItem('clip', id);
         // The recording's watch page (its id, not its number), from the moment this clip starts.
-        const sourceHref = sourceVod && sourceVod !== 'down' && sourceVod.watch_id ? `/watch?v=${sourceVod.watch_id}` : (clip.vod_id ? `/v/${clip.vod_id}` : null);
-        const fullRecording = sourceHref ? `${sourceHref}${(currentClip || clip).start_time != null ? `${sourceHref.includes('?') ? '&' : '?'}t=${(currentClip || clip).start_time}` : ''}` : null;
+        // The full-recording link's source AND trim are the current ones (07:41): the cached
+        // source's URL paired with the fresh clip's timestamp seeks to the wrong recording.
+        const sourceHref = currentSource && currentSource.watch_id ? `/watch?v=${currentSource.watch_id}` : (currentClip && currentClip.vod_id ? `/v/${currentClip.vod_id}` : null);
+        const fullRecording = sourceHref && currentClip ? `${sourceHref}${currentClip.start_time != null ? `${sourceHref.includes('?') ? '&' : '?'}t=${currentClip.start_time}` : ''}` : null;
         const sourceName = clip.source_streamer_display_name || clip.source_streamer_username || 'the streamer';
         const madeBy = clip.display_name || clip.username || 'an OpenVibe member';
         const attribution = clip.auto_generated ? `AI clip from ${sourceName}'s stream` : `Made by ${madeBy}`;
 
         // The recording this clip was cut from: its title, its channel and the moment the clip starts in it.
-        const sourceWho = sourceVod && sourceVod !== 'down' ? (sourceVod.display_name || sourceVod.username) : null;
-        const sourceTitle = sourceVod && sourceVod !== 'down' && sourceVod.title ? String(sourceVod.title) : null;
-        const clipAt = clip.start_time != null ? clock(Number(clip.start_time)) : null;
+        const shownSource = currentSource || (sourceVod && sourceVod !== 'down' ? sourceVod : null);
+        const sourceWho = shownSource ? (shownSource.display_name || shownSource.username) : null;
+        const sourceTitle = shownSource && shownSource.title ? String(shownSource.title) : null;
+        const clipAt = (currentClip || clip).start_time != null ? clock(Number((currentClip || clip).start_time)) : null;
         const clipCredit = !clip.vod_id ? ''
             : sourceVod === 'down'
                 ? html`<p class="ovv-source"><i class="ovg-fill" data-ov-icon="film" aria-hidden="true"></i> Cut from a stream recording. OpenVibe.Live did not answer just now, so its title is not shown.</p>`
@@ -2304,7 +2307,7 @@ ${labelsUi.chips(labelsUi.inForce(clip))}
 ${manageable ? ownerBar('clip', id, clip, !owns(req, 'clip', clip)) : ''}
 <div class="ovv-head-row">
 ${channelRow(clip.source_streamer_username || clip.username, clip.source_streamer_display_name || clip.display_name || clip.username, clip.follower_count)}
-<div class="ovv-actions-shell"><div class="ovv-actions">${likeButton(likes, 'clip', id)}${raw(saveButton('clip', id, clip.title || 'Clip', `${base}${watchPath}`))}${raw(shareButton({ cls: 'ovv-btn', url: `${base}${watchPath}`, title: clip.title || 'Clip', text: clip.ai_overview || attribution, image: thumbVariant(clip.thumbnail_url) || '', timeFrom: '.ovv-player' }))}${saveForm}${cutting || !currentClip ? '' : downloadMenu({ kind: 'clip', id, item: currentClip, has: { transcript: segs.length, chapters: clipChapters.length } })}${fullRecording ? html`<a class="ovv-btn ovv-full-rec" href="${fullRecording}" title="Watch the recording it was cut from, from this moment"><i class="ovg-fill" data-ov-icon="film" aria-hidden="true"></i> Full recording</a>` : ''}${watchMore({ path: watchPath, kind: 'clip', items: moreItems, download: !cutting, extras: html`${fullRecording ? html`<a class="ovv-btn ovv-more-full" href="${fullRecording}" title="Watch the recording it was cut from, from this moment"><i class="ovg-fill" data-ov-icon="film" aria-hidden="true"></i> Full recording</a>` : ''}${cutting ? '' : partyLink(watchPath, clip.title || 'Clip', clip)}${raw(askAgent({ text: `About the clip “${clip.title || 'Clip'}” on OpenVibe.Video (${base}${watchPath}): ` }))}` })}</div></div>
+<div class="ovv-actions-shell"><div class="ovv-actions">${likeButton(likes, 'clip', id)}${raw(saveButton('clip', id, clip.title || 'Clip', `${base}${watchPath}`))}${raw(shareButton({ cls: 'ovv-btn', url: `${base}${watchPath}`, title: clip.title || 'Clip', text: clip.ai_overview || attribution, image: thumbVariant(clip.thumbnail_url) || '', timeFrom: '.ovv-player' }))}${saveForm}${cutting || !currentClip ? '' : downloadMenu({ kind: 'clip', id, item: currentClip, has: { transcript: segs.length, chapters: clipChapters.length } })}${fullRecording ? html`<a class="ovv-btn ovv-full-rec" href="${fullRecording}" title="Watch the recording it was cut from, from this moment"><i class="ovg-fill" data-ov-icon="film" aria-hidden="true"></i> Full recording</a>` : ''}${watchMore({ path: watchPath, kind: 'clip', items: moreItems, download: !cutting && !!currentClip, extras: html`${fullRecording ? html`<a class="ovv-btn ovv-more-full" href="${fullRecording}" title="Watch the recording it was cut from, from this moment"><i class="ovg-fill" data-ov-icon="film" aria-hidden="true"></i> Full recording</a>` : ''}${cutting ? '' : partyLink(watchPath, clip.title || 'Clip', clip)}${raw(askAgent({ text: `About the clip “${clip.title || 'Clip'}” on OpenVibe.Video (${base}${watchPath}): ` }))}` })}</div></div>
 </div>
 </div>
 </div>

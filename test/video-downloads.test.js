@@ -284,6 +284,14 @@ function unzip(buf) {
         } finally { live.vods[6026].stream_started_at = started; }
     });
 
+    await check('a clip re-pointed after the cached read: the full-recording link follows the current source (07:41)', async () => {
+        live.clips[505].vod_id = 6030;   // re-pointed at a different (private) recording after caching
+        try {
+            const page = await t.get('/c/505');
+            assert.ok(!page.text.includes('/v/6026?t=871.5'), 'no full-recording link built from the cached source');
+        } finally { live.clips[505].vod_id = 6026; }
+    });
+
     await check('a private recording: its owner downloads it (a signed link), anyone else finds nothing', async () => {
         assert.strictEqual((await t.get('/v/6030/download/transcript.txt')).status, 404);
         assert.strictEqual((await t.get('/v/6030/download/video', { as: sam })).status, 404);
