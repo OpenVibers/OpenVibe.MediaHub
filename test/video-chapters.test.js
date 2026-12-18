@@ -43,8 +43,16 @@ assert.strictEqual(streamToVodSeconds(joinedVod([{ stream_offset_sec: 28, start_
 assert.strictEqual(streamToVodSeconds(joinedVod([{ stream_offset_sec: 28, start_sec: 0, duration_sec: 678 }]), '  '), null, 'a whitespace timestamp maps nowhere');
 assert.strictEqual(streamToVodSeconds(joinedVod([{ stream_offset_sec: 28, start_sec: 0, duration_sec: 678 }]), false), null, 'a false timestamp maps nowhere');
 assert.strictEqual(streamToVodSeconds(joinedVod([{ stream_offset_sec: 28, start_sec: 0, duration_sec: 678 }]), 28), 0, 'the part start maps to a real zero');
-assert.strictEqual(streamToVodSeconds(joinedVod([{ stream_offset_sec: 100, start_sec: 300, duration_sec: 2 }]), 101.8), 301, 'rounding never moves a moment onto the part exclusive end');
-assert.strictEqual(streamToVodSeconds(joinedVod([{ stream_offset_sec: 0, start_sec: 0, duration_sec: 10.4 }, { stream_offset_sec: 20, start_sec: 10.4, duration_sec: 0.2 }]), 20.1), null, 'a sub-second part has no whole second to place a cue in: omitted, never the previous part (04:56)');
+assert.strictEqual(streamToVodSeconds(joinedVod([{ stream_offset_sec: 100, start_sec: 300, duration_sec: 2 }]), 101.8), 301.8, 'the fractional place is kept, never the exclusive end (05:26)');
+assert.strictEqual(streamToVodSeconds(joinedVod([{ stream_offset_sec: 0, start_sec: 0, duration_sec: 10.4 }, { stream_offset_sec: 20, start_sec: 10.4, duration_sec: 0.2 }]), 20.1), 10.5, 'a marker in a sub-second part keeps its fractional place (05:26)');
+{
+    const { renderChaptersVtt, rundownChaptersOf: rundownOf, mergeChapters: mergeOf } = require('../server/video/pages');
+    const sliverVod = joinedVod([{ stream_offset_sec: 0, start_sec: 0, duration_sec: 10.4 }, { stream_offset_sec: 20, start_sec: 10.4, duration_sec: 0.2 }, { stream_offset_sec: 30, start_sec: 10.6, duration_sec: 100 }]);
+    const rows = rundownOf({ chapters: [{ sec: 20.1, title: 'Device change' }, { sec: 85, title: 'Later' }] }, sliverVod);
+    const merged = mergeOf({ rundown: rows, durationSeconds: 111 });
+    assert.deepStrictEqual(merged.map((c) => [Math.round(c.offset_seconds * 1000) / 1000, c.description]), [[10.5, 'Device change'], [65.6, 'Later']], 'the fractional marker survives the merge');
+    assert.ok(renderChaptersVtt(merged, 111).includes('00:00:10.500 -->'), 'and lands in the VTT at its fractional place');
+}
 // Chapter sources beyond AI moments: Rundown topics, Task AA broadcast events, and their merge.
 const { mergeChapters, streamEventTitle, rundownChaptersOf, eventChaptersOf, clipChaptersOf, clipWindowOf, parseChaptersText, chatMessageRows } = require('../server/video/pages');
 // Replay across a sub-second join (04:56): a message in the 10.4-10.6s sliver cannot

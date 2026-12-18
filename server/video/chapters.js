@@ -131,12 +131,12 @@ function streamToVodSeconds(vod, sec) {
         // Keep the mapped offset INSIDE the verified part (04:07): rounding 301.8 in a
         // part ending at 302 must not land on the exclusive end itself.
         const endExcl = hit.startSec + hit.duration;
-        const lo = Math.ceil(hit.startSec), hi = Math.ceil(endExcl) - 1;
-        const r = Math.round(hit.startSec + n - hit.streamOffset);
-        // No whole second lies inside this part (a 10.4-10.6s sliver): the cue cannot
-        // be placed accurately, so it is omitted -- never rounded into the previous
-        // part (04:56).
-        return lo <= hi ? Math.min(hi, Math.max(lo, r)) : null;
+        // Fractional offset carried exactly (05:26): a marker inside a sub-second
+        // part (10.4-10.6s) keeps its true place through merge and VTT -- display
+        // rounds, placement never does. The float-equality edge still never lands
+        // on the exclusive end itself.
+        const v = hit.startSec + n - hit.streamOffset;
+        return v >= endExcl ? endExcl - 0.001 : v;
     }
     const off = Number(vod && vod.stream_offset_sec);
     return Math.round(n - (Number.isFinite(off) && off > 0 ? off : 0));
@@ -192,7 +192,7 @@ function mergeChapters({ ai = [], rundown = [], events = [], durationSeconds = 0
         const title = String(c.description == null ? '' : c.description).replace(/\s+/g, ' ').trim().slice(0, 120);
         if (!Number.isFinite(offset) || offset < 0 || !title) return null;
         if (length > 0 && offset >= length) return null;
-        return { offset_seconds: Math.round(offset), description: title, priority };
+        return { offset_seconds: offset, description: title, priority };
     }).filter(Boolean);
     const candidates = [...normalize(ai, 0), ...normalize(rundown, 1), ...normalize(events, 2)];
     const picked = [];
