@@ -350,6 +350,41 @@ function request(base, path, host) {
 
     // The key file, served by the app on the video host only (a computed stand-in key).
     const key = ['video', 'index', 'now'].join('') + '2468';
+    await check('eviction never drops the active front page: no re-announce on the third sweep (10:17)', async () => {
+        // Paginated feed, newest first, two per page; the cap holds the front page plus two
+        // more, far fewer than the catalog the baseline walk remembers. The walk inserts
+        // newest first, so plain insertion-order eviction deleted the front page itself.
+        const all = [];
+        for (let i = 30; i >= 1; i--) all.push(item('vod', i, 'streamer'));
+        const feeds = { vods: all, clips: [] };
+        const live = fakeLive(feeds);
+        live.feed = async ({ type, cursor }) => {
+            const off = cursor ? Number(cursor) : 0;
+            const items = feeds[type].slice(off, off + 2);
+            return { items, next: off + 2 < feeds[type].length ? String(off + 2) : null };
+        };
+        const indexnow = fakeIndexNow();
+        const v = createVideoIndexNow({ config, live, indexnow, log: quiet, maxRemembered: 4, recheckDelayMs: 0 });
+        assert.deepStrictEqual(await v.sweep(), { pinged: 0 }, 'prime over the paginated walk');
+        assert.deepStrictEqual(await v.sweep(), { pinged: 0 }, 'second sweep announces nothing');
+        assert.deepStrictEqual(await v.sweep(), { pinged: 0 }, 'third sweep: the front page survived eviction, no re-announce with no feed change');
+        assert.deepStrictEqual(indexnow.pinged, [], 'nothing was ever announced');
+    });
+
+    await check('send-time chapter approval reads moments fresh, not the cached copy (10:17)', async () => {
+        const feeds = { vods: [item('vod', 101, 'streamer')], clips: [] };
+        const live = fakeLive(feeds);
+        live.vodMemories = async () => ({ memories: [{ offset_seconds: 10 }] });   // the stale cached copy
+        live.vodMemoriesFresh = async () => ({ memories: [{ offset_seconds: 4 }] });
+        const indexnow = fakeIndexNow();
+        const v = createVideoIndexNow({ config, live, indexnow, log: quiet, recheckDelayMs: 0 });
+        assert.deepStrictEqual(await v.sweep(), { pinged: 0 }, 'prime');
+        feeds.vods.unshift(item('vod', 102, 'streamer'));
+        assert.strictEqual((await v.sweep()).pinged, 1, 'the new recording announces');
+        assert.ok(indexnow.pinged.some((u) => u.includes('t=4')), 'the moment URL carries the fresh offset');
+        assert.ok(!indexnow.pinged.some((u) => u.includes('t=10')), 'the stale cached offset never ships');
+    });
+
     await check('an incomplete first feed never becomes the baseline (02:05)', async () => {
         const feeds = { vods: [item('vod', 101, 'streamer')], clips: [item('clip', 201, 'clipper')] };
         let phase = 'partial';

@@ -72,6 +72,7 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
                 return { pinged: 0 };
             }
             const pending = [];
+            const addedThisSweep = [];
             let fresh = 0;
             for (const it of pages.flatMap((p) => p.items)) {
                 const id = Number(it && it.id);
@@ -258,8 +259,8 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
                 // remainder retries whole next sweep instead of stranding its tail.
                 if (allSent) {
                     permBlock.delete(feedPath); permBlock.delete(cand.path);
-                    seen.add(cand.path);
-                    if (feedPath !== cand.path) seen.add(feedPath);   // dedupe by verified identity (01:52)
+                    seen.add(cand.path); addedThisSweep.push(cand.path);
+                    if (feedPath !== cand.path) { seen.add(feedPath); addedThisSweep.push(feedPath); }   // dedupe by verified identity (01:52)
                     fresh++;
                 }
             }
@@ -269,7 +270,19 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
                     try { await indexnow.ping(sm); } catch (err) { log.warn(`[Video IndexNow] ping failed: ${(err && err.message) || err}`); }
                 } else indexnow.pingSoon(sm);
             }
-            while (seen.size > maxRemembered) seen.delete(seen.values().next().value);
+            // Bounded memory with the active front page protected (10:17): the baseline walk
+            // inserts newest first, so insertion-order eviction deleted exactly the URLs every
+            // sweep rechecks, and the next sweep re-announced them with no feed change. What
+            // this sweep's front pages carry (and what it just announced) is never evicted;
+            // the oldest catalog tail goes first. A front page larger than the cap stays whole.
+            if (seen.size > maxRemembered) {
+                const protectedPaths = new Set(addedThisSweep);
+                for (const pg of pages) for (const it of pg.items || []) { const pth = pathOfItem(it); if (pth) protectedPaths.add(pth); }
+                const ordered = [...seen];
+                for (let i = ordered.length - 1; i >= 0 && seen.size > maxRemembered; i--) {
+                    if (!protectedPaths.has(ordered[i])) seen.delete(ordered[i]);
+                }
+            }
             return { pinged: fresh };
         } finally { running = false; }
     }
