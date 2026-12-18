@@ -708,7 +708,18 @@ ${cutsOn ? cutPanel(row, cuts, cutBusy, reel) : ''}
         // The final authorization decides the response itself (22:03): a guest whose access
         // was revoked mid-render gets the plain 404, never this rendered page. Link
         // audiences still watch (unlisted, unindexed above); the owner/staff keep their page.
-        const mayWatchNow = Boolean(freshRow && (manage || audienceNow === 'public' || audienceNow === 'link'));
+        // Access AND audience come from this one decision (02:06): an invited "Specific
+        // people" viewer (audience 'people', not manage) still watches — canView re-checks
+        // their membership now, failing closed — while the page stays noindex/no-store
+        // because listedNow is false for every audience but 'public'.
+        let mayWatchNow = false;
+        if (freshRow && freshRow.state !== 'removed') {
+            if (manage) mayWatchNow = true;
+            else if (freshRow.state === 'active' && freshRow.status === 'ready') {
+                if (audienceNow === 'public' || audienceNow === 'link') mayWatchNow = true;
+                else if (audienceNow === 'people' && ctx.sharing) mayWatchNow = await ctx.sharing.canView(req.viewer, 'video', freshRow.id).catch(() => false);
+            }
+        }
         if (!mayWatchNow) return notFound(req, res);
         return page(req, res, {
             index: listedNow, noindex: !listedNow,
