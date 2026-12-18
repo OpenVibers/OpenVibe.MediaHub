@@ -787,6 +787,19 @@ function countOccurrences(haystack, needle) {
         await db.query("DELETE FROM shares WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [pubId]);
         const restoredMap = (await getVideo('/sitemap.xml')).text.replace(/&amp;/g, '&');
         assert.ok(restoredMap.includes(`<loc>https://openvibe.video${pubAt}${sep(pubAt)}t=30</loc>`), 'public again: the moment is served again (cache untouched)');
+        // Removal (11:31): rebuild once so the warm cache carries the watch entry again, then
+        // remove the upload exactly as uploads.js does (state only, share untouched) and serve:
+        // watch, channel and moments all leave in the same answer -- a verdict read from the
+        // cached row would still see public share+visibility and keep emitting them.
+        { const realNow = Date.now; Date.now = () => realNow() + 11 * 60 * 1000; try { await getVideo('/sitemap.xml'); } finally { Date.now = realNow; } }
+        let rebuiltPub = '';
+        for (let i = 0; i < 60 && !rebuiltPub.includes(`<loc>https://openvibe.video${pubAt}</loc>`); i++) { rebuiltPub = (await getVideo('/sitemap.xml')).text.replace(/&amp;/g, '&'); if (!rebuiltPub.includes(`<loc>https://openvibe.video${pubAt}</loc>`)) await new Promise((r) => setTimeout(r, 250)); }
+        assert.ok(rebuiltPub.includes(`<loc>https://openvibe.video${pubAt}</loc>`), 'the rebuilt cache carries the watch entry again');
+        await db.query("UPDATE video_uploads SET state = 'removed' WHERE id = $1", [pubId]);
+        const removedMap = (await getVideo('/sitemap.xml')).text.replace(/&amp;/g, '&');
+        assert.ok(!removedMap.includes(`<loc>https://openvibe.video${pubAt}</loc>`), 'a removed upload loses its watch URL on the very next serve');
+        assert.ok(!removedMap.includes(`${pubAt}${sep(pubAt)}t=`), 'and its chapter moments');
+        assert.ok(!removedMap.includes('<loc>https://openvibe.video/@kim</loc>'), 'and its upload-only channel entry');
     });
 
     await check('wall-clock and relative ?t= redirect to the numeric offset (M51)', async () => {

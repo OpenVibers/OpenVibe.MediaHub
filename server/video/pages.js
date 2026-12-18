@@ -2808,9 +2808,9 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
         }
         return out;
     }
-    // The serve-time sitemap answer (20:53, re-checks 21:34, 11:20): ONE visibility snapshot --
-    // taken here, over the published watch rows and the chapter-moment rows together, under the
-    // same effectivePublic rule the build used -- decides every upload-backed entry in the
+    // The serve-time sitemap answer (20:53, re-checks 21:34, 11:20, 11:31): ONE current snapshot --
+    // ready uploads and their shares re-read here, over the published watch rows and the
+    // chapter-moment rows together -- decides every upload-backed entry in the
     // answer: watch entries, upload-only channels and chapter moments. A turn-private between
     // two reads therefore cannot drop the moments while keeping the cached watch URL, title,
     // thumbnail and file. A published upload failing the snapshot returns null and the caller
@@ -2830,17 +2830,33 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
                 WHERE u.status = 'ready' AND u.state = 'active' AND a.chapters IS NOT NULL
                 ORDER BY u.updated_at DESC LIMIT 500`) || [];
         } catch { readFailed = true; }
-        const rowById = new Map();
-        for (const u of entry.uploads || []) rowById.set(String(u.id), u);
-        for (const r of rows) if (!rowById.has(String(r.id))) rowById.set(String(r.id), r);
-        const ids = [...rowById.keys()];
+        // The verdicts come from ONE CURRENT snapshot (11:31), never the cached rows: removal
+        // flips an upload's state without touching its share, so a cached row still reads
+        // public while the upload is gone. Rows are re-read with their shares here; a missing
+        // or no-longer-ready/active row verdicts false and every entry it backs is omitted.
+        const ids = new Set();
+        for (const u of entry.uploads || []) ids.add(String(u.id));
+        if (entry.momentUploadByLoc) for (const id of entry.momentUploadByLoc.values()) ids.add(String(id));
+        for (const r of rows) ids.add(String(r.id));
         const verdicts = new Map();
-        if (readFailed) {
-            for (const id of ids) verdicts.set(id, false);
-        } else if (ids.length) {
-            const pub = await publicVerdicts(ids.map((id) => rowById.get(id)));
-            ids.forEach((id, i) => verdicts.set(id, pub[i]));
+        if (!readFailed && ids.size) {
+            try {
+                // One current snapshot of ready uploads and their shares (11:31), bounded like
+                // the build's own latest(500) universe; anything absent from it -- removed,
+                // not-ready, or simply not there -- verdicts false below.
+                const current = await ctx.s.db.many(`SELECT u.id, u.visibility, s.audience AS share_audience
+                    FROM video_uploads u
+                    LEFT JOIN shares s ON s.service = 'mediahub' AND s.kind = 'video' AND s.resource_id = u.id
+                    WHERE u.status = 'ready' AND u.state = 'active'
+                    ORDER BY u.id DESC LIMIT 500`) || [];
+                const byId = new Map(current.map((r) => [String(r.id), r]));
+                for (const id of ids) {
+                    const r = byId.get(id);
+                    verdicts.set(id, Boolean(r && (r.share_audience != null ? r.share_audience === 'public' : r.visibility === 'public')));
+                }
+            } catch { readFailed = true; }
         }
+        if (readFailed) for (const id of ids) verdicts.set(id, false);
         if ((entry.uploads || []).some((u) => verdicts.get(String(u.id)) !== true)) return null;
         const cachedMoments = entry.momentUploadByLoc;
         const userLive = new Set();
