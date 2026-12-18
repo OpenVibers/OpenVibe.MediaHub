@@ -788,7 +788,9 @@ function countOccurrences(haystack, needle) {
         const pollFor = async (needle) => { for (let i = 0; i < 60; i++) { const text = (await getVideo('/sitemap.xml')).text.replace(/&amp;/g, '&'); if (text.includes(needle)) return text; await new Promise((r) => setTimeout(r, 250)); } return null; };
         const titleLoc = '<video:title>Sitemap revoked</video:title>';
         await expire();
-        assert.ok(await pollFor(titleLoc), 'the upload is in the sitemap while effectively public');
+        const whilePublic = await pollFor(titleLoc);
+        assert.ok(whilePublic, 'the upload is in the sitemap while effectively public');
+        assert.ok(whilePublic.includes('/@kimRevoked</loc>'), 'its uploader has a channel entry while the upload is public');
         // Revoke in Sharing only: the legacy column still says public (the state latest() cannot see).
         const share = await db.maybe("SELECT audience FROM shares WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [String(id)]);
         assert.ok(share, 'the upload has a share row to revoke');
@@ -801,6 +803,7 @@ function countOccurrences(haystack, needle) {
         const immediate = await getVideo('/sitemap.xml');
         const immediateText = immediate.text.replace(/&amp;/g, '&');
         assert.ok(!immediateText.includes(titleLoc) && !immediateText.includes(`/u/${id}</loc>`) && !(row.watch_id && immediateText.includes(`/watch?v=${row.watch_id}</loc>`)), 'the revoked upload (title, thumbnail and entry) is gone on the very next request');
+        assert.ok(!immediateText.includes('/@kimRevoked</loc>'), 'the uploader whose only video was revoked loses the /@name entry on the very next request');
         assert.ok(/max-age=0/.test(immediate.headers['cache-control'] || ''), 'the sitemap answer revalidates instead of advertising an hour at the edge');
         // The same revocation while a rebuild is already in flight: the answer must not be the joined
         // pre-revocation build (re-check 17:06). Slow detail calls park the build in enrichment, past

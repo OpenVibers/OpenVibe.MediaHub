@@ -2597,7 +2597,7 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
         // before the first access check and that same snapshot is sent when it passes, so a rebuild
         // publishing meanwhile never swaps the answer. The rebuild a revoked request joins may have
         // started before the revocation, so a still-revoked joined snapshot is rebuilt fresh past it,
-        // and uploads that still cannot be verified are omitted from this answer.
+        // and uploads (with any /@name entry only they support) that still cannot be verified are omitted from this answer.
         const sendXml = (xml) => res.type('application/xml').set('Cache-Control', cache.htmlHeaders({ maxAge: 0, swr: 0 })).send(xml);
         if (!sitemapCache) await rebuildSitemap();
         const served = sitemapCache;
@@ -2609,7 +2609,7 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
                 fresh = sitemapCache;
             }
             if (fresh.uploads.length && !await uploadsStillPublic(fresh.uploads)) {
-                return sendXml(seo.sitemapXml(fresh.urls.filter((u) => !u.upload)));
+                return sendXml(seo.sitemapXml(fresh.urls.filter((u) => !u.upload && !u.uploadOnly)));
             }
             return sendXml(fresh.xml);
         }
@@ -2623,16 +2623,29 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
         // A short recording with nothing written about it is noindex on its page (thinRecording), so it is left out here.
         const listed = vods.filter((it) => it && (it.excerpt || (Number(it.duration_seconds) || 0) >= THIN_SECONDS));
         const items = [...listed, ...clips].filter((it) => it && Number.isSafeInteger(Number(it.id)));
-        const channels = new Map();   // username → its newest item's day
+        // An upload enters the sitemap only while it is effectively public (re-check 16:23): the
+        // current Sharing audience decides beside the legacy column latest() filtered on
+        // (videoCuts.effectivePublic, the same check the clip form uses), and a failed lookup
+        // publishes nothing (fail closed) — a revoked upload must not leave its title, thumbnail
+        // or Media file URL here. The verdicts are taken once, before any channel entry is built
+        // (re-check 17:49): a revoked upload must not add its uploader's /@name entry or advance
+        // its lastmod either, so channels and their days come from this same verified list.
+        const verdictAll = await publicVerdicts(uploaded);
+        const published = uploaded.filter((x, i) => verdictAll[i]);
+        const channels = new Map();   // username → its newest verified item's day
+        const fromItems = new Set();
         for (const it of items) {
             const u = it.channel && it.channel.username;
             if (!u || !/^[A-Za-z0-9_]{1,32}$/.test(u)) continue;
+            fromItems.add(u);
             const d = day(it.created_at);
             if (!channels.has(u) || (d && d > channels.get(u))) channels.set(u, d);
         }
-        for (const x of uploaded) {
+        const uploadChannels = new Set();
+        for (const x of published) {
             const u = x.owner_username;
             if (!u || !/^[A-Za-z0-9_]{1,32}$/.test(u)) continue;
+            uploadChannels.add(u);
             const d = day(x.ready_at || x.created_at);
             if (!channels.has(u) || (d && d > channels.get(u))) channels.set(u, d);
         }
@@ -2649,20 +2662,11 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
                 const at = it.watch_id ? `/watch?v=${it.watch_id}` : `${it.kind === 'clip' ? '/c/' : '/v/'}${Number(it.id)}`;
                 return { loc: `${base}${at}`, lastmod: day(it.created_at), ...(video ? { videos: [video], images: [video.thumbnail_loc] } : {}) };
             }),
-            ...[...channels].map(([u, d]) => ({ loc: `${base}/@${u}`, lastmod: d })),
+            // uploadOnly marks a channel only uploads support (internal): a serve that cannot
+            // re-verify its uploads drops the entry with them, never leaving the /@name behind.
+            ...[...channels].map(([u, d]) => ({ loc: `${base}/@${u}`, lastmod: d, ...(uploadChannels.has(u) && !fromItems.has(u) ? { uploadOnly: u } : {}) })),
         ].map((u) => (u.lastmod ? u : { ...u, lastmod: undefined }));
-        // An upload enters the sitemap only while it is effectively public (re-check 16:23): the
-        // current Sharing audience decides beside the legacy column latest() filtered on
-        // (videoCuts.effectivePublic, the same check the clip form uses), and a failed lookup
-        // publishes nothing (fail closed) — a revoked upload must not leave its title, thumbnail
-        // or Media file URL here. Bounded batches of local reads.
-        const published = [];
-        for (let off = 0; off < uploaded.length; off += 16) {
-            const batch = uploaded.slice(off, off + 16);
-            const verdicts = await publicVerdicts(batch);
-            batch.forEach((x, i) => {
-                if (!verdicts[i]) return;
-                published.push(x);
+        published.forEach((x) => {
                 const thumb = httpsUrl(x.thumbnail_url);
                 const mediaId = Number(x.media_vod_id);
                 const file = Number.isSafeInteger(mediaId) && mediaId > 0 ? crawlFile(`https://openvibe.media/v/${mediaId}`) : null;
@@ -2672,8 +2676,7 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
                 if (seeker) { entry.videos = [seeker]; entry.images = [seeker.thumbnail_loc]; }
                 entry.upload = x.id;   // internal only: lets a serve omit unverifiable uploads (sitemapXml ignores it)
                 urls.push(entry);
-            });
-        }
+        });
         // Chapter moments of the newest recordings and clips (M50): fresh reads decide (listed-public
         // right now, not thin), with the shared resolver rows the pages show. The cold build must not
         // wait on up to 200 sequential lookups (re-check): enrichment runs at bounded concurrency under
