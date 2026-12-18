@@ -249,6 +249,30 @@ function request(base, path, host) {
         assert.ok(!indexnow.pinged.includes('https://openvibe.video/watch?v=w601&t=8'), 'not a mix of new chapters with the old window (13-5)');
     });
 
+    await check('a trim during the chapter lookup revalidates and submits the final offset (00:59)', async () => {
+        const feeds = { vods: [], clips: [] };
+        const live = fakeLive(feeds);
+        const backing = { clip: { id: 801, vod_id: 101, start_time: 5, end_time: 15, duration_seconds: 10, visibility: 'public' } };
+        live.currentClip = async (id) => ({ clip: { ...backing.clip } });
+        live.currentVod = async (id) => ({ vod: { id: Number(id), duration_seconds: 45, visibility: 'public', updated_at: '2026-10-26T10:00:00.000Z' } });
+        let memCalls = 0;
+        live.vodMemories = async () => {
+            memCalls++;
+            // The send-time lookup itself trims the clip (5 -> 8) mid-read.
+            if (memCalls === 2) backing.clip = { ...backing.clip, start_time: 8, end_time: 18 };
+            return { memories: [{ offset_seconds: 0, description: 'Cold open' }, { offset_seconds: 10, description: 'Intro setup' }, { offset_seconds: 30, description: 'Later' }] };
+        };
+        live.agentSteps = async () => null;
+        live.isId = (x) => /^\d+$/.test(String(x || ''));
+        const indexnow = fakeIndexNow();
+        const v = createVideoIndexNow({ config, live, indexnow, log: quiet, recheckDelayMs: 0 });
+        assert.deepStrictEqual(await v.sweep(), { pinged: 0 }, 'prime');
+        feeds.clips.unshift({ kind: 'clip', id: 801, watch_id: 'w801', title: 'clip 801', channel: { username: 'clipper' } });
+        assert.deepStrictEqual(await v.sweep(), { pinged: 1 }, 'the trimmed clip announces once the pair settles');
+        assert.ok(indexnow.pinged.includes('https://openvibe.video/watch?v=w801&t=2'), 'the offset comes from the FINAL window (10-8), refreshed after the lookup');
+        assert.ok(!indexnow.pinged.includes('https://openvibe.video/watch?v=w801&t=5'), 'never the pre-trim offset the lookup started with (10-5)');
+    });
+
     await check('a revocation between entries is caught before the later entry sends (00:49)', async () => {
         const feeds = { vods: [], clips: [] };
         const live = fakeLive(feeds);

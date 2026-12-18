@@ -127,15 +127,41 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
                             const sourceData = await live.currentVod(Number(clip.vod_id)).catch(() => null);
                             const sourceVod = sourceData && sourceData.vod;
                             if (sourceVod && sourceVod.visibility === 'public') {
-                                const liveNow = live.vodMemoriesFresh ? { ...live, vodMemories: (vid) => live.vodMemoriesFresh(vid) } : live;
-                                const resolvedNow = await resolveChapters({ id: String(Number(clip.vod_id)), vod: sourceVod, live: liveNow, chat: { streamEvents: async () => [] }, own: false, asPerson: null, stored: await storedChaptersOf(Number(clip.vod_id)) }).catch(() => null);
-                                const rowsNow = clipChaptersOf(resolvedNow && resolvedNow.chapters, clip).slice(0, 200);
-                                if (rowsNow.length) {
+                                // Every chapter source fresh (00:59): memories, agent steps and
+                                // the Rundown episode all bypass this client's cache here.
+                                const liveNow = { ...live,
+                                    ...(live.vodMemoriesFresh ? { vodMemories: (vid) => live.vodMemoriesFresh(vid) } : {}),
+                                    ...(live.agentStepsFresh ? { agentSteps: (vid) => live.agentStepsFresh(vid) } : {}),
+                                    ...(live.rundownEpisodeFresh ? { rundownEpisode: (sid) => live.rundownEpisodeFresh(sid) } : {}) };
+                                // Resolve, then REVALIDATE clip+source+revision (00:59): a trim
+                                // or source edit DURING the lookup must not ship offsets from
+                                // the pre-lookup window. One retry on the current pair; still
+                                // moving -> skip this send unremembered, next sweep retries.
+                                let clipNow = clip;
+                                let sourceNow = sourceVod;
+                                let rowsNow = [];
+                                let stable = false;
+                                for (let attempt = 0; attempt < 2 && !stable; attempt++) {
+                                    const winAt = clipWindowOf(clipNow);
+                                    const revAt = String(sourceNow.updated_at || '');
+                                    const resolvedNow = await resolveChapters({ id: String(Number(clipNow.vod_id)), vod: sourceNow, live: liveNow, chat: { streamEvents: async () => [] }, own: false, asPerson: null, stored: await storedChaptersOf(Number(clipNow.vod_id)) }).catch(() => null);
+                                    rowsNow = clipChaptersOf(resolvedNow && resolvedNow.chapters, clipNow).slice(0, 200);
+                                    const clipCheck = await live.currentClip(cand.id).catch(() => null);
+                                    const clip2 = clipCheck && clipCheck.clip;
+                                    const srcData2 = clip2 && live.currentVod ? await live.currentVod(Number(clip2.vod_id)).catch(() => null) : null;
+                                    const src2 = srcData2 && srcData2.vod;
+                                    const win2 = clip2 && clipWindowOf(clip2);
+                                    stable = Boolean(clip2 && clip2.visibility === 'public' && !clip2.auto_generated
+                                        && Number(clip2.vod_id) === cand.vodId && win2 && winAt && win2.start === winAt.start && win2.stop === winAt.stop
+                                        && src2 && src2.visibility === 'public' && String(src2.updated_at || '') === revAt);
+                                    if (!stable) { clipNow = clip2 || clipNow; sourceNow = src2 || sourceNow; rowsNow = []; }
+                                }
+                                if (stable && rowsNow.length) {
                                     ok = true;
                                     cand.itemUrls = [`${base}${cand.path}`,
                                         ...rowsNow.map((row) => `${base}${cand.path}${cand.path.includes('?') ? '&' : '?'}t=${row.offset_seconds}`),
                                         ...(cand.channelUrl ? [cand.channelUrl] : [])];
-                                } else if (!cand.hadMoments) {
+                                } else if (stable && !cand.hadMoments) {
                                     // No moments at eligibility either: the page URL alone is
                                     // the announcement, and it did not move.
                                     ok = true;

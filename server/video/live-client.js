@@ -272,8 +272,14 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
         rundownEpisode(streamId) {
             return isId(streamId) ? getJson(`/api/rundown/e/${streamId}`) : Promise.resolve(null);
         },
+        rundownEpisodeFresh(streamId) {
+            return isId(streamId) ? getJson(`/api/rundown/e/${streamId}`, { fresh: true }) : Promise.resolve(null);
+        },
         agentSteps(id) {
             return getJson(`/api/vods/${id}/agent-steps`);
+        },
+        agentStepsFresh(id) {
+            return getJson(`/api/vods/${id}/agent-steps`, { fresh: true });
         },
         agentStepsAs: (token, id) => asPerson(token, 'GET', `/api/vods/${id}/agent-steps`),
         /** What was heard in a VOD, as caption cues in its own time ("[laughter]"; Live's sound-captions.js), or null. */
