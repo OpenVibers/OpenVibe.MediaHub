@@ -12,13 +12,11 @@
     (function viewsHook() {
         var api = window.OpenVibeViews;
         if (!api) return;
-        var art = document.querySelector('.ovp-picture[data-ov-view]');
+        var art = document.querySelector('.ovp-picture[data-ov-page-open]');
         if (!art) return;
-        var parts = String(art.getAttribute('data-ov-view')).split(':');
+        var parts = String(art.getAttribute('data-ov-page-open')).split(':');
         if (parts.length !== 3) return;
         var ref = { service: parts[0], kind: parts[1], id: parts[2] };
-        var creator = art.getAttribute('data-ov-view-creator');
-        if (creator && /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(creator)) ref.creator = creator;
         if (typeof api.open === 'function') { try { api.open(ref); } catch (e) { /* counting is optional */ } }
         var countEl = document.querySelector('[data-ov-view-count]');
         if (countEl && typeof api.countEl === 'function') {

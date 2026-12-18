@@ -457,7 +457,7 @@
                 let shown = 0;
                 lines.forEach(function (l) {
                     const hit = !q || l.textContent.toLowerCase().indexOf(q) !== -1;
-                    l.hidden = !hit;
+                    ((l.closest && l.closest('.ovv-line-row')) || l).hidden = !hit;
                     if (hit) shown++;
                 });
                 if (empty) empty.hidden = shown > 0;
@@ -640,8 +640,8 @@
             current = at;
             if (current) { current.classList.add('is-current'); current.setAttribute('aria-current', 'true'); }
         });
-        // Chat replay: mark rows up to the current time as past and dim the ones still ahead, keeping
-        // the newest past row in view inside the panel's own scroll box (never the page).
+        // Chat replay uses the exact video time: lookahead reveals messages early across a joined
+        // recording's short parts. Keep the newest past row in view inside the panel, never the page.
         const chatBody = document.querySelector('[data-ovv-chat]');
         if (chatBody) {
             const chatRows = Array.prototype.slice.call(chatBody.querySelectorAll('[data-ovv-at]'));
@@ -655,7 +655,7 @@
                 let newest = null;
                 for (let i = 0; i < chatRows.length; i++) {
                     const row = chatRows[i];
-                    if (Number(row.getAttribute('data-ovv-at')) <= t + 0.25) {
+                    if (Number(row.getAttribute('data-ovv-at')) <= t) {
                         row.classList.add('is-past');
                         row.classList.remove('is-ahead');
                         newest = row;

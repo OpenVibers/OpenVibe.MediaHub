@@ -431,13 +431,11 @@
         // Views (12-17, M12): a file page records its open, and the owner's count opens the views sheet.
         var viewsApi = window.OpenVibeViews;
         if (viewsApi) {
-            var fv = document.querySelector('.fv[data-ov-view]');
+            var fv = document.querySelector('.fv[data-ov-page-open]');
             if (fv) {
-                var parts = String(fv.getAttribute('data-ov-view')).split(':');
+                var parts = String(fv.getAttribute('data-ov-page-open')).split(':');
                 if (parts.length === 3) {
                     var ref = { service: parts[0], kind: parts[1], id: parts[2] };
-                    var creator = fv.getAttribute('data-ov-view-creator');
-                    if (creator && /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(creator)) ref.creator = creator;
                     if (typeof viewsApi.open === 'function') { try { viewsApi.open(ref); } catch (e) { /* counting is optional */ } }
                     var countEl = fv.querySelector('[data-ov-view-count]');
                     if (countEl && typeof viewsApi.countEl === 'function') {

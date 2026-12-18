@@ -86,10 +86,10 @@ const LEFT_OUT = new Set(['GET /api/health', 'GET /api/ready', 'GET /api/v1/open
             assert.deepStrictEqual(documented, routes(), 'server/http/openapi.js routes() and the document agree');
         });
 
-        await check('the document follows the Host header', async () => {
+        await check('the existing document follows the Host header on Pics', async () => {
             const u = new URL(t.base);
             const text = await new Promise((resolve, reject) => {
-                const req = http.get({ hostname: u.hostname, port: u.port, path: '/openapi.json', headers: { host: 'openvibe.video' } }, (res) => {
+                const req = http.get({ hostname: u.hostname, port: u.port, path: '/openapi.json', headers: { host: 'openvibe.pics' } }, (res) => {
                     const chunks = [];
                     res.on('data', (c) => chunks.push(c));
                     res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
@@ -97,8 +97,8 @@ const LEFT_OUT = new Set(['GET /api/health', 'GET /api/ready', 'GET /api/v1/open
                 req.on('error', reject);
             });
             const hosts = JSON.parse(text).servers.map((s) => new URL(s.url).hostname);
-            assert.strictEqual(hosts[0], 'openvibe.video');
-            assert.ok(!hosts.slice(1).includes('openvibe.video'), 'the request host is not repeated');
+            assert.strictEqual(hosts[0], 'openvibe.pics');
+            assert.ok(!hosts.slice(1).includes('openvibe.pics'), 'the request host is not repeated');
         });
 
         await check('/api/v1/openapi.json redirects to it', async () => {

@@ -95,6 +95,10 @@
 .ovv-watch--clip { grid-template-columns: minmax(0, 960px); justify-content: center; }
 .ovv-main, .ovv-side { min-width: 0; }
 .ovv-side { display: grid; gap: 18px; }
+.ovv-reconnecting { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; z-index: 6; }
+.ovv-reconnecting[hidden] { display: none; }
+.ovv-reconnecting p { margin: 0; padding: 8px 16px; border-radius: 999px; background: color-mix(in srgb, var(--bg-card, #131c2e) 82%, transparent); border: 1px solid var(--ovv-line, #26344d); font-size: .9rem; font-weight: 600; }
+.ovv-reconnecting span { opacity: .75; font-weight: 500; }
 .ovv-player-wrap { position: relative; border-radius: 14px; background: #000; border: 1px solid var(--ovv-line); box-shadow: 0 18px 40px rgba(0, 0, 0, .35); }
 /* The page around the watch pages (owner, 2026-10-27, on a screenshot: the glow "gets clipped on the left side", the
    navbar's links sit on the glow, and the footer floated mid-screen):
@@ -450,6 +454,12 @@ a.ovv-channel-name:hover { text-decoration: underline; }
 .ovv-line .ovv-time { padding-top: 2px; }
 .ovv-line:hover .ovv-time, .ovv-line:focus-visible .ovv-time { text-decoration: underline; }
 .ovv-line[hidden] { display: none; }
+.ovv-moment { margin: 6px 0 0; color: var(--ovv-dim, #8fa3bf); font-size: .92rem; line-height: 1.5; }
+.ovv-moment-title { font-weight: 700; color: var(--text-primary, #e6edf7); }
+.ovv-line-row { display: flex; align-items: start; gap: 6px; }
+.ovv-line-row .ovv-line { flex: 1 1 auto; width: auto; min-width: 0; }
+.ovv-line-row[hidden] { display: none; }
+.ovv-line-clip { flex: none; margin: 2px 0 0; }
 .ovv-line.is-current { background: color-mix(in srgb, var(--ovv-accent) 13%, transparent); }
 .ovv-chat-row.is-current { background: none; }
 
@@ -480,6 +490,7 @@ a.ovv-channel-name:hover { text-decoration: underline; }
 .ovv-about-parts, .ovv-about-from { margin: 0; font-size: .88rem; color: var(--ovv-dim); }
 .ovv-about-parts i, .ovv-about-from i { margin-right: 6px; color: var(--ovv-faint); }
 .ovv-about-parts a, .ovv-about-from a { font-weight: 700; }
+.ovv-about-part-gap { color: var(--ovv-faint); }
 
 /* A panel's heading with a link on the right (Comments → Discuss on OpenVibe.Community). */
 .ovv-panel-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px 12px; margin-bottom: 4px; }
@@ -890,6 +901,7 @@ html[data-ov-motion=off] .ovv-stat:hover{transform: none}
 .ovv-watch .ovv-about-rest { display: grid; gap: 10px; padding-top: 10px; }
 .ovv-watch .ovv-about-rest h3 { margin: 0; font-size: .88rem; }
 .ovv-watch .ovv-about-chapters { display: grid; gap: 4px; }
+.ovv-watch .ovv-about-parts { display: grid; gap: 4px; }
 .ovv-watch .ovv-about-rest .ovv-about-text { line-height: 1.55; }
 .ovv-watch .ovv-about-source .ovv-source { margin: 5px 0 0; font-size: .82rem; }
 .ovv-watch .ovv-about::details-content { height: 0; overflow: hidden; interpolate-size: allow-keywords; transition: content-visibility .25s allow-discrete, height .25s ease; }
@@ -1168,3 +1180,7 @@ html[data-ov-motion=off] .ovv-follow--pop { animation: none; }
 @media (pointer: coarse) {
   #ov-footer a, .ovv-chips a, .ovv-dl-format, .ovv-btn--small, .ovv-search input[type=search], .ovv-channel-name { display: inline-flex; align-items: center; min-height: 44px; }
 }
+
+/* The shared timeline bar under the player (M24): ov-timeline on the wrap's black ground. */
+.ovv-timelinebar { border-radius: inherit; padding: 2px 12px 10px; }
+.ovv-timelinebar .ovtl-trackwrap { padding-top: 40px; }

@@ -117,6 +117,206 @@ const { boot, check, done } = require('./helpers/boot');
             }
         });
 
+        await check('a staff save on a Specific people video preserves the audience (06:06)', async () => {
+            const staff = t.network.addUser('staff', { role: 'global_mod' });
+            const row = ownVideo;
+            await t.ctx.sharing.setAudience({ subject: owner.subject }, 'video', row.id, 'people');
+            await t.ctx.sharing.addMembers({ subject: owner.subject }, 'video', row.id, [{ subject: { type: 'user', id: reader.subject }, role: 'viewer' }]);
+            await t.ctx.s.db.exec("UPDATE video_uploads SET status = 'ready' WHERE id = $1", [row.id]);
+            const path = `/u/${row.id}`;
+            let page = await hostGet('openvibe.video', path, staff);
+            if (page.status === 301) page = await hostGet('openvibe.video', page.headers.location, staff);
+            assert.strictEqual(page.status, 200, page.text.slice(0, 300));
+            assert.ok(/<option value="people" selected/.test(page.text), 'the staff editor selects Specific people, not Private');
+            assert.ok(!/name="visibility" value="private" checked/.test(page.text), 'no Private radio is picked for a staff save');
+            const token = /name="aud_rev" value="([^"]+)"/.exec(page.text)?.[1];
+            assert.ok(token && token.startsWith('people:'), `the staff form carries the people audience token (got ${token})`);
+            const post = await new Promise((resolve, reject) => {
+                const url = new URL(t.base + `${path}/manage`);
+                const body = Buffer.from(new URLSearchParams({ title: 'Staff renamed it', audience: 'people', aud_rev: token }).toString());
+                const req = http.request({ hostname: url.hostname, port: url.port, path: url.pathname, method: 'POST',
+                    headers: { Host: 'openvibe.video', Cookie: t.signIn(staff), 'Content-Type': 'application/x-www-form-urlencoded', 'Content-Length': body.length, 'Sec-Fetch-Site': 'same-origin' } }, (res) => {
+                    const parts = []; res.on('data', (c) => parts.push(c));
+                    res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, text: Buffer.concat(parts).toString('utf8') }));
+                });
+                req.on('error', reject); req.write(body); req.end();
+            });
+            assert.strictEqual(post.status, 303, post.text.slice(0, 300));
+            assert.strictEqual((await share('video', row.id)).audience, 'people', 'the staff save preserves Specific people instead of revoking invitees to Private');
+            assert.strictEqual((await t.ctx.videoUploads.byId(row.id)).title, 'Staff renamed it', 'the staff title save landed');
+            const named = await hostGet('openvibe.video', path, reader);
+            assert([200, 301].includes(named.status), 'an invited reader still opens the video after the staff save');
+        });
+
+        await check('a stale manage form saves metadata only and cannot undo a concurrent privacy change (02:47)', async () => {
+            const row = await video(owner, 'public');
+            await t.ctx.s.db.exec("UPDATE video_uploads SET status = 'ready' WHERE id = $1", [row.id]);
+            const path = `/u/${row.id}`;
+            let page = await hostGet('openvibe.video', path, owner);
+            if (page.status === 301) page = await hostGet('openvibe.video', page.headers.location, owner);
+            assert.strictEqual(page.status, 200, page.text.slice(0, 300));
+            const token = /name="aud_rev" value="([^"]+)"/.exec(page.text)?.[1];
+            assert.ok(token, 'the manage form carries its audience revision');
+            // The owner narrows it in another tab; the first tab's form is now stale.
+            await t.ctx.sharing.setAudience({ subject: owner.subject }, 'video', row.id, 'private');
+            assert.strictEqual((await share('video', row.id)).audience, 'private');
+            const post = await new Promise((resolve, reject) => {
+                const url = new URL(t.base + `${path}/manage`);
+                const body = Buffer.from(new URLSearchParams({ title: 'Renamed Via Post', visibility: 'public', aud_rev: token }).toString());
+                const req = http.request({ hostname: url.hostname, port: url.port, path: url.pathname, method: 'POST',
+                    headers: { Host: 'openvibe.video', Cookie: t.signIn(owner), 'Content-Type': 'application/x-www-form-urlencoded', 'Content-Length': body.length, 'Sec-Fetch-Site': 'same-origin' } }, (res) => {
+                    const parts = []; res.on('data', (c) => parts.push(c));
+                    res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, text: Buffer.concat(parts).toString('utf8') }));
+                });
+                req.on('error', reject); req.write(body); req.end();
+            });
+            assert.strictEqual(post.status, 303, post.text.slice(0, 300));
+            assert.ok(String(post.headers.location).includes('aud=stale'), 'the stale audience save says so');
+            assert.strictEqual((await share('video', row.id)).audience, 'private', 'the stale Public choice did not undo the Private flip');
+            const after = await t.ctx.videoUploads.byId(row.id);
+            assert.strictEqual(after.visibility, 'private', 'the visibility column follows the surviving audience');
+            assert.strictEqual(after.title, 'Renamed Via Post', 'the metadata still saved');
+            assert.strictEqual(t.media.vods.get(Number(after.media_vod_id)).visibility, 'private', 'Media was never told to widen it back');
+        });
+
+        await check('audience writes need the revision, run as the actor, and lose revision races cleanly (02:58)', async () => {
+            const managePost = (path, user, form) => new Promise((resolve, reject) => {
+                const url = new URL(t.base + path);
+                const body = Buffer.from(new URLSearchParams(form).toString());
+                const req = http.request({ hostname: url.hostname, port: url.port, path: url.pathname, method: 'POST',
+                    headers: { Host: 'openvibe.video', Cookie: t.signIn(user), 'Content-Type': 'application/x-www-form-urlencoded', 'Content-Length': body.length, 'Sec-Fetch-Site': 'same-origin' } }, (res) => {
+                    const parts = []; res.on('data', (c) => parts.push(c));
+                    res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, text: Buffer.concat(parts).toString('utf8') }));
+                });
+                req.on('error', reject); req.write(body); req.end();
+            });
+            const formToken = async (row) => {
+                let page = await hostGet('openvibe.video', `/u/${row.id}`, owner);
+                if (page.status === 301) page = await hostGet('openvibe.video', page.headers.location, owner);
+                assert.strictEqual(page.status, 200, page.text.slice(0, 300));
+                return /name="aud_rev" value="([^"]+)"/.exec(page.text)?.[1];
+            };
+            const readyVideo = async () => { const row = await video(owner, 'public'); await t.ctx.s.db.exec("UPDATE video_uploads SET status = 'ready' WHERE id = $1", [row.id]); return row; };
+
+            // Fresh token: the authoritative write lands with every hook.
+            const fresh = await readyVideo();
+            const okPost = await managePost(`/u/${fresh.id}/manage`, owner, { title: 'Fresh Title', audience: 'private', aud_rev: await formToken(fresh) });
+            assert.strictEqual(okPost.status, 303, okPost.text.slice(0, 300));
+            assert.ok(!String(okPost.headers.location).includes('aud=stale'), 'a current revision saves cleanly');
+            assert.strictEqual((await share('video', fresh.id)).audience, 'private', 'the audience moved through Sharing');
+            assert.strictEqual((await t.ctx.videoUploads.byId(fresh.id)).visibility, 'private', 'the visibility hook followed');
+            assert.strictEqual(t.media.vods.get(Number(fresh.media_vod_id)).visibility, 'private', 'the Media hook followed');
+
+            // Missing revision: metadata only, audience untouched.
+            const noRev = await readyVideo();
+            await t.ctx.sharing.setAudience({ subject: owner.subject }, 'video', noRev.id, 'private');
+            const noRevPost = await managePost(`/u/${noRev.id}/manage`, owner, { title: 'No Token Title', visibility: 'public' });
+            assert.ok(String(noRevPost.headers.location).includes('aud=stale'), 'a missing revision is a stale audience save');
+            assert.strictEqual((await share('video', noRev.id)).audience, 'private', 'no revision, no audience change');
+            assert.strictEqual((await t.ctx.videoUploads.byId(noRev.id)).title, 'No Token Title', 'metadata still saved');
+
+            // Race during the write: the revision moves between the handler check and
+            // the Sharing update; the write loses and the metadata-first split holds.
+            const raced = await readyVideo();
+            const raceToken = await formToken(raced);
+            const realSharingUpdate = t.ctx.sharing.update;
+            t.ctx.sharing.update = async (...a) => { await t.ctx.sharing.setAudience({ subject: owner.subject }, 'video', raced.id, 'private'); return realSharingUpdate(...a); };
+            try {
+                const racePost = await managePost(`/u/${raced.id}/manage`, owner, { title: 'Race Title', visibility: 'public', aud_rev: raceToken });
+                assert.ok(String(racePost.headers.location).includes('aud=stale'), 'a lost revision race reports stale');
+            } finally { t.ctx.sharing.update = realSharingUpdate; }
+            assert.strictEqual((await share('video', raced.id)).audience, 'private', 'the racing flip stands; the stale write did not land');
+            assert.strictEqual((await t.ctx.videoUploads.byId(raced.id)).title, 'Race Title', 'metadata saved before the audience lost');
+        });
+
+        await check('an unregistered legacy upload takes the same staff policy and atomic write (03:27)', async () => {
+            const legacyRow = await video(owner, 'private');
+            await t.ctx.s.db.exec("UPDATE video_uploads SET status = 'ready' WHERE id = $1", [legacyRow.id]);
+            await t.ctx.s.db.exec("DELETE FROM shares WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [String(legacyRow.id)]);
+            assert.ok(!(await share('video', legacyRow.id)), 'the legacy row has no share row');
+            let staffErr = null;
+            try { await t.ctx.videoUploads.update(legacyRow, { visibility: 'public', actor: { subject: other.subject, staff: true } }); }
+            catch (e) { staffErr = e; }
+            assert.ok(staffErr, `a staff widening of an unregistered legacy upload is refused by the same verified policy (got ${staffErr && (staffErr.code || staffErr.message)})`);
+            assert.strictEqual((await share('video', legacyRow.id)).audience, 'private', 'still private after the refused widening');
+            assert.strictEqual((await t.ctx.videoUploads.byId(legacyRow.id)).visibility, 'private', 'the column did not move either');
+            // The staff attempt initialized Sharing and stopped for a fresh edit (05:44:
+            // no creation receipt can prove the row is ours), without moving the
+            // audience. The owner's refresh now takes the registered path and lands.
+            const updated = await t.ctx.videoUploads.update(await t.ctx.videoUploads.byId(legacyRow.id), { visibility: 'public', actor: { subject: owner.subject } });
+            assert.strictEqual((await share('video', legacyRow.id)).audience, 'public', 'the fresh edit writes through Sharing');
+            assert.strictEqual(updated.visibility, 'public', 'the visibility hook followed');
+            assert.strictEqual(t.media.vods.get(Number(updated.media_vod_id)).visibility, 'public', 'the Media hook followed');
+        });
+
+        await check('a registration race refuses the stale form instead of adopting the racer revision (03:37)', async () => {
+            const raced = await video(owner, 'private');
+            await t.ctx.s.db.exec("UPDATE video_uploads SET status = 'ready' WHERE id = $1", [raced.id]);
+            await t.ctx.s.db.exec("DELETE FROM shares WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [String(raced.id)]);
+            // The race lands INSIDE the legacy branch: another writer registers the upload
+            // at PUBLIC between the branch's share check and its own register call.
+            const realRegister = t.ctx.sharing.register;
+            t.ctx.sharing.register = async () => {
+                await realRegister(requester(owner), 'video', raced.id, 'public');
+                throw Object.assign(new Error('Sharing already registered'), { status: 409, code: 'share.exists' });
+            };
+            let raceErr = null;
+            try { await t.ctx.videoUploads.update(raced, { visibility: 'unlisted', actor: { subject: owner.subject } }); }
+            catch (e) { raceErr = e; }
+            finally { t.ctx.sharing.register = realRegister; }
+            assert.ok(raceErr && raceErr.status === 412, `the stale form is refused for a refresh (got ${raceErr && raceErr.code})`);
+            assert.strictEqual((await share('video', raced.id)).audience, 'public', 'the racer audience stands; the stale write did not land');
+            // Same-audience race (03:48): the competing registration matches what the form
+            // saw, but it is still THEIRS -- a failed registration rejects regardless.
+            const raced2 = await video(owner, 'private');
+            await t.ctx.s.db.exec("UPDATE video_uploads SET status = 'ready' WHERE id = $1", [raced2.id]);
+            await t.ctx.s.db.exec("DELETE FROM shares WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [String(raced2.id)]);
+            t.ctx.sharing.register = async () => {
+                await realRegister(requester(owner), 'video', raced2.id, 'private');
+                throw Object.assign(new Error('Sharing already registered'), { status: 409, code: 'share.exists' });
+            };
+            let raceErr2 = null;
+            try { await t.ctx.videoUploads.update(raced2, { visibility: 'unlisted', actor: { subject: owner.subject } }); }
+            catch (e) { raceErr2 = e; }
+            finally { t.ctx.sharing.register = realRegister; }
+            assert.ok(raceErr2 && raceErr2.status === 412, `a same-audience raced registration still refuses the stale form (got ${raceErr2 && raceErr2.code})`);
+            assert.strictEqual((await share('video', raced2.id)).audience, 'private', 'the stale transition did not land on the winner revision');
+            // Idempotent-register race: the SDK register SUCCEEDS by returning the
+            // winner row (no throw) -- revision proof rejects it anyway.
+            const raced3 = raced2;
+            await t.ctx.s.db.exec("UPDATE video_uploads SET status = 'ready' WHERE id = $1", [raced3.id]);
+            await t.ctx.s.db.exec("DELETE FROM shares WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [String(raced3.id)]);
+            t.ctx.sharing.register = async () => {
+                await realRegister(requester(owner), 'video', raced3.id, 'private');
+                await t.ctx.sharing.update(requester(owner), 'video', raced3.id, { audience: 'private' }, { ifMatch: '"1"' });
+            };
+            let raceErr3 = null;
+            try { await t.ctx.videoUploads.update(raced3, { visibility: 'unlisted', actor: { subject: owner.subject } }); }
+            catch (e) { raceErr3 = e; }
+            finally { t.ctx.sharing.register = realRegister; }
+            assert.ok(raceErr3 && raceErr3.status === 412, `an idempotent raced registration still refuses the stale form (got ${raceErr3 && raceErr3.code})`);
+            assert.strictEqual((await share('video', raced3.id)).audience, 'private', 'the stale transition did not land on the winner revision');
+            // Revision-1 race (05:44): the winner registers at the SAME audience without
+            // advancing the revision, and our register succeeds idempotently -- revision
+            // 1 proves nothing, so the initializing edit still stops for a fresh one.
+            const raced4 = raced3;
+            await t.ctx.s.db.exec("UPDATE video_uploads SET status = 'ready' WHERE id = $1", [raced4.id]);
+            await t.ctx.s.db.exec("DELETE FROM shares WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [String(raced4.id)]);
+            t.ctx.sharing.register = async () => {
+                await realRegister(requester(owner), 'video', raced4.id, 'private');
+            };
+            let raceErr4 = null;
+            try { await t.ctx.videoUploads.update(raced4, { visibility: 'public', actor: { subject: owner.subject } }); }
+            catch (e) { raceErr4 = e; }
+            finally { t.ctx.sharing.register = realRegister; }
+            assert.ok(raceErr4 && raceErr4.status === 412, `a revision-1 raced registration still stops the stale form (got ${raceErr4 && raceErr4.code})`);
+            assert.strictEqual((await share('video', raced4.id)).audience, 'private', 'the stale transition did not land on the winner revision-1 row');
+            assert.strictEqual(Number((await share('video', raced4.id)).revision), 1, 'the winner row stays at revision 1');
+            // A fresh edit on that row takes the registered path and lands.
+            await t.ctx.videoUploads.update(await t.ctx.videoUploads.byId(raced4.id), { visibility: 'public', actor: { subject: owner.subject } });
+            assert.strictEqual((await share('video', raced4.id)).audience, 'public', 'the fresh edit after initialization lands');
+        });
+
         await check('owner pages include the saved choices and apply controls', async () => {
             const pics = await hostGet('openvibe.pics', '/mine', owner);
             assert.strictEqual(pics.status, 200, pics.text.slice(0, 200));

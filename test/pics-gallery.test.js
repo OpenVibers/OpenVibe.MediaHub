@@ -54,7 +54,9 @@ function hostClient(t) {
    assert.equal((await get(`/i/${image.slug}`)).status,200);
    assert.equal((await get(`/api/v1/pictures/${image.id}`)).status,200);
    assert.equal((await get('/api/v1/gallery')).json().pictures.length,0);
-   assert.equal((await get(`/i/${image.slug}`,{as:a})).status,200);
+   const linkOnly = await get(`/i/${image.slug}`,{as:a});
+   assert.equal(linkOnly.status,200);
+   assert.ok(!linkOnly.text.includes('data-ov-page-open=') && !linkOnly.text.includes('data-ov-views-real='), 'unlisted pictures do not report opens or expose real counts');
  });
  await check('publishing requires owner, same origin and valid tags', async () => {
    // The picture is visible by its link, so a stranger is refused, not told it is missing.
@@ -68,6 +70,9 @@ function hostClient(t) {
    assert.equal((await get('/api/v1/gallery?q=unmatched')).json().pictures.length,0);
    const home = await get('/'); assert.equal(home.status,200,home.text); assert.ok(home.text.includes('Forest'));
    const page = await get(`/i/${image.slug}`); assert.ok(page.text.includes('ImageObject')); assert.ok(page.text.includes('index, follow'));
+   assert.ok(home.text.includes(`data-ov-view="media:object:${image.object_id}"`), 'the currently public gallery card emits an impression ref');
+   assert.ok(page.text.includes(`data-ov-page-open="media:object:${image.object_id}"`), 'the currently public detail emits an open ref');
+   assert.ok(!page.text.includes(`data-ov-view="media:object:${image.object_id}"`), 'an open is not also an impression');
    assert.ok((await get('/sitemap.xml')).text.includes(`/i/${image.slug}`));
  });
  await check('likes and daily views are idempotent and public-only', async () => {
@@ -80,6 +85,9 @@ function hostClient(t) {
    assert.equal((await get('/api/v1/gallery')).json().pictures.length,0);
    assert.equal((await get(`/api/v1/pictures/${image.id}`)).status,404);
    assert.equal((await get(`/i/${image.slug}/thumb.webp`)).status,404);
+   const ownerPage = await get(`/i/${image.slug}`, {as:a});
+   assert.equal(ownerPage.status,200);
+   assert.ok(!ownerPage.text.includes('data-ov-page-open=') && !ownerPage.text.includes('data-ov-views-real='), 'revocation also removes the owner page view ref');
  });
  await check('moderation removes public pictures and owner can unpublish', async () => {
    assert.equal((await pub(a,{listed:true})).status,200);

@@ -87,7 +87,7 @@ function createMediaViews({ config, fetchImpl = globalThis.fetch }) {
         for (const row of list) {
             const ref = refOf.get(row);
             const c = ref && pub.get(keyOf(ref));
-            if (c && Number.isFinite(Number(c.views))) row.views = Number(c.views);
+            if (c && c.views != null && Number.isFinite(Number(c.views))) row.views = Number(c.views);
         }
         if (viewerSubject && SUBJECT_RE.test(viewerSubject)) {
             const own = list.filter((row) => refOf.has(row) && ownerSubjectOf(row) === viewerSubject).slice(0, REAL_REF_LIMIT);

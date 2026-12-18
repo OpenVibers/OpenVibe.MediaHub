@@ -328,6 +328,19 @@ ${folder ? html`<input type="hidden" name="folder" value="${folder.id}">` : ''}
 <label for="new-folder">${ui.icon('folder-plus')}<span class="sr-only">New folder</span></label><input id="new-folder" name="name" type="text" maxlength="${rules.FOLDER_NAME_MAX}" placeholder="New folder" required><button class="dr-btn" type="submit">Create</button>
 </form>`;
 
+    // A drive file's mere presence in My files is not a public view. Only the live,
+    // explicitly public share of that exact object may supply a public analytics ref.
+    async function publicFileViews(rows) {
+        const ids = rows.filter((row) => !row.source && row.object_id).map((row) => row.id);
+        if (!mediaViews || !ids.length) return new Map();
+        const live = await s.db.many(`SELECT f.id, f.object_id FROM mh_files f
+            JOIN shares sh ON sh.service = 'mediahub' AND sh.kind = 'download' AND sh.resource_id = f.id
+              AND sh.owner_subject->>'type' = 'user' AND 'user:' || (sh.owner_subject->>'id') = f.owner
+            WHERE f.id = ANY($1::text[]) AND f.deleted_at IS NULL AND f.binned_at IS NULL AND sh.audience = 'public'`, [ids])
+            .catch(() => []);
+        return new Map(live.map((row) => [row.id, row.object_id]));
+    }
+
     r.get('/files', mustSignIn('/files'), async (req, res) => {
         const owner = requesterOf(req);
         const { folder, path } = await folderOf(req);
@@ -363,6 +376,7 @@ ${folder ? html`<input type="hidden" name="folder" value="${folder.id}">` : ''}
         const shareDefault = await sharing.defaultAudience(owner, 'download');
         const title = q ? `“${q}”` : folder ? folder.name : 'My files';
         const empty = !files.length && !folders.length;
+        const publicViewFiles = await publicFileViews(ownFiles);
         const keep = (extra) => html`${folder ? html`<input type="hidden" name="folder" value="${folder.id}">` : ''}${extra || ''}`;
         return page(req, res, {
             title: q ? `Search: ${q} · Your files` : folder ? `${folder.name} · Your files` : 'Your files',
@@ -402,7 +416,7 @@ ${empty ? html`<label class="dr-empty" for="file">${ui.icon(q ? 'search' : 'uplo
 ${folders.length ? html`<section class="dr-sec" aria-labelledby="h-folders"><h2 id="h-folders" class="dr-h">Folders <span>${folders.length}</span></h2>
 <ul class="dr-folders" data-items>${folders.map((f) => ui.folderTile(f))}</ul></section>` : ''}
 ${files.length ? html`<section class="dr-sec" aria-labelledby="h-files"><h2 id="h-files" class="dr-h">Files <span>${files.length}</span></h2>
-<ul class="dr-files" data-items>${files.map((row) => ui.fileCard(row, { where: q ? (row.folder_id ? labels.get(row.folder_id) || 'A folder' : 'My files') : null }))}</ul></section>` : ''}
+<ul class="dr-files" data-items>${files.map((row) => ui.fileCard(row, { trackViews: publicViewFiles.get(row.id) === row.object_id, where: q ? (row.folder_id ? labels.get(row.folder_id) || 'A folder' : 'My files') : null }))}</ul></section>` : ''}
 ${!empty && !files.length && !q ? html`<label class="dr-empty is-slim" for="file">${ui.icon('upload')}<span><b>No loose files here</b> Drop them anywhere, or tap to choose.</span></label>` : ''}
 <p class="dr-nomatch" data-nomatch hidden>Nothing in this view matches. Press Enter to search every folder.</p>
 ${showShares ? html`<section class="dr-sec" id="shared" aria-labelledby="h-shares"><h2 id="h-shares" class="dr-h">Live share links <span>${liveShares.length}</span></h2>
@@ -428,7 +442,7 @@ ${showShares ? html`<section class="dr-sec" id="shared" aria-labelledby="h-share
         const labels = folderLabels(allFolders);
         return page(req, res, {
             title: 'Bin · Your files',
-            sharedScripts: ['ov-transfer.js', 'ov-views.js'], scripts: ['js/upload.js'],
+            sharedScripts: ['ov-transfer.js'], scripts: ['js/upload.js'],
             css: ['css/drive.css'],
             body: html`<div class="dr" data-drive data-place="Bin">
 <aside class="dr-side" aria-label="Your drive">
@@ -490,14 +504,18 @@ ${files.length ? html`<ul class="dr-files" data-items>${files.map((row) => ui.fi
         const radioTrack = /^audio\/(mpeg|mp4|ogg|webm|wav|flac)$/.test(row.content_type)
             ? await s.db.maybe('SELECT id FROM mh_radio_tracks WHERE file_id = $1 AND revoked_at IS NULL', [row.id]) : null;
         const choices = [...labels.entries()].sort((a, b) => a[1].localeCompare(b[1], 'en', { numeric: true, sensitivity: 'base' }));
-        // Media's numbers (12-17, M12): this page is the owner's, so their real side rides along for the sheet.
-        if (mediaViews) await mediaViews.decorate([row], mediaViews.ownerSubjectOf(row));
+        let trackFile = !!row.object_id && (await publicFileViews([row])).get(row.id) === row.object_id;
+        if (trackFile) {
+            await mediaViews.decorate([row], req.viewer.subject);
+            // A revoked/rebound share must not leave its ref or its counts in the finished page.
+            trackFile = (await publicFileViews([row])).get(row.id) === row.object_id;
+        }
         return page(req, res, {
             title: row.name,
             styles: ['kit.css'],
             sharedScripts: ['ov-transfer.js', 'ov-views.js'], scripts: font ? ['js/upload.js', 'js/font-specimen.js'] : ['js/upload.js'],
             css: ['css/drive.css'],
-            body: html`<div class="fv" data-drive${row.object_id ? html` data-ov-view="media:object:${row.object_id}"` : ''}${mediaViews && mediaViews.ownerSubjectOf(row) ? html` data-ov-view-creator="${mediaViews.ownerSubjectOf(row)}"` : ''}>
+            body: html`<div class="fv" data-drive${trackFile ? html` data-ov-page-open="media:object:${row.object_id}"` : ''}>
 ${pathBar(path, row.name)}
 <div class="fv-grid">
 <figure class="fv-stage${pic ? ' is-pic' : ''}${font ? ' is-font' : ''}" data-kind="${kind}">${pic
@@ -507,7 +525,7 @@ ${pathBar(path, row.name)}
                     : html`<span class="fv-tile">${ui.icon(ui.KINDS[kind].icon)}${ext ? html`<b>${ext.slice(0, 6)}</b>` : ''}</span>`}</figure>
 <div class="fv-side">
 <h1 class="fv-name">${row.name}</h1>
-<p class="fv-sub"><span class="fv-kind" data-kind="${kind}">${ui.icon(ui.KINDS[kind].icon)}${ui.kindWord(row)}</span><span>${fileSize(row)}</span><span>Added ${ui.when(row.created_at)}</span>${row.views != null ? html`<span${row.views_real ? html` data-ov-view-count data-ov-views="${row.views}" data-ov-views-real='${JSON.stringify(row.views_real)}'` : ''}>${row.views} ${row.views === 1 ? 'view' : 'views'}</span>` : ''}</p>
+<p class="fv-sub"><span class="fv-kind" data-kind="${kind}">${ui.icon(ui.KINDS[kind].icon)}${ui.kindWord(row)}</span><span>${fileSize(row)}</span><span>Added ${ui.when(row.created_at)}</span>${trackFile && row.views != null ? html`<span${row.views_real ? html` data-ov-view-count data-ov-views="${row.views}" data-ov-views-real='${JSON.stringify(row.views_real)}'` : ''}>${row.views} ${row.views === 1 ? 'view' : 'views'}</span>` : ''}</p>
 <div class="fv-actions"><a class="dr-btn is-primary" href="/files/${row.id}/download">${ui.icon('download')}Download</a>${raw(shareButton({ url: `${config.baseUrl}/files/${row.id}`, title: row.name, text: `${row.name} — a file on ${SITE_NAME}.`, image: pic ? `${config.baseUrl}/files/${row.id}/preview?w=640` : '', cls: 'dr-btn', kind: 'download', id: row.id }))}${raw(askAgent({ text: `About my file “${row.name}” (${ui.kindWord(row)}, ${fileSize(row)}): ` }))}</div>
 ${/^audio\/(mpeg|mp4|ogg|webm|wav|flac)$/.test(row.content_type) ? html`<section class="fv-card"><h2>OpenVibe Radio</h2>${radioTrack
     ? html`<p>This music is published for listening parties.</p><a class="dr-btn" href="/radio/tracks/${radioTrack.id}">Open in Radio</a>`
@@ -883,7 +901,7 @@ ${agentGrants.length ? html`<h3 class="fv-h3">Agent grants for this file</h3><ul
             page(req, res, {
                 title: 'Not shared with you',
                 crumbs: [{ label: 'Home', href: '/' }, { label: 'Share link' }],
-                body: html`<h1>This link is not for you</h1><p class="muted">It was shared with particular OpenVibe accounts. You are signed in as <strong${markAttr({ subject: req.viewer.subject, username: req.viewer.username })}>${req.viewer.username || 'you'}</strong>. <a href="/files">Your files</a>.</p>`,
+                body: html`<h1>This link is not for you</h1><p class="muted">It was shared with particular OpenVibe accounts. You are signed in as <strong${markAttr({ subject: req.viewer.subject, username: req.viewer.username })}>${req.viewer.displayName || req.viewer.username || 'you'}</strong>. <a href="/files">Your files</a>.</p>`,
             }, 403);
             return null;
         }

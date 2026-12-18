@@ -62,6 +62,31 @@ const { SAME, bytes, upload, share } = require('./helpers/drive');
         assert.match(r.headers.get('cache-control'), /private/);
     });
 
+    await check('only an explicitly public live file emits analytics refs', async () => {
+        const viewer = t.network.addUser('public_view_fixture');
+        const fileOf = async (name, audience) => {
+            const r = await upload(t, viewer, bytes(70, name), { name, audience });
+            assert.strictEqual(r.status, 201, r.text);
+            return t.ctx.store.getFile(t.ctx.s, r.json().file.id);
+        };
+        const mine = await fileOf('analytics-private.bin', 'private');
+        const publicFile = await fileOf('analytics-public.bin', 'public');
+        const list = await t.get('/files', { as: viewer });
+        assert.ok(!list.text.includes(`data-ov-view="media:object:${mine.object_id}"`));
+        assert.ok(list.text.includes(`data-ov-view="media:object:${publicFile.object_id}"`));
+        const privatePage = await t.get(`/files/${mine.id}`, { as: viewer });
+        assert.strictEqual(privatePage.status, 200);
+        assert.ok(!privatePage.text.includes('data-ov-page-open=') && !privatePage.text.includes('data-ov-views-real='));
+        const publicPage = await t.get(`/files/${publicFile.id}`, { as: viewer });
+        assert.strictEqual(publicPage.status, 200);
+        assert.ok(publicPage.text.includes(`data-ov-page-open="media:object:${publicFile.object_id}"`));
+        assert.ok(!publicPage.text.includes(`data-ov-view="media:object:${publicFile.object_id}"`), 'opens are not also impressions');
+        await t.ctx.sharing.applyDefault(`user:${viewer.subject}`, 'download', 'private');
+        const revoked = await t.get(`/files/${publicFile.id}`, { as: viewer });
+        assert.strictEqual(revoked.status, 200);
+        assert.ok(!revoked.text.includes('data-ov-page-open=') && !revoked.text.includes('data-ov-views-real='));
+    });
+
     await check('folders: made from the form, browsed, and never two of the same name in one place', async () => {
         const made = await t.get('/folders', { as: kim, form: { name: 'Taxes 2026' }, headers: SAME });
         assert.strictEqual(made.status, 303);

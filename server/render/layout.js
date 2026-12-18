@@ -15,6 +15,7 @@ const path = require('path');
 const appIcon = require('openvibe-shared/app-icon');
 const frame = require('openvibe-shared/frame');
 const shell = require('openvibe-shared/shell');
+const seo = require('openvibe-shared/seo');
 const cache = require('openvibe-shared/cache-policy');
 const { html, raw, esc } = require('./html');
 const { markAttr } = require('./name-mark');
@@ -100,6 +101,8 @@ function renderPage(o) {
         footer,
         head: `<meta name="referrer" content="${o.noReferrer ? 'no-referrer' : 'strict-origin-when-cross-origin'}">
 ${appIcon.headTags({ site: 'media-hub' })}
+${seo.feedLinkTags({ rss: '/feed.xml', title: 'OpenVibe.MediaHub: newest videos (RSS)' })}
+${seo.feedLinkTags({ atom: '/feed.atom', title: 'OpenVibe.MediaHub: newest videos (Atom)' })}
 <link rel="stylesheet" href="${asset('css/app.css')}">
 ${(o.styles || []).map((name) => `<link rel="stylesheet" href="${esc(ovServe.url(name))}">`).join('\n')}
 ${(o.css || []).map((rel) => `<link rel="stylesheet" href="${asset(rel)}">`).join('\n')}

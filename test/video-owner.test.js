@@ -9,6 +9,10 @@ const assert = require('assert');
 const http = require('http');
 const { boot, check, done } = require('./helpers/boot');
 
+const subjectOf = (auth) => {
+    const tok = String(auth || '').split(' ')[1] || '';
+    try { return JSON.parse(Buffer.from(tok.split('.')[1] || '', 'base64url').toString('utf8')).subject_id || null; } catch { return null; }
+};
 const usernameOf = (auth) => {
     const tok = String(auth || '').replace(/^Bearer /, '');
     try { return JSON.parse(Buffer.from(tok.split('.')[1], 'base64url').toString('utf8')).username || null; } catch { return null; }
@@ -26,18 +30,29 @@ function startLive() {
     const server = http.createServer((req, res) => {
         const url = new URL(req.url, 'http://127.0.0.1');
         const who = usernameOf(req.headers.authorization);
-        const json = (status, body) => { const t = JSON.stringify(body); res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(t); };
+        const subjectId = subjectOf(req.headers.authorization);
+        const freshReq = String(url.searchParams.get('fresh') || '') === '1';
+        const json = (status, body) => { const t = JSON.stringify(body); res.writeHead(status, { 'Content-Type': 'application/json', ...(freshReq ? { 'Cache-Control': 'no-store', 'x-ov-fresh-read': '1' } : {}) }); res.end(t); };
         let raw = '';
         req.on('data', (c) => { raw += c; });
         req.on('end', () => {
             const body = raw ? JSON.parse(raw) : null;
             if (req.method !== 'GET') calls.push({ method: req.method, path: url.pathname, who, body });
+            const mem = /^\/api\/vods\/(\d+)\/memories$/.exec(url.pathname);
+            if (mem) {
+                const item = vods[mem[1]];
+                if (!item) return json(404, { error: 'not found' });
+                const owns = item.creator_subject_id ? (subjectId && subjectId === item.creator_subject_id) : (who && who === item.username);
+                if (item.visibility === 'private' && !owns) return json(404, { error: 'not found' });
+                return json(200, { memories: mem[1] === '103' ? [{ offset_seconds: 5, description: 'Automatic moment' }] : [] });
+            }
             const m = /^\/api\/(vods|clips)\/(\d+)(\/title|\/visibility)?$/.exec(url.pathname);
             if (m) {
                 const store = m[1] === 'vods' ? vods : clips;
                 const item = store[m[2]];
                 if (!item) return json(404, { error: 'not found' });
-                const owns = who && who === item.username;
+                // Live keys ownership on the immutable account (subject), not the mutable username.
+                const owns = item.creator_subject_id ? (subjectId && subjectId === item.creator_subject_id) : (who && who === item.username);
                 if (req.method === 'GET') {
                     if (item.visibility === 'private' && !owns) return json(404, { error: 'not found' });
                     return json(200, m[1] === 'vods' ? { vod: item, clips: [] } : { clip: item });
@@ -81,6 +96,8 @@ function vreq(base, path, { method = 'GET', cookie, form, same = true } = {}) {
     const kim = t.network.addUser('kim');
     const sam = t.network.addUser('sam');
     const kimCookie = t.signIn(kim);
+    live.vods[101].creator_subject_id = kim.subject;   // as Live's withUserFields overlay sends it (M38)
+    live.vods[103].creator_subject_id = kim.subject;
     const samCookie = t.signIn(sam);
 
     await check('only the channel sees the Manage panel', async () => {
@@ -190,6 +207,85 @@ function vreq(base, path, { method = 'GET', cookie, form, same = true } = {}) {
         assert.strictEqual(r.headers.location, '/@kim?deleted=1');
         assert.ok(!live.clips[201], 'deleted on Live');
     });
+
+    await check('creator chapters: the owner saves, chapters.vtt serves them, clearing restores automatic (M38)', async () => {
+        // No automatic chapters in this world (no memories stub): the track 404s until kim saves his.
+        assert.strictEqual((await vreq(t.base, '/v/101/chapters.vtt')).status, 404, 'no chapters before the owner saves any');
+        const mine = await vreq(t.base, '/v/101', { cookie: kimCookie });
+        assert.ok(mine.text.includes('action="/v/101/chapters"') && mine.text.includes('name="chapters_text"'), 'the owner panel carries the chapter editor');
+        const strangerPage = await vreq(t.base, '/v/101', { cookie: samCookie });
+        assert.ok(!strangerPage.text.includes('name="chapters_text"'), 'a stranger sees no editor');
+
+        let r = await vreq(t.base, '/v/101/chapters', { method: 'POST', cookie: kimCookie, form: { chapters_text: '0:00 Cold open\n0:20 The good part' } });
+        assert.strictEqual(r.status, 302, `the owner saves (${r.status})`);
+        assert.ok(String(r.headers.location || '').includes('chapters=saved'));
+        const vtt = await vreq(t.base, '/v/101/chapters.vtt');
+        assert.strictEqual(vtt.status, 200);
+        assert.ok(vtt.text.includes('Cold open') && vtt.text.includes('The good part'), 'chapters.vtt serves the saved chapters');
+        const page = await vreq(t.base, '/v/101', { cookie: kimCookie });
+        assert.ok(page.text.includes('0:20 The good part'), 'the editor is prefilled with the saved chapters');
+
+        r = await vreq(t.base, '/v/101/chapters', { method: 'POST', cookie: samCookie, form: { chapters_text: '0:00 Forged' } });
+        assert.strictEqual(r.status, 403, 'a stranger may not edit chapters');
+        r = await vreq(t.base, '/v/101/chapters', { method: 'POST', cookie: kimCookie, form: { chapters_text: 'soon-ish Nope' } });
+        assert.strictEqual(r.status, 400, 'a malformed line is refused');
+        const still = await vreq(t.base, '/v/101/chapters.vtt');
+        assert.ok(still.text.includes('Cold open') && !still.text.includes('Forged'), 'refused saves stored nothing');
+
+        // Renamed owner: same subject, new username — a username match would refuse her.
+        const renamedKim = { ...kim, username: 'kim2' };
+        r = await vreq(t.base, '/v/101/chapters', { method: 'POST', cookie: t.signIn(renamedKim), form: { chapters_text: '0:00 Renamed save' } });
+        assert.strictEqual(r.status, 302, `the renamed owner (same subject) still saves (${r.status})`);
+        // Squatter: holds the freed username but is a different subject — a username match would have allowed him.
+        const squatter = t.network.addUser('kim');
+        r = await vreq(t.base, '/v/101/chapters', { method: 'POST', cookie: t.signIn(squatter), form: { chapters_text: '0:00 Squatted' } });
+        assert.strictEqual(r.status, 403, 'a username squatter (different subject) may not edit chapters');
+        const squatterPage = await vreq(t.base, '/v/101', { cookie: t.signIn(squatter) });
+        assert.ok(!squatterPage.text.includes('name="chapters_text"'), 'the squatter sees no chapter editor');
+        const renamedVtt = await vreq(t.base, '/v/101/chapters.vtt');
+        assert.ok(renamedVtt.text.includes('Renamed save') && !renamedVtt.text.includes('Squatted'), "only the verified owner's save landed");
+        const renamedPage = await vreq(t.base, '/v/101', { cookie: t.signIn(renamedKim) });
+        assert.ok(renamedPage.text.includes('name="chapters_text"'), 'the renamed owner still sees the editor (subject gate, not username)');
+
+        // Private recording (round 2 boundary): the owner edits and reads the standalone track;
+        // everyone else finds neither.
+        r = await vreq(t.base, '/v/103/chapters', { method: 'POST', cookie: kimCookie, form: { chapters_text: '0:00 Secret start\n0:10 Hidden gem' } });
+        assert.strictEqual(r.status, 302, `the owner edits a private recording's chapters (${r.status})`);
+        const privVtt = await vreq(t.base, '/v/103/chapters.vtt', { cookie: kimCookie });
+        assert.strictEqual(privVtt.status, 200, 'the private owner reads their chapters.vtt');
+        assert.ok(privVtt.text.includes('Hidden gem'));
+        assert.strictEqual((await vreq(t.base, '/v/103/chapters.vtt')).status, 404, 'anonymous finds no private chapters.vtt');
+        assert.strictEqual((await vreq(t.base, '/v/103/chapters.vtt', { cookie: samCookie })).status, 404, 'a stranger finds no private chapters.vtt');
+
+        // Renamed owner on the PRIVATE recording (round 3): subject-verified page + chapters-only
+        // panel (Manage controls stay behind their gate), private no-store track, squatter shut out.
+        const renamedPriv = await vreq(t.base, '/v/103', { cookie: t.signIn(renamedKim) });
+        assert.strictEqual(renamedPriv.status, 200, `the renamed owner sees their private recording (${renamedPriv.status})`);
+        assert.ok(renamedPriv.text.includes('name="chapters_text"'), 'the renamed owner sees the chapter editor on the private page');
+        assert.ok(!renamedPriv.text.includes('action="/v/103/manage"'), 'unrelated Manage controls stay behind their existing gate');
+        const renamedPrivVtt = await vreq(t.base, '/v/103/chapters.vtt', { cookie: t.signIn(renamedKim) });
+        assert.strictEqual(renamedPrivVtt.status, 200, 'the renamed owner reads the private chapters.vtt');
+        assert.ok(/private/.test(renamedPrivVtt.headers['cache-control'] || ''), 'the private track is never shared-cached');
+        r = await vreq(t.base, '/v/103/chapters', { method: 'POST', cookie: t.signIn(renamedKim), form: { chapters_text: '0:00 Renamed private' } });
+        assert.strictEqual(r.status, 302, 'the renamed owner edits private chapters');
+        assert.strictEqual((await vreq(t.base, '/v/103', { cookie: t.signIn(squatter) })).status, 404, 'the username squatter finds no private page');
+
+        // After Clear (re-check 10:57): the standalone track reads automatic chapters AS the renamed
+        // owner — the credentials the watch page uses — never the public read Live refuses.
+        r = await vreq(t.base, '/v/103/chapters', { method: 'POST', cookie: t.signIn(renamedKim), form: { chapters_text: '' } });
+        assert.strictEqual(r.status, 302, 'the renamed owner clears their private chapters');
+        const autoVtt = await vreq(t.base, '/v/103/chapters.vtt', { cookie: t.signIn(renamedKim) });
+        assert.strictEqual(autoVtt.status, 200, 'after Clear the renamed owner reads automatic chapters on the standalone track');
+        assert.ok(autoVtt.text.includes('Automatic moment'), 'automatic chapters arrived with the owner credentials');
+        assert.ok(/private/.test(autoVtt.headers['cache-control'] || ''), 'still never shared-cached');
+        assert.strictEqual((await vreq(t.base, '/v/103/chapters.vtt')).status, 404, 'a guest finds no automatic private track');
+
+        r = await vreq(t.base, '/v/101/chapters', { method: 'POST', cookie: kimCookie, form: { chapters_text: '' } });
+        assert.strictEqual(r.status, 302);
+        assert.ok(String(r.headers.location || '').includes('chapters=cleared'));
+        assert.strictEqual((await vreq(t.base, '/v/101/chapters.vtt')).status, 404, 'clearing returns to the automatic chapters (none here)');
+    });
+
 
     await check('a recording deleted from Video is gone from its channel page', async () => {
         await vreq(t.base, '/@kim');   // warm the list cache

@@ -21,6 +21,7 @@
  * An unlisted item (visibility 'unlisted') is reachable by id but noindex and never in a list or
  * the sitemap. A private item is missing (Live already answers 404) and becomes a 404 here.
  */
+const crypto = require('crypto');
 const express = require('express');
 const rateLimit = require('express-rate-limit');
 const path = require('path');
@@ -60,13 +61,15 @@ const formatBytes = (b) => rules.formatBytes(b).replace(/\.0 /, ' ');
 const { createVideoApiRoutes } = require('./api');
 const { createUploadApi, mountUploadPages } = require('./upload-routes');
 const { ACCESS_COOKIE, REFRESH_COOKIE } = require('../auth/sso');
-const { mountDownloads, downloadMenu } = require('./downloads');
-const { actionMenu, deleteAction, menuLinks, companion, whatItIs, shareButton, lengthWords, dayLabel, streamDate } = require('./watch-ui');
+const { mountDownloads, downloadMenu, translationEntriesFor } = require('./downloads');
+const { actionMenu, deleteAction, menuLinks, companion, momentAt, momentStrip, whatItIs, shareButton, lengthWords, dayLabel, streamDate } = require('./watch-ui');
+const { moments, chapters, chapterTitle, resolveChapters, chapterSourceNote, mergeChapters, streamEventTitle, rundownChaptersOf, eventChaptersOf, clipChaptersOf, clipWindowOf, clipMomentRows, seekOffset, seekRedirect, joinedPartsOf } = require('./chapters');
 const { renderThread } = require('openvibe-shared/thread');
 // The composer under videos and pictures is the flat skin (Shared 4.364.0; the owner, 12-05: "I do like this style and
 // theme of these comment section here under videos"): a tinted well without a border, kept apart from the forum's classic.
 const skinFlat = (html) => `<div data-ovc-skin="flat">${html}</div>`;
 const { multipart: commentMultipart, readCommentForm } = require('../comments/form');
+const { PUBLIC_READS } = require('./openapi');
 
 const PUBLIC_DIR = path.join(__dirname, '..', '..', 'public');
 const HOME_LIMIT = 10;
@@ -101,6 +104,14 @@ function thumbImg(url, sizes) {
     return html`<img src="${`${url}?w=480&fmt=webp`}" srcset="${srcset}" sizes="${sizes}" alt="" loading="lazy">`;
 }
 const CARD_SIZES = '(max-width: 520px) calc(100vw - 32px), (max-width: 820px) 45vw, 240px';
+/** A Media thumbnail as the sized WebP variant cards already use (Media's /t/:id?w=&fmt=): the sitemap's
+ * video:thumbnail_loc and image:loc hand crawlers the full-size JPEG today; the 640 px WebP is the same
+ * picture at card weight. Any other image is used as it is. */
+function thumbVariant(url, w = 640) {
+    const u = httpsUrl(url);
+    if (!u || !/^https:\/\/openvibe\.media\/t\/[^?#\s]+$/.test(u)) return u;
+    return `${u}?w=${w}&fmt=webp`;
+}
 // The player shows the item's picture until it plays: without a poster the page's largest paint waited for the first
 // video frame (3.8 s on a phone-speed CPU, 2026-10-17). A Media thumbnail is asked for as a 1280 px WebP, as uploads are.
 /**
@@ -153,6 +164,36 @@ function avatarAttr(username, networkUrl) {
  */
 function fileOf(item) {
     return httpsUrl(item.file_url) || httpsUrl(item.playback_url);
+}
+
+/** Player prefs + captions ride the shared scripts only when the pinned openvibe-shared carries them
+ * (M25): ovServe.url throws for a file the pin lacks. They flip on by themselves at the pin bump. */
+const PREFS_SHARED = (() => {
+    const mine = [];
+    for (const n of ['player-prefs.js', 'ov-captions.js']) { try { ovServe.url(n); mine.push(n); } catch { /* not in the pin yet */ } }
+    return mine;
+})();
+
+/**
+ * The shared timeline bar's mount under the player (M24): video-timeline.js binds ov-timeline to the
+ * <video> and, when the item carries its Media object id, asks Media's frames index for hover previews
+ * (frames-json-format-1217). Without the id (or before that endpoint lands) the bar still draws from the
+ * video's own metadata and previews show the time.
+ */
+/** ov-timeline.js joins the shared scripts only when the pinned openvibe-shared carries it (4.464.0):
+ * ovServe.url throws for a file the pin lacks. It flips on by itself at the pin bump. */
+const TIMELINE_SHARED = (() => { try { ovServe.url('ov-timeline.js'); return ['ov-timeline.js']; } catch { return []; } })();
+
+function timelineBarAttrs(item, mediaPublicUrl, chapterRows = []) {
+    const oid = /^med_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(item.object_id || '')) ? item.object_id : '';
+    const framesUrl = oid && mediaPublicUrl ? `${String(mediaPublicUrl).replace(/\/+$/, '')}/v1/timelines/${oid}` : '';
+    // The D17 chapter markers (M27): the moments this page already lists as chapters, handed to
+    // the bar so its ticks and hover badges match the list beside the player.
+    const chapters = (chapterRows || [])
+        .filter((c) => c && Number.isFinite(Number(c.offset_seconds)) && c.description)
+        .map((c) => ({ at_ms: Math.round(Number(c.offset_seconds) * 1000), title: String(c.description).slice(0, 120) }));
+    const chaptersAttr = chapters.length ? html` data-ovv-chapters="${JSON.stringify(chapters)}"` : '';
+    return framesUrl ? html` data-ovv-timeline data-ovv-frames-url="${framesUrl}"${chaptersAttr}` : html` data-ovv-timeline${chaptersAttr}`;
 }
 
 /**
@@ -337,7 +378,7 @@ function videoLd({ base, path, item, title, description, chapterList, partOf }) 
     const pageUrl = `${base}${path}`;
     // A watch page's path already carries ?v=<id>, so a moment is a further parameter, not a second '?'.
     const cut = pageUrl.includes('?') ? '&' : '?';
-    const thumb = httpsUrl(item.thumbnail_url);
+    const thumb = thumbVariant(item.thumbnail_url);
     const channel = item.display_name || item.username;
     const parts = (chapterList || []).map((m, i, all) => ({
         '@type': 'Clip',
@@ -362,6 +403,28 @@ function videoLd({ base, path, item, title, description, chapterList, partOf }) 
         publisher: { '@type': 'Organization', name: 'OpenVibe', url: 'https://openvibe.network' },
         ...(parts.length ? { hasPart: parts } : {}),
         ...(partOf ? { isPartOf: { '@type': 'VideoObject', url: `${base}${partOf}` } } : {}),
+    };
+}
+
+/** JSON-LD Clip for a clip page (media-brain item 8, M70): the clip as a segment of its source
+ * recording -- exact window offsets from clipWindowOf (the one playback window; fractional ends
+ * stay fractional) and partOfVideo to the source page. Null without a source or a mappable
+ * window, so the VideoObject node stands alone there, as before. */
+function clipLd({ base, path, item, title, description, partOf }) {
+    const win = partOf ? clipWindowOf(item) : null;
+    if (!win) return null;
+    const thumb = httpsUrl(item.thumbnail_url);
+    return {
+        '@context': 'https://schema.org',
+        '@type': 'Clip',
+        name: String(title || item.title || 'Clip').slice(0, 110),
+        url: `${base}${path}`,
+        description: String(description || title || '').slice(0, 500) || undefined,
+        startOffset: win.start,
+        endOffset: win.stop,
+        partOfVideo: { '@type': 'VideoObject', url: `${base}${partOf}` },
+        ...(thumb ? { thumbnailUrl: [thumb] } : {}),
+        ...(item.created_at ? { uploadDate: isoTime(item.created_at) } : {}),
     };
 }
 
@@ -416,20 +479,22 @@ function chatMessageRows(vod, messages, limit = 1000) {
     const streamStart = utcSeconds(vod && vod.stream_started_at);
     if (!Number.isFinite(streamStart) || !Array.isArray(messages)) return null;
     // A whole recording (its parts joined, Live's recording.parts): each message at its moment in the video, the time
-    // between parts left out.
-    const rec = vod.recording;
-    const whole = rec && rec.joined && String(rec.vod_id) === String(vod.id) && Array.isArray(rec.parts)
-        ? rec.parts.filter((p) => p && p.stream_offset_sec != null && Number(p.duration_sec) > 0) : null;
-    if (whole && whole.length > 1) {
+    // between parts left out. A known joined recording maps only through its verified parts (re-checks
+    // 16:23/16:50, the same validated list chapters use): a part with unusable metadata -- or no parts
+    // list at all -- is left out (zero verified parts), never approximated by single-part math.
+    const whole = joinedPartsOf(vod);
+    if (whole) {
         const rows = [];
         for (const m of messages) {
             if (!m || typeof m !== 'object' || m.is_deleted || m.is_filtered || m.message_type !== 'chat') continue;
             const at = utcSeconds(m.timestamp);
             if (!Number.isFinite(at)) continue;
             const s = at - streamStart;
-            const p = whole.find((x) => s >= Number(x.stream_offset_sec) && s <= Number(x.stream_offset_sec) + Number(x.duration_sec) + 1);
+            const p = whole.find((x) => s >= x.streamOffset && s < x.streamOffset + x.duration);   // the chapters bound (re-check 17:06): no second of grace into the gap
             if (!p) continue;
-            rows.push({ offset: Math.floor(Number(p.start_sec) + s - Number(p.stream_offset_sec)), name: m.display_name || m.username || '', username: m.username || '', sentAt: new Date(at * 1000).toISOString(), text: m.message == null ? '' : String(m.message) });
+            // Fractional offset preserved (05:19): a message 0.3s into a part keeps
+            // its true place -- only the display label rounds (watch-ui clockOf).
+            rows.push({ offset: p.startSec + s - p.streamOffset, name: m.display_name || m.username || '', username: m.username || '', sentAt: new Date(at * 1000).toISOString(), text: m.message == null ? '' : String(m.message) });
         }
         rows.sort((a, b) => a.offset - b.offset);
         if (!rows.length) return null;
@@ -449,7 +514,7 @@ function chatMessageRows(vod, messages, limit = 1000) {
         const offset = at - start;
         if (offset < 0) continue;
         if (Number.isFinite(end) && offset > end - start + 60) continue;
-        rows.push({ offset: Math.floor(offset), name: m.display_name || m.username || '', username: m.username || '', sentAt: new Date(at * 1000).toISOString(), text: m.message == null ? '' : String(m.message) });
+        rows.push({ offset, name: m.display_name || m.username || '', username: m.username || '', sentAt: new Date(at * 1000).toISOString(), text: m.message == null ? '' : String(m.message) });
     }
     rows.sort((a, b) => a.offset - b.offset);
     if (!rows.length) return null;
@@ -504,6 +569,47 @@ function seg(s) {
 }
 
 /** Live stores ai_transcript_json as a JSON string; the public shape is an array. Take either. */
+/** One chapter line's time: plain seconds, or [h:]mm:ss[.mmm] (M38's editor format). */
+function chapterLineTime(tok) {
+    const t = String(tok || '');
+    if (/^\d+(?:\.\d+)?$/.test(t)) return Number(t);
+    const m = /^(?:(\d+):)?([0-5]?\d):([0-5]\d)(?:\.(\d{1,3}))?$/.exec(t);
+    if (!m) return NaN;
+    return Number(m[1] || 0) * 3600 + Number(m[2]) * 60 + Number(m[3]) + (m[4] ? Number(m[4].padEnd(3, '0')) / 1000 : 0);
+}
+
+/** Parse the chapter editor's lines ("12:30 Building the robot") → { chapters } or { error } (M38). */
+function parseChaptersText(text, durationSeconds) {
+    const length = Math.max(0, Number(durationSeconds) || 0);
+    const out = [];
+    const seen = new Set();
+    for (const rawLine of String(text || '').split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (!line) continue;
+        const gap = line.search(/\s/);
+        const sec = gap > 0 ? chapterLineTime(line.slice(0, gap)) : NaN;
+        const title = gap > 0 ? line.slice(gap + 1).replace(/\s+/g, ' ').trim().slice(0, 120) : '';
+        if (!Number.isFinite(sec) || sec < 0) return { error: `That line does not start with a time: "${line.slice(0, 60)}"` };
+        if (!title) return { error: `That chapter has no title: "${line.slice(0, 60)}"` };
+        const at = Math.round(sec);
+        if (length > 0 && at >= length) return { error: `"${title}" starts after the recording ends.` };
+        if (seen.has(at)) continue;
+        seen.add(at);
+        out.push({ offset_seconds: at, description: title });
+        if (out.length > 100) return { error: 'At most 100 chapters.' };
+    }
+    out.sort((a, b) => a.offset_seconds - b.offset_seconds);
+    return { chapters: out };
+}
+
+/** Seconds as the chapter editor writes them: m:ss, or h:mm:ss past an hour (M38). */
+function fmtChapterTime(sec) {
+    const s = Math.max(0, Math.round(Number(sec) || 0));
+    const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), rest = s % 60;
+    const p = (n) => String(n).padStart(2, '0');
+    return h ? `${h}:${p(m)}:${p(rest)}` : `${m}:${p(rest)}`;
+}
+
 function transcriptSegments(vod) {
     const raw = vod && vod.ai_transcript_json;
     if (Array.isArray(raw)) return raw.map(seg).filter(Boolean);
@@ -514,44 +620,6 @@ function transcriptSegments(vod) {
         } catch { return []; }
     }
     return [];
-}
-
-function moments(list) {
-    if (!Array.isArray(list)) return [];
-    return list.map((m) => {
-        if (!m || typeof m !== 'object') return null;
-        const offset = Number(m.offset_seconds);
-        return Number.isFinite(offset) ? { offset_seconds: offset, description: String(m.description == null ? '' : m.description) } : null;
-    }).filter(Boolean).sort((a, b) => a.offset_seconds - b.offset_seconds);
-}
-
-const MAX_CHAPTERS = 12;
-/** A moment's chapter title: what was seen (Live appends ' — heard: "…"', which the transcript already has). */
-function chapterTitle(description) {
-    const seen = String(description || '').split(/\s+[—–-]\s+heard:/)[0].trim().replace(/[.\s]+$/, '');
-    if (seen.length <= 90) return seen;
-    const cut = seen.slice(0, 90);
-    return `${cut.slice(0, Math.max(cut.lastIndexOf(' '), 50))}…`;
-}
-
-/**
- * The AI moments as chapters: the first one, then one at least a twelfth of the stream later, at most twelve. A moment
- * with nothing seen to title it (only what was heard), or past the video's end (a stream's moments read for one part of
- * it, before Live kept parts), is no chapter: VOD 6026 listed "0:16" with no title and 41:16 in a 32-minute video.
- */
-function chapters(mems, durationSeconds) {
-    const length = Math.max(0, Number(durationSeconds) || 0);
-    const gap = length / MAX_CHAPTERS;
-    const out = [];
-    for (const m of mems) {
-        if (out.length >= MAX_CHAPTERS) break;
-        if (length && m.offset_seconds >= length) break;
-        const title = chapterTitle(m.description);
-        if (!title) continue;
-        if (out.length && m.offset_seconds - out[out.length - 1].offset_seconds < gap) continue;
-        out.push({ offset_seconds: m.offset_seconds, description: title });
-    }
-    return out;
 }
 
 /**
@@ -575,9 +643,14 @@ function withSounds(segs, sounds) {
 
 function renderCaptionsVtt(segs) {
     const lines = ['WEBVTT', ''];
-    for (const s of segs) {
-        lines.push(`${vttTime(s.start)} --> ${vttTime(s.end)}`);
-        lines.push(cueText(s.text));
+    for (const s of segs || []) {
+        const from = Number(s.start != null ? s.start : s.from);
+        const to = Number(s.end != null ? s.end : s.to);
+        if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) continue;
+        const text = (typeof s.translation === 'string' && s.translation.trim()) ? s.translation : s.text;
+        if (!cueText(text)) continue;
+        lines.push(`${vttTime(from)} --> ${vttTime(to)}`);
+        lines.push(cueText(text));
         lines.push('');
     }
     return lines.join('\n');
@@ -777,9 +850,62 @@ function createVideoRoutes(ctx) {
         styles: ['kit.css'],
     }, 404);
     const notFoundVtt = (_req, res) => res.status(404).set('Content-Type', 'text/plain; charset=utf-8').send('Not found');
-    const sendVtt = (res, body) => res.set('Content-Type', 'text/vtt; charset=utf-8').set('Cache-Control', cache.htmlHeaders({ maxAge: 300 })).send(body);
+    // Public tracks revalidate on every serve (re-check 11:24): max-age=0 with no stale window, so a
+    // shared cache can never keep serving a track after its item went private. Restricted is no-store.
+    const sendVtt = (res, body, priv = false) => res.set('Content-Type', 'text/vtt; charset=utf-8').set('Cache-Control', priv ? cache.htmlHeaders({ private: true }) : cache.htmlHeaders({ maxAge: 0, swr: 0 })).send(body);
+
+    const cleanVodLang = (v) => (ctx.videoAi && ctx.videoAi.canonicalTag ? ctx.videoAi.canonicalTag(v) : (/^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$/.test(String(v || '')) ? String(v) : null));
+    const langNameOf = (tag) => { try { return new Intl.DisplayNames(['en'], { type: 'language' }).of(tag); } catch { return String(tag).split('-')[0].toUpperCase(); } };
+
+    /** Stored caption languages for a VOD (M35): resolve the Media object authoritatively by
+     *  legacy ref, then read AI's track inventory. Any failure = no translations (source only). */
+    async function vodCaptionLangs(vod, token = null) {
+        try {
+            if (!ctx.videoAi || !ctx.videoAi.objectCaptionLangs) return { entries: [], sourceBase: null, sourceLang: null };
+            // Object id from the authorized vod payload itself (never a cross-tenant lookup:
+            // MediaHub's service credential cannot resolve Live-owned objects in Media's live tenant).
+            const objectId = vod && /^med_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(vod.object_id || '')) ? String(vod.object_id) : null;
+            if (!objectId) return { entries: [], sourceBase: null, sourceLang: null };
+            const entries = await ctx.videoAi.objectCaptionLangs(objectId, token);
+            // The verified source (06:26): an entry that is its own source in full
+            // canonical form wins; an 'auto' declaration canonicalizes to nothing and
+            // stays unknown, never promoted over a verified source entry.
+            const selfSourced = entries.find((e) => { const sl = cleanVodLang(e && e.source_lang); return sl && sl === cleanVodLang(e && e.lang); });
+            // The FULL canonical source tag (05:45): matching on the base language
+            // alone returns the source for an unstored variant ask (en-GB when only
+            // en is stored) and shadows a genuinely stored variant track.
+            const sourceLang = selfSourced ? cleanVodLang(selfSourced.source_lang)
+                : (entries.map((e) => cleanVodLang(e && e.source_lang)).find(Boolean) || null);
+            return { entries: entries || [], sourceBase: sourceLang ? sourceLang.split('-')[0].toLowerCase() : null, sourceLang };
+        } catch { return { entries: [], sourceBase: null, sourceLang: null }; }
+    }
+
+    /** The creator's saved chapters for a recording (M39, as M38), or null when none were saved. */
+    async function storedChaptersOf(vodId) {
+        try {
+            const row = await ctx.s.db.maybe('SELECT chapters FROM video_chapters WHERE vod_id = $1', [Number(vodId)]);
+            if (!row) return null;
+            const rows = typeof row.chapters === 'string' ? JSON.parse(row.chapters) : row.chapters;
+            return Array.isArray(rows) && rows.length ? rows : null;
+        } catch { return null; }
+    }
+
+    /** Verified chapter ownership (M38 review fix): the recording's immutable creator subject id
+     *  (Live's creator_subject_id) against the signed-in subject — never the mutable username, which a
+     *  rename breaks for the true owner and a freed name hands to a stranger. Staff may edit any. */
+    function chapterEditorOf(req, item) {
+        if (!signedIn(req) || !item) return false;
+        if (isStaff(req)) return true;
+        const owner = String(item.creator_subject_id || '');
+        return /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(owner) && owner === String(req.viewer.subject || '');
+    }
 
     const signedIn = (req) => Boolean(req.viewer && req.viewer.kind === 'user' && req.viewer.subject);
+    /** The signed-in viewer's own token for viewer-authorized downstream reads, or null. */
+    async function viewerTokenFor(req, res) {
+        if (!signedIn(req)) return null;
+        try { return await asPerson(req, res, async (token) => token); } catch { return null; }
+    }
     const ownerOf = (req) => `user:${req.viewer.subject}`;
     async function likesOf(req, kind, id) {
         const count = await ctx.s.db.one('SELECT COUNT(*)::int AS n FROM video_likes WHERE kind = $1 AND item_id = $2', [kind, Number(id)]);
@@ -848,18 +974,52 @@ function createVideoRoutes(ctx) {
             signedIn: signedIn(req) && (!answer.viewer || answer.viewer.can_comment !== false), sort: commentSort(req),
             replyId: req.query.reply, expandedId: belongs ? expandedId : null, expandedReplies })));
     }
+
     /** A signed-in person's own view of an item Live hides from everyone else (private), or null. */
-    async function ownView(req, res, kind, id) {
+    async function ownView(req, res, kind, id, opts = {}) {
         if (!signedIn(req)) return null;
         try {
             const data = await asPerson(req, res, (token) => (kind === 'vod' ? live.vodAs(token, id) : live.clipAs(token, id)));
             const item = data && (kind === 'vod' ? data.vod : data.clip);
-            return item && mayManage(req, kind, item) ? data : null;
+            // Chapter paths pass subjectEditor (round 3): the authenticated lookup stays, but the
+            // gate is the immutable subject (chapterEditorOf), not the mutable username match.
+            const allowed = opts.subjectEditor ? chapterEditorOf(req, item) : mayManage(req, kind, item);
+            return item && allowed ? data : null;
         } catch (err) {
             if (err instanceof LiveRefusedError) return null;
             throw err;
         }
     }
+    /**
+     * One current-access read at serve time (re-check 10:57): as the signed-in viewer when there is one
+     * (never cached), else a fresh public read — no stale-revalidate cache, so a warmed public answer
+     * cannot serve bytes after the item went private. A private recording additionally passes the
+     * immutable-subject editor gate (a private clip the manage gate); public/unlisted pass as Live
+     * answers. Null = no access, gone, or Live unreachable (byte routes fail closed).
+     */
+    async function currentItem(req, res, kind, id) {
+        try {
+            const data = signedIn(req)
+                ? await asPerson(req, res, (token) => (kind === 'vod' ? live.vodAs(token, id) : live.clipAs(token, id)))
+                : await (kind === 'vod' ? live.currentVod(id) : live.currentClip(id));
+            let item = data && (kind === 'vod' ? data.vod : data.clip);
+            if (!item && signedIn(req)) {
+                // The subject-verified owner view (the watch page's own gate): a renamed owner
+                // whose current name no longer matches the stored row still passes here.
+                const own = await ownView(req, res, kind, id, kind === 'vod' ? { subjectEditor: true } : undefined).catch(() => null);
+                item = own && (kind === 'vod' ? own.vod : own.clip);
+            }
+            if (!item) return null;
+            if (item.visibility === 'private') {
+                if (kind === 'vod' && !chapterEditorOf(req, item)) return null;
+                if (kind === 'clip' && !mayManage(req, 'clip', item)) return null;
+            }
+            return item;
+        } catch { return null; }
+    }
+    /** Bytes were authorized per viewer (or the item is not public): never shared-cached. */
+    const restrictedBytes = (req, ...items) => signedIn(req) || items.some((i) => !i || i.visibility !== 'public');
+
     function ownerRefused(req, res, err, back) {
         const refused = err instanceof LiveRefusedError;
         if (!refused && !(err && err.liveUnavailable)) throw err;
@@ -912,7 +1072,7 @@ function createVideoRoutes(ctx) {
             : html`<span class="ovv-ownerbar-who"><i class="ovg-fill" data-ov-icon="user" aria-hidden="true"></i> Your ${what}</span>`;
         return html`<div class="ovv-ownerbar${staff ? ' is-staff' : ''}" role="group" aria-label="${staff ? `Staff tools on this ${what}` : `Your ${what}`}">${who}${visibilityBadge(item.visibility)}<span class="ovv-ownerbar-tools">${editButton(what)}${deleteAction({ action: `/${kind === 'vod' ? 'v' : 'c'}/${id}`, what })}</span></div>`;
     };
-    const watchFacts = (views, date, duration, visibility, watched = null, real = null) => {
+    const watchFacts = (views, date, duration, visibility, watched = null, resumed = null, real = null) => {
         const count = Math.max(0, Number(views) || 0);
         const watchedCount = watched == null ? null : Math.max(0, Number(watched) || 0);
         const stamp = date instanceof Date ? date.getTime() : Date.parse(String(date || ''));
@@ -922,21 +1082,89 @@ function createVideoRoutes(ctx) {
         const age = days == null ? '' : days === 0 ? 'today' : days < 7 ? `${days} ${days === 1 ? 'day' : 'days'} ago` : days < 35 ? `${weeks} ${weeks === 1 ? 'week' : 'weeks'} ago` : days < 365 ? `${months} ${months === 1 ? 'month' : 'months'} ago` : dayLabel(date);
         const seconds = Math.max(0, Math.floor(Number(duration) || 0));
         const length = seconds ? seconds < 60 ? `${seconds} s` : seconds < 3600 ? `${Math.round(seconds / 60)} min` : `${Math.floor(seconds / 3600)} h ${Math.round((seconds % 3600) / 60)} min` : '';
-        return html`<span${real ? html` data-ov-view-count data-ov-views="${count}" data-ov-views-real='${JSON.stringify(real)}'` : ''}>${count.toLocaleString('en-US')} ${count === 1 ? 'view' : 'views'}</span>${watchedCount != null ? html`<span>· ${watchedCount.toLocaleString('en-US')} watched</span>` : ''}${age ? html`<span>· ${age}</span>` : ''}${visibilityBadge(visibility)}${length ? html`<span>· ${length}</span>` : ''}`;
+        return html`<span${real ? html` data-ov-view-count data-ov-views="${count}" data-ov-views-real='${JSON.stringify(real)}'` : ''}>${count.toLocaleString('en-US')} ${count === 1 ? 'view' : 'views'}</span>${watchedCount != null ? html`<span>· ${watchedCount.toLocaleString('en-US')} watched</span>` : ''}${age ? html`<span>· ${age}</span>` : ''}${visibilityBadge(visibility)}${length ? html`<span>· ${length}</span>` : ''}${resumed ? html`<span>· ${resumed}</span>` : ''}`;
     };
+    /** A joined recording's own account of its parts (plan-continuity): null unless Live's parts
+     * list verifies at least two parts (the same checks chapters map through: nonblank, finite,
+     * nonnegative offsets and a finite positive duration -- a blank reads as 0 to Number(), so it
+     * must be refused explicitly); the gap is the stream time between parts, left out of the video.
+     * Wording stays neutral ("Recorded in N parts") unless the producer's own reason on every
+     * later part confirms a restart: a part boundary alone also happens on reconnects and manual
+     * joins, and proves nothing about why the recording split. Display only -- no seek from it. */
+    function resumedFactOf(vod) {
+        const rec = vod && vod.recording;
+        if (!rec || !rec.joined || String(rec.vod_id) !== String(vod.id) || !Array.isArray(rec.parts)) return null;
+        const num = (v) => (v != null && String(v).trim() !== '' && Number.isFinite(Number(v)) ? Number(v) : null);
+        const parts = rec.parts
+            .map((p) => {
+                if (!p) return null;
+                const streamOffset = num(p.stream_offset_sec);
+                const start = num(p.start_sec);
+                const duration = num(p.duration_sec);
+                if (streamOffset == null || streamOffset < 0 || start == null || start < 0 || duration == null || duration <= 0) return null;
+                const why = String(p.why || p.reason || '').trim().toLowerCase();
+                return { streamOffset, duration, restart: p.restart === true || why === 'restart' };
+            })
+            .filter(Boolean)
+            .sort((a, b) => a.streamOffset - b.streamOffset);
+        if (parts.length < 2) return null;
+        let gap = 0;
+        for (let i = 1; i < parts.length; i++) gap += Math.max(0, parts[i].streamOffset - (parts[i - 1].streamOffset + parts[i - 1].duration));
+        const tail = gap > 0 ? ` · ${Math.round(gap)} s gap` : '';
+        return parts.slice(1).every((p) => p.restart)
+            ? `Resumed ${parts.length - 1}× after a restart${tail}`
+            : `Recorded in ${parts.length} parts${tail}`;
+    }
+    /** A joined recording's verified parts (plan-continuity, M65): Live's parts list through the same
+     * strict timings chapters map through -- nonblank, finite, nonnegative stream offset and video
+     * start, finite positive duration (a blank reads as 0 to Number(), so refused explicitly) --
+     * sorted by video time. Display only: links use the part's own start_sec, never a translation. */
+    function verifiedPartsOf(vod) {
+        const rec = vod && vod.recording;
+        if (!rec || !rec.joined || String(rec.vod_id) !== String(vod.id) || !Array.isArray(rec.parts)) return [];
+        const num = (v) => (v != null && String(v).trim() !== '' && Number.isFinite(Number(v)) ? Number(v) : null);
+        return rec.parts
+            .map((p, index) => {
+                if (!p) return null;
+                const streamOffset = num(p.stream_offset_sec);
+                const start = num(p.start_sec);
+                const duration = num(p.duration_sec);
+                // The producer's gap reason for this part (plan-continuity), whitelisted: a reason
+                // outside the known words stays blank rather than being invented or echoed raw.
+                const why = String(p.why || p.reason || '').trim().toLowerCase();
+                const reason = why === 'restart' || why === 'network' || why === 'away' ? why : '';
+                // The producer's own gap-before claim and this part's place in the original list
+                // (20:53): a gap row may only be claimed when the two verified neighbours were
+                // originally adjacent, or the producer verified the gap itself -- never across a
+                // part verification dropped, whose playable time is not a gap.
+                const gapBeforeRaw = num(p.gap_before_sec);
+                const gapBefore = gapBeforeRaw != null && gapBeforeRaw >= 0 ? gapBeforeRaw : null;
+                return streamOffset != null && streamOffset >= 0 && start != null && start >= 0 && duration != null && duration > 0 ? { start, duration, streamOffset, reason, index, gapBefore } : null;
+            })
+            .filter(Boolean)
+            .sort((a, b) => a.start - b.start);
+    }
     // The public count under the player: Media's public views (Live's read carries counts from Media when it has
     // them), with Live's old view_count only as the fallback. The owner's own "N watched" asks Media real=1 with the
     // person's own Network token; anyone else's page never asks.
     const publicViewsOf = (item) => (item && item.counts && item.counts.views != null && Number.isFinite(Number(item.counts.views))
         ? Number(item.counts.views) : (item && item.view_count));
-    const ownerWatchedOf = (req, res, kind, id, item) => (signedIn(req) && req.viewer && sameName(req.viewer.username, item && item.username))
-        ? asPerson(req, res, (token) => ctx.media.viewerRealCounts(kind, id, token)).then((real) => (real && real.watched != null ? real.watched : null)).catch(() => null)
-        : Promise.resolve(null);
-    // The owner's full real numbers (12-17, M12), for the views sheet on their own count: same gate as
-    // ownerWatchedOf (signed in, and the viewer is the item's creator) — anyone else's page never asks.
-    const ownerRealOf = (req, res, kind, id, item) => (signedIn(req) && req.viewer && sameName(req.viewer.username, item && item.username))
-        ? asPerson(req, res, (token) => ctx.media.viewerRealCounts(kind, id, token)).catch(() => null)
-        : Promise.resolve(null);
+    // Expanded analytics belong to the current immutable owner, not to the holder of an old handle.
+    const analyticsOwnerOf = (req, item) => signedIn(req) && item
+        && /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(item.creator_subject_id || ''))
+        && item.creator_subject_id === req.viewer.subject;
+    const sameAnalyticsObject = (a, b) => a && b && Number(a.id) === Number(b.id)
+        && String(a.object_id || '') === String(b.object_id || '');
+    function ownerRealOf(req, res, kind, id, item) {
+        if (!analyticsOwnerOf(req, item)) return Promise.resolve(null);
+        return asPerson(req, res, async (token) => {
+            const data = await (kind === 'vod' ? live.vodAs(token, id) : live.clipAs(token, id));
+            const current = data && (kind === 'vod' ? data.vod : data.clip);
+            if (!data || data._freshProof !== true || !analyticsOwnerOf(req, current) || !sameAnalyticsObject(item, current)) return null;
+            return ctx.media.viewerRealCounts(kind, id, token);
+        }).catch(() => null);
+    }
+    const watchedOf = (real) => real && real.watched != null ? real.watched : null;
     // 12-12 (plan 10r c): under the about block, the video's relatives on the other OpenVibe sites (Shared ov-related.js,
     // loaded by the navbar from 4.419.0; an empty place before that, which takes no room). Its words: the title and tags.
     const relatedPlace = (q) => (q ? html`<section class="ovv-related" data-ov-related data-q="${q}" data-site="openvibe.video" data-limit="6"></section>` : '');
@@ -968,28 +1196,33 @@ ${ai ? html`<p class="ovv-about-text"><span class="ovv-ai-chip">AI summary</span
 <form class="ovv-owner-form" method="post" action="/v/${id}/clip">
 ${whole ? html`<input type="hidden" name="recording_time" value="1">` : ''}
 <div class="ovv-clip-times">
-<label class="ovv-field"><span>Start</span><input name="start" type="text" inputmode="numeric" placeholder="0:00" pattern="[0-9:.]{1,12}" required data-ovv-clip-start${dur ? html` data-ovv-clip-duration="${dur}"` : ''}></label>
-<label class="ovv-field"><span>End</span><input name="end" type="text" inputmode="numeric" placeholder="0:30" pattern="[0-9:.]{1,12}" required data-ovv-clip-end></label>
+<label class="ovv-field"><span>Start</span><input name="start" type="text" placeholder="0:00" required aria-describedby="ovv-clip-times-note" data-ovv-clip-start${dur ? html` data-ovv-clip-duration="${dur}"` : ''}></label>
+<label class="ovv-field"><span>End</span><input name="end" type="text" placeholder="0:30" required aria-describedby="ovv-clip-times-note" data-ovv-clip-end></label>
 </div>
 <p class="ovv-clip-now" hidden data-ovv-clip-now><button type="button" class="ovv-btn ovv-btn--small" data-ovv-clip-mark="start">Start here</button> <button type="button" class="ovv-btn ovv-btn--small" data-ovv-clip-mark="end">End here</button></p>
 <label class="ovv-field"><span>Title <span class="ovv-fine">(optional)</span></span><input name="title" type="text" maxlength="100" placeholder="Leave empty: AI names it" aria-describedby="ovv-clip-title-note"></label>
 <p class="ovv-fine" id="ovv-clip-title-note">With no title, AI names the clip from what happens and what is said in it, a minute or so after it is cut.</p>
-<p class="ovv-fine">Up to ${CLIP_MAX_SECONDS} seconds${dur ? `, within ${clock(dur)}` : ''}. Times are m:ss or h:mm:ss. It is cut on OpenVibe.Media and credited to you.</p>
+<p class="ovv-fine" id="ovv-clip-times-note">Up to ${CLIP_MAX_SECONDS} seconds${dur ? `, within ${clock(dur)}` : ''}. Times are m:ss, h:mm:ss, or a date like 2026-10-26T21:05:28Z. It is cut on OpenVibe.Media and credited to you.</p>
 <button class="ovv-btn ovv-btn--primary" type="submit">Make the clip</button>
 </form>` });
     }
 
-    function ownerPanel(kind, id, item) {
+    function ownerPanel(kind, id, item, chaptersText = '', showChapters = false, fullManage = true) {
         const what = kind === 'vod' ? 'recording' : 'clip';
         const action = `/${kind === 'vod' ? 'v' : 'c'}/${id}`;
-        return html`<details class="ovv-panel ovv-owner" id="manage"><summary><h2 id="h-owner"><i class="ovg-fill" data-ov-icon="pencil" aria-hidden="true"></i> Edit this ${what}</h2><span class="ovv-fine">Title, ${kind === 'vod' ? 'description, ' : ''}who can see it, labels</span></summary>
-<form class="ovv-owner-form" method="post" action="${action}/manage">
+        return html`<details class="ovv-panel ovv-owner" id="manage"><summary><h2 id="h-owner"><i class="ovg-fill" data-ov-icon="pencil" aria-hidden="true"></i> Edit this ${what}</h2><span class="ovv-fine">${fullManage ? `Title, ${kind === 'vod' ? 'description, ' : ''}who can see it, labels` : 'Your chapters'}</span></summary>
+${fullManage ? html`<form class="ovv-owner-form" method="post" action="${action}/manage">
 <label class="ovv-field"><span>Title</span><input name="title" type="text" maxlength="200" value="${item.title || ''}" required></label>
 ${kind === 'vod' ? html`<label class="ovv-field"><span>Description</span><textarea name="description" rows="3" maxlength="2000">${item.description || ''}</textarea></label>` : ''}
 ${visibilityChoices(item.visibility || 'public')}
 ${labelsUi.picker(item, { what: `the ${what}`, id: `labels-${kind}` })}
 <button class="ovv-btn ovv-btn--primary" type="submit">Save changes</button>
-</form>
+</form>` : ''}
+${kind === 'vod' && showChapters ? html`<form class="ovv-owner-form" method="post" action="/v/${id}/chapters">
+<label class="ovv-field"><span>Chapters</span><textarea name="chapters_text" rows="6" maxlength="20000" placeholder="0:00 First chapter">${chaptersText}</textarea></label>
+<p class="ovv-fine">One chapter per line: the time, then the title (for example <code>12:30 Building the robot</code>). Saving replaces the automatic chapters on the watch page, the seek bar and the downloads. Leave it empty and save to remove yours and go back to automatic.</p>
+<button class="ovv-btn ovv-btn--primary" type="submit">Save chapters</button>
+</form>` : ''}
 </details>`;
     }
 
@@ -1235,11 +1468,11 @@ ${labelsUi.picker(item, { what: `the ${what}`, id: `labels-${kind}` })}
 
     // ── Uploads: /upload, /u/:id, /me/videos (server/video/upload-routes.js) ──
     const uploadCard = mountUploadPages(r, { ctx, page, notFound, signedIn, ownerOf, mustSignIn, sameSite, isStaff, visibilityOptions, visibilityLabel, durationLabel, dateLabel, httpsUrl, fileOf, hlsAttrs, grid, card, renderCaptionsVtt, renderChaptersVtt, vttTime, sendVtt, notFoundVtt, playlistForm, upNext, whatItIs, shareButton, renderVod, renderClip,
-        titleLine, watchFacts, watchAbout, watchMore, visibilityChoices, visibilityBadge, editButton, partyLink, likeButton, likesOf });
+        titleLine, watchFacts, watchAbout, watchMore, visibilityChoices, visibilityBadge, editButton, partyLink, likeButton, likesOf, parseClock, videoLd });
 
     // ── Downloads: /v/:id/download/:file and /c/:id/download/:file (server/video/downloads.js) ──
-    mountDownloads(r, { live, chat, ownView, asPerson, notFound, base, httpsUrl, log, fetchImpl: ctx.fetchImpl || globalThis.fetch,
-        transcriptSegments, moments, chapters, chatMessageRows, renderCaptionsVtt, renderChaptersVtt });
+    mountDownloads(r, { live, chat, ownView, currentItem, asPerson, notFound, base, httpsUrl, log, storedChapters: storedChaptersOf, media: ctx.media, videoAi: ctx.videoAi, fetchImpl: ctx.fetchImpl || globalThis.fetch,
+        transcriptSegments, chatMessageRows, renderCaptionsVtt, renderChaptersVtt });
 
     // ── Playlist page pieces ───────────────────────────────
     // The playlist button says Playlist (12-09: beside the network's Save, two buttons read Save on the watch page).
@@ -1494,7 +1727,7 @@ ${labelsUi.picker(item, { what: `the ${what}`, id: `labels-${kind}` })}
                 ...(listed.length ? [seo.jsonLd.itemList('Latest stream recordings on OpenVibe.Video', listed, { url: `${base}/` })] : []),
             ],
             body: html`<div class="ovv-app-home">
-<header class="ovv-app-head"><h1>${signedIn(req) ? 'Your video feed' : 'Videos from OpenVibe'}</h1>${signedIn(req) ? '' : html`<a class="ovv-feed-signin" href="/auth/login?next=%2F">Sign in</a>`}</header>
+<header class="ovv-app-head"><h1>${signedIn(req) ? 'Your video feed' : 'Watch OpenVibe recordings, catch up on streams, or upload a video to share.'}</h1>${signedIn(req) ? '' : html`<a class="ovv-feed-signin" href="/auth/login?next=%2F">Sign in</a>`}</header>
 <nav class="ovv-feed-chips" aria-label="Video feed">
 ${[['all', 'All'], ['streams', 'Streams'], ['clips', 'Clips'], ['uploads', 'Uploads'], ['following', 'Following']].map(([key, label]) => html`<a href="${key === 'all' ? '/' : `/?feed=${key}`}"${feedKind === key ? html` aria-current="page"` : ''}>${label}</a>`)}
 </nav>
@@ -1606,6 +1839,20 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         });
     });
 
+    // The docs list is generated from Video's own OpenAPI read-only operation table.
+    r.get('/docs', (req, res) => {
+        return page(req, res, {
+            index: true,
+            title: 'OpenVibe.Video API documentation',
+            description: 'Find watchable videos and a person’s public playlists, without signing in.',
+            body: html`<h1>Public Video API</h1>
+<p>Find videos anyone with the link can watch, discover recent videos, and view public playlists. These reads do not require sign-in.</p>
+<p><a href="/openapi.json">OpenAPI 3.1 description (JSON)</a></p>
+<ul>${Object.entries(PUBLIC_READS).map(([route, read]) => html`<li><code>GET ${route}</code><br>${read.summary}. ${read.description}</li>`)}</ul>
+<p>Use the returned watch-page link to open a video. This API does not edit videos or playlists and does not return private videos.</p>`,
+        });
+    });
+
     // ── What shipped: the shared update log, as on every OpenVibe site (MediaHub's log: Video and Download ship together) ──
     r.get('/updates', (req, res) => page(req, res, {
         index: true,
@@ -1615,53 +1862,113 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
     }));
 
     // ── WebVTT tracks ───────────────────────────────────────
+    /** Recording-track authority re-read at send time (21:52): the translation/sound fetches
+     *  take long enough for a revocation to land, and bytes in hand must not ship on the
+     *  entry-time decision. Public right now serves (revalidating for anonymous reads);
+     *  otherwise only the viewer's own authorized view of the recording serves, private. */
+    async function vodTrackDecision(req, res, id) {
+        // As the viewer first (22:03): an anonymous read 404s a private recording, which must
+        // not stop the authorized owner here -- ownView is the check that can say yes.
+        if (signedIn(req)) {
+            let own = await ownView(req, res, 'vod', id).catch(() => null);
+            if (!own || !own.vod) own = await ownView(req, res, 'vod', id, { subjectEditor: true }).catch(() => null);
+            // The owner check is the authenticated fresh read above (vodAs ?fresh=1) and
+            // must carry ITS proof on that exact response (01:09): until corrected Live
+            // #1509 is deployed the answer may still come from the warm shared cache.
+            if (own && own.vod) return { serve: own._freshProof === true, cacheable: false };
+        }
+        const again = await live.currentVod(id).catch(() => null);
+        const vod = again && again.vod;
+        if (!vod || again._freshProof !== true) return { serve: false, cacheable: false };
+        // Unlisted serves anyone with the link, like public -- but only public is ever
+        // shared-cacheable (main's restrictedBytes rule); private refuses here.
+        if (vod.visibility === 'public') return { serve: true, cacheable: !signedIn(req) };
+        if (vod.visibility === 'unlisted') return { serve: true, cacheable: false };
+        return { serve: false, cacheable: false };
+    }
+
     r.get('/v/:id/captions.vtt', async (req, res) => {
         const id = String(req.params.id || '');
         if (!live.isId(id)) return notFoundVtt(req, res);
-        const data = await live.vod(id);
-        if (!data || !data.vod) return notFoundVtt(req, res);
+        // The entry gate is the page's own access policy (currentItem): public and unlisted
+        // serve signed-out, a private recording serves only its verified owner -- an
+        // ownership-only gate here would refuse the advertised unlisted access.
+        const entryVod = await currentItem(req, res, 'vod', id);
+        if (!entryVod) return notFoundVtt(req, res);
+        const data = { vod: entryVod };
+        // A translation language proxies Media's stored track (M35); the source language
+        // (or no ask) serves Live's transcript below. Unknown languages 404 — a track is
+        // never relabelled, and an invalid tag is rejected, not answered with source text (20:53).
+        const langAsk = req.query && req.query.lang != null && String(req.query.lang) !== '';
+        const reqLang = langAsk ? cleanVodLang(req.query.lang) : null;
+        if (langAsk && !reqLang) return notFoundVtt(req, res);
+        if (reqLang) {
+            const { entries, sourceLang } = await vodCaptionLangs(data.vod, await viewerTokenFor(req, res));
+            // Full canonical tag first (05:45): only an exact source-tag ask falls
+            // through to the source transcript; a stored variant (en-GB) proxies its
+            // own track, and an unstored variant 404s instead of returning English.
+            const isSource = sourceLang && reqLang === sourceLang;
+            if (!isSource) {
+                if (!entries.some((e) => cleanVodLang(e.lang) === reqLang) || !ctx.media || !ctx.media.vodCaptionsText) return notFoundVtt(req, res);
+                const text = await ctx.media.vodCaptionsText(id, reqLang, await viewerTokenFor(req, res));
+                if (!text) return notFoundVtt(req, res);
+                const decided = await vodTrackDecision(req, res, id);
+                return decided.serve ? sendVtt(res, text, !decided.cacheable) : notFoundVtt(req, res);
+            }
+        }
         const segs = transcriptSegments(data.vod);
         if (!segs.length) return notFoundVtt(req, res);
         // What was heard rides along: "[laughter]", "[applause]", "[music]". Live down or an older Live: speech only.
         let sounds = [];
         try { const out = await live.vodSounds(id); sounds = soundCues(out && out.cues); } catch { sounds = []; }
-        return sendVtt(res, renderCaptionsVtt(withSounds(segs, sounds)));
+        const decided = await vodTrackDecision(req, res, id);
+        return decided.serve ? sendVtt(res, renderCaptionsVtt(withSounds(segs, sounds)), !decided.cacheable) : notFoundVtt(req, res);
+    });
+
+    r.get('/c/:id/chapters.vtt', async (req, res) => {
+        const id = String(req.params.id || '');
+        if (!live.isId(id)) return notFoundVtt(req, res);
+        // Current access for BOTH objects at serve time (re-check 10:57): the clip and its source
+        // recording are re-read now (as the viewer when signed in, fresh when not), never from the
+        // stale-revalidate cache — a source that just went private yields no track, however warm
+        // the cache was while it was public.
+        const clip = await currentItem(req, res, 'clip', id);
+        if (!clip || !clip.vod_id || !live.isId(String(clip.vod_id))) return notFoundVtt(req, res);
+        const sourceVod = await currentItem(req, res, 'vod', String(clip.vod_id));
+        if (!sourceVod) return notFoundVtt(req, res);
+        // The same authorized context the access check used (re-check 11:24): a private source's
+        // automatic chapters are read as the viewer, exactly as downloads read them.
+        const resolved = await resolveChapters({ id: String(clip.vod_id), vod: sourceVod, live, chat, own: signedIn(req), asPerson: signedIn(req) ? (fn) => asPerson(req, res, fn) : null, stored: await storedChaptersOf(clip.vod_id) }).catch(() => null);
+        const rows = clipChaptersOf(resolved && resolved.chapters, clip);
+        if (!rows.length) return notFoundVtt(req, res);
+        // One playback window bounds selection and rendering alike; viewer-authorized bytes are
+        // private, no-store.
+        const win = clipWindowOf(clip);
+        return sendVtt(res, renderChaptersVtt(rows, win ? win.stop - win.start : 0), restrictedBytes(req, clip, sourceVod));
     });
 
     r.get('/v/:id/chapters.vtt', async (req, res) => {
         const id = String(req.params.id || '');
         if (!live.isId(id)) return notFoundVtt(req, res);
-        const data = await live.vod(id);
-        if (!data || !data.vod) return notFoundVtt(req, res);
-        const agent = await settle(live.agentSteps(id));
-        if (agent && Array.isArray(agent.steps)) {
-            const list = agent.steps.filter((s) => s.status === 'started' && Number.isFinite(Number(s.offset_seconds)))
-                .map((s) => ({ offset_seconds: Number(s.offset_seconds), description: s.title }));
-            return list.length ? sendVtt(res, renderChaptersVtt(list, data.vod.duration_seconds)) : notFoundVtt(req, res);
-        }
-        let mems = [];
-        try {
-            const m = await live.vodMemories(id);
-            mems = chapters(moments(m && m.memories), data.vod.duration_seconds);
-        } catch { mems = []; }
-        if (!mems.length) return notFoundVtt(req, res);
-        return sendVtt(res, renderChaptersVtt(mems, data.vod.duration_seconds));
+        // One current-access read (re-check 10:57): the same gate as the watch page and downloads —
+        // fresh/as the viewer, subject-verified for a private recording — and automatic chapters are
+        // read with the viewer's credentials, so after Clear the owner gets the automatic list the
+        // page shows, not an empty track. Viewer-authorized bytes are private, no-store.
+        const vod = await currentItem(req, res, 'vod', id);
+        if (!vod) return notFoundVtt(req, res);
+        const viewer = signedIn(req);
+        const resolved = await resolveChapters({ id, vod, live, chat, own: viewer, asPerson: viewer ? (fn) => asPerson(req, res, fn) : null, stored: await storedChaptersOf(id) });
+        if (!resolved.chapters.length) return notFoundVtt(req, res);
+        const decided = await vodTrackDecision(req, res, id);
+        return decided.serve ? sendVtt(res, renderChaptersVtt(resolved.chapters, vod.duration_seconds), !decided.cacheable) : notFoundVtt(req, res);
     });
 
     /** The recording a numbered address names: public, or the signed-in owner's own view. Null (and 404) when neither. */
     async function vodForRedirect(req, res, id) {
         if (!live.isId(id)) { notFound(req, res); return null; }
         let data = await live.vod(id);
-        if (!data || !data.vod) data = await ownView(req, res, 'vod', id);
+        if (!data || !data.vod) data = await ownView(req, res, 'vod', id, { subjectEditor: true });
         if (!data || !data.vod) { notFound(req, res); return null; }
-        return data;
-    }
-    /** The clip a numbered address names: public, or the signed-in owner's own view. Null (and 404) when neither. */
-    async function clipForRedirect(req, res, id) {
-        if (!live.isId(id)) { notFound(req, res); return null; }
-        let data = await live.clip(id);
-        if (!data || !data.clip) data = await ownView(req, res, 'clip', id);
-        if (!data || !data.clip) { notFound(req, res); return null; }
         return data;
     }
     /**
@@ -1696,7 +2003,7 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         let data = await live.vod(id);
         let ownOnly = false;
         if (!data || !data.vod) {
-            data = await ownView(req, res, 'vod', id);
+            data = await ownView(req, res, 'vod', id, { subjectEditor: true });
             ownOnly = true;
         }
         if (!data || !data.vod) return notFound(req, res);
@@ -1707,7 +2014,43 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         // video's, at the second this part starts (owner, 2026-10-27: "a single vod … that seeks just fine").
         const rec = vod.recording;
         if (rec && rec.joined && live.isId(rec.vod_id) && String(rec.vod_id) !== id) {
-            const t = Math.max(0, Math.floor(Number(rec.start_sec || 0) + (Number(req.query.t) > 0 ? Number(req.query.t) : 0)));
+            // The moment survives the redirect in every seek form (M57): plain seconds into this part as
+            // before; a wall-clock date mapped through this part's stream offset and clamped to the part
+            // (never guessed across the gaps before/after it); a relative -Ns counted from the whole
+            // video's end, the destination item.
+            const startSec = Math.max(0, Number(rec.start_sec) || 0);
+            const rawT = String(req.query.t || '').trim();
+            let t = startSec;
+            if (/^\d+(?:\.\d+)?$/.test(rawT)) t = startSec + Math.max(0, Number(rawT));
+            else {
+                const rel = /^-((?:\d+(?:\.\d+)?))s$/.exec(rawT);
+                const wholeDur = Number(rec.duration_seconds);
+                const when = utcSeconds(rawT);
+                if (rel && Number.isFinite(wholeDur) && wholeDur > 0) t = Math.max(0, wholeDur - Number(rel[1]));
+                else if (Number.isFinite(when)) {
+                    // A part row need not carry the stream's start or its own offset: both are on the
+                    // whole recording (its row, and this part's entry in recording.parts). The seek is
+                    // translated only when this part's timing is verified -- stream start, part offset
+                    // and part duration all known (re-check 17:06); otherwise it lands at the part's
+                    // known start, never at a guessed translation (missing offset as 0, unknown
+                    // duration as unbounded).
+                    const selfPart = Array.isArray(rec.parts) ? rec.parts.find((x) => x && String(x.vod_id) === id) : null;
+                    const offRaw = vod.stream_offset_sec != null ? vod.stream_offset_sec : (selfPart && selfPart.stream_offset_sec);
+                    const durRaw = vod.duration_seconds != null ? vod.duration_seconds : (selfPart && selfPart.duration_sec);
+                    const partOff = offRaw == null || String(offRaw).trim() === '' ? NaN : Number(offRaw);
+                    const partDur = durRaw == null ? NaN : Number(durRaw);
+                    let streamStart = utcSeconds(vod.stream_started_at);
+                    if (!Number.isFinite(streamStart)) {
+                        const wholeVod = await live.vod(rec.vod_id).catch(() => null);
+                        streamStart = utcSeconds(wholeVod && wholeVod.vod && wholeVod.vod.stream_started_at);
+                    }
+                    if (Number.isFinite(streamStart) && Number.isFinite(partOff) && partOff >= 0 && Number.isFinite(partDur) && partDur > 0) {
+                        const inPart = when - streamStart - partOff;
+                        t = startSec + Math.min(Math.max(inPart, 0), partDur);
+                    }
+                }
+            }
+            t = Math.max(0, Math.floor(t));
             const q = new URLSearchParams();
             if (t) q.set('t', String(t));
             if (req.query.list) q.set('list', String(req.query.list));
@@ -1715,15 +2058,21 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         }
         if (vod && vod.ai_overview) vod.ai_overview = String(vod.ai_overview).trim() || null;
         const manageable = mayManage(req, 'vod', vod);
+        const chapterEditor = chapterEditorOf(req, vod);
         const clips = Array.isArray(data.clips) ? data.clips.filter((c) => c && c.visibility !== 'private') : [];
 
         const segs = transcriptSegments(vod);
+        const translations = segs.length ? await translationEntriesFor({ media: ctx.media, videoAi: ctx.videoAi }, 'vod', vod, await viewerTokenFor(req, res)) : [];
+        const captionLangs = segs.length ? await vodCaptionLangs(vod, await viewerTokenFor(req, res)) : { entries: [], sourceBase: null, sourceLang: null };
+        const translationTracks = captionLangs.entries.filter((e) => !captionLangs.sourceLang || cleanVodLang(e.lang) !== captionLangs.sourceLang);
         // Chapters, comments, chat replay, the playlist form and up next do not depend on each other: asked together
         // (one after another, five services' answers in turn, the page's p95 was 581 ms on 2026-10-17).
         const fail = Symbol('failed');
-        const [m, cm, replay, saveForm, up, hist, more, agent, ownerReal] = await Promise.all([
-            // A private recording's moments are Live's answer to its owner only.
-            Promise.resolve().then(() => (ownOnly ? asPerson(req, res, (token) => live.vodMemoriesAs(token, id)) : live.vodMemories(id))).catch(() => fail),
+        const storedChapters = await storedChaptersOf(id);
+        const chapterAnswer = resolveChapters({ id, vod, live, chat, own: ownOnly, asPerson: ownOnly ? (fn) => asPerson(req, res, fn) : null, stored: storedChapters })
+            .catch(() => ({ chapters: [], counts: { ai: 0, rundown: 0, events: 0, own: 0 } }));
+        const [chapterRes, cm, replay, saveForm, up, hist, more, agent, ownerReal] = await Promise.all([
+            chapterAnswer,
             Promise.resolve().then(() => liveThread(req, res, 'vod', id)).catch(() => fail),
             Promise.resolve().then(() => chat.chatReplay(vod.stream_id)).catch(() => fail),
             playlistForm(req, 'vod', id),
@@ -1735,11 +2084,12 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
             Promise.resolve().then(() => (ownOnly ? asPerson(req, res, (token) => live.agentStepsAs(token, id)) : live.agentSteps(id))).catch(() => fail),
             ownerRealOf(req, res, 'vod', id, vod),
         ]);
-        let mems = [];
-        try { if (m !== fail) mems = chapters(moments(m && m.memories), vod.duration_seconds); } catch { mems = []; }
+        const mems = chapterRes.chapters || [];
         const agentSteps = agent !== fail && agent && Array.isArray(agent.steps) ? agent.steps : null;
-        if (agentSteps) mems = agentSteps.filter((s) => s.status === 'started' && Number.isFinite(Number(s.offset_seconds)))
-            .map((s) => ({ offset_seconds: Number(s.offset_seconds), description: String(s.title || '').slice(0, 120) }));
+        const chapterNote = chapterRes.counts.own || chapterRes.counts.rundown || chapterRes.counts.events
+            ? chapterSourceNote(chapterRes.counts) : '';
+        const ownChaptersText = (storedChapters && storedChapters.length ? storedChapters : mems)
+            .map((c) => `${fmtChapterTime(c.offset_seconds)} ${c.description}`).join('\n');
         let threadUrl = null;
         if (cm !== fail) threadUrl = httpsUrl(cm && cm.thread && cm.thread.url);
         const commentsHtml = await liveThreadHtml(req, res, 'vod', id, watchPath, cm === fail ? null : cm);
@@ -1752,7 +2102,16 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         const unlisted = vod.visibility === 'unlisted';
         const channelName = vod.display_name || vod.username || null;
         const liveChannel = `${livePublic}/@${vod.username}`;
-        const facts = watchFacts(publicViewsOf(vod), streamDate(vod.stream_started_at) || vod.created_at, vod.duration_seconds, vod.visibility, ownerReal && ownerReal.watched != null ? ownerReal.watched : null, ownerReal);
+        const facts = watchFacts(publicViewsOf(vod), streamDate(vod.stream_started_at) || vod.created_at, vod.duration_seconds, vod.visibility, watchedOf(ownerReal), resumedFactOf(vod), ownerReal);
+        const joinedParts = verifiedPartsOf(vod);
+        // Between verified parts, a positive stream gap gets a quiet row of its own (M72, plan-continuity):
+        // how long the broadcast was away, and why when the producer said. Display only, never a link.
+        const partsList = joinedParts.length >= 2 ? html`<div class="ovv-about-parts"><h3>Parts</h3>${joinedParts.map((p, i) => {
+            const prev = joinedParts[i - 1];
+            const gapSec = !prev ? 0 : p.gapBefore != null ? p.gapBefore : p.index === prev.index + 1 ? Math.max(0, p.streamOffset - (prev.streamOffset + prev.duration)) : 0;
+            const gapRow = prev && Number.isFinite(gapSec) && gapSec > 0 ? html`<span class="ovv-about-part-gap">Gap · ${durationWords(gapSec)}${p.reason ? html` · ${p.reason}` : ''}</span>` : '';
+            return html`${gapRow}<a href="${watchPath}${watchPath.includes('?') ? '&' : '?'}t=${Math.round(p.start * 1000) / 1000}">Part ${i + 1} · ${clock(p.start)} · ${durationWords(p.duration)}</a>`;
+        })}</div>` : '';
 
         const nextAttr = up.nextUrl ? html` data-ovv-next="${up.nextUrl}"` : '';
         const viewAttr = html` data-ovv-view="${livePublic}/api/views/vod/${id}"`;
@@ -1786,45 +2145,60 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         if (channelName) moreItems.push({ href: liveChannel, icon: 'live', label: 'Channel on OpenVibe.Live', hint: 'Live streams and chat' });
         if (threadUrl) moreItems.push({ href: threadUrl, icon: 'chat', label: 'Discuss on OpenVibe.Community' });
         // Chat replay, chapters and the transcript, beside the player.
-        const side = companion({ kind: 'vod', id, watchId: vod.watch_id || null, chat: chatRows, chapters: mems, transcript: segs, long: Number(vod.duration_seconds) >= 3600 });
+        const side = companion({ kind: 'vod', id, watchId: vod.watch_id || null, chat: chatRows, chapters: mems, transcript: segs, long: Number(vod.duration_seconds) >= 3600,
+            ...(chapterNote ? { notes: { chapters: chapterNote } } : {}) });
         const likes = await likesOf(req, 'vod', id);
+        if (seekRedirect(req, res, watchPath, seekOffset(req.query.t, vod.stream_started_at, vod.duration_seconds))) return;
+        // A chapter moment (M45): ?t= on a chapter makes this page the moment's own (title, description,
+        // canonical, strip), exactly where the VideoObject and its Clip parts are emitted.
+        // Only a listed, currently-public recording has moment pages (re-check): the same conditions that
+        // index the page, plus the fresh read's own visibility. Fail closed: anything else is the plain page.
+        let moment = !unlisted && !ownOnly && !thin && !vod.is_recording && vod.visibility === 'public' ? momentAt(mems, req.query.t, segs) : null;
+        if (moment) {
+            // The page's own read above is the cached public one: only a fresh read's public verdict
+            // makes this a moment page right now (fail closed on any doubt).
+            const fresh = await currentItem(req, res, 'vod', id).catch(() => null);
+            if (!fresh || fresh.visibility !== 'public') moment = null;
+        }
+        const pageTitle = watchTitle(vod.title || 'Stream recording', vod.username, vod.created_at);
         return page(req, res, {
             index: !unlisted && !ownOnly && !thin,
             noindex: unlisted || ownOnly || thin,
             ...(ownOnly ? { cache: cache.htmlHeaders({ private: true }) } : {}),
-            title: watchTitle(vod.title || 'Stream recording', vod.username, vod.created_at),
+            title: moment ? `${moment.title} — ${pageTitle}` : pageTitle,
             styles: ['kit.css', 'thread.css', 'thread-inline.css'],
-            description: about,
-            canonical: `${base}${watchPath}`,
+            description: moment ? (moment.excerpt ? `${moment.title}: ${moment.excerpt}` : moment.title) : about,
+            canonical: moment ? `${base}${watchPath}${watchPath.includes('?') ? '&' : '?'}t=${moment.start}` : `${base}${watchPath}`,
             ...(ownOnly || vod.is_recording ? {} : {
                 jsonLd: videoLd({ base, path: watchPath, item: vod, title: vod.title || 'Stream recording', description: about, chapterList: mems }),
-                image: httpsUrl(vod.thumbnail_url) || undefined, ogType: 'video.other',
+                image: thumbVariant(vod.thumbnail_url) || undefined, ogType: 'video.other',
             }),
             // ov-thread.js joins the comment box with the shared composer (GIFs, emoji, the + sheet, voice; the owner, 12-05:
             // "use unified"), keeping the look of the comments under videos.
-            sharedScripts: ['ov-views.js', 'ov-float.js', 'ov-thread.js'],
-            scripts: ['js/vod-pip.js', 'js/vod-stage.js', 'js/video.js', 'js/comments.js'],
+            sharedScripts: ['ov-views.js', 'ov-float.js', 'ov-thread.js', ...PREFS_SHARED, ...TIMELINE_SHARED],
+            scripts: ['js/vod-pip.js', 'js/vod-stage.js', 'js/video.js', 'js/video-prefs.js', 'js/video-timeline.js', 'js/comments.js'],
             localStyles: [...(manageable ? ['css/labels.css'] : [])],
             player: true,
             body: html`<div class="ovv-watch ovv-watch--vod">
 <div class="ovv-col ovv-col--main">
 <div class="ovv-stage">
-${savedNotice(req)}${ownOnly ? notice('Private: only you (and OpenVibe staff) can see this recording.', 'info') : ''}
-<div class="ovv-player-wrap"${labelsUi.attrs(labelsUi.inForce(vod), { owner: vod.username, opened: true })}><video class="ovv-player" data-ov-player${miniAttr(vod.title || 'Stream recording', channelName || vod.username, watchPath, fileOf(vod))} controls preload="metadata" playsinline${posterAttr(httpsUrl(vod.thumbnail_url))}${avatarAttr(vod.username, config.networkUrl)}${shapeAttr} src="${fileOf(vod) || ''}" data-ovv-video${viewsRefAttr}${nextAttr}${viewAttr}${hlsAttr}>${segs.length ? html`<track kind="captions" label="Transcript (AI)" src="/v/${id}/captions.vtt" default>` : ''}${mems.length && !ownOnly ? html`<track kind="chapters" src="/v/${id}/chapters.vtt">` : ''}</video>${pipsTag(pips)}${stageTag(vod.stage_tape, config.video.botUrl)}${agentSteps ? html`<div class="ovv-agent-overlay" data-ovv-agent="${JSON.stringify(agentSteps.map((s) => ({ at: Number(s.offset_seconds), title: s.title, status: s.status, tests: s.tests, cost: s.cost_usd })))}"><strong>AI agent</strong><span class="ovv-agent-task">${agent.task || vod.title}</span><span class="ovv-agent-current" aria-live="polite">Waiting for the first step</span><span class="ovv-agent-ticks" aria-label="Step timeline"></span><span class="ovv-agent-meta"></span></div>` : ''}</div>
+${savedNotice(req)}${req.query.chapters === 'saved' ? notice('Your chapters are saved.', 'ok') : ''}${req.query.chapters === 'cleared' ? notice('Your chapters were removed; the automatic chapters are back.', 'ok') : ''}${ownOnly ? notice('Private: only you (and OpenVibe staff) can see this recording.', 'info') : ''}
+<div class="ovv-player-wrap"${labelsUi.attrs(labelsUi.inForce(vod), { owner: vod.username, opened: true })}><video class="ovv-player" data-ov-player${miniAttr(vod.title || 'Stream recording', channelName || vod.username, watchPath, fileOf(vod))} controls preload="metadata" playsinline${posterAttr(httpsUrl(vod.thumbnail_url))}${avatarAttr(vod.username, config.networkUrl)}${shapeAttr} src="${fileOf(vod) || ''}" data-ovv-video${viewsRefAttr}${nextAttr}${viewAttr}${hlsAttr}>${segs.length ? html`<track kind="captions" label="Transcript (AI)" src="/v/${id}/captions.vtt" default>` : ''}${raw(translationTracks.map((e) => html`<track kind="captions" srclang="${e.lang}" label="Captions (${langNameOf(e.lang)})" src="/v/${id}/captions.vtt?lang=${encodeURIComponent(e.lang)}">`).join(''))}${mems.length && !ownOnly ? html`<track kind="chapters" src="/v/${id}/chapters.vtt">` : ''}</video><div class="ovv-timelinebar"${timelineBarAttrs(vod, config.media.publicUrl, mems)}></div>${pipsTag(pips)}${stageTag(vod.stage_tape, config.video.botUrl)}${agentSteps ? html`<div class="ovv-agent-overlay" data-ovv-agent="${JSON.stringify(agentSteps.map((s) => ({ at: Number(s.offset_seconds), title: s.title, status: s.status, tests: s.tests, cost: s.cost_usd })))}"><strong>AI agent</strong><span class="ovv-agent-task">${agent.task || vod.title}</span><span class="ovv-agent-current" aria-live="polite">Waiting for the first step</span><span class="ovv-agent-ticks" aria-label="Step timeline"></span><span class="ovv-agent-meta"></span></div>` : ''}</div>
 <div class="ovv-head">
 ${titleLine('Stream recording', vod.title || 'Stream recording')}
+${momentStrip(moment)}
 ${labelsUi.chips(labelsUi.inForce(vod))}
 ${partNav}
 ${manageable ? ownerBar('vod', id, vod, !owns(req, 'vod', vod)) : ''}
 <div class="ovv-head-row">
 ${channelRow(vod.username, channelName, vod.follower_count)}
-<div class="ovv-actions-shell"><div class="ovv-actions">${likeButton(likes, 'vod', id)}${raw(saveButton('vod', id, vod.title || 'Stream replay', `${base}${watchPath}`))}${raw(shareButton({ cls: 'ovv-btn', url: `${base}${watchPath}`, title: vod.title || 'Stream recording', text: about, image: httpsUrl(vod.thumbnail_url) || '', timeFrom: '.ovv-player' }))}${saveForm}${downloadMenu({ kind: 'vod', id, item: vod, has: { transcript: segs.length, chat: chatRows ? chatRows.rows.length + chatRows.leftOut : 0, chapters: mems.length } })}${ownOnly ? '' : clipAction(req, id, vod)}${watchMore({ path: watchPath, kind: 'vod', items: moreItems, download: true, extras: html`${partyLink(watchPath, vod.title || 'Stream recording', vod)}${raw(askAgent({ text: `About the video “${vod.title || 'Stream recording'}” on OpenVibe.Video (${base}${watchPath}): ` }))}` })}</div></div>
+<div class="ovv-actions-shell"><div class="ovv-actions">${likeButton(likes, 'vod', id)}${raw(saveButton('vod', id, vod.title || 'Stream replay', `${base}${watchPath}`))}${raw(shareButton({ cls: 'ovv-btn', url: `${base}${watchPath}`, title: vod.title || 'Stream recording', text: about, image: thumbVariant(vod.thumbnail_url) || '', timeFrom: '.ovv-player' }))}${saveForm}${downloadMenu({ kind: 'vod', id, item: vod, has: { transcript: segs.length, chat: chatRows ? chatRows.rows.length + chatRows.leftOut : 0, chapters: mems.length, translations } })}${ownOnly ? '' : clipAction(req, id, vod)}${watchMore({ path: watchPath, kind: 'vod', items: moreItems, download: true, extras: html`${partyLink(watchPath, vod.title || 'Stream recording', vod)}${raw(askAgent({ text: `About the video “${vod.title || 'Stream recording'}” on OpenVibe.Video (${base}${watchPath}): ` }))}` })}</div></div>
 </div>
 ${vod.is_recording ? html`<p class="ovv-recording" role="status"><i class="ovg-fill" data-ov-icon="circle" aria-hidden="true"></i> This recording is still in progress. <a href="${liveChannel}">Watch the live channel</a>.</p>` : ''}
 </div>
 </div>
-${manageable ? ownerPanel('vod', id, vod) : ''}
-${watchAbout({ related: vod.title, facts, description: vod.description || about, ai: vod.ai_overview, chapters: side && mems && mems.length ? [] : mems, path: watchPath, tags: Array.isArray(vod.tags) ? vod.tags : [], from: channelName ? html`<p class="ovv-about-from">Streamed live on <a href="${liveChannel}"><span${markAttr({ username: vod.username })}>${channelName}</span>'s OpenVibe.Live channel</a>${vod.stream_category ? html`, in ${String(vod.stream_category).charAt(0).toUpperCase()}${String(vod.stream_category).slice(1)}` : ''}.</p>` : '' })}
+${manageable || chapterEditor ? ownerPanel('vod', id, vod, ownChaptersText, chapterEditor, manageable) : ''}
+${watchAbout({ related: vod.title, facts, description: vod.description || about, ai: vod.ai_overview, parts: partsList, chapters: side && mems && mems.length ? [] : mems, path: watchPath, tags: Array.isArray(vod.tags) ? vod.tags : [], from: channelName ? html`<p class="ovv-about-from">Streamed live on <a href="${liveChannel}"><span${markAttr({ username: vod.username })}>${channelName}</span>'s OpenVibe.Live channel</a>${vod.stream_category ? html`, in ${String(vod.stream_category).charAt(0).toUpperCase()}${String(vod.stream_category).slice(1)}` : ''}.</p>` : '' })}
 <section class="ovv-panel ovv-comments">${commentsHtml}</section>
 </div>
 <aside class="ovv-col ovv-col--side">
@@ -1840,42 +2214,52 @@ ${more || ''}
     // ── Clip watch page ─────────────────────────────────────
     r.get('/c/:id', async (req, res) => {
         const id = String(req.params.id || '');
-        const data = await clipForRedirect(req, res, id);
-        if (!data) return undefined;
-        if (!data.clip.watch_id) return renderClip(req, res, id);
-        return watchRedirect(res, data.clip.watch_id, req.query);
+        if (!live.isId(id)) return notFound(req, res);
+        const clip = await currentItem(req, res, 'clip', id);
+        if (!clip) return notFound(req, res);
+        if (!clip.watch_id) return renderClip(req, res, id, clip);
+        res.set('Cache-Control', cache.htmlHeaders({ private: true }));
+        return watchRedirect(res, clip.watch_id, req.query);
     });
 
     /** A clip's watch page, rendered (as /watch?v=<watch id>, or by its number until it has an id). */
-    async function renderClip(req, res, id) {
+    async function renderClip(req, res, id, authorizedClip = null) {
         id = String(id || '');
         if (!live.isId(id)) return notFound(req, res);
 
-        let data = await live.clip(id);
-        let ownOnly = false;
-        if (!data || !data.clip) {
-            data = await ownView(req, res, 'clip', id);
-            ownOnly = true;
-        }
-        if (!data || !data.clip) return notFound(req, res);
-        const clip = data.clip;
-        // The page's one address: /watch?v=<watch id> (the numbered page redirects here until an id exists).
-        const watchPath = clip.watch_id ? `/watch?v=${clip.watch_id}` : `/c/${id}`;
-        if (clip && clip.ai_overview) clip.ai_overview = String(clip.ai_overview).trim() || null;
+        // Playback, the transcript companion, and the menu must refer to one authorized
+        // object. Never use a warmed catalog clip if the current item is gone or unreadable.
+        let clip = authorizedClip || await currentItem(req, res, 'clip', id);
+        if (!clip) return notFound(req, res);
+        const ownOnly = clip.visibility === 'private';
+        let watchPath = clip.watch_id ? `/watch?v=${clip.watch_id}` : `/c/${id}`;
+        if (clip.ai_overview) clip.ai_overview = String(clip.ai_overview).trim() || null;
         const manageable = mayManage(req, 'clip', clip);
+        const currentSource = clip.vod_id && live.isId(String(clip.vod_id))
+            ? await currentItem(req, res, 'vod', String(clip.vod_id)) : null;
+        // A clip whose linked source is now unreadable still has its own player, but no
+        // source link or download offers. A standalone clip is judged on the clip alone.
+        let downloadsOk = !clip.vod_id || !!currentSource;
+        // The freshness-proven reads (23:20): both exact responses must carry the proof
+        // header -- against a Live that ignores ?fresh=1 they can still answer from its
+        // warm shared cache, and no shared marker or generic no-store counts as proof.
+        const freshClipData = live.currentClip ? await live.currentClip(id).catch(() => null) : null;
+        const freshClip = freshClipData && freshClipData.clip;
+        const sameSource = Boolean(freshClip && clip.vod_id && Number(freshClip.vod_id) === Number(clip.vod_id));
+        const freshSourceData = sameSource && live.isId(String(freshClip.vod_id))
+            ? await live.currentVod(Number(freshClip.vod_id)).catch(() => null)
+            : null;
+        const freshSourceVod = freshSourceData && freshSourceData.vod;
+        const freshSupported = Boolean(freshClipData && freshClipData._freshProof === true && freshSourceData && freshSourceData._freshProof === true);
+        // Source parts use the freshness-proven pair and keep its public gates;
+        // the credit and recording links use the final authorized source below.
+        const pairClip = freshSupported && freshClip ? freshClip : clip;
+        const pairSource = freshSupported && freshSourceVod ? freshSourceVod : currentSource;
 
-        // The comment thread, the playlist form, up next and the recording this clip was cut from are asked together.
-        // The source recording (the market outcomes: a clip credits its source video and links back to it): Live's own
-        // answer gives its title, its channel and the day it was streamed. 'down' when Live could not be asked, null
-        // when it says there is no such public recording.
-        const sourceAnswer = clip.vod_id && live.isId(String(clip.vod_id))
-            ? live.vod(String(clip.vod_id)).then((s) => (s && s.vod) || null).catch(() => 'down')
-            : Promise.resolve('none');
-        const [cm, saveForm, up, sourceVod, more, ownerReal] = await Promise.all([
+        const [cm, saveForm, up, more, ownerReal] = await Promise.all([
             Promise.resolve().then(() => liveThread(req, res, 'clip', id)).catch(() => null),
             playlistForm(req, 'clip', id),
             upNext(req, 'clip', id),
-            sourceAnswer,
             moreFromChannel(clip.username, clip.display_name, 'clip', id).catch(() => ''),
             ownerRealOf(req, res, 'clip', id, clip),
         ]);
@@ -1889,24 +2273,28 @@ ${more || ''}
         // A clip Media is still cutting (or failed to cut) has no file to play yet.
         const cutting = Boolean(clip.status) && clip.status !== 'ready';
         if (cutting) live.forgetItem('clip', id);
-        // The recording's watch page (its id, not its number), from the moment this clip starts.
-        const sourceHref = sourceVod && sourceVod !== 'down' && sourceVod.watch_id ? `/watch?v=${sourceVod.watch_id}` : (clip.vod_id ? `/v/${clip.vod_id}` : null);
-        const fullRecording = sourceHref ? `${sourceHref}${clip.start_time != null ? `${sourceHref.includes('?') ? '&' : '?'}t=${clip.start_time}` : ''}` : null;
+        const recordingPath = (vod) => vod.watch_id ? `/watch?v=${vod.watch_id}` : `/v/${vod.id}`;
+        const initialSourceHref = pairSource ? recordingPath(pairSource) : null;
         const sourceName = clip.source_streamer_display_name || clip.source_streamer_username || 'the streamer';
         const madeBy = clip.display_name || clip.username || 'an OpenVibe member';
         const attribution = clip.auto_generated ? `AI clip from ${sourceName}'s stream` : `Made by ${madeBy}`;
 
-        // The recording this clip was cut from: its title, its channel and the moment the clip starts in it.
-        const sourceWho = sourceVod && sourceVod !== 'down' ? (sourceVod.display_name || sourceVod.username) : null;
-        const sourceTitle = sourceVod && sourceVod !== 'down' && sourceVod.title ? String(sourceVod.title) : null;
-        const clipAt = clip.start_time != null ? clock(Number(clip.start_time)) : null;
-        const clipCredit = !clip.vod_id ? ''
-            : sourceVod === 'down'
-                ? html`<p class="ovv-source"><i class="ovg-fill" data-ov-icon="film" aria-hidden="true"></i> Cut from a stream recording. OpenVibe.Live did not answer just now, so its title is not shown.</p>`
-                : !sourceVod
-                    ? html`<p class="ovv-source"><i class="ovg-fill" data-ov-icon="film" aria-hidden="true"></i> Cut from a stream recording that is not public any more.</p>`
-                    : html`<p class="ovv-source">Cut from <a href="${fullRecording}">${sourceTitle || 'the recording it came from'}</a>${clipAt ? html` at ${clipAt}` : ''}${sourceWho ? html` · <span${markAttr({ username: clip.source_streamer_username })}>${sourceWho}</span>'s stream` : ''}</p>`;
-        const facts = watchFacts(publicViewsOf(clip), clip.created_at, clip.duration_seconds != null ? clip.duration_seconds : clip.duration, clip.visibility, ownerReal && ownerReal.watched != null ? ownerReal.watched : null, ownerReal);
+        // The source parts this clip spans (M69): a clip cut across a join of a joined recording names
+        // the verified parts its window overlaps, linked to the source at each part's start. The source
+        // is read FRESH and must be public right now (20:14): the catalog copy above can outlive a
+        // revocation and would keep exposing part timings. The window is clipWindowOf's, the one
+        // playback window: end_time and duration disagreeing takes the earlier stop, and an
+        // unmappable window lists nothing.
+        // One fresh resolution for window, source and links (23:20): the clip is re-read
+        // fresh, and only a clip still pointing at the SAME recording this page's links name
+        // lists parts -- a re-pointed clip omits the list rather than mixing the new clip's
+        // window with the old source's parts. The clip's own visibility is part of the same
+        // fresh read: unlisted since the catalog copy was warmed lists nothing.
+        const partsWin = pairClip ? clipWindowOf(pairClip) : null;
+        const spannedParts = freshSupported && pairClip && pairClip.visibility === 'public' && pairSource && pairSource.visibility === 'public' && partsWin
+            ? verifiedPartsOf(pairSource).map((p, i) => ({ p, n: Number.isSafeInteger(p.index) ? p.index + 1 : i + 1 })).filter(({ p }) => p.start + p.duration > partsWin.start && p.start < partsWin.stop)
+            : [];
+        let sourcePartsList = spannedParts.length && initialSourceHref ? html`<div class="ovv-about-parts"><h3>Source parts</h3>${spannedParts.map(({ p, n }) => html`<a href="${initialSourceHref}${initialSourceHref.includes('?') ? '&' : '?'}t=${Math.round(p.start * 1000) / 1000}">Part ${n} · ${clock(p.start)} · ${durationWords(p.duration)}</a>`)}</div>` : '';
 
         const nextAttr = up.nextUrl ? html` data-ovv-next="${up.nextUrl}"` : '';
         const viewAttr = html` data-ovv-view="${livePublic}/api/views/clip/${id}"`;
@@ -1915,29 +2303,129 @@ ${more || ''}
         try { creatorSubject = clip.username && live.isUsername(clip.username) ? await subjectOf(clip.username) : null; } catch { creatorSubject = null; }
         if (creatorSubject && !/^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(creatorSubject))) creatorSubject = null;
         const viewsRefAttr = html` data-ovv-kind="clip" data-ovv-id="${id}"${creatorSubject ? html` data-ovv-subject="${creatorSubject}"` : ''}`;
-        const hlsAttr = hlsAttrs(clip);
-        const segs = transcriptSegments(clip);
+        let hlsAttr = hlsAttrs(clip);
+        let segs = transcriptSegments(clip);
+        let translations = downloadsOk && segs.length ? await translationEntriesFor({ media: ctx.media, videoAi: ctx.videoAi }, 'clip', clip, await viewerTokenFor(req, res)) : [];
         const moreItems = [];
         if (clip.source_streamer_username) moreItems.push({ href: `${livePublic}/@${clip.source_streamer_username}`, icon: 'live', label: 'Channel on OpenVibe.Live', hint: 'Live streams and chat' });
         if (threadUrl) moreItems.push({ href: threadUrl, icon: 'chat', label: 'Discuss on OpenVibe.Community' });
         // A clip's transcript, when it has one, beside the player as on a recording.
-        const side = companion({ kind: 'clip', id, watchId: clip.watch_id || null, chat: null, chapters: [], transcript: segs, long: false });
+        // Chapters on the page follow current source access too (re-check 10:57): a fresh/as-viewer
+        // read decides; when it fails the page simply carries no chapters (fail-soft, as when Live is down).
+        // A readable clip's chapters come from its current source and playback window.
+        let clipChapterRows = [];
+        if (currentSource) {
+            clipChapterRows = await resolveChapters({ id: String(clip.vod_id), vod: currentSource, live, chat, own: signedIn(req), asPerson: signedIn(req) ? (fn) => asPerson(req, res, fn) : null, stored: await storedChaptersOf(clip.vod_id) }).then((r) => r.chapters).catch(() => []);
+        }
+        const chapterSourcePublic = !clip.vod_id || Boolean(currentSource && currentSource.visibility === 'public');
+        let clipChapters = clipChaptersOf(clipChapterRows, clip);
         const likes = await likesOf(req, 'clip', id);
+        // Listed and currently public, clip and borrowed source alike (re-check): chapters borrowed from
+        // a source that is no longer public speak for no moment, however the viewer may see the clip.
+        let moment = !unlisted && !ownOnly && !aiClip && clip.visibility === 'public' && chapterSourcePublic ? momentAt(clipChapters, req.query.t, segs) : null;
+        if (moment) {
+            const fresh = await currentItem(req, res, 'clip', id).catch(() => null);
+            if (!fresh || fresh.visibility !== 'public') moment = null;
+        }
 
+        // The Clip node's partOfVideo and the VideoObject's isPartOf name the source only
+        // through the final authority below (sourceHref: the freshly read, currently public
+        // bound source) -- never a catalog copy or a bare vod_id guess, and the whole
+        // structured-data block is suppressed when the final clip is not (or no longer)
+        // public, so an unlisted clip carries neither relationship however it was warmed.
+        const clipWin = clipWindowOf(clip);
+        // No mappable window (re-check 16:50): both seek forms stay on the plain page -- a wall-clock
+        // link would fall back to source offset 0 (a plausible but wrong seek), and a relative seek
+        // has no verified end to count back from.
+        if (clipWin && seekRedirect(req, res, watchPath, seekOffset(req.query.t, currentSource ? currentSource.stream_started_at : null, clipWin.stop - clipWin.start, clipWin.start))) return;
+        // Final authority (21:39, 10:06): re-read the current clip and its bound source right
+        // before emission -- the final clip must still be public (the moment/index decision),
+        // still bound to the same source, and still the same window the borrowed chapters
+        // were resolved against. A source that went private, a clip made unlisted, a
+        // re-point, or a window edit during rendering must not ship on the entry-time reads.
+        const finalClip = await currentItem(req, res, 'clip', id).catch(() => null);
+        const finalWindow = clipWindowOf(finalClip);
+        const sameWindow = (a, b) => (!a && !b) || !!(a && b && a.start === b.start && a.stop === b.stop);
+        const repointed = Boolean(clip.vod_id) && (!finalClip || String(finalClip.vod_id || '') !== String(clip.vod_id));
+        const windowChanged = !sameWindow(clipWin, finalWindow);
+        const finalSource = clip.vod_id && finalClip && !repointed ? await currentItem(req, res, 'vod', String(clip.vod_id)).catch(() => null) : null;
+        // One final decision for the chapter track, the moment metadata (title,
+        // description, canonical, strip), the index/cache labels and structured data
+        // (10:16): if the final clip is not public, or re-pointed, or re-windowed, or its
+        // bound source is no longer public, the moment built from the entry-time reads
+        // dies with the borrowed chapters -- no public metadata or cache survives a
+        // revocation that landed during rendering.
+        const finalSourcePublicNow = !clip.vod_id || (!repointed && Boolean(finalSource && finalSource.visibility === 'public'));
+        if (!finalClip || repointed || windowChanged || !finalSourcePublicNow) {
+            clipChapterRows = [];
+            moment = null;
+        }
+        if (!finalClip || finalClip.visibility !== 'public' || !finalSourcePublicNow) moment = null;
+        const finalUnlisted = unlisted || !finalClip || finalClip.visibility !== 'public' || !finalSourcePublicNow;
+        // The final read decides the WHOLE response (10:40), not only its metadata: a clip
+        // removed or made private during rendering must not ship the entry-time player,
+        // transcript or body. Gone (or private to a viewer who may not manage it) answers
+        // 404; the owner keeps their page. Everything below renders from the final clip,
+        // and a revoked/rebound source loses its link, credit, parts and structured link.
+        if (!finalClip) { notFound(req, res); return undefined; }
+        if (finalClip.visibility === 'private' && !mayManage(req, 'clip', finalClip)) { notFound(req, res); return undefined; }
+        // Capture the ENTRY binding before reassignment (10:49): detaching clears vod_id on
+        // the final clip, so cleanup keyed on the final clip would leave the prior
+        // recording's title, link and parts standing. Borrowed fields clear whenever the
+        // entry binding is denied or changed -- detach and re-point alike.
+        const entryVodId = clip.vod_id;
+        const entryObjectId = String(clip.object_id || '');
+        const entryFile = fileOf(clip);
+        const entryHls = String(clip.hls_url || '');
+        const entrySegsJson = JSON.stringify(segs);
+        const finalReal = analyticsOwnerOf(req, finalClip) && sameAnalyticsObject(clip, finalClip) ? ownerReal : null;
+        clip = finalClip;
+        watchPath = clip.watch_id ? `/watch?v=${clip.watch_id}` : `/c/${id}`;
+        const facts = watchFacts(publicViewsOf(clip), clip.created_at, clip.duration_seconds != null ? clip.duration_seconds : clip.duration, clip.visibility, watchedOf(finalReal), null, finalReal);
+        if (!finalSourcePublicNow && entryVodId) downloadsOk = false;
+        // Identity, not only the MP4 (10:56): a stable file can hide a changed HLS URL,
+        // transcript or caption inventory. Any identity change rebuilds the derived
+        // pieces from the final row and discards the prior version's translations
+        // (fetched for the entry object) rather than misparing them.
+        const finalSegs = transcriptSegments(clip);
+        const identityChanged = String(clip.object_id || '') !== entryObjectId || fileOf(clip) !== entryFile
+            || String(clip.hls_url || '') !== entryHls || JSON.stringify(finalSegs) !== entrySegsJson;
+        if (identityChanged) {
+            hlsAttr = hlsAttrs(clip);
+            segs = finalSegs;
+            translations = [];
+        }
+        // Both recording actions and the About credit share the final source URL and start.
+        // Never reuse the entry-time credit if the source was detached, rebound or denied.
+        const sourceHref = finalSourcePublicNow && finalSource ? recordingPath(finalSource) : null;
+        const fullRecording = sourceHref && finalWindow ? `${sourceHref}${sourceHref.includes('?') ? '&' : '?'}t=${finalWindow.start}` : sourceHref;
+        const sourceWho = sourceHref && (finalSource.display_name || finalSource.username);
+        const clipCredit = !clip.vod_id ? ''
+            : !sourceHref
+                ? html`<p class="ovv-source"><i class="ovg-fill" data-ov-icon="film" aria-hidden="true"></i> Cut from a stream recording that is not public any more.</p>`
+                : html`<p class="ovv-source">Cut from <a href="${fullRecording}">${finalSource.title || 'the recording it came from'}</a>${finalWindow ? html` at ${clock(finalWindow.start)}` : ''}${sourceWho ? html` · <span${markAttr({ username: finalSource.username })}>${sourceWho}</span>'s stream` : ''}</p>`;
+        // Parts were spanned on the verified entry window and path; don't ship old offsets or links.
+        if (!sourceHref || sourceHref !== initialSourceHref || !sameWindow(partsWin, finalWindow)) sourcePartsList = '';
+        clipChapters = clipChaptersOf(clipChapterRows, clip);
+        // The moment excerpt is transcript text: rebuild it from the final transcript
+        // when the identity changed (10:56), so withdrawn text cannot ride the title,
+        // description or strip from the entry-time copy.
+        if (moment && identityChanged) moment = momentAt(clipChapters, req.query.t, segs);
+        const side = companion({ kind: 'clip', id, watchId: clip.watch_id || null, chat: null, chapters: clipChapters, transcript: segs, long: false, downloads: !cutting && downloadsOk });
         return page(req, res, {
-            index: !unlisted && !ownOnly && !aiClip,
-            noindex: unlisted || ownOnly || aiClip,
-            ...(ownOnly ? { cache: cache.htmlHeaders({ private: true }) } : {}),
-            title: watchTitle(clip.title || 'Clip', clip.source_streamer_username, clip.created_at),
+            index: !finalUnlisted && !ownOnly && !aiClip,
+            noindex: finalUnlisted || ownOnly || aiClip,
+            ...(ownOnly || finalUnlisted ? { cache: cache.htmlHeaders({ private: true }) } : {}),
+            title: moment ? `${moment.title} — ${watchTitle(clip.title || 'Clip', clip.source_streamer_username, clip.created_at)}` : watchTitle(clip.title || 'Clip', clip.source_streamer_username, clip.created_at),
             styles: ['kit.css', 'thread.css', 'thread-inline.css'],
-            description: clip.ai_overview || factualDescription('clip', clip),
-            canonical: `${base}${watchPath}`,
-            ...(ownOnly || aiClip ? {} : {
-                jsonLd: videoLd({ base, path: watchPath, item: clip, title: clip.title || 'Clip', description: clip.ai_overview || factualDescription('clip', clip) || attribution, partOf: sourceVod && sourceVod !== 'down' && sourceVod.watch_id ? `/watch?v=${sourceVod.watch_id}` : (clip.vod_id ? `/v/${clip.vod_id}` : null) }),
-                image: httpsUrl(clip.thumbnail_url) || undefined, ogType: 'video.other',
+            description: moment ? (moment.excerpt ? `${moment.title}: ${moment.excerpt}` : moment.title) : (clip.ai_overview || factualDescription('clip', clip)),
+            canonical: moment ? `${base}${watchPath}${watchPath.includes('?') ? '&' : '?'}t=${moment.start}` : `${base}${watchPath}`,
+            ...(ownOnly || aiClip || finalUnlisted ? {} : {
+                jsonLd: [videoLd({ base, path: watchPath, item: clip, title: clip.title || 'Clip', description: clip.ai_overview || factualDescription('clip', clip) || attribution, partOf: sourceHref }), clipLd({ base, path: watchPath, item: clip, title: clip.title || 'Clip', description: clip.ai_overview || factualDescription('clip', clip) || attribution, partOf: sourceHref })].filter(Boolean),
+                image: thumbVariant(clip.thumbnail_url) || undefined, ogType: 'video.other',
             }),
-            sharedScripts: ['ov-views.js', 'ov-thread.js'],
-            scripts: ['js/video.js', 'js/comments.js'],
+            sharedScripts: ['ov-views.js', 'ov-thread.js', ...PREFS_SHARED, ...TIMELINE_SHARED],
+            scripts: ['js/video.js', 'js/video-prefs.js', 'js/video-timeline.js', 'js/comments.js'],
             localStyles: [...(manageable ? ['css/labels.css'] : [])],
             player: true,
             body: html`<div class="ovv-watch ovv-watch--clip">
@@ -1945,19 +2433,20 @@ ${more || ''}
 <div class="ovv-stage">
 ${savedNotice(req)}${req.query.made === '1' ? notice('Your clip was made. It is credited to you on OpenVibe.Live and here.', 'ok') : ''}${ownOnly ? notice('Private: only you (and OpenVibe staff) can see this clip.', 'info') : ''}
 ${cutting ? html`<div class="ovv-player-wrap ovv-cutting" role="status" data-ovv-reload="8"><p><i class="ovg-fill" data-ov-icon="scissors" aria-hidden="true"></i> This clip is being cut. It plays here in a moment; the page checks again by itself.</p></div>`
-        : html`<div class="ovv-player-wrap"${labelsUi.attrs(labelsUi.inForce(clip), { owner: clip.username, opened: true })}><video class="ovv-player" data-ov-player${miniAttr(clip.title || 'Clip', clip.source_streamer_display_name || clip.display_name || clip.username, watchPath, fileOf(clip))} controls preload="metadata" playsinline${avatarAttr(clip.username, config.networkUrl)}${posterAttr(httpsUrl(clip.thumbnail_url))} src="${fileOf(clip) || ''}" data-ovv-video${viewsRefAttr}${nextAttr}${viewAttr}${hlsAttr}></video></div>`}
+        : html`<div class="ovv-player-wrap"${labelsUi.attrs(labelsUi.inForce(clip), { owner: clip.username, opened: true })}><video class="ovv-player" data-ov-player${miniAttr(clip.title || 'Clip', clip.source_streamer_display_name || clip.display_name || clip.username, watchPath, fileOf(clip))} controls preload="metadata" playsinline${avatarAttr(clip.username, config.networkUrl)}${posterAttr(httpsUrl(clip.thumbnail_url))} src="${fileOf(clip) || ''}" data-ovv-video${viewsRefAttr}${nextAttr}${viewAttr}${hlsAttr}>${clipChapters.length && !ownOnly ? html`<track kind="chapters" src="/c/${id}/chapters.vtt">` : ''}</video><div class="ovv-timelinebar"${timelineBarAttrs(clip, config.media.publicUrl)}></div></div>`}
 <div class="ovv-head">
 ${titleLine(aiClip ? 'AI clip' : 'Clip', clip.title || 'Clip')}
+${momentStrip(moment)}
 ${labelsUi.chips(labelsUi.inForce(clip))}
 ${manageable ? ownerBar('clip', id, clip, !owns(req, 'clip', clip)) : ''}
 <div class="ovv-head-row">
 ${channelRow(clip.source_streamer_username || clip.username, clip.source_streamer_display_name || clip.display_name || clip.username, clip.follower_count)}
-<div class="ovv-actions-shell"><div class="ovv-actions">${likeButton(likes, 'clip', id)}${raw(saveButton('clip', id, clip.title || 'Clip', `${base}${watchPath}`))}${raw(shareButton({ cls: 'ovv-btn', url: `${base}${watchPath}`, title: clip.title || 'Clip', text: clip.ai_overview || attribution, image: httpsUrl(clip.thumbnail_url) || '', timeFrom: '.ovv-player' }))}${saveForm}${cutting ? '' : downloadMenu({ kind: 'clip', id, item: clip, has: { transcript: segs.length } })}${fullRecording ? html`<a class="ovv-btn ovv-full-rec" href="${fullRecording}" title="Watch the recording it was cut from, from this moment"><i class="ovg-fill" data-ov-icon="film" aria-hidden="true"></i> Full recording</a>` : ''}${watchMore({ path: watchPath, kind: 'clip', items: moreItems, download: !cutting, extras: html`${fullRecording ? html`<a class="ovv-btn ovv-more-full" href="${fullRecording}" title="Watch the recording it was cut from, from this moment"><i class="ovg-fill" data-ov-icon="film" aria-hidden="true"></i> Full recording</a>` : ''}${cutting ? '' : partyLink(watchPath, clip.title || 'Clip', clip)}${raw(askAgent({ text: `About the clip “${clip.title || 'Clip'}” on OpenVibe.Video (${base}${watchPath}): ` }))}` })}</div></div>
+<div class="ovv-actions-shell"><div class="ovv-actions">${likeButton(likes, 'clip', id)}${raw(saveButton('clip', id, clip.title || 'Clip', `${base}${watchPath}`))}${raw(shareButton({ cls: 'ovv-btn', url: `${base}${watchPath}`, title: clip.title || 'Clip', text: clip.ai_overview || attribution, image: thumbVariant(clip.thumbnail_url) || '', timeFrom: '.ovv-player' }))}${saveForm}${cutting || !downloadsOk ? '' : downloadMenu({ kind: 'clip', id, item: clip, has: { transcript: segs.length, chapters: clipChapters.length, translations } })}${fullRecording ? html`<a class="ovv-btn ovv-full-rec" href="${fullRecording}" title="Watch the recording it was cut from, from this moment"><i class="ovg-fill" data-ov-icon="film" aria-hidden="true"></i> Full recording</a>` : ''}${watchMore({ path: watchPath, kind: 'clip', items: moreItems, download: !cutting && downloadsOk, extras: html`${fullRecording ? html`<a class="ovv-btn ovv-more-full" href="${fullRecording}" title="Watch the recording it was cut from, from this moment"><i class="ovg-fill" data-ov-icon="film" aria-hidden="true"></i> Full recording</a>` : ''}${cutting ? '' : partyLink(watchPath, clip.title || 'Clip', clip)}${raw(askAgent({ text: `About the clip “${clip.title || 'Clip'}” on OpenVibe.Video (${base}${watchPath}): ` }))}` })}</div></div>
 </div>
 </div>
 </div>
 ${manageable ? ownerPanel('clip', id, clip) : ''}
-${watchAbout({ related: clip.title, facts, description: clip.description || clip.ai_overview || attribution, source: clipCredit, madeBy, madeByUser: clip.username, ai: clip.ai_overview, tags: Array.isArray(clip.tags) ? clip.tags : [] })}
+${watchAbout({ related: clip.title, facts, description: clip.description || clip.ai_overview || attribution, source: clipCredit, madeBy, madeByUser: clip.username, ai: clip.ai_overview, parts: sourcePartsList, tags: Array.isArray(clip.tags) ? clip.tags : [] })}
 <section class="ovv-panel ovv-comments">${commentsHtml}</section>
 </div>
 <aside class="ovv-col ovv-col--side">
@@ -1989,15 +2478,67 @@ ${more || ''}
         body: html`<h1>That was not saved</h1>${notice(text, 'bad')}<p><a class="ovv-btn" href="${back}">Go back</a></p>`,
     }, 422);
 
+    // The creator's chapters (M38): lines of "mm:ss Title"; empty clears back to automatic.
+    // The recording's owner (or staff) only, behind the same same-site form checks as Manage.
+    r.post('/v/:id/chapters', mustSignIn('here', 'Sign in to edit chapters.'), async (req, res) => {
+        const id = String(req.params.id || '');
+        if (!live.isId(id)) return notFound(req, res);
+        const back = `/v/${id}`;
+        if (!sameSite(req, res, back)) return undefined;
+        let data = await live.vod(id);
+        if (!data || !data.vod) data = await ownView(req, res, 'vod', id, { subjectEditor: true });
+        if (!data || !data.vod) return notFound(req, res);
+        if (!chapterEditorOf(req, data.vod)) {
+            return page(req, res, { title: 'Not your recording', body: html`<h1>Not your recording</h1>${notice('Only the recording’s owner (or OpenVibe staff) can edit its chapters.', 'bad')}<p><a class="ovv-btn" href="${back}">Go back</a></p>` }, 403);
+        }
+        const text = String((req.body && req.body.chapters_text) || '');
+        if (!text.trim()) {
+            await ctx.s.db.exec('DELETE FROM video_chapters WHERE vod_id = $1', [Number(id)]);
+            return res.redirect(`${back}?chapters=cleared`);
+        }
+        const parsed = parseChaptersText(text, data.vod.duration_seconds);
+        if (parsed.error) {
+            return page(req, res, { title: 'Chapters not saved', body: html`<h1>Those chapters were not saved</h1>${notice(parsed.error, 'bad')}<p><a class="ovv-btn" href="${back}">Go back</a></p>` }, 400);
+        }
+        await ctx.s.db.exec('INSERT INTO video_chapters (vod_id, chapters, updated_by, updated_at) VALUES ($1, $2, $3, $4) ON CONFLICT (vod_id) DO UPDATE SET chapters = EXCLUDED.chapters, updated_by = EXCLUDED.updated_by, updated_at = EXCLUDED.updated_at',
+            [Number(id), JSON.stringify(parsed.chapters), ownerOf(req), ctx.s.iso()]);
+        return res.redirect(`${back}?chapters=saved`);
+    });
+
     r.post('/v/:id/clip', mustSignIn('here', 'Sign in to make a clip.'), async (req, res) => {
         const id = String(req.params.id || '');
         if (!live.isId(id)) return notFound(req, res);
         const back = `/v/${id}`;
         if (!sameSite(req, res, back)) return undefined;
         const b = req.body || {};
-        const start = parseClock(b.start);
-        const end = parseClock(b.end);
-        if (!Number.isFinite(start) || !Number.isFinite(end)) return fieldError(req, res, 'Write the start and end as m:ss (for example 1:05) or h:mm:ss.', back);
+        let start = parseClock(b.start);
+        let end = parseClock(b.end);
+        // Wall-clock dates (plan-dvr §2.1, M58): both fields as ISO dates convert through the stream's
+        // start, then the same bounds apply. Mixed forms are refused rather than guessed between; on a
+        // joined recording with recording_time the conversion would guess across gaps, so it is refused.
+        const startIso = /^\d{4}-\d{2}-\d{2}/.test(String(b.start || '').trim());
+        const endIso = /^\d{4}-\d{2}-\d{2}/.test(String(b.end || '').trim());
+        if (startIso || endIso) {
+            if (!startIso || !endIso) return fieldError(req, res, 'Write both times as dates, or both as m:ss.', back);
+            const found = await vodForRedirect(req, res, id);
+            if (!found) return undefined;
+            const vod = found.vod;
+            const streamStart = utcSeconds(vod && vod.stream_started_at);
+            if (!Number.isFinite(streamStart)) return fieldError(req, res, 'This recording has no stream start to convert dates from; write m:ss instead.', back);
+            const startWhen = utcSeconds(b.start);
+            const endWhen = utcSeconds(b.end);
+            if (!Number.isFinite(startWhen) || !Number.isFinite(endWhen)) return fieldError(req, res, 'Those dates could not be read; write m:ss (for example 1:05) instead.', back);
+            start = startWhen - streamStart;
+            end = endWhen - streamStart;
+            if (b.recording_time === '1') {
+                if (vod.recording && vod.recording.joined) return fieldError(req, res, 'Wall-clock dates cannot be used with recording time on a recording made in parts; write m:ss in the video’s own time.', back);
+                const off = Number(vod.stream_offset_sec) || 0;
+                start -= off;
+                end -= off;
+            }
+            if (start < 0) return fieldError(req, res, 'That date is before the stream started.', back);
+        }
+        if (!Number.isFinite(start) || !Number.isFinite(end)) return fieldError(req, res, 'Write the start and end as m:ss (for example 1:05), h:mm:ss, or as dates.', back);
         if (end - start < 1) return fieldError(req, res, 'The end has to come at least a second after the start.', back);
         if (end - start > CLIP_MAX_SECONDS) return fieldError(req, res, `A clip is at most ${CLIP_MAX_SECONDS} seconds.`, back);
         const title = String(b.title || '').trim().slice(0, 100);
@@ -2295,7 +2836,7 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
      * text or the facts), the file (Media's bytes) and who made it. Without a thumbnail there is none.
      */
     function sitemapVideo(it) {
-        const thumb = httpsUrl(it.thumbnail_url);
+        const thumb = thumbVariant(it.thumbnail_url);
         if (!thumb) return null;
         const kind = it.kind === 'clip' ? 'clip' : 'vod';
         const who = it.channel && it.channel.username;
@@ -2331,19 +2872,27 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
     }
     /** The whole catalog, waiting for a walk when there is none yet or it is old (the sitemap). */
     function catalog() {
-        if (catalogCache && Date.now() - catalogCache.at < SITEMAP_TTL_MS) return Promise.resolve(catalogCache);
+        if (catalogCache && catalogCache.at - Date.now() <= 60_000 && Date.now() - catalogCache.at < SITEMAP_TTL_MS) return Promise.resolve(catalogCache);
         return refreshCatalog();
     }
     /** What is known now, never waiting: a stale or missing catalog starts a walk in the background. */
     async function catalogIndex() {
-        if (!catalogCache || Date.now() - catalogCache.at >= SITEMAP_TTL_MS) refreshCatalog().catch(() => {});
+        if (!catalogCache || catalogCache.at - Date.now() > 60_000 || Date.now() - catalogCache.at >= SITEMAP_TTL_MS) refreshCatalog().catch(() => {});
         return catalogCache ? catalogCache.index : new Map();
     }
 
     // Live's feed is walked page by page (about 5 s for 1,400 items), so the answer is kept ten minutes, and an old one is
     // served at once while the next is built behind it (11-20: crawlers come every ~15 minutes, so nearly every one
     // waited for the walk: p95 8.4 s). Only the first ask after a restart waits.
-    let sitemapCache = null;     // { at, xml }
+    /** The current-audience verdicts for upload rows, fail closed, in bounded batches of local reads. */
+    async function publicVerdicts(rows) {
+        const out = [];
+        for (let off = 0; off < rows.length; off += 16) {
+            out.push(...await Promise.all(rows.slice(off, off + 16).map(async (x) => Boolean(ctx.videoCuts && await ctx.videoCuts.effectivePublic(x).catch(() => false)))));
+        }
+        return out;
+    }
+    let sitemapCache = null;     // { at, xml, uploads: the published upload rows }
     let sitemapBuilding = null;
     function rebuildSitemap() {
         if (!sitemapBuilding) {
@@ -2352,12 +2901,144 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
         }
         return sitemapBuilding;
     }
-    r.get('/sitemap.xml', async (req, res) => {
-        if (!sitemapCache || Date.now() - sitemapCache.at >= SITEMAP_TTL_MS) {
-            const next = rebuildSitemap();
-            if (!sitemapCache) await next;
+    // One chapter-time validation for upload moments at build and serve (11:20 follow-up): the
+    // watch page's rule -- finite, non-negative offsets only -- over the stored rows, with
+    // duplicate links dropped. Callers pass their lastmod policy (build: the upload's day;
+    // serve: the cached entry's day).
+    function uploadMomentEntries(row, lastmodOf) {
+        let chapters = row.chapters_json;
+        if (typeof chapters === 'string') { try { chapters = JSON.parse(chapters); } catch { return []; } }
+        const at = row.watch_id ? `/watch?v=${row.watch_id}` : `/u/${row.id}`;
+        const cut = at.includes('?') ? '&' : '?';
+        const seen = new Set();
+        const out = [];
+        for (const c of (Array.isArray(chapters) ? chapters : []).slice(0, 200)) {
+            const off = Number(c && (c.offset_seconds != null ? c.offset_seconds : c.start));
+            if (!Number.isFinite(off) || off < 0) continue;
+            const loc = `${base}${at}${cut}t=${off}`;
+            if (seen.has(loc)) continue;
+            seen.add(loc);
+            out.push({ loc, lastmod: lastmodOf(loc), upload: String(row.id) });
         }
-        return res.type('application/xml').set('Cache-Control', cache.htmlHeaders({ maxAge: 3600 })).send(sitemapCache.xml);
+        return out;
+    }
+    // The serve-time sitemap answer (20:53, re-checks 21:34, 11:20, 11:31): ONE current snapshot --
+    // ready uploads and their shares re-read here, over the published watch rows and the
+    // chapter-moment rows together -- decides every upload-backed entry in the
+    // answer: watch entries, upload-only channels and chapter moments. A turn-private between
+    // two reads therefore cannot drop the moments while keeping the cached watch URL, title,
+    // thumbnail and file. A published upload failing the snapshot returns null and the caller
+    // rebuilds (fail-closing if the rebuild still cannot verify); every other unverified
+    // upload-backed entry is simply omitted. Moments are re-derived from the snapshot's rows,
+    // so a revocation leaves at the very next serve and a restore returns likewise; a failed
+    // read verdicts everything false (fail closed). The cache stays untouched.
+    async function serveableSitemapXml(entry) {
+        if (!entry || !Array.isArray(entry.urls)) return entry && entry.xml;
+        let rows = [];
+        let readFailed = false;
+        try {
+            rows = await ctx.s.db.many(`SELECT u.id, u.watch_id, u.visibility, u.updated_at, a.chapters AS chapters_json, s.audience AS share_audience
+                FROM video_uploads u
+                JOIN video_upload_ai a ON a.upload_id = u.id AND a.status = 'done'
+                LEFT JOIN shares s ON s.service = 'mediahub' AND s.kind = 'video' AND s.resource_id = u.id
+                WHERE u.status = 'ready' AND u.state = 'active' AND a.chapters IS NOT NULL
+                ORDER BY u.updated_at DESC LIMIT 500`) || [];
+        } catch { readFailed = true; }
+        // The verdicts come from ONE CURRENT snapshot (11:31), never the cached rows: removal
+        // flips an upload's state without touching its share, so a cached row still reads
+        // public while the upload is gone. Rows are re-read with their shares here; a missing
+        // or no-longer-ready/active row verdicts false and every entry it backs is omitted.
+        const ids = new Set();
+        for (const u of entry.uploads || []) ids.add(String(u.id));
+        if (entry.momentUploadByLoc) for (const id of entry.momentUploadByLoc.values()) ids.add(String(id));
+        for (const r of rows) ids.add(String(r.id));
+        const verdicts = new Map();
+        if (!readFailed && ids.size) {
+            try {
+                // Readiness and share audience in ONE read (12:12), for the exact candidate
+                // ids (11:40): split reads let a removal between them pair a stale active
+                // row with its unchanged public share. One row image decides -- ready+active
+                // and effectively public, or the upload (and every entry it backs) is out.
+                const current = await ctx.s.db.many(`SELECT u.id, u.status, u.state, u.visibility, s.audience AS share_audience
+                    FROM video_uploads u
+                    LEFT JOIN shares s ON s.service = 'mediahub' AND s.kind = 'video' AND s.resource_id = u.id
+                    WHERE u.id = ANY($1)`, [[...ids]]) || [];
+                const byId = new Map(current.map((r) => [String(r.id), r]));
+                for (const id of ids) {
+                    const r = byId.get(id);
+                    verdicts.set(id, Boolean(r && r.status === 'ready' && r.state === 'active'
+                        && (r.share_audience != null ? r.share_audience === 'public' : r.visibility === 'public')));
+                }
+            } catch { readFailed = true; }
+        }
+        if (readFailed) for (const id of ids) verdicts.set(id, false);
+        if ((entry.uploads || []).some((u) => verdicts.get(String(u.id)) !== true)) return null;
+        const cachedMoments = entry.momentUploadByLoc;
+        const userLive = new Set();
+        for (const u of entry.uploads || []) if (verdicts.get(String(u.id)) === true && u.owner_username) userLive.add(u.owner_username);
+        const kept = [];
+        const keptLocs = new Set();
+        for (const u of entry.urls) {
+            if (cachedMoments && cachedMoments.has(u.loc)) continue;                    // moments re-derived below
+            if (u.upload != null && verdicts.get(String(u.upload)) !== true) continue;  // watch entries
+            if (u.uploadOnly && !userLive.has(u.uploadOnly)) continue;                  // upload-only channels
+            kept.push(u); keptLocs.add(u.loc);
+        }
+        const cachedDays = new Map(entry.urls.filter((u) => u.lastmod).map((u) => [u.loc, u.lastmod]));
+        const derived = [];
+        for (const row of rows) {
+            if (verdicts.get(String(row.id)) !== true) continue;
+            for (const e of uploadMomentEntries(row, (loc) => cachedDays.get(loc))) {
+                if (keptLocs.has(e.loc)) continue;   // deduplicate links
+                keptLocs.add(e.loc);
+                derived.push(e);
+            }
+        }
+        return seo.sitemapXml([...kept, ...derived]);
+    }
+    r.get('/sitemap.xml', async (req, res) => {
+        // A warmed sitemap revalidates its uploads against the current Sharing audience before it is
+        // served (re-check 16:50): a Sharing-only revocation must not leave a title, thumbnail or file
+        // URL in the cached answer. The answer revalidates at every cache (max-age=0) so no edge can
+        // hold the revoked metadata either. Age alone still serves stale behind a rebuild, as before.
+        // Only a snapshot this request verified is served (re-checks 17:06/17:19): the snapshot is pinned
+        // before the first access check and that same snapshot is sent when it passes, so a rebuild
+        // publishing meanwhile never swaps the answer. The rebuild a revoked request joins may have
+        // started before the revocation, so a still-revoked joined snapshot is rebuilt fresh past it,
+        // and uploads (with any /@name entry only they support) that still cannot be verified are omitted from this answer.
+        const sendXml = (xml) => res.type('application/xml').set('Cache-Control', cache.htmlHeaders({ maxAge: 0, swr: 0 })).send(xml);
+        if (!sitemapCache) await rebuildSitemap();
+        const served = sitemapCache;
+        // One serve-time snapshot decides the whole answer (11:20): serveableSitemapXml returns
+        // null only when a published upload failed that snapshot, and this request then rebuilds
+        // past it (a rebuild joined mid-flight may predate the revocation, so it re-verifies up
+        // to twice) before fail-closing to Live items only.
+        let xml = await serveableSitemapXml(served);
+        if (xml === null) {
+            await rebuildSitemap();
+            let fresh = sitemapCache;
+            xml = await serveableSitemapXml(fresh);
+            for (let attempt = 0; attempt < 2 && xml === null; attempt++) {
+                await rebuildSitemap();
+                fresh = sitemapCache;
+                xml = await serveableSitemapXml(fresh);
+            }
+            if (xml === null) {
+                // Fail-closed fallback (re-check 18:11): uploads and upload-only channels go, and a
+                // mixed channel's lastmod is rebuilt from Live items only -- this snapshot may carry
+                // a revoked upload's newer day, which no verified read has confirmed.
+                const kept = fresh.urls.filter((u) => !u.upload && !u.uploadOnly).map((u) => {
+                    const name = /\/@([A-Za-z0-9_]{1,32})$/.exec(String(u.loc || ''));
+                    return name && fresh.itemDays && fresh.itemDays.has(name[1]) ? { ...u, lastmod: fresh.itemDays.get(name[1]) } : u;
+                });
+                return sendXml(seo.sitemapXml(kept));
+            }
+            return sendXml(xml);
+        }
+        // Expired -- or stamped far in the future by a clock step (11:40): a snapshot whose
+        // build finished under a jumped clock would otherwise never expire again.
+        if (served.at - Date.now() > 60_000 || Date.now() - served.at >= SITEMAP_TTL_MS) rebuildSitemap();
+        return sendXml(xml);
     });
     async function buildSitemap() {
         const [{ vods, clips }, uploaded, shelf] = await Promise.all([catalog(), ctx.videoUploads.latest(500), shelves.shelves()]);
@@ -2366,16 +3047,30 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
         // A short recording with nothing written about it is noindex on its page (thinRecording), so it is left out here.
         const listed = vods.filter((it) => it && (it.excerpt || (Number(it.duration_seconds) || 0) >= THIN_SECONDS));
         const items = [...listed, ...clips].filter((it) => it && Number.isSafeInteger(Number(it.id)));
-        const channels = new Map();   // username → its newest item's day
+        // An upload enters the sitemap only while it is effectively public (re-check 16:23): the
+        // current Sharing audience decides beside the legacy column latest() filtered on
+        // (videoCuts.effectivePublic, the same check the clip form uses), and a failed lookup
+        // publishes nothing (fail closed) — a revoked upload must not leave its title, thumbnail
+        // or Media file URL here. The verdicts are taken once, before any channel entry is built
+        // (re-check 17:49): a revoked upload must not add its uploader's /@name entry or advance
+        // its lastmod either, so channels and their days come from this same verified list.
+        const verdictAll = await publicVerdicts(uploaded);
+        const published = uploaded.filter((x, i) => verdictAll[i]);
+        const channels = new Map();   // username → its newest verified item's day
+        const fromItems = new Set();
         for (const it of items) {
             const u = it.channel && it.channel.username;
             if (!u || !/^[A-Za-z0-9_]{1,32}$/.test(u)) continue;
+            fromItems.add(u);
             const d = day(it.created_at);
             if (!channels.has(u) || (d && d > channels.get(u))) channels.set(u, d);
         }
-        for (const x of uploaded) {
+        const itemDays = new Map(channels);   // the Live-items-only days, before uploads advance any channel (re-check 18:11)
+        const uploadChannels = new Set();
+        for (const x of published) {
             const u = x.owner_username;
             if (!u || !/^[A-Za-z0-9_]{1,32}$/.test(u)) continue;
+            uploadChannels.add(u);
             const d = day(x.ready_at || x.created_at);
             if (!channels.has(u) || (d && d > channels.get(u))) channels.set(u, d);
         }
@@ -2392,10 +3087,85 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
                 const at = it.watch_id ? `/watch?v=${it.watch_id}` : `${it.kind === 'clip' ? '/c/' : '/v/'}${Number(it.id)}`;
                 return { loc: `${base}${at}`, lastmod: day(it.created_at), ...(video ? { videos: [video], images: [video.thumbnail_loc] } : {}) };
             }),
-            ...uploaded.map((x) => ({ loc: `${base}${x.watch_id ? `/watch?v=${x.watch_id}` : `/u/${x.id}`}`, lastmod: day(x.updated_at) })),
-            ...[...channels].map(([u, d]) => ({ loc: `${base}/@${u}`, lastmod: d })),
+            // uploadOnly marks a channel only uploads support (internal): a serve that cannot
+            // re-verify its uploads drops the entry with them, never leaving the /@name behind.
+            ...[...channels].map(([u, d]) => ({ loc: `${base}/@${u}`, lastmod: d, ...(uploadChannels.has(u) && !fromItems.has(u) ? { uploadOnly: u } : {}) })),
         ].map((u) => (u.lastmod ? u : { ...u, lastmod: undefined }));
-        sitemapCache = { at: Date.now(), xml: seo.sitemapXml(urls) };
+        published.forEach((x) => {
+                const thumb = httpsUrl(x.thumbnail_url);
+                const mediaId = Number(x.media_vod_id);
+                const file = Number.isSafeInteger(mediaId) && mediaId > 0 ? crawlFile(`https://openvibe.media/v/${mediaId}`) : null;
+                const behind = /^[A-Za-z0-9_]{1,32}$/.test(String(x.owner_username || '')) ? { uploader: x.owner_username, uploader_info: `${base}/@${x.owner_username}` } : {};
+                const seeker = thumb && file ? { thumbnail_loc: thumb, title: x.title || 'Video', description: x.description || factualDescription('vod', { duration_seconds: x.duration_seconds, created_at: x.created_at, username: x.owner_username }), content_loc: file, duration: x.duration_seconds, publication_date: isoTime(x.ready_at || x.created_at), ...behind } : null;
+                const entry = { loc: `${base}${x.watch_id ? `/watch?v=${x.watch_id}` : `/u/${x.id}`}`, lastmod: day(x.updated_at) };
+                if (seeker) { entry.videos = [seeker]; entry.images = [seeker.thumbnail_loc]; }
+                entry.upload = x.id;   // internal only: lets a serve omit unverifiable uploads (sitemapXml ignores it)
+                urls.push(entry);
+        });
+        // Chapter moments of listed uploads (M49): the same addresses their Clip parts and moment pages
+        // carry, so a moment published while the process was down still reaches crawlers through here.
+        // The current effective audience decides per upload (share row over the legacy bit), fail closed.
+        const momentUploadByLoc = new Map();
+        try {
+            const rows = await ctx.s.db.many(`SELECT u.id, u.watch_id, u.visibility, u.updated_at, a.chapters AS chapters_json, s.audience AS share_audience
+                FROM video_uploads u
+                JOIN video_upload_ai a ON a.upload_id = u.id AND a.status = 'done'
+                LEFT JOIN shares s ON s.service = 'mediahub' AND s.kind = 'video' AND s.resource_id = u.id
+                WHERE u.status = 'ready' AND u.state = 'active' AND a.chapters IS NOT NULL
+                ORDER BY u.updated_at DESC LIMIT 500`);
+            for (const row of rows) {
+                const pub = row.share_audience != null ? row.share_audience === 'public' : row.visibility === 'public';
+                if (!pub) continue;
+                for (const e of uploadMomentEntries(row, () => day(row.updated_at))) {
+                    urls.push(e);
+                    momentUploadByLoc.set(e.loc, String(row.id));
+                }
+            }
+        } catch { /* moments are best-effort discovery; the watch pages above stand */ }
+        // Chapter moments of the newest recordings and clips (M50): fresh reads decide (listed-public
+        // right now, not thin), with the shared resolver rows the pages show. The cold build must not
+        // wait on up to 200 sequential lookups (re-check): enrichment runs at bounded concurrency under
+        // a small explicit deadline — whatever is not reached this build is announced by the sweep at
+        // publish time instead. Best-effort: the watch pages above stand regardless.
+        try {
+            const jobs = [];
+            for (const it of vods.slice(0, 100)) { const id = Number(it && it.id); if (Number.isSafeInteger(id) && id > 0) jobs.push({ kind: 'vod', id, it }); }
+            for (const it of clips.slice(0, 100)) { const id = Number(it && it.id); if (Number.isSafeInteger(id) && id > 0) jobs.push({ kind: 'clip', id, it }); }
+            const momentRows = async (job) => {
+                if (job.kind === 'vod') {
+                    const data = await live.currentVod(job.id).catch(() => null);
+                    const vod = data && data.vod;
+                    if (!vod || vod.visibility !== 'public' || vod.is_recording || thinRecording(vod, transcriptSegments(vod).length)) return [];
+                    if (Date.now() > deadline) return [];
+                    const resolved = await resolveChapters({ id: String(job.id), vod, live, chat, own: false, asPerson: null, stored: null }).catch(() => null);
+                    const at = vod.watch_id ? `/watch?v=${vod.watch_id}` : `/v/${job.id}`;
+                    const cut = at.includes('?') ? '&' : '?';
+                    return ((resolved && resolved.chapters) || []).slice(0, 200).map((row) => ({ loc: `${base}${at}${cut}t=${row.offset_seconds}`, lastmod: day(vod.updated_at || vod.created_at) }));
+                }
+                const rows = await clipMomentRows(live, job.id, deadline);
+                const at = job.it.watch_id ? `/watch?v=${job.it.watch_id}` : `/c/${job.id}`;
+                const cut = at.includes('?') ? '&' : '?';
+                return rows.slice(0, 200).map((row) => ({ loc: `${base}${at}${cut}t=${row.offset_seconds}`, lastmod: day(job.it.updated_at || job.it.created_at) }));
+            };
+            const deadline = Date.now() + 1500;
+            const found = new Array(jobs.length);
+            let next = 0;
+            const workers = Promise.all(Array.from({ length: Math.min(8, jobs.length) }, async () => {
+                while (next < jobs.length) {
+                    const i = next++;
+                    if (Date.now() > deadline) return;
+                    found[i] = await momentRows(jobs[i]).catch(() => []);
+                }
+            }));
+            // The deadline binds the response (re-check 16:22): whatever finished by then is
+            // published; a lookup still in flight is ignored — its late write lands in `found`,
+            // which has already been read, never in this build.
+            let timer;
+            await Promise.race([workers, new Promise((resolve) => { timer = setTimeout(resolve, Math.max(0, deadline - Date.now())); })]);
+            clearTimeout(timer);
+            for (const rows of found) if (rows) urls.push(...rows);
+        } catch { /* moments are best-effort discovery; the watch pages above stand */ }
+        sitemapCache = { at: Date.now(), xml: seo.sitemapXml(urls), uploads: published, urls, itemDays, momentUploadByLoc };
         return sitemapCache;
     }
 
@@ -2406,6 +3176,81 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
     // RFC 9116, canonical to this host (openvibe.video), not the drive's.
     r.get('/.well-known/security.txt', securityTxt.handler(base));
 
+    // Newest public videos (recordings, clips and uploads), for RSS and Atom through openvibe-shared/seo.feedXml.
+    const sendFeed = (req, res, type, xml) => {
+        const etag = `"${crypto.createHash('sha256').update(xml).digest('hex').slice(0, 32)}"`;
+        res.type(type).set('Cache-Control', 'public, max-age=300').set('ETag', etag);
+        const inm = req.headers && req.headers['if-none-match'];
+        if (inm && String(inm).split(',').some((t) => t.trim() === etag || t.trim() === `W/${etag}`)) return res.status(304).end();
+        return res.send(xml);
+    };
+    const feedTime = (v) => { const n = typeof v === 'number' ? v : Date.parse(String(v || '')); return Number.isFinite(n) ? n : 0; };
+    async function newestPublicForFeed(limit = 50) {
+        const take = limit + 1;
+        const [vods, clips, uploaded] = await Promise.all([
+            live.list('vods', { limit: take, offset: 0 }).catch(() => null),
+            live.list('clips', { limit: take, offset: 0 }).catch(() => null),
+            ctx.videoUploads ? ctx.videoUploads.latest(take, 0).catch(() => []) : [],
+        ]);
+        const rows = [];
+        const add = (kind, item) => {
+            if (!item || item.id == null) return;
+            if (item.visibility && item.visibility !== 'public') return;
+            if (item.deleted || item.is_deleted) return;
+            if (kind === 'upload' && (item.status !== 'ready' || item.state !== 'active')) return;
+            rows.push({ kind, item, at: item.created_at || item.ready_at || item.published_at });
+        };
+        for (const x of (vods && Array.isArray(vods.vods)) ? vods.vods : []) add('vod', x);
+        for (const x of (clips && Array.isArray(clips.clips)) ? clips.clips : []) add('clip', x);
+        for (const x of Array.isArray(uploaded) ? uploaded : []) add('upload', x);
+        rows.sort((a, b) => feedTime(b.at) - feedTime(a.at));
+        return rows.slice(0, limit).map(({ kind, item }) => {
+            const title = String(item.title || (kind === 'clip' ? 'Clip' : kind === 'upload' ? 'Video' : 'Stream recording'));
+            const href = watchHref(kind, item.id, item.watch_id);
+            const summaryRaw = kind === 'upload' ? (item.description || item.title) : (item.description || item.ai_summary || item.excerpt || item.summary || '');
+            const summary = String(summaryRaw || '').replace(/\s+/g, ' ').trim().slice(0, 500) || `${title} on OpenVibe.Video.`;
+            const author = kind === 'upload' ? (item.owner_username || item.owner_name) : (item.username || (item.channel && item.channel.username));
+            const created = item.created_at || item.ready_at || item.published_at;
+            return {
+                title, link: `${base}${href}`, guid: `urn:openvibe.video:${kind}:${item.id}`,
+                description: summary, published: created, updated: item.updated_at || created,
+                ...(author ? { author: String(author) } : {}),
+            };
+        });
+    }
+    async function sendVideoFeed(req, res, format) {
+        const items = await newestPublicForFeed(50);
+        const self = `${base}/feed.${format === 'rss' ? 'xml' : 'atom'}`;
+        const xml = seo.feedXml({
+            title: 'OpenVibe.Video: newest videos',
+            link: `${base}/`,
+            description: 'The newest public recordings, clips and uploads on OpenVibe.Video.',
+            language: 'en',
+            selfUrl: self,
+            items,
+        }, { format });
+        return sendFeed(req, res, format === 'rss' ? 'application/rss+xml' : 'application/atom+xml', xml);
+    }
+    r.get('/feed.xml', (req, res, next) => sendVideoFeed(req, res, 'rss').catch(next));
+    r.get('/feed.atom', (req, res, next) => sendVideoFeed(req, res, 'atom').catch(next));
+
+    // The curl + jq recipes and agent links for /llms.txt and /llms-full.txt.
+    function commandLineBlock() {
+        return [
+            '## Command line', '',
+            'Public JSON and Markdown with curl and jq:', '',
+            '```sh',
+            `curl -fsS "${base}/api/v1/video/watchable/latest?limit=1" | jq ".items | length"`,
+            `curl -fsS -H "Accept: text/markdown" "${base}/docs" | head -20`,
+            `curl -fsS "${base}/llms.txt" | head -20`,
+            '```', '',
+            `Agent descriptor: ${base}/.well-known/agent.json`,
+            `MCP servers: ${base}/.well-known/mcp.json`,
+            `OpenAPI: ${base}/openapi.json`,
+            'The whole network for agents: https://openvibe.network/agents',
+            '',
+        ].join('\n');
+    }
     // The site as llms.txt describes it, with the latest recordings and clips (shared by /llms-full.txt, SEO-33).
     async function llmsSite() {
         const [vods, clips] = await Promise.all([
@@ -2430,7 +3275,10 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
             ],
             // llmstxt.org's "## Optional": what an agent may skip when it needs a shorter context.
             optional: [
+                { title: 'Public Video API documentation', url: `${base}/docs`, note: 'signed-out reads for watchable videos and public playlists' },
+                { title: 'OpenAPI 3.1', url: `${base}/openapi.json`, note: 'machine-readable description of those same public reads' },
                 { title: 'Sitemap', url: `${base}/sitemap.xml`, note: 'the watch pages Video is the canonical home of' },
+                { title: 'Feeds', url: `${base}/feed.xml`, note: `RSS and Atom (${base}/feed.atom) for the newest public videos` },
                 { title: 'Full text for language models', url: `${base}/llms-full.txt` },
             ],
         };
@@ -2439,19 +3287,27 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
         const d = await llmsSite();
         // llms.txt stays a list of links: the notes are for /llms-full.txt.
         const brief = { ...d, sections: d.sections.map((x) => ({ ...x, links: x.links.map(({ note, ...l }) => l) })) };
-        return res.type('text/plain').set('Cache-Control', cache.htmlHeaders({ maxAge: 3600 })).send(seo.llmsTxt(brief));
+        const txt = seo.llmsTxt(brief);
+        const block = commandLineBlock();
+        const optionalAt = txt.indexOf('\n## Optional\n');
+        return res.type('text/plain').set('Cache-Control', cache.htmlHeaders({ maxAge: 3600 }))
+            .send(optionalAt >= 0 ? txt.slice(0, optionalAt + 1) + block + txt.slice(optionalAt + 1) : txt + '\n' + block);
     });
     // The same, in full (SEO-33): what the site is, then every recording and clip with what it holds.
     r.get('/llms-full.txt', async (req, res) => {
         const d = await llmsSite();
-        return res.type('text/plain').set('Cache-Control', cache.htmlHeaders({ maxAge: 3600 })).send(seo.llmsFull({
+        const block = commandLineBlock();
+        const full = seo.llmsFull({
             site: d.name, summary: d.summary, base: `${base}/`,
             sections: [
                 { title: 'About', pages: [{ title: d.name, url: `${base}/`, text: [d.summary, d.details].filter(Boolean).join('\n\n') }] },
                 ...d.sections.map((x) => ({ title: x.title, pages: x.links.map((l) => ({ title: l.title, url: l.url, text: l.note || '' })) })),
             ],
-            maxBytes: 200000,
-        }));
+            maxBytes: 200000 - Buffer.byteLength(block),
+        });
+        const first = full.indexOf('\n## ');
+        return res.type('text/plain').set('Cache-Control', cache.htmlHeaders({ maxAge: 3600 }))
+            .send(first >= 0 ? full.slice(0, first + 1) + block + full.slice(first + 1) : block + full);
     });
 
     // ── Legal pages name this host (openvibe.video), not the drive's host ──
@@ -2484,4 +3340,4 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
     return r;
 }
 
-module.exports = { createVideoRoutes, chapters, chapterTitle };
+module.exports = { createVideoRoutes, chapters, chapterTitle, mergeChapters, streamEventTitle, rundownChaptersOf, eventChaptersOf, clipChaptersOf, clipWindowOf, parseChaptersText, chatMessageRows, renderChaptersVtt };
