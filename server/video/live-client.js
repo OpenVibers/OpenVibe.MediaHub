@@ -248,7 +248,8 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
         vod(id) {
             return getJson(`/api/vods/${id}`);
         },
-        /** One detail read at serve time: fresh from Live, never the stale-revalidate cache (20:53). */
+        /** One detail read at serve time (re-check 10:57): fresh from Live, never the stale-revalidate cache,
+         *  so a warmed public answer cannot outlive the item going private. Null when Live says 404. */
         currentVod(id) {
             return getJson(`/api/vods/${id}`, { fresh: true });
         },
