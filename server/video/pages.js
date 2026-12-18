@@ -1455,7 +1455,7 @@ ${kind === 'vod' && showChapters ? html`<form class="ovv-owner-form" method="pos
 
     // ── Uploads: /upload, /u/:id, /me/videos (server/video/upload-routes.js) ──
     const uploadCard = mountUploadPages(r, { ctx, page, notFound, signedIn, ownerOf, mustSignIn, sameSite, isStaff, visibilityOptions, visibilityLabel, durationLabel, dateLabel, httpsUrl, fileOf, hlsAttrs, grid, card, renderCaptionsVtt, renderChaptersVtt, vttTime, sendVtt, notFoundVtt, playlistForm, upNext, whatItIs, shareButton, renderVod, renderClip,
-        titleLine, watchFacts, watchAbout, watchMore, visibilityChoices, visibilityBadge, editButton, partyLink, likeButton, likesOf, parseClock, videoLd });
+        titleLine, watchFacts, watchAbout, watchMore, visibilityChoices, visibilityBadge, editButton, partyLink, likeButton, likesOf, parseClock, videoLd, parseChaptersText, fmtChapterTime });
 
     // ── Downloads: /v/:id/download/:file and /c/:id/download/:file (server/video/downloads.js) ──
     mountDownloads(r, { live, chat, ownView, currentItem, asPerson, notFound, base, httpsUrl, log, storedChapters: storedChaptersOf, media: ctx.media, videoAi: ctx.videoAi, fetchImpl: ctx.fetchImpl || globalThis.fetch,
@@ -3327,4 +3327,4 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
     return r;
 }
 
-module.exports = { createVideoRoutes, chapters, chapterTitle, mergeChapters, streamEventTitle, rundownChaptersOf, eventChaptersOf, clipChaptersOf, clipWindowOf, parseChaptersText, chatMessageRows, renderChaptersVtt };
+module.exports = { createVideoRoutes, chapters, chapterTitle, mergeChapters, streamEventTitle, rundownChaptersOf, eventChaptersOf, clipChaptersOf, clipWindowOf, parseChaptersText, fmtChapterTime, chatMessageRows, renderChaptersVtt };

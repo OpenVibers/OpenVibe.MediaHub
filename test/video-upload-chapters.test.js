@@ -1,0 +1,151 @@
+'use strict';
+/**
+ * Creator-edited chapters on OpenVibe.Video uploads (media-brain §2.2): the AI makes automatic chapters, and the
+ * upload's owner (or staff) can replace them with their own lines. Stored chapters drive the watch page, the
+ * chapters.vtt track, chapter downloads and chapter moments everywhere; clearing returns the upload to its AI
+ * chapters. Same account/staff gate and same-site form checks as the rest of the upload owner tools.
+ */
+const assert = require('assert');
+const http = require('http');
+const { boot, check, done } = require('./helpers/boot');
+
+function startStub(handler) {
+    const server = http.createServer((req, res) => {
+        let raw = '';
+        req.on('data', (c) => { raw += c; });
+        req.on('end', () => {
+            const out = handler(req, raw ? JSON.parse(raw) : null);
+            res.writeHead(out.status || 200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify(out.body || {}));
+        });
+    });
+    return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({ url: `http://127.0.0.1:${server.address().port}`, close: () => new Promise((r) => server.close(r)) })));
+}
+
+function vreq(base, path, { method = 'GET', cookie, form, json, body } = {}) {
+    return new Promise((resolve, reject) => {
+        const u = new URL(base + path);
+        const h = { Host: 'openvibe.video' };
+        if (cookie) h.cookie = cookie;
+        if (method !== 'GET') h['sec-fetch-site'] = 'same-origin';
+        let data;
+        if (form) { data = Buffer.from(new URLSearchParams(form).toString()); h['content-type'] = 'application/x-www-form-urlencoded'; }
+        if (json) { data = Buffer.from(JSON.stringify(json)); h['content-type'] = 'application/json'; }
+        if (body) { data = body; h['content-type'] = 'application/octet-stream'; }
+        if (data) h['content-length'] = data.length;
+        const req = http.request({ hostname: u.hostname, port: u.port, path: u.pathname + u.search, method, headers: h }, (res) => {
+            const chunks = [];
+            res.on('data', (c) => chunks.push(c));
+            res.on('end', () => { const text = Buffer.concat(chunks).toString('utf8'); resolve({ status: res.statusCode, headers: res.headers, text, json: () => JSON.parse(text) }); });
+        });
+        req.on('error', reject);
+        if (data) req.write(data);
+        req.end();
+    });
+}
+
+const OUTPUT = {
+    duration_seconds: 300, analyzed_seconds: 300,
+    overview: { text: 'A walk along the coast at sunset.', source: 'local_model', provider: 'local', model: 'qwen' },
+    transcript: { available: true, language: 'en', text: 'hello', segments: [{ start: 0.5, end: 4, text: 'Hello from the coast.' }] },
+    highlights: [{ start: 130, end: 140, score: 0.8, reasons: ['speech'], excerpt: 'Look at those birds over the water' }, { start: 40, end: 50, score: 0.9, reasons: ['loud'], excerpt: 'Waves' }],
+};
+
+(async () => {
+    const ai = await startStub((req, body) => ({ status: req.method === 'GET' ? 200 : 201, body: { run: { id: 'run_1', status: 'succeeded', output: OUTPUT } } }));
+    const live = await startStub(() => ({ body: { vods: [], clips: [], items: [], hasMore: false } }));
+    const t = await boot({ env: { MEDIAHUB_VIDEO_URL: 'https://openvibe.video', MEDIAHUB_LIVE_URL: live.url, MEDIAHUB_LIVE_PUBLIC_URL: 'https://openvibe.live', MEDIAHUB_CHAT_URL: live.url, OV_AI_INTERNAL_URL: ai.url } });
+    const kim = t.network.addUser('kim');
+    const sam = t.network.addUser('sam');
+    const kimCookie = t.signIn(kim);
+    const samCookie = t.signIn(sam);
+    let id;
+
+    async function page(path, opts = {}) {
+        let r = await vreq(t.base, path, opts);
+        for (let i = 0; i < 3 && [301, 302, 303].includes(r.status) && r.headers.location; i++) r = await vreq(t.base, r.headers.location, opts);
+        return r;
+    }
+
+    await check('upload with AI chapters: owner sees the chapter editor; a viewer does not', async () => {
+        const start = await vreq(t.base, '/api/v1/videos', { method: 'POST', json: { title: 'Coast', size: 10, content_type: 'video/mp4', name: 'c.mp4', visibility: 'public' }, cookie: kimCookie });
+        id = start.json().upload.id;
+        await vreq(t.base, `/api/v1/videos/${id}/parts/1`, { method: 'PUT', body: Buffer.alloc(10, 1), cookie: kimCookie });
+        await vreq(t.base, `/api/v1/videos/${id}/complete`, { method: 'POST', cookie: kimCookie });
+        for (let i = 0; i < 20; i++) {
+            const p = await page(`/u/${id}`, { cookie: kimCookie });
+            if (p.status === 200 && p.text.includes('data-ovv-video')) break;
+            await new Promise((r) => setTimeout(r, 50));
+        }
+        await t.ctx.videoAi.sweep();
+        const mine = await page(`/u/${id}`, { cookie: kimCookie });
+        assert.ok(mine.text.includes(`action="/u/${id}/chapters"`), 'owner has the chapters editor');
+        assert.ok(mine.text.includes('0:40 Waves') && mine.text.includes('2:10 Look at those birds'), 'prefilled with the automatic chapters');
+        const other = await page(`/u/${id}`, { cookie: samCookie });
+        assert.ok(!other.text.includes(`action="/u/${id}/chapters"`), 'viewer has no chapters editor');
+        assert.ok(other.text.includes('Waves'), 'viewer sees the automatic chapters');
+        assert.ok((await vreq(t.base, `/u/${id}/chapters.vtt`)).text.includes('Waves'));
+    });
+
+    await check('owner saves chapters: page, chapters.vtt, downloads and notes use them instead of the AI chapters', async () => {
+        const save = await vreq(t.base, `/u/${id}/chapters`, { method: 'POST', cookie: kimCookie, form: { chapters_text: '0:00 Cold open\n0:10 The good part' } });
+        assert.strictEqual(save.status, 303, save.text.slice(0, 300));
+        assert.strictEqual(save.headers.location, `/u/${id}?chapters=saved`);
+        const view = await page(`/u/${id}?chapters=saved`);
+        assert.ok(view.text.includes('Your chapters are saved.'), 'saved notice');
+        assert.ok(view.text.includes('Cold open') && view.text.includes('The good part'), 'the saved chapters are on the page');
+        assert.ok(!view.text.includes('0:40 Waves'), 'automatic chapters are replaced');
+        assert.ok(view.text.includes('From your chapters'), 'the companion names the source');
+        assert.ok(view.text.includes('"name":"Cold open"'), 'the VideoObject JSON-LD carries the chapter moments');
+        const vtt = await vreq(t.base, `/u/${id}/chapters.vtt`);
+        assert.ok(vtt.text.startsWith('WEBVTT') && vtt.text.includes('Cold open') && vtt.text.includes('The good part') && !vtt.text.includes('Waves'));
+        const txt = await vreq(t.base, `/u/${id}/download/chapters.txt`);
+        assert.strictEqual(txt.status, 200, txt.text.slice(0, 200));
+        assert.ok(txt.text.includes('0:00 Cold open') && txt.text.includes('0:10 The good part') && !txt.text.includes('Waves'));
+        const info = JSON.parse((await vreq(t.base, `/u/${id}/download/chapters.json`)).text);
+        const seconds = Number((await t.ctx.videoUploads.byId(id)).duration_seconds);
+        assert.deepStrictEqual(info.chapters.map((c) => [c.start, c.end, c.title]), [[0, 10, 'Cold open'], [10, seconds, 'The good part']]);
+    });
+
+    await check('editing is validated and gated: bad lines stay unsaved, strangers/cross-site/signed-out are refused', async () => {
+        const bad = await vreq(t.base, `/u/${id}/chapters`, { method: 'POST', cookie: kimCookie, form: { chapters_text: 'soon-ish Nope' } });
+        assert.strictEqual(bad.status, 400);
+        assert.ok(bad.text.includes('Those chapters were not saved'));
+        assert.ok((await vreq(t.base, `/u/${id}/chapters.vtt`)).text.includes('Cold open'), 'stored chapters unchanged');
+        const saved = await vreq(t.base, `/u/${id}/chapters`, { method: 'POST', cookie: kimCookie, form: { chapters_text: '0:00 Forged' } });
+        assert.strictEqual(saved.status, 303, 'control request is valid format');
+        // Cross-site / signed-out / stranger are refused by the real route guards.
+        const rawPost = (cookie, same) => new Promise((resolve) => {
+            const data = Buffer.from(new URLSearchParams({ chapters_text: '0:00 Nope' }).toString());
+            const h = { Host: 'openvibe.video', 'content-type': 'application/x-www-form-urlencoded', 'content-length': data.length };
+            if (cookie) h.cookie = cookie;
+            if (same !== false) h['sec-fetch-site'] = 'same-origin';
+            const req = http.request({ hostname: new URL(t.base).hostname, port: new URL(t.base).port, path: `/u/${id}/chapters`, method: 'POST', headers: h }, (res) => { res.resume(); res.on('end', () => resolve(res.statusCode)); });
+            req.end(data);
+        });
+        assert.strictEqual(await rawPost(kimCookie, false), 403, 'cross-site refused');
+        assert.strictEqual(await rawPost(null, true), 401, 'signed out refused');
+        assert.strictEqual(await rawPost(samCookie, true), 404, 'another person refused');
+        const after = (await vreq(t.base, `/u/${id}/chapters.vtt`)).text;
+        assert.ok(after.includes('Forged') && !after.includes('Nope'), 'the guard refusals wrote nothing');
+    });
+
+    await check('empty save clears the creator chapters and returns the upload to its AI chapters', async () => {
+        const clear = await vreq(t.base, `/u/${id}/chapters`, { method: 'POST', cookie: kimCookie, form: { chapters_text: '   ' } });
+        assert.strictEqual(clear.status, 303);
+        assert.strictEqual(clear.headers.location, `/u/${id}?chapters=cleared`);
+        const pageAfter = await page(`/u/${id}?chapters=cleared`);
+        assert.ok(pageAfter.text.includes('Your chapters were removed; the automatic chapters are back.'));
+        assert.ok(pageAfter.text.includes('Waves') && !pageAfter.text.includes('Cold open'), 'automatic chapters are back');
+        assert.ok(pageAfter.text.includes('Made by AI from the video'));
+        const vtt = await vreq(t.base, `/u/${id}/chapters.vtt`);
+        assert.ok(vtt.text.includes('Waves') && !vtt.text.includes('Cold open'));
+        const row = await t.ctx.s.db.maybe('SELECT 1 AS yes FROM video_upload_chapters WHERE upload_id = $1', [id]);
+        assert.strictEqual(row, null, 'the stored row is gone');
+    });
+
+    await t.close();
+    await ai.close();
+    await live.close();
+    done();
+})().catch((e) => { console.error(e); process.exit(1); });
