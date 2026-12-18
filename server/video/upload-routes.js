@@ -424,7 +424,11 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
         if (own || who.staff) return true;
         if (row.state !== 'active' || row.status !== 'ready') return false;
         if (ctx.sharing) {
-            const share = await ctx.sharing.shareOf('video', row.id).catch(() => null);
+            // A failed lookup is not a missing row (re-check 16:50): refuse non-owners rather than
+            // falling back to the legacy column, which a Sharing-only revocation has already passed.
+            // (Owner/staff returned above; a successful no-row still falls through to the column.)
+            const share = await ctx.sharing.shareOf('video', row.id).catch(() => undefined);
+            if (share === undefined) return false;
             if (share) return await ctx.sharing.canView(req.viewer, 'video', row.id).catch(() => false);
         }
         return up.canSee(row, who);

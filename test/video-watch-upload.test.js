@@ -220,6 +220,31 @@ const VERSE = 'Got some ashwagandha. Got me some magnesium. Got me some daba. Go
         assert.ok(ownChapters.text.includes('Secret start') && /no-store/.test(cacheOf(ownChapters)), 'with the same private cache policy');
     });
 
+    await check('upload tracks refuse a failed Sharing lookup for non-owners, and die with a Sharing-only revocation (re-check 16:50)', async () => {
+        await db.query('UPDATE video_upload_ai SET chapters = $2 WHERE upload_id = $1', [kimOther, JSON.stringify([{ start: 0, title: 'Hello chapter' }])]);
+        assert.strictEqual((await vreq(t.base, `/u/${kimOther}/captions.vtt`)).status, 200, 'warmed: the public captions serve');
+        assert.strictEqual((await vreq(t.base, `/u/${kimOther}/chapters.vtt`)).status, 200, 'warmed: the public chapters serve');
+        const sharing = t.ctx.sharing || t.ctx.s.sharing;
+        assert.ok(sharing && sharing.shareOf, 'the Sharing service is reachable from the test');
+        const realShareOf = sharing.shareOf;
+        sharing.shareOf = async () => { throw new Error('sharing down'); };
+        try {
+            assert.strictEqual((await vreq(t.base, `/u/${kimOther}/captions.vtt`)).status, 404, 'a failed Sharing lookup refuses the warmed captions to a guest, no legacy fallback');
+            assert.strictEqual((await vreq(t.base, `/u/${kimOther}/chapters.vtt`)).status, 404, 'and the warmed chapters');
+            assert.strictEqual((await vreq(t.base, `/u/${kimOther}/captions.vtt`, { cookie: kimCookie })).status, 200, 'the owner is unaffected by the outage');
+        } finally {
+            sharing.shareOf = realShareOf;
+        }
+        assert.strictEqual((await vreq(t.base, `/u/${kimOther}/captions.vtt`)).status, 200, 'Sharing back: guests read again');
+        // Sharing-only revocation on the warmed tracks: the share row restricts, the column still says public.
+        await db.query("UPDATE shares SET audience = 'people' WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [String(kimOther)]);
+        assert.strictEqual((await db.maybe('SELECT visibility FROM video_uploads WHERE id = $1', [kimOther])).visibility, 'public', 'the legacy column still says public');
+        assert.strictEqual((await vreq(t.base, `/u/${kimOther}/captions.vtt`)).status, 404, 'revoked in Sharing only: the warmed captions are gone');
+        assert.strictEqual((await vreq(t.base, `/u/${kimOther}/chapters.vtt`)).status, 404, 'and the warmed chapters');
+        await db.query("UPDATE shares SET audience = 'public' WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [String(kimOther)]);
+        assert.strictEqual((await vreq(t.base, `/u/${kimOther}/captions.vtt`)).status, 200, 'public again in Sharing: guests read again');
+    });
+
     await t.close();
     await live.close();
     done();
