@@ -189,6 +189,14 @@ function createMediaClient({ config, fetchImpl = globalThis.fetch, log = console
             if (!r || !r.ok || !r.res) return null;
             return await r.res.text().catch(() => null);
         },
+        /** The captions track Media serves for a clip in one language, as WebVTT text (M37). */
+        async clipCaptionsText(clipId, lang, token = null) {
+            const headers = { Accept: 'text/vtt' };
+            if (token) headers.Authorization = `Bearer ${token}`;
+            const r = await call(`/c/${encodeURIComponent(clipId)}/captions.vtt?lang=${encodeURIComponent(lang)}`, { root: media.url, raw: true, headers }).catch(() => null);
+            if (!r || !r.ok || !r.res) return null;
+            return await r.res.text().catch(() => null);
+        },
         vodUpdate: (vodId, patch) => call(`/${Number(vodId)}`, { root: vods(), method: 'PUT', json: patch }),
         vodDelete: (vodId) => call(`/${Number(vodId)}`, { root: vods(), method: 'DELETE' }),
         /** A custom JPEG cover for a VOD, through Media's own thumbnail route (the app credential, owner checked here). */
