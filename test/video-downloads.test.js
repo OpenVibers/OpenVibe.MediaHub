@@ -432,35 +432,74 @@ function unzip(buf) {
         assert.strictEqual((await t.get('/v/99999/download/info.json')).status, 404);
     });
 
-    await check('a clip replaced behind the warm catalog cache: menu translations follow the CURRENT object (08:58)', async () => {
+    await check('a replaced clip uses one current object for video, cue seeks, and download languages', async () => {
+        const original = live.clips[506];
         const objA = 'med_01M37V0DA506ABJECT00000001';
         const objB = 'med_01M37V0DB506ABJECT00000002';
-        live.clips[506].object_id = objA;
-        live.clips[506].ai_transcript_json = [{ start: 0, end: 2, text: 'Hello from the unlisted clip' }];
-        const realLangs = t.ctx.videoAi && t.ctx.videoAi.objectCaptionLangs;
-        t.ctx.videoAi = t.ctx.videoAi || {};
-        t.ctx.videoAi.objectCaptionLangs = async (objectId) => (objectId === objA
-            ? [{ lang: 'en', source_lang: 'en' }, { lang: 'es', source_lang: 'en' }]
-            : [{ lang: 'en', source_lang: 'en' }, { lang: 'fr', source_lang: 'en' }]);
+        const fileA = 'https://media.test/fixture-clip-a.mp4';
+        const fileB = 'https://media.test/fixture-clip-b.mp4';
+        const hlsB = 'https://media.test/fixture-clip-b.m3u8';
+        const watchId = 'fixture0506';
+        const clipA = { ...original, object_id: objA, file_url: fileA,
+            ai_transcript_json: [{ start: 1, end: 3, text: 'Synthetic first clip cue' }] };
+        const clipB = { ...original, object_id: objB, file_url: fileB, hls_url: hlsB,
+            ai_transcript_json: [{ start: 9, end: 11, text: 'Synthetic replacement clip cue' }] };
+        live.clips[506] = clipA;
+        const realLangs = t.ctx.videoAi.objectCaptionLangs;
+        const realResolve = t.ctx.media.watchResolve;
+        t.ctx.media.watchResolve = async (id) => id === watchId
+            ? { ok: true, data: { kind: 'clip', id: 506 } } : { ok: false };
+        t.ctx.videoAi.objectCaptionLangs = async (objectId) => {
+            assert.ok(objectId === objA || objectId === objB, 'probe only the known synthetic objects');
+            return [{ lang: 'en', source_lang: 'en' }, { lang: objectId === objA ? 'es' : 'fr', source_lang: 'en' }];
+        };
         const menuOf = (text) => text.slice(text.indexOf('<details class="ovv-dl"'), text.indexOf('</details>', text.indexOf('<details class="ovv-dl"')));
+        const playerOf = (text) => (/<video class="ovv-player"[^>]*>/.exec(text) || [])[0] || '';
         try {
             const first = await t.get('/c/506');
-            assert.ok(menuOf(first.text).includes('href="/c/506/download/transcript.es.vtt"'), 'the warm menu lists the first object\'s Spanish');
-            live.clips[506].object_id = objB;   // replacement object; the catalog cache still holds objA
+            assert.strictEqual(first.status, 200);
+            assert.ok(playerOf(first.text).includes(`src="${fileA}"`), 'the legacy playback starts with object A');
+            assert.match(first.text, /data-ovv-seek="1"[^>]*>[^]*?Synthetic first clip cue/);
+            assert.ok(menuOf(first.text).includes('href="/c/506/download/transcript.es.vtt"'), 'object A lists Spanish');
+
+            live.clips[506] = clipB; // Same legacy id; the catalog could still hold object A.
             const second = await t.get('/c/506');
-            const menu = menuOf(second.text);
-            assert.ok(menu.includes('href="/c/506/download/transcript.fr.vtt"'), 'the menu follows the current object to French');
-            assert.ok(!menu.includes('transcript.es.vtt'), 'no stale Spanish link the download route would 404');
+            assert.strictEqual(second.status, 200);
+            assert.ok(menuOf(second.text).includes('href="/c/506/download/transcript.fr.vtt"'), 'object B lists French');
+            assert.ok(!menuOf(second.text).includes('transcript.es.vtt'), 'no stale Spanish link the download route would 404');
+            assert.ok(playerOf(second.text).includes(`src="${fileB}"`), 'the replacement transcript and player use the same current object');
+            assert.ok(playerOf(second.text).includes(`data-ovv-hls="${hlsB}"`), 'the replacement HLS belongs to the same player');
+            assert.match(second.text, /data-ovv-seek="9"[^>]*>[^]*?Synthetic replacement clip cue/);
+            assert.ok(!second.text.includes(fileA) && !second.text.includes('Synthetic first clip cue'), 'no stale object A metadata');
+
+            const watchPath = `/watch?v=${watchId}`;
+            live.clips[506] = { ...clipB, watch_id: watchId };
+            const numbered = await t.get('/c/506?t=9');
+            assert.strictEqual(numbered.status, 301);
+            assert.strictEqual(numbered.headers.get('location'), `${watchPath}&t=9`);
+            assert.strictEqual(numbered.headers.get('cache-control'), 'private, no-store');
+            const watch = await t.get(watchPath);
+            assert.strictEqual(watch.status, 200);
+            assert.ok(playerOf(watch.text).includes(fileB) && watch.text.includes('Synthetic replacement clip cue'));
+
+            live.clips[506] = { ...live.clips[506], title: 'Unpublished synthetic replacement', visibility: 'private' };
+            for (const path of ['/c/506', watchPath]) {
+                const revoked = await t.get(path);
+                assert.strictEqual(revoked.status, 404, 'a warm earlier response is not access to the clip or its metadata');
+                assert.strictEqual(revoked.headers.get('cache-control'), 'private, no-store');
+                assert.strictEqual(revoked.headers.get('location'), null);
+                if (path === '/c/506') assert.ok(!revoked.text.includes(watchId), 'the numbered 404 does not disclose the watch id');
+                assert.ok(!revoked.text.includes(fileA) && !revoked.text.includes(fileB) && !revoked.text.includes('Unpublished synthetic replacement'));
+                assert.ok(!revoked.text.includes('Synthetic first clip cue') && !revoked.text.includes('Synthetic replacement clip cue'));
+            }
         } finally {
-            if (realLangs) t.ctx.videoAi.objectCaptionLangs = realLangs; else delete t.ctx.videoAi.objectCaptionLangs;
-            delete live.clips[506].object_id;
-            delete live.clips[506].ai_transcript_json;
+            t.ctx.videoAi.objectCaptionLangs = realLangs;
+            t.ctx.media.watchResolve = realResolve;
+            live.clips[506] = original;
         }
     });
 
     await check('a clip: its translations ride the Download menu like a recording\'s (08:21)', async () => {
-        // Clip 506's first page render is this one, so its catalog read carries the object
-        // and transcript set here (the 60 s catalog cache would otherwise hide them).
         const clipObj = 'med_01M37V0DC506ABJECT00000001';
         live.clips[506].object_id = clipObj;
         live.clips[506].ai_transcript_json = [{ start: 0, end: 2, text: 'Hello from the unlisted clip' }];
