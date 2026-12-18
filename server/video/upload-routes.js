@@ -25,7 +25,7 @@ const cache = require('openvibe-shared/cache-policy');
 const { sameOrigin } = require('../http/principal');
 const { html, raw, notice, askAgent } = require('../render/html');
 const { markAttr } = require('../render/name-mark');
-const { companion, deleteAction, actionMenu } = require('./watch-ui');
+const { companion, momentAt, momentStrip, deleteAction, actionMenu } = require('./watch-ui');
 const { downloadMenu, sendText, transcriptFormats, chapterFormats, infoJson, fileBase, disposition, zip } = require('./downloads');
 
 /** An AI overview that is the analyser's own measurements (no model wrote it: "Length analysed: 2:13. Streams: …"),
@@ -757,14 +757,15 @@ ${aiDone && ai.segments && ai.segments.length ? html`<form class="ovv-owner-form
 ${studio ? html`<p class="ovv-owner-studio">${studio}</p>` : ''}
 ${cutsOn && ownNow ? cutPanel(row, cuts, cutBusy, reel) : ''}
 </details>` : '';
+        const moment = listedNow ? momentAt(chapterList, req.query.t, lines) : null;
         return page(req, res, {
             index: listedNow, noindex: !listedNow,
             ...(listedNow ? {} : { cache: cache.htmlHeaders({ private: true }) }),
-            title: row.title,
+            title: moment ? `${moment.title} — ${row.title}` : row.title,
             styles: ['kit.css', 'thread.css', 'thread-inline.css'],
             localStyles: [],
-            description: about,
-            canonical: `${ctx.config.video.url}${watchPath}`,
+            description: moment ? (moment.excerpt ? `${moment.title}: ${moment.excerpt}` : moment.title) : about,
+            canonical: moment ? `${ctx.config.video.url}${watchPath}${watchPath.includes('?') ? '&' : '?'}t=${moment.start}` : `${ctx.config.video.url}${watchPath}`,
             ...(listedNow && thumb ? { image: thumb, ogType: 'video.other' } : {}),
             ...(listedNow ? { jsonLd: [videoLd({ base: ctx.config.video.url, path: watchPath, item: { ...row, ...(vod || {}), username: row.owner_username, display_name: channel, view_count: row.views }, title: row.title, description: about, chapterList })] } : {}),
             sharedScripts: ready ? ['ov-thread.js'] : [],
@@ -783,6 +784,7 @@ ${ready && vod ? html`<div class="ovv-player-wrap"><video class="ovv-player" dat
                 : html`<p>The upload stopped before the end (${row.parts_received} of ${row.parts_expected} parts). Upload the file again from <a href="/upload">Upload</a>.</p>`}</div>`}
 <div class="ovv-head">
 ${titleLine('Upload', row.title)}
+${momentStrip(moment)}
 ${ownerBar}
 <div class="ovv-head-row">
 ${channel ? html`<div class="ovv-byline"><a class="ovv-avatar" href="/@${channel}" aria-hidden="true" tabindex="-1">${channel.slice(0, 1).toUpperCase()}${/^[A-Za-z0-9_]{1,32}$/.test(channel) ? html`<img src="${ctx.config.networkUrl}/avatar/${channel}" alt="" loading="lazy">` : ''}</a><div class="ovv-byline-text"><a class="ovv-channel-name" href="/@${channel}"${markAttr({ username: channel })}>@${channel}</a><span class="ovv-meta">${channelCount > 48 ? '48+ videos' : `${channelCount} ${channelCount === 1 ? 'video' : 'videos'}`}<span data-ovv-followers="${channel}" hidden></span></span></div>${own ? '' : html`<a class="ovv-btn ovv-follow" href="${livePublic}/@${channel}" data-ovv-follow="${channel}" title="Follow @${channel}"><i class="ovg-fill" data-ov-icon="plus" aria-hidden="true"></i> <span class="ovv-follow-w">Follow</span></a>`}</div>` : ''}

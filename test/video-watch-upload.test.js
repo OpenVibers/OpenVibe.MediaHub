@@ -357,6 +357,166 @@ const VERSE = 'Got some ashwagandha. Got me some magnesium. Got me some daba. Go
         assert.strictEqual(await requeueSummaries(t.ctx.s), 0, 'sixteen attempts in all');
     });
 
+    await check('a chapter moment is its own page (M45): excerpt and canonical; an unlisted upload stays the video page', async () => {
+        await db.query(`INSERT INTO video_upload_ai (upload_id, status, attempts, overview, chapters, segments, highlights, language, updated_at) VALUES ($1, 'done', 1, $2, $3, $4, '[]', 'en', $5)
+                        ON CONFLICT (upload_id) DO UPDATE SET status = 'done', attempts = 1, overview = $2, chapters = $3, segments = $4, updated_at = $5`,
+        [kimOther, FACTS, JSON.stringify([{ start: 0, title: 'Stairs intro' }, { start: 30, title: 'The descent' }]),
+            JSON.stringify([{ start: 0, end: 10, text: 'Cats on stairs.' }, { start: 30, end: 40, text: 'Down they go.' }]), '2026-01-01T00:00:00.000Z']);
+        const otherPath = `/watch?v=${await watchOf(kimOther)}`;
+        const at = await vreq(t.base, `${otherPath}&t=30`);
+        assert.strictEqual(at.status, 200);
+        assert.ok(at.text.includes('<title>The descent — Cat on the stairs'), 'the moment titles the page');
+        const canon = (at.text.match(/<link rel="canonical" href="([^"]+)">/) || [])[1] || '';
+        assert.ok(canon.replace(/&amp;/g, '&').endsWith(`${otherPath}&t=30`), `the canonical is the moment address (${canon})`);
+        assert.ok(at.text.includes('content="The descent: Down they go."'), 'the description is the moment and its words');
+        assert.ok(at.text.includes('class="ovv-moment"') && at.text.includes('Down they go.'), 'the strip quotes the chapter');
+        const between = await vreq(t.base, `${otherPath}&t=31`);
+        assert.ok(!between.text.includes('class="ovv-moment"'), 'between chapters: the plain video page');
+        const blank = await vreq(t.base, `${otherPath}&t=`);
+        assert.ok(!blank.text.includes('class="ovv-moment"'), 'a blank t= is not chapter zero (re-check)');
+        const zero = await vreq(t.base, `${otherPath}&t=0`);
+        assert.ok(zero.text.includes('class="ovv-moment"'), 'an explicit t=0 is chapter zero');
+        // Legacy-public but currently link-only: the share row decides, fail closed — no moment (re-check).
+        await db.query("DELETE FROM shares WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [kimOther]);
+        await t.ctx.sharing.register(`user:${kim.subject}`, 'video', kimOther, 'link');
+        const restricted = await vreq(t.base, `${otherPath}&t=30`);
+        assert.ok(!restricted.text.includes('class="ovv-moment"'), 'a link audience gets no moment page despite the legacy public bit');
+        await db.query("DELETE FROM shares WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [kimOther]);
+        const unlisted = await vreq(t.base, `${path}&t=30`, { cookie: samCookie });
+        assert.ok(!unlisted.text.includes('class="ovv-moment"'), 'an unlisted upload gets no moment page');
+    });
+    await check('an upload made unlisted during rendering ships no indexable moment (10:06)', async () => {
+        await t.ctx.sharing.register(`user:${kim.subject}`, 'video', kimOther, 'public');
+        await db.query("UPDATE video_uploads SET visibility = 'public' WHERE id = $1", [kimOther]);
+        const baseline = await vreq(t.base, `/u/${kimOther}?t=30`);
+        assert.ok(baseline.text.includes('class="ovv-moment"'), 'baseline: the upload moment renders while public');
+        const realShareOf = t.ctx.sharing.shareOf;
+        let shareCalls = 0;
+        t.ctx.sharing.shareOf = async (...a) => {
+            const r = await realShareOf(...a);
+            shareCalls++;
+            if (shareCalls === 2) {
+                // The entry reads (gate + effPublic) saw public; the upload goes unlisted right
+                // after, while the related/channel lookups are still running. One final
+                // decision must govern moment, index and cache together.
+                await db.query("UPDATE video_uploads SET visibility = 'unlisted' WHERE id = $1", [kimOther]);
+                await db.query("UPDATE shares SET audience = 'link' WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [kimOther]);
+            }
+            return r;
+        };
+        try {
+            const page = await vreq(t.base, `/u/${kimOther}?t=30`);
+            assert.ok(!page.text.includes('class="ovv-moment"'), 'no moment page when the upload goes unlisted during rendering');
+            assert.ok(page.text.includes('<meta name="robots" content="noindex">'), 'noindex on the final decision');
+            assert.ok(/private/.test(page.headers['cache-control'] || ''), 'private cache on the final decision');
+            assert.ok(!/<link rel="canonical"[^>]*\?t=/.test(page.text), 'the canonical carries no moment address');
+        } finally {
+            t.ctx.sharing.shareOf = realShareOf;
+            await db.query("UPDATE video_uploads SET visibility = 'public' WHERE id = $1", [kimOther]);
+            await db.query("DELETE FROM shares WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [kimOther]);
+        }
+    });
+
+    await check('an upload made private or removed during rendering serves no body to a guest; the owner keeps a no-store page (10:16)', async () => {
+        const setupPublic = async () => {
+            await db.query("DELETE FROM shares WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [kimOther]);
+            await t.ctx.sharing.register(`user:${kim.subject}`, 'video', kimOther, 'public');
+            await db.query("UPDATE video_uploads SET visibility = 'public', state = 'active' WHERE id = $1", [kimOther]);
+        };
+        await setupPublic();
+        const baseline = await vreq(t.base, `/u/${kimOther}?t=30`);
+        assert.ok(baseline.text.includes('<track kind="captions"'), 'baseline: the public page carries its tracks');
+        const realShareOf = t.ctx.sharing.shareOf;
+        const flipOnSecondShareRead = (apply) => {
+            let shareCalls = 0;
+            t.ctx.sharing.shareOf = async (...a) => {
+                const r = await realShareOf(...a);
+                shareCalls++;
+                if (shareCalls === 2) await apply();
+                return r;
+            };
+        };
+        // Public -> private mid-render: the guest gets no entry-time body at all.
+        flipOnSecondShareRead(async () => {
+            await db.query("UPDATE video_uploads SET visibility = 'private' WHERE id = $1", [kimOther]);
+            await db.query("UPDATE shares SET audience = 'private' WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [kimOther]);
+        });
+        try {
+            const page = await vreq(t.base, `/u/${kimOther}?t=30`);
+            assert.strictEqual(page.status, 404, 'a guest whose access was revoked mid-render gets no page');
+            assert.ok(!page.text.includes('<track kind="captions"'), 'no caption track in the revoked body');
+            assert.ok(!page.text.includes('class="ovv-moment"'), 'no moment in the revoked body');
+        } finally { t.ctx.sharing.shareOf = realShareOf; }
+        // The owner keeps their page, no-store, on the same transition.
+        await setupPublic();
+        flipOnSecondShareRead(async () => {
+            await db.query("UPDATE video_uploads SET visibility = 'private' WHERE id = $1", [kimOther]);
+            await db.query("UPDATE shares SET audience = 'private' WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [kimOther]);
+        });
+        try {
+            const page = await vreq(t.base, `/u/${kimOther}?t=30`, { cookie: kimCookie });
+            assert.strictEqual(page.status, 200, 'the owner keeps their page after a mid-render private flip');
+            assert.ok(page.text.includes('<meta name="robots" content="noindex">'), 'owner page is noindex on the final decision');
+            assert.ok(/private/.test(page.headers['cache-control'] || ''), 'owner page is private-cached on the final decision');
+        } finally { t.ctx.sharing.shareOf = realShareOf; }
+        // Removal mid-render: no body for a guest either.
+        await setupPublic();
+        flipOnSecondShareRead(async () => {
+            await db.query("UPDATE video_uploads SET state = 'removed' WHERE id = $1", [kimOther]);
+        });
+        try {
+            const page = await vreq(t.base, `/u/${kimOther}?t=30`);
+            assert.strictEqual(page.status, 404, 'a removed upload serves no body mid-render');
+            assert.ok(!page.text.includes('<track kind="captions"'), 'no tracks from the removed upload');
+        } finally {
+            t.ctx.sharing.shareOf = realShareOf;
+            await db.query("UPDATE video_uploads SET state = 'active', visibility = 'public' WHERE id = $1", [kimOther]);
+            await db.query("DELETE FROM shares WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [kimOther]);
+        }
+    });
+    await check('the final share snapshot decides body and listing together; removed rows never ride the manage shortcut (10:40)', async () => {
+        const setupPublic2 = async () => {
+            await db.query("DELETE FROM shares WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [kimOther]);
+            await t.ctx.sharing.register(`user:${kim.subject}`, 'video', kimOther, 'public');
+            await db.query("UPDATE video_uploads SET visibility = 'public', state = 'active' WHERE id = $1", [kimOther]);
+        };
+        await setupPublic2();
+        const realShareOf2 = t.ctx.sharing.shareOf;
+        // The flip lands after the entry-time reads, before the final repeatable-read
+        // snapshot: that one snapshot must deny the body and the listing together.
+        let shareCalls = 0;
+        t.ctx.sharing.shareOf = async (...a) => {
+            const r = await realShareOf2(...a);
+            shareCalls++;
+            if (shareCalls === 2) {
+                await db.query("UPDATE video_uploads SET visibility = 'private' WHERE id = $1", [kimOther]);
+                await db.query("UPDATE shares SET audience = 'private' WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [kimOther]);
+            }
+            return r;
+        };
+        try {
+            const page = await vreq(t.base, `/u/${kimOther}?t=30`);
+            assert.strictEqual(page.status, 404, 'the final share snapshot denies the body, not only the listing');
+            assert.ok(!page.text.includes('<track kind="captions"'), 'no player tracks under a denied final snapshot');
+        } finally { t.ctx.sharing.shareOf = realShareOf2; }
+        // Removal mid-render: 404 even for the owner -- no removed row rides the manage shortcut.
+        await setupPublic2();
+        let shareCalls2 = 0;
+        t.ctx.sharing.shareOf = async (...a) => {
+            const r = await realShareOf2(...a);
+            shareCalls2++;
+            if (shareCalls2 === 2) await db.query("UPDATE video_uploads SET state = 'removed' WHERE id = $1", [kimOther]);
+            return r;
+        };
+        try {
+            const page = await vreq(t.base, `/u/${kimOther}?t=30`, { cookie: kimCookie });
+            assert.strictEqual(page.status, 404, 'a removed row answers 404 even to its owner mid-render');
+        } finally {
+            t.ctx.sharing.shareOf = realShareOf2;
+            await db.query("UPDATE video_uploads SET state = 'active', visibility = 'public' WHERE id = $1", [kimOther]);
+            await db.query("DELETE FROM shares WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [kimOther]);
+        }
+    });
     await check('downloads for an upload (M42): file, transcript, chapters, details and ZIP, gated like the page', async () => {
         await db.query('UPDATE video_uploads SET duration_seconds = 300 WHERE id = $1', [kimOther]);
         await db.query(`INSERT INTO video_upload_ai (upload_id, status, attempts, overview, chapters, segments, highlights, language, updated_at)
