@@ -183,7 +183,27 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
                                         stable = rowsKey(rowsAgain) === rowsKey(rowsNow);
                                         if (stable) rowsNow = rowsAgain;
                                     }
-                                    if (!stable) { clipNow = clip2 || clipNow; sourceNow = src2 || sourceNow; rowsNow = []; }
+                                    let clipF = null;
+                                    let srcF = null;
+                                    if (stable) {
+                                        // Both revisions hold AT the decision (01:20): the bounds
+                                        // are re-proved AFTER the last chapter lookup, so a trim
+                                        // during that lookup cannot ship offsets computed from
+                                        // the window it replaced.
+                                        const clipFinalData = await live.currentClip(cand.id).catch(() => null);
+                                        clipF = clipFinalData && clipFinalData.clip;
+                                        const srcFinalData = clipF && live.currentVod ? await live.currentVod(Number(clipF.vod_id)).catch(() => null) : null;
+                                        srcF = srcFinalData && srcFinalData.vod;
+                                        const winF = clipF && clipWindowOf(clipF);
+                                        stable = Boolean(clipF && clipF.visibility === 'public' && !clipF.auto_generated
+                                            && Number(clipF.vod_id) === cand.vodId && winF && winAt && winF.start === winAt.start && winF.stop === winAt.stop
+                                            && srcF && srcF.visibility === 'public' && String(srcF.updated_at || '') === revAt);
+                                    }
+                                    if (!stable) {
+                                        clipNow = clipF || clip2 || clipNow;
+                                        sourceNow = srcF || src2 || sourceNow;
+                                        rowsNow = [];
+                                    }
                                 }
                                 if (stable && rowsNow.length) {
                                     ok = true;
@@ -244,16 +264,25 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
                 const recheckSend = async () => {
                     try {
                         if (cand.kind === 'clip') {
-                            const clipData = live.currentClip ? await live.currentClip(cand.id).catch(() => null) : null;
-                            const clip = clipData && clipData.clip;
-                            if (!clip || clip.visibility !== 'public' || clip.auto_generated || Number(clip.vod_id) !== cand.vodId) return false;
-                            const win = clipWindowOf(clip);
-                            if (!win || win.start !== proof.winStart || win.stop !== proof.winStop) return false;
-                            const sourceData = live.currentVod ? await live.currentVod(Number(clip.vod_id)).catch(() => null) : null;
-                            const sourceVod = sourceData && sourceData.vod;
-                            if (!sourceVod || sourceVod.visibility !== 'public' || String(sourceVod.updated_at || '') !== proof.revAt) return false;
-                            const resolved = await resolveChapters({ id: String(Number(clip.vod_id)), vod: sourceVod, live: liveNow, chat: { streamEvents: async () => [] }, own: false, asPerson: null, stored: await storedChaptersOf(Number(clip.vod_id)) }).catch(() => null);
-                            return rowsKey(clipChaptersOf(resolved && resolved.chapters, clip).slice(0, 200)) === proof.rows;
+                            // Clip+source against the proof, chapters against the proof, then
+                            // clip+source AGAIN after the lookup (01:20): both revisions must
+                            // hold at the send, and the first chunk takes this check too.
+                            const readPair = async () => {
+                                const clipData = live.currentClip ? await live.currentClip(cand.id).catch(() => null) : null;
+                                const clip = clipData && clipData.clip;
+                                if (!clip || clip.visibility !== 'public' || clip.auto_generated || Number(clip.vod_id) !== cand.vodId) return null;
+                                const win = clipWindowOf(clip);
+                                if (!win || win.start !== proof.winStart || win.stop !== proof.winStop) return null;
+                                const sourceData = live.currentVod ? await live.currentVod(Number(clip.vod_id)).catch(() => null) : null;
+                                const sourceVod = sourceData && sourceData.vod;
+                                if (!sourceVod || sourceVod.visibility !== 'public' || String(sourceVod.updated_at || '') !== proof.revAt) return null;
+                                return { clip, sourceVod };
+                            };
+                            const first = await readPair();
+                            if (!first) return false;
+                            const resolved = await resolveChapters({ id: String(Number(first.clip.vod_id)), vod: first.sourceVod, live: liveNow, chat: { streamEvents: async () => [] }, own: false, asPerson: null, stored: await storedChaptersOf(Number(first.clip.vod_id)) }).catch(() => null);
+                            if (rowsKey(clipChaptersOf(resolved && resolved.chapters, first.clip).slice(0, 200)) !== proof.rows) return false;
+                            return Boolean(await readPair());
                         }
                         const vodData = await live.currentVod(cand.id).catch(() => null);
                         if (!(vodData && vodData.vod && vodData.vod.visibility === 'public')) return false;
@@ -285,11 +314,9 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
                 for (let ci = 0; ci < chunks.length && allSent; ci++) {
                     let sentChunk = false;
                     for (let attempt = 0; attempt < 3 && !sentChunk; attempt++) {
-                        // The first chunk's first attempt rides the validation that just
-                        // ran (no await intervenes); later chunks and every retry re-prove.
-                        if (attempt > 0 || ci > 0) {
-                            if (!await recheckSend()) { allSent = false; break; }
-                        }
+                        // Every attempt takes the final check, the first chunk's first
+                        // attempt included (01:20): validation ending is not a send proof.
+                        if (!await recheckSend()) { allSent = false; break; }
                         try {
                             const r = await indexnow.ping(chunks[ci]);
                             sentChunk = sendAccepted(r, chunks[ci].length);

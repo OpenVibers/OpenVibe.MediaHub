@@ -358,6 +358,33 @@ function request(base, path, host) {
         assert.ok(pinged.includes('https://openvibe.video/sitemap.xml'), 'the sitemap rides its own final ping');
     });
 
+    await check('a trim during the LAST chapter lookup cannot ship offsets from the replaced window (01:20)', async () => {
+        const feeds = { vods: [], clips: [] };
+        const live = fakeLive(feeds);
+        const backing = { clip: { id: 901, vod_id: 101, start_time: 5, end_time: 15, duration_seconds: 10, visibility: 'public' } };
+        live.currentClip = async (id) => ({ clip: { ...backing.clip } });
+        live.currentVod = async (id) => ({ vod: { id: Number(id), duration_seconds: 45, visibility: 'public', updated_at: '2026-10-26T10:00:00.000Z' } });
+        let memCalls = 0;
+        live.vodMemories = async () => {
+            memCalls++;
+            // Call 1 = eligibility resolve; call 2 = the send validation's first resolve;
+            // call 3 = its revision re-resolve -- the trim lands DURING that last lookup,
+            // after the bounds check that preceded it. Only a bounds re-proof after the
+            // lookup can refuse the t=5 offsets computed from the 5-15 window.
+            if (memCalls === 3) backing.clip = { ...backing.clip, start_time: 8, end_time: 18 };
+            return { memories: [{ offset_seconds: 0, description: 'Cold open' }, { offset_seconds: 10, description: 'Intro setup' }, { offset_seconds: 30, description: 'Later' }] };
+        };
+        live.agentSteps = async () => null;
+        live.isId = (x) => /^\d+$/.test(String(x || ''));
+        const indexnow = fakeIndexNow();
+        const v = createVideoIndexNow({ config, live, indexnow, log: quiet, recheckDelayMs: 0 });
+        assert.deepStrictEqual(await v.sweep(), { pinged: 0 }, 'prime');
+        feeds.clips.unshift({ kind: 'clip', id: 901, watch_id: 'w901', title: 'clip 901', channel: { username: 'clipper' } });
+        assert.deepStrictEqual(await v.sweep(), { pinged: 1 }, 'the trimmed clip announces once the pair settles');
+        assert.ok(indexnow.pinged.includes('https://openvibe.video/watch?v=w901&t=2'), 'the offset comes from the FINAL window (10-8)');
+        assert.ok(!indexnow.pinged.includes('https://openvibe.video/watch?v=w901&t=5'), 'never the pre-trim offset the last lookup started with (10-5)');
+    });
+
     await check('without a key nothing is read and nothing starts', async () => {
         const live = fakeLive({ vods: [], clips: [] });
         const v = createVideoIndexNow({ config, live, indexnow: fakeIndexNow(false), log: quiet });
