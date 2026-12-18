@@ -1806,20 +1806,28 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
                 const rel = /^-((?:\d+(?:\.\d+)?))s$/.exec(rawT);
                 const wholeDur = Number(rec.duration_seconds);
                 const when = utcSeconds(rawT);
-                const partDur = Number(vod.duration_seconds);
                 if (rel && Number.isFinite(wholeDur) && wholeDur > 0) t = Math.max(0, wholeDur - Number(rel[1]));
                 else if (Number.isFinite(when)) {
                     // A part row need not carry the stream's start or its own offset: both are on the
-                    // whole recording (its row, and this part's entry in recording.parts).
+                    // whole recording (its row, and this part's entry in recording.parts). The seek is
+                    // translated only when this part's timing is verified -- stream start, part offset
+                    // and part duration all known (re-check 17:06); otherwise it lands at the part's
+                    // known start, never at a guessed translation (missing offset as 0, unknown
+                    // duration as unbounded).
                     const selfPart = Array.isArray(rec.parts) ? rec.parts.find((x) => x && String(x.vod_id) === id) : null;
                     const offRaw = vod.stream_offset_sec != null ? vod.stream_offset_sec : (selfPart && selfPart.stream_offset_sec);
+                    const durRaw = vod.duration_seconds != null ? vod.duration_seconds : (selfPart && selfPart.duration_sec);
+                    const partOff = offRaw == null ? NaN : Number(offRaw);
+                    const partDur = durRaw == null ? NaN : Number(durRaw);
                     let streamStart = utcSeconds(vod.stream_started_at);
                     if (!Number.isFinite(streamStart)) {
                         const wholeVod = await live.vod(rec.vod_id).catch(() => null);
                         streamStart = utcSeconds(wholeVod && wholeVod.vod && wholeVod.vod.stream_started_at);
                     }
-                    const inPart = Number.isFinite(streamStart) ? when - streamStart - (Number(offRaw) || 0) : -1;
-                    t = startSec + Math.min(Math.max(inPart, 0), Number.isFinite(partDur) && partDur > 0 ? partDur : Infinity);
+                    if (Number.isFinite(streamStart) && Number.isFinite(partOff) && Number.isFinite(partDur) && partDur > 0) {
+                        const inPart = when - streamStart - partOff;
+                        t = startSec + Math.min(Math.max(inPart, 0), partDur);
+                    }
                 }
             }
             t = Math.max(0, Math.floor(t));
