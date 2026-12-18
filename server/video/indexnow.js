@@ -14,7 +14,7 @@
  */
 const { USERNAME_RE } = require('./live-client');
 
-function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs = 10 * 60_000, limit = 50, maxRemembered = 5000, recheckDelayMs = 10_500 }) {
+function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs = 10 * 60_000, limit = 50, maxRemembered = 5000, recheckDelayMs = 0 }) {
     const base = config.video.url.replace(/\/$/, '');
     const seen = new Set();
     let primed = false;
@@ -63,15 +63,12 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
                 if (u && USERNAME_RE.test(u)) itemUrls.push(`${base}/@${u}`);
                 pending.push({ path, itemUrls, kind: it.kind, id });
             }
-            // Rechecked again right before dispatch (21:39, 23:21): the memories read above is a
-            // dependent await long enough for the recording to go private mid-sweep, and a
-            // repeat detail read can still be served from Live's ten-second shared cache --
-            // so the recheck waits that window out first, then reads fresh. The recheck is a
-            // plain detail read past the window, hence authoritative; Live's detail read does
-            // record a view row, but deduped by requester address (ON CONFLICT DO NOTHING), so
-            // repeat sweeps from this server add nothing beyond the one row -- no Live read is
-            // both cache-free and view-free today (23:42 residual, noted in status). Such an
-            // item announces nothing now and
+            // Rechecked again right before dispatch (21:39, 23:21, 00:25): the memories read
+            // above is a dependent await long enough for the recording to go private
+            // mid-sweep. The recheck reads are authority reads (currentVod/currentClip ask
+            // Live ?fresh=1): they bypass Live's shared-read cache however warm it is and
+            // record no view, so no wait-out-the-window delay is needed (recheckDelayMs
+            // remains only as a test seam). Such an item announces nothing now and
             // is not marked seen, so re-publication still announces it on a later sweep.
             if (pending.length && recheckDelayMs > 0) await new Promise((r) => setTimeout(r, recheckDelayMs));
             for (const cand of pending) {
