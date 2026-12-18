@@ -1027,6 +1027,25 @@ function createVideoRoutes(ctx) {
             ? `Resumed ${parts.length - 1}× after a restart${tail}`
             : `Recorded in ${parts.length} parts${tail}`;
     }
+    /** A joined recording's verified parts (plan-continuity, M65): Live's parts list through the same
+     * strict timings chapters map through -- nonblank, finite, nonnegative stream offset and video
+     * start, finite positive duration (a blank reads as 0 to Number(), so refused explicitly) --
+     * sorted by video time. Display only: links use the part's own start_sec, never a translation. */
+    function verifiedPartsOf(vod) {
+        const rec = vod && vod.recording;
+        if (!rec || !rec.joined || String(rec.vod_id) !== String(vod.id) || !Array.isArray(rec.parts)) return [];
+        const num = (v) => (v != null && String(v).trim() !== '' && Number.isFinite(Number(v)) ? Number(v) : null);
+        return rec.parts
+            .map((p) => {
+                if (!p) return null;
+                const streamOffset = num(p.stream_offset_sec);
+                const start = num(p.start_sec);
+                const duration = num(p.duration_sec);
+                return streamOffset != null && streamOffset >= 0 && start != null && start >= 0 && duration != null && duration > 0 ? { start, duration } : null;
+            })
+            .filter(Boolean)
+            .sort((a, b) => a.start - b.start);
+    }
     // The public count under the player: Media's public views (Live's read carries counts from Media when it has
     // them), with Live's old view_count only as the fallback. The owner's own "N watched" asks Media real=1 with the
     // person's own Network token; anyone else's page never asks.
@@ -1927,6 +1946,8 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         const channelName = vod.display_name || vod.username || null;
         const liveChannel = `${livePublic}/@${vod.username}`;
         const facts = watchFacts(publicViewsOf(vod), streamDate(vod.stream_started_at) || vod.created_at, vod.duration_seconds, vod.visibility, ownerWatched, resumedFactOf(vod));
+        const joinedParts = verifiedPartsOf(vod);
+        const partsList = joinedParts.length >= 2 ? html`<div class="ovv-about-parts"><h3>Parts</h3>${joinedParts.map((p, i) => html`<a href="${watchPath}${watchPath.includes('?') ? '&' : '?'}t=${Math.round(p.start * 1000) / 1000}">Part ${i + 1} · ${clock(p.start)} · ${durationWords(p.duration)}</a>`)}</div>` : '';
 
         const nextAttr = up.nextUrl ? html` data-ovv-next="${up.nextUrl}"` : '';
         const viewAttr = html` data-ovv-view="${livePublic}/api/views/vod/${id}"`;
@@ -2000,7 +2021,7 @@ ${vod.is_recording ? html`<p class="ovv-recording" role="status"><i class="ovg-f
 </div>
 </div>
 ${manageable || chapterEditor ? ownerPanel('vod', id, vod, ownChaptersText, chapterEditor, manageable) : ''}
-${watchAbout({ related: vod.title, facts, description: vod.description || about, ai: vod.ai_overview, chapters: side && mems && mems.length ? [] : mems, path: watchPath, tags: Array.isArray(vod.tags) ? vod.tags : [], from: channelName ? html`<p class="ovv-about-from">Streamed live on <a href="${liveChannel}"><span${markAttr({ username: vod.username })}>${channelName}</span>'s OpenVibe.Live channel</a>${vod.stream_category ? html`, in ${String(vod.stream_category).charAt(0).toUpperCase()}${String(vod.stream_category).slice(1)}` : ''}.</p>` : '' })}
+${watchAbout({ related: vod.title, facts, description: vod.description || about, ai: vod.ai_overview, parts: partsList, chapters: side && mems && mems.length ? [] : mems, path: watchPath, tags: Array.isArray(vod.tags) ? vod.tags : [], from: channelName ? html`<p class="ovv-about-from">Streamed live on <a href="${liveChannel}"><span${markAttr({ username: vod.username })}>${channelName}</span>'s OpenVibe.Live channel</a>${vod.stream_category ? html`, in ${String(vod.stream_category).charAt(0).toUpperCase()}${String(vod.stream_category).slice(1)}` : ''}.</p>` : '' })}
 <section class="ovv-panel ovv-comments">${commentsHtml}</section>
 </div>
 <aside class="ovv-col ovv-col--side">
