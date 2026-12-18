@@ -168,20 +168,30 @@
 
         // A sheet's true grid comes from the image itself (08:35): guessing cols from the
         // occupied cells shrinks the painted sheet, and Shared's scale then shows pixels
-        // from the wrong column. Measure once, re-index by the cues' coordinates, repaint.
-        function measureSheets(frames) {
-            for (const sh of (frames && frames.sheets) || []) {
+        // from the wrong column. The synth is withheld until every sheet has decoded and
+        // been measured (08:49) -- installing guessed dimensions first let the wrong crop
+        // reach the already-open hover, which a bar redraw does not repaint. Until decode
+        // the preview stays on its placeholder (the time on the quiet glyph).
+        function measureSheets(frames, done) {
+            const sheets = (frames && frames.sheets) || [];
+            let pending = sheets.length;
+            const settled = () => { if (--pending <= 0) done(); };
+            if (!pending) { done(); return; }
+            for (const sh of sheets) {
                 const im = new Image();
-                im.onload = () => {
-                    const cols = Math.max(1, Math.round(im.naturalWidth / sh.tile_w));
-                    const rows = Math.max(1, Math.round(im.naturalHeight / sh.tile_h));
-                    if (!cols || !rows || (cols === sh.cols && rows === sh.rows)) return;
-                    sh.cols = cols; sh.rows = rows;
-                    for (const t of sh.tiles || []) {
-                        if (Number.isFinite(t.x) && Number.isFinite(t.y)) t.index = Math.round(t.y / sh.tile_h) * cols + Math.round(t.x / sh.tile_w);
+                const fix = () => {
+                    const cols = Math.round(im.naturalWidth / sh.tile_w);
+                    const rows = Math.round(im.naturalHeight / sh.tile_h);
+                    if (cols >= 1 && rows >= 1 && (cols !== sh.cols || rows !== sh.rows)) {
+                        sh.cols = cols; sh.rows = rows;
+                        for (const t of sh.tiles || []) {
+                            if (Number.isFinite(t.x) && Number.isFinite(t.y)) t.index = Math.round(t.y / sh.tile_h) * cols + Math.round(t.x / sh.tile_w);
+                        }
                     }
-                    ensureTl();
+                    settled();
                 };
+                im.onload = fix;
+                im.onerror = settled;
                 im.src = sh.url;
             }
         }
@@ -221,7 +231,7 @@
                             .then((r) => (r.ok ? r.text() : ''))
                             .then((txt) => {
                                 const synth = storyboardFrames(txt, vttUrl);
-                                if (synth) { framesCache = synth; measureSheets(synth); ensureTl(); }
+                                if (synth) measureSheets(synth, () => { framesCache = synth; ensureTl(); });
                             })
                             .catch(() => { /* storyboard unreadable: the bar stays, previews show the time */ });
                     }

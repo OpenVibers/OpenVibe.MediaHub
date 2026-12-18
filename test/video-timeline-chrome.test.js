@@ -90,6 +90,8 @@ const framesIx = {
 };
 const hits = {};
 let mediaBase = '';
+let holdSprite = false;
+const parkedSprites = [];
 const mediaServer = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
     const p = url.pathname;
@@ -113,8 +115,12 @@ const mediaServer = http.createServer((req, res) => {
     if (p === '/v1/timelines/med_test/sprite.jpg') {
         // The fixture sheet: a 1920x90 SVG (12 tiles across) under the sprite route's name.
         // Served as SVG so the browser actually decodes and measures it (08:35).
-        res.writeHead(200, { 'content-type': 'image/svg+xml', 'cache-control': 'no-store' });
-        res.end('<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="90"><rect width="1920" height="90" fill="#345"/></svg>');
+        const sendSprite = () => {
+            res.writeHead(200, { 'content-type': 'image/svg+xml', 'cache-control': 'no-store' });
+            res.end('<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="90"><rect width="1920" height="90" fill="#345"/></svg>');
+        };
+        if (holdSprite) { parkedSprites.push(sendSprite); return; }
+        sendSprite();
         return;
     }
     res.writeHead(404); res.end();
@@ -186,6 +192,28 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
             const ov2 = await page.evaluate(() => (document.querySelector('.ovv-reconnecting') || {}).hidden !== false);
             assert.ok(ov2, 'leaving the gap hides the chip');
         }
+
+        // Until the sprite decodes the hover stays on its placeholder (08:49): no guessed
+        // crop reaches the first hover. The sprite response is held here on purpose.
+        holdSprite = true;
+        await page.reload();
+        await page.waitForFunction(() => document.getElementById('main').readyState >= 1, null, { timeout: 12000 });
+        await page.waitForFunction(() => !!document.querySelector('.ovtl-track'), null, { timeout: 12000 });
+        {
+            const endH = Date.now() + 8000;
+            while ((!hits['/v1/timelines/med_test/storyboard.vtt'] || !parkedSprites.length) && Date.now() < endH) await wait(60);
+            assert.ok(parkedSprites.length === 1, 'the sprite decode is held in flight');
+        }
+        await page.evaluate(() => window.__hoverFrac(0.5, false));
+        await wait(400);
+        const held = await page.evaluate(() => window.__thumb());
+        assert.ok(held && held.empty, `before decode the hover shows the placeholder, not a guessed crop (bg=${held && held.bg})`);
+        holdSprite = false;
+        parkedSprites.splice(0).forEach((f) => f());
+        await wait(500);
+        await page.evaluate(() => window.__hoverFrac(0.1, false));   // pointer moves on, as a hand would
+        await page.evaluate(() => { const v = document.getElementById('main'); v.currentTime = 0; v.dispatchEvent(new Event('timeupdate')); });
+        await wait(300);
 
         // Paused from the start: the hover paints the storyboard sheet tile at a real frame time.
         await page.evaluate(() => window.__hoverFrac(0.5, false));
