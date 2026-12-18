@@ -2295,11 +2295,18 @@ ${more || ''}
         if (currentSource) {
             clipChapterRows = await resolveChapters({ id: String(clip.vod_id), vod: currentSource, live, chat, own: signedIn(req), asPerson: signedIn(req) ? (fn) => asPerson(req, res, fn) : null, stored: await storedChaptersOf(clip.vod_id) }).then((r) => r.chapters).catch(() => []);
         }
-        const chapterSourcePublic = !clip.vod_id || Boolean(currentSource && currentSource.visibility === 'public');
+
         // Fresh clip read (21:38): chapter bounds and the publication gate ride the CURRENT
         // clip -- the catalog copy can outlive a window edit (a 30s endpoint where the
         // current clip allows 7s) or a revocation, and structured data must not.
         const clipPublicNow = Boolean(freshClip && freshClip.visibility === 'public');
+        // Chapter parts ride the exact pair they were read from (10:21): the fresh clip must
+        // still be public, still bound to the source those chapters came from, still the
+        // same window, and that source -- re-read fresh -- still public. A re-point or a
+        // source gone private during rendering must not reach structured data.
+        const windowMatch = JSON.stringify(freshClip ? clipWindowOf(freshClip) : null) === JSON.stringify(clipWindowOf(clip));
+        const chaptersFreshOk = Boolean(clipPublicNow && windowMatch
+            && (!clip.vod_id || (sameSource && freshSourceVod && freshSourceVod.visibility === 'public')));
         const clipForChapters = freshClip || clip;
         const clipChapters = clipChaptersOf(clipChapterRows, clipForChapters);
         const side = companion({ kind: 'clip', id, watchId: clip.watch_id || null, chat: null, chapters: clipChapters, transcript: segs, long: false, downloads: !cutting && downloadsOk });
@@ -2322,7 +2329,7 @@ ${more || ''}
                 // The clip's chapters ride its VideoObject as Clip parts (M47), bounded by the
                 // fresh clip window (videoLd's itemWin over the fresh item) -- only while clip
                 // and borrowed source are themselves currently public (fresh verdicts above).
-                jsonLd: videoLd({ base, path: watchPath, item: clipForChapters, title: clip.title || 'Clip', description: clip.ai_overview || factualDescription('clip', clip) || attribution, chapterList: clipPublicNow && chapterSourcePublic ? clipChapters : [], partOf: sourceHref }),
+                jsonLd: videoLd({ base, path: watchPath, item: clipForChapters, title: clip.title || 'Clip', description: clip.ai_overview || factualDescription('clip', clip) || attribution, chapterList: chaptersFreshOk ? clipChapters : [], partOf: sourceHref }),
                 image: thumbVariant(clip.thumbnail_url) || undefined, ogType: 'video.other',
             }),
             sharedScripts: ['ov-views.js', 'ov-thread.js', ...PREFS_SHARED, ...TIMELINE_SHARED],
