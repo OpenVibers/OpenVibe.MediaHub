@@ -943,7 +943,13 @@ function createVideoRoutes(ctx) {
             const data = signedIn(req)
                 ? await asPerson(req, res, (token) => (kind === 'vod' ? live.vodAs(token, id) : live.clipAs(token, id)))
                 : await (kind === 'vod' ? live.currentVod(id) : live.currentClip(id));
-            const item = data && (kind === 'vod' ? data.vod : data.clip);
+            let item = data && (kind === 'vod' ? data.vod : data.clip);
+            if (!item && signedIn(req)) {
+                // The subject-verified owner view (the watch page's own gate): a renamed owner
+                // whose current name no longer matches the stored row still passes here.
+                const own = await ownView(req, res, kind, id, kind === 'vod' ? { subjectEditor: true } : undefined).catch(() => null);
+                item = own && (kind === 'vod' ? own.vod : own.clip);
+            }
             if (!item) return null;
             if (item.visibility === 'private') {
                 if (kind === 'vod' && !chapterEditorOf(req, item)) return null;
@@ -1792,15 +1798,18 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         // As the viewer first (22:03): an anonymous read 404s a private recording, which must
         // not stop the authorized owner here -- ownView is the check that can say yes.
         if (signedIn(req)) {
-            const own = await ownView(req, res, 'vod', id).catch(() => null);
+            let own = await ownView(req, res, 'vod', id).catch(() => null);
+            if (!own || !own.vod) own = await ownView(req, res, 'vod', id, { subjectEditor: true }).catch(() => null);
             if (own && own.vod) return { serve: true, cacheable: false };
         }
         const again = await live.currentVod(id).catch(() => null);
         const vod = again && again.vod;
         if (!vod) return { serve: false, cacheable: false };
-        return vod.visibility === 'public'
-            ? { serve: true, cacheable: !signedIn(req) }
-            : { serve: false, cacheable: false };
+        // Unlisted serves anyone with the link, like public -- but only public is ever
+        // shared-cacheable (main's restrictedBytes rule); private refuses here.
+        if (vod.visibility === 'public') return { serve: true, cacheable: !signedIn(req) };
+        if (vod.visibility === 'unlisted') return { serve: true, cacheable: false };
+        return { serve: false, cacheable: false };
     }
 
     r.get('/v/:id/captions.vtt', async (req, res) => {
