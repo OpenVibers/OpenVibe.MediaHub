@@ -163,7 +163,7 @@ function createUploadApi({ ctx, config }) {
         if (!row) return undefined;
         try {
             const b = req.body || {};
-            const updated = await up.update(row, { title: b.title, description: b.description, visibility: b.visibility, audience: b.audience });
+            const updated = await up.update(row, { title: b.title, description: b.description, visibility: b.visibility, audience: b.audience, audienceRev: b.aud_rev, actor: { subject: who(req).requester.slice(5) } });
             return res.json({ upload: { id: updated.id, title: updated.title, visibility: updated.visibility } });
         } catch (err) { return problem(res, err); }
     });

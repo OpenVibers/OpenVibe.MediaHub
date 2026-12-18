@@ -288,17 +288,18 @@ function createUploads({ s, media, config, log = console, events = null, sharing
         if (!Object.keys(patch).length && !audience) return row;
         if (patch.title) await media.vodUpdate(row.media_vod_id, { title: patch.title });
         const registered = audience && sharing ? await sharing.shareOf('video', row.id) : null;
-        if (audience && registered && input.audienceRev != null) {
-            // Authoritative audience write on the expected revision (02:47): the SDK
-            // Sharing update re-checks the revision inside its own transaction and
-            // runs every hook (visibility column, Media, Search) -- a direct SQL
-            // write here would skip them all. Mismatch = share.changed (412).
-            const rev = String(input.audienceRev).split(':')[1];
+        if (audience && registered) {
+            // Authoritative audience write on an atomic revision (02:47, 03:10): the SDK
+            // Sharing update re-checks the revision inside its own transaction and runs
+            // every hook (visibility column, Media, Search) -- a direct SQL write or an
+            // unconditional setAudience would skip them and the staff limits. Legacy/API
+            // callers without a client revision write against the revision read in this
+            // call; a race during the write still loses as share.changed (412).
+            const rev = input.audienceRev != null ? String(input.audienceRev).split(':')[1] : String(registered.revision);
             // The AUTHENTICATED actor, not the owner (02:58): a staff operator's
             // Sharing limits (narrow-only) must apply to their write.
             await sharing.update(input.actor || { subject: row.owner.slice(5) }, 'video', row.id, { audience }, { ifMatch: `"${rev}"` });
         }
-        else if (audience && registered) await sharing.setAudience({ subject: row.owner.slice(5) }, 'video', row.id, audience);
         else if (audience) {
             // Imports and older rows can predate share.v1. Keep their visibility change working,
             // then give them a share row for future edits and reads.
