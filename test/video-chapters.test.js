@@ -48,6 +48,15 @@ const { mergeChapters, streamEventTitle, rundownChaptersOf, eventChaptersOf, cli
     const liveAgent = { ...liveDown, agentSteps: async () => ({ steps: [{ status: 'started', offset_seconds: 9, title: 'Step' }] }) };
     const viaAgent = await resolveChapters({ id: 101, vod, live: liveAgent, chat });
     assert.strictEqual(viaAgent.complete, true, 'contributed agent steps answer for the AI source');
+    // Empty steps must not shadow recovered memories (05:27), and completed-only
+    // steps contribute nothing usable, so an outage stays incomplete.
+    const liveEmptySteps = { ...liveDown, vodMemories: async () => ({ memories: [{ offset_seconds: 80, description: 'Recovered' }] }) };
+    const recovered = await resolveChapters({ id: 101, vod, live: liveEmptySteps, chat });
+    assert.ok(recovered.chapters.some((c) => c.description === 'Recovered' && c.offset_seconds === 80), 'the recovered memory moment publishes past the empty steps response');
+    assert.strictEqual(recovered.complete, true, 'memories answering completes the lookup');
+    const liveCompletedOnly = { ...liveDown, agentSteps: async () => ({ steps: [{ status: 'completed', offset_seconds: 9, title: 'Done' }] }) };
+    const outage = await resolveChapters({ id: 101, vod, live: liveCompletedOnly, chat });
+    assert.strictEqual(outage.complete, false, 'completed-only steps mark no completeness during a memories outage');
 })().catch((e) => { console.error(e); process.exit(1); });
 
 // The creator editor's line format (M38): "m:ss Title", plain seconds, and its refusals.

@@ -194,11 +194,14 @@ async function resolveChapters({ id, vod, live, chat, own = false, asPerson = nu
         (typeof live.isId === 'function' && live.isId(sid) ? Promise.resolve().then(() => live.rundownEpisode(sid)) : Promise.resolve(null)).catch(() => null),
         Promise.resolve().then(() => chat.streamEvents(sid)).catch(() => null),
     ]);
-    let ai = [];
-    if (agent && Array.isArray(agent.steps)) {
-        ai = agent.steps.filter((s) => s && s.status === 'started' && Number.isFinite(Number(s.offset_seconds)))
-            .map((s) => ({ offset_seconds: Number(s.offset_seconds), description: String(s.title || '').slice(0, 120) }));
-    } else {
+    // Fallback on USABLE results (05:27): an empty (or all-completed) steps
+    // response yields no moments and must not shadow recovered AI memories.
+    const stepMoments = (agent && Array.isArray(agent.steps))
+        ? agent.steps.filter((s) => s && s.status === 'started' && Number.isFinite(Number(s.offset_seconds)))
+            .map((s) => ({ offset_seconds: Number(s.offset_seconds), description: String(s.title || '').slice(0, 120) }))
+        : [];
+    let ai = stepMoments;
+    if (!ai.length) {
         try { ai = chapters(moments(m && m.memories), vod && vod.duration_seconds); } catch { ai = []; }
     }
     const rundownRows = rundownChaptersOf(rundown, vod);
@@ -213,7 +216,7 @@ async function resolveChapters({ id, vod, live, chat, own = false, asPerson = nu
     // from this list (IndexNow) send the bare page URL either way but retry for moments
     // only while incomplete.
     const memoriesDown = typeof (live && live.vodMemories) === 'function' && m == null;
-    const agentContributed = !!(agent && Array.isArray(agent.steps) && agent.steps.length > 0);
+    const agentContributed = stepMoments.length > 0;
     // Complete only when the AI-moments source is proven (04:07): memories down
     // leaves the lookup incomplete even when Rundown/events found moments -- those
     // publish now, but the recording stays retryable so recovered memories get

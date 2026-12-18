@@ -23,7 +23,7 @@ function request(base, path, host) {
 }
 
 function jsonResponse(body, status = 200) {
-    return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+    return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', 'x-ov-fresh-read': '1' } });
 }
 
 const vod = {
