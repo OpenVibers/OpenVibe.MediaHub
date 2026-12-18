@@ -275,6 +275,15 @@ function unzip(buf) {
         } finally { live.clips[505].start_time = 871.5; }
     });
 
+    await check('a corrected source start: the share-link conversion follows the fresh source (07:29)', async () => {
+        const started = live.vods[6026].stream_started_at;
+        live.vods[6026].stream_started_at = '2026-10-26 20:55:19';   // corrected +100 s after the cached read
+        try {
+            const res = await t.get('/c/505?t=2026-10-26T21:08:39Z');
+            assert.strictEqual(res.status, 200, 'no redirect computed from the stale cached source start');
+        } finally { live.vods[6026].stream_started_at = started; }
+    });
+
     await check('a private recording: its owner downloads it (a signed link), anyone else finds nothing', async () => {
         assert.strictEqual((await t.get('/v/6030/download/transcript.txt')).status, 404);
         assert.strictEqual((await t.get('/v/6030/download/video', { as: sam })).status, 404);

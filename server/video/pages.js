@@ -2167,6 +2167,12 @@ ${more || ''}
         const watchPath = clip.watch_id ? `/watch?v=${clip.watch_id}` : `/c/${id}`;
         if (clip && clip.ai_overview) clip.ai_overview = String(clip.ai_overview).trim() || null;
         const manageable = mayManage(req, 'clip', clip);
+        // Current-access recheck up front (07:07/07:20/07:29): the clip and its source are
+        // re-read now, and every source/window conversion below uses THESE -- never the
+        // cached first read, whose trim or source start can be stale after a correction.
+        const currentClip = await currentItem(req, res, 'clip', id);
+        const currentSource = currentClip && currentClip.vod_id && live.isId(String(currentClip.vod_id))
+            ? await currentItem(req, res, 'vod', String(currentClip.vod_id)) : null;
 
         // The comment thread, the playlist form, up next and the recording this clip was cut from are asked together.
         // The source recording (the market outcomes: a clip credits its source video and links back to it): Live's own
@@ -2195,7 +2201,7 @@ ${more || ''}
         if (cutting) live.forgetItem('clip', id);
         // The recording's watch page (its id, not its number), from the moment this clip starts.
         const sourceHref = sourceVod && sourceVod !== 'down' && sourceVod.watch_id ? `/watch?v=${sourceVod.watch_id}` : (clip.vod_id ? `/v/${clip.vod_id}` : null);
-        const fullRecording = sourceHref ? `${sourceHref}${clip.start_time != null ? `${sourceHref.includes('?') ? '&' : '?'}t=${clip.start_time}` : ''}` : null;
+        const fullRecording = sourceHref ? `${sourceHref}${(currentClip || clip).start_time != null ? `${sourceHref.includes('?') ? '&' : '?'}t=${(currentClip || clip).start_time}` : ''}` : null;
         const sourceName = clip.source_streamer_display_name || clip.source_streamer_username || 'the streamer';
         const madeBy = clip.display_name || clip.username || 'an OpenVibe member';
         const attribution = clip.auto_generated ? `AI clip from ${sourceName}'s stream` : `Made by ${madeBy}`;
@@ -2255,16 +2261,11 @@ ${more || ''}
         // A clip's transcript, when it has one, beside the player as on a recording.
         // Chapters on the page follow current source access too (re-check 10:57): a fresh/as-viewer
         // read decides; when it fails the page simply carries no chapters (fail-soft, as when Live is down).
-        // The clip itself is rechecked under current access too (07:07): the first read above
-        // can be the cached public answer, while a revoked clip's download already denies.
-        // No current clip -> no chapter metadata, no download row, no seek window.
-        const currentClip = await currentItem(req, res, 'clip', id);
+        // No current clip (revoked) -> no chapter metadata, no download row, no seek window;
+        // a still-readable clip's chapters come from the CURRENT source and window (07:20).
         let clipChapterRows = [];
-        // The CURRENT clip's source and window (07:20): a clip still readable but re-cut or
-        // re-pointed since the cached first read must not show chapters from the old cut.
-        if (currentClip && currentClip.vod_id && live.isId(String(currentClip.vod_id))) {
-            const currentSource = await currentItem(req, res, 'vod', String(currentClip.vod_id));
-            if (currentSource) clipChapterRows = await resolveChapters({ id: String(currentClip.vod_id), vod: currentSource, live, chat, own: signedIn(req), asPerson: signedIn(req) ? (fn) => asPerson(req, res, fn) : null, stored: await storedChaptersOf(currentClip.vod_id) }).then((r) => r.chapters).catch(() => []);
+        if (currentClip && currentSource) {
+            clipChapterRows = await resolveChapters({ id: String(currentClip.vod_id), vod: currentSource, live, chat, own: signedIn(req), asPerson: signedIn(req) ? (fn) => asPerson(req, res, fn) : null, stored: await storedChaptersOf(currentClip.vod_id) }).then((r) => r.chapters).catch(() => []);
         }
         const clipChapters = clipChaptersOf(clipChapterRows, currentClip);
         const side = companion({ kind: 'clip', id, watchId: clip.watch_id || null, chat: null, chapters: clipChapters, transcript: segs, long: false });
@@ -2274,7 +2275,7 @@ ${more || ''}
         // No mappable window (re-check 16:50): both seek forms stay on the plain page -- a wall-clock
         // link would fall back to source offset 0 (a plausible but wrong seek), and a relative seek
         // has no verified end to count back from.
-        if (clipWin && seekRedirect(req, res, watchPath, seekOffset(req.query.t, sourceVod && sourceVod.stream_started_at, clipWin.stop - clipWin.start, clipWin.start))) return;
+        if (clipWin && seekRedirect(req, res, watchPath, seekOffset(req.query.t, currentSource ? currentSource.stream_started_at : null, clipWin.stop - clipWin.start, clipWin.start))) return;
         return page(req, res, {
             index: !unlisted && !ownOnly && !aiClip,
             noindex: unlisted || ownOnly || aiClip,
