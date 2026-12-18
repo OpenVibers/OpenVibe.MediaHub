@@ -16,7 +16,9 @@ const { createLiveClient, LiveUnavailableError } = require('../server/video/live
     Date.now = () => now;
     let mode = 'ok';
     let calls = 0;
-    const fetchImpl = async () => {
+    const urls = [];
+    const fetchImpl = async (url) => {
+        urls.push(String(url));
         calls++;
         if (mode === 'timeout') { const e = new Error('The operation was aborted due to timeout'); e.name = 'TimeoutError'; throw e; }
         if (mode === '502') return { ok: false, status: 502, json: async () => ({}) };
@@ -55,6 +57,15 @@ const { createLiveClient, LiveUnavailableError } = require('../server/video/live
         mode = 'timeout';
         await assert.rejects(client.feed({ type: 'all', limit: 24 }), LiveUnavailableError, 'an answer older than 30 minutes is not shown');
         await assert.rejects(client.feed({ type: 'video', limit: 12 }), LiveUnavailableError, 'nothing cached: the error as before');
+
+        // Authority reads carry ?fresh=1 on the wire (00:25); ordinary reads do not.
+        mode = 'ok';
+        await client.currentVod(7);
+        await client.currentClip(8);
+        await client.vod(7);
+        assert.ok(urls.includes('http://127.0.0.1:3000/api/vods/7?fresh=1'), 'currentVod asks Live for the authority read');
+        assert.ok(urls.includes('http://127.0.0.1:3000/api/clips/8?fresh=1'), 'currentClip asks Live for the authority read');
+        assert.ok(urls.includes('http://127.0.0.1:3000/api/vods/7'), 'the ordinary read stays plain');
     } finally {
         Date.now = realNow;
     }

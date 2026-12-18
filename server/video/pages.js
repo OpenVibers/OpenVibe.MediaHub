@@ -1815,9 +1815,12 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
     r.get('/v/:id/captions.vtt', async (req, res) => {
         const id = String(req.params.id || '');
         if (!live.isId(id)) return notFoundVtt(req, res);
-        let data = await live.currentVod(id);
-        if (!data || !data.vod || data.vod.visibility !== 'public') data = await ownView(req, res, 'vod', id);
-        if (!data || !data.vod) return notFoundVtt(req, res);
+        // The entry gate is the page's own access policy (currentItem): public and unlisted
+        // serve signed-out, a private recording serves only its verified owner -- an
+        // ownership-only gate here would refuse the advertised unlisted access.
+        const entryVod = await currentItem(req, res, 'vod', id);
+        if (!entryVod) return notFoundVtt(req, res);
+        const data = { vod: entryVod };
         // A translation language proxies Media's stored track (M35); the source language
         // (or no ask) serves Live's transcript below. Unknown languages 404 — a track is
         // never relabelled, and an invalid tag is rejected, not answered with source text (20:53).

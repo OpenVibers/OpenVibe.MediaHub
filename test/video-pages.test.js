@@ -236,6 +236,7 @@ function startLive() {
         if (vodDetail) {
             if (vodDetail[1] === '103') return json(404, { error: 'not found' });
             if (vodDetail[1] === '101') {
+                if (state.vod101Unlisted) return json(200, { vod: { ...publicVod, visibility: 'unlisted' }, clips: [clipListItem] });
                 if (state.vod101Private) {
                     let who = null;
                     try { who = JSON.parse(Buffer.from(String(req.headers.authorization || '').split(' ')[1].split('.')[1] || '', 'base64url').toString('utf8')).username || null; } catch { who = null; }
@@ -298,6 +299,7 @@ function startLive() {
             url: `http://127.0.0.1:${server.address().port}`,
             setDown: (v) => { state.down = v; },
             setVod101Private: (v) => { state.vod101Private = v; },
+            setVod101Unlisted: (v) => { state.vod101Unlisted = v; },
             setDetailSlowMs: (v) => { state.detailSlowMs = v; },
             setWithRevokedClip: (v) => { state.withRevokedClip = v; },
             setChatDown: (v) => { state.chatDown = v; },
@@ -1235,6 +1237,19 @@ function countOccurrences(haystack, needle) {
                 assert.strictEqual(own2.status, 200, 'the owner reauthorizes at send and keeps their track');
                 assert.ok(String(own2.headers['cache-control']).includes('private') && String(own2.headers['cache-control']).includes('no-store'), 'still never shared-cached');
             } finally { t.ctx.media.vodCaptionsText = realVodText; live.setVod101Private(false); }
+            // Signed-out unlisted access (00:25): the entry gate is the page policy, so an
+            // anonymous reader with the link gets captions and translations -- never
+            // shared-cached, like every non-public serve.
+            live.setVod101Unlisted(true);
+            try {
+                const unlisted = await getVideo('/v/101/captions.vtt');
+                assert.strictEqual(unlisted.status, 200, 'signed-out unlisted captions serve');
+                assert.ok(unlisted.text.includes('Hi &amp; bye'), 'the unlisted source track serves its transcript');
+                assert.ok(String(unlisted.headers['cache-control']).includes('private') && String(unlisted.headers['cache-control']).includes('no-store'), 'unlisted is never shared-cached');
+                const unlistedEs = await getVideo('/v/101/captions.vtt?lang=es');
+                assert.strictEqual(unlistedEs.status, 200, 'signed-out unlisted translation serves');
+                assert.ok(String(unlistedEs.headers['cache-control']).includes('private'), 'the unlisted translation is never shared-cached either');
+            } finally { live.setVod101Unlisted(false); }
         } finally {
             t.ctx.videoAi.objectCaptionLangs = realLangs;
         }
