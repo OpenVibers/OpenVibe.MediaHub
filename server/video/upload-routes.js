@@ -709,6 +709,10 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
         // (05:56): the column can diverge from the share row, and a Public radio on
         // an unlisted video would publish it on a title-only save.
         const visNow = audienceNow === 'link' ? 'unlisted' : audienceNow === 'public' ? 'public' : 'private';
+        // A Specific-people video keeps the audience select for EVERY manager (owner
+        // or staff, 06:06): the visibility radios have no people choice, so mapping
+        // people to the Private radio made a staff title save submit Private and
+        // revoke every invitee. The select preserves the existing audience by default.
         // The final authorization decides the response itself (22:03): a guest whose access
         // was revoked mid-render gets the plain 404, never this rendered page. Link
         // audiences still watch (unlisted, unindexed above); the owner/staff keep their page.
@@ -740,7 +744,7 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
 <form class="ovv-owner-form" method="post" action="/u/${row.id}/manage"><input type="hidden" name="aud_rev" value="${audRevNow}">
 <label class="ovv-field"><span>Title</span><input name="title" type="text" maxlength="120" value="${row.title}" required></label>
 <label class="ovv-field"><span>Description</span><textarea name="description" rows="4" maxlength="5000" placeholder="What is it about? Words people search for help them find it.">${row.description}</textarea></label>
-${ownNow && audienceNow === 'people' ? html`<label class="ovv-field"><span>Who can see it</span><select name="audience">${audienceOptions(audienceNow)}</select></label>` : visibilityChoices(visNow)}
+${audienceNow === 'people' ? html`<label class="ovv-field"><span>Who can see it</span><select name="audience">${audienceOptions(audienceNow)}</select></label>` : visibilityChoices(visNow)}
 <button class="ovv-btn ovv-btn--primary" type="submit">Save changes</button>
 </form>
 ${aiSummary && aiSummary !== row.description ? html`<form class="ovv-owner-ai" method="post" action="/u/${row.id}/manage"><input type="hidden" name="description" value="${aiSummary}"><p class="ovv-fine"><span class="ovv-ai-chip">AI summary</span> ${aiSummary}</p><button class="ovv-btn ovv-btn--small" type="submit">Use it as the description</button></form>` : ''}
@@ -892,19 +896,25 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
             // Audience revision guard (02:29): a form built before a concurrent privacy
             // change must not undo it. Stale token -> metadata saves, audience does not.
             let audStale = false;
+            let audienceUnchanged = false;
             if (b.visibility !== undefined || b.audience !== undefined) {
                 if (b.aud_rev === undefined) audStale = true;   // no revision, no audience change (02:58)
                 else {
                     const cur = ctx.sharing ? await ctx.sharing.shareOf('video', row.id).catch(() => null) : null;
                     const curToken = cur ? `${cur.audience}:${cur.revision}` : `legacy:${row.visibility}`;
                     audStale = String(b.aud_rev) !== curToken;
+                    // The existing audience by default (06:06): a form that submits the
+                    // audience it was built with changes nothing -- skip the write
+                    // entirely (a staff same-audience write is refused by Sharing's
+                    // editor policy, and the metadata save must not fail with it).
+                    audienceUnchanged = !audStale && cur && b.visibility === undefined && String(b.audience) === cur.audience;
                 }
             }
             // Separate saves (02:37): metadata first, then the audience under its
             // revision -- a ShareError from the atomic audience write means the
             // audience moved since the form was built; the metadata already saved.
             await up.update(row, { title: b.title === undefined ? undefined : b.title, description: b.description });
-            if (!audStale && (b.visibility !== undefined || b.audience !== undefined)) {
+            if (!audStale && !audienceUnchanged && (b.visibility !== undefined || b.audience !== undefined)) {
                 try {
                     await up.update(row, { visibility: b.visibility, audience: b.audience, audienceRev: b.aud_rev, actor: { subject: String(who.requester || '').replace(/^user:/, ''), staff: who.staff } });
                 } catch (aerr) {

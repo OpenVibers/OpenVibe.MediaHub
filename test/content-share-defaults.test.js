@@ -117,6 +117,37 @@ const { boot, check, done } = require('./helpers/boot');
             }
         });
 
+        await check('a staff save on a Specific people video preserves the audience (06:06)', async () => {
+            const staff = t.network.addUser('staff', { role: 'global_mod' });
+            const row = ownVideo;
+            await t.ctx.sharing.setAudience({ subject: owner.subject }, 'video', row.id, 'people');
+            await t.ctx.sharing.addMembers({ subject: owner.subject }, 'video', row.id, [{ subject: { type: 'user', id: reader.subject }, role: 'viewer' }]);
+            await t.ctx.s.db.exec("UPDATE video_uploads SET status = 'ready' WHERE id = $1", [row.id]);
+            const path = `/u/${row.id}`;
+            let page = await hostGet('openvibe.video', path, staff);
+            if (page.status === 301) page = await hostGet('openvibe.video', page.headers.location, staff);
+            assert.strictEqual(page.status, 200, page.text.slice(0, 300));
+            assert.ok(/<option value="people" selected/.test(page.text), 'the staff editor selects Specific people, not Private');
+            assert.ok(!/name="visibility" value="private" checked/.test(page.text), 'no Private radio is picked for a staff save');
+            const token = /name="aud_rev" value="([^"]+)"/.exec(page.text)?.[1];
+            assert.ok(token && token.startsWith('people:'), `the staff form carries the people audience token (got ${token})`);
+            const post = await new Promise((resolve, reject) => {
+                const url = new URL(t.base + `${path}/manage`);
+                const body = Buffer.from(new URLSearchParams({ title: 'Staff renamed it', audience: 'people', aud_rev: token }).toString());
+                const req = http.request({ hostname: url.hostname, port: url.port, path: url.pathname, method: 'POST',
+                    headers: { Host: 'openvibe.video', Cookie: t.signIn(staff), 'Content-Type': 'application/x-www-form-urlencoded', 'Content-Length': body.length, 'Sec-Fetch-Site': 'same-origin' } }, (res) => {
+                    const parts = []; res.on('data', (c) => parts.push(c));
+                    res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, text: Buffer.concat(parts).toString('utf8') }));
+                });
+                req.on('error', reject); req.write(body); req.end();
+            });
+            assert.strictEqual(post.status, 303, post.text.slice(0, 300));
+            assert.strictEqual((await share('video', row.id)).audience, 'people', 'the staff save preserves Specific people instead of revoking invitees to Private');
+            assert.strictEqual((await t.ctx.videoUploads.byId(row.id)).title, 'Staff renamed it', 'the staff title save landed');
+            const named = await hostGet('openvibe.video', path, reader);
+            assert([200, 301].includes(named.status), 'an invited reader still opens the video after the staff save');
+        });
+
         await check('a stale manage form saves metadata only and cannot undo a concurrent privacy change (02:47)', async () => {
             const row = await video(owner, 'public');
             await t.ctx.s.db.exec("UPDATE video_uploads SET status = 'ready' WHERE id = $1", [row.id]);
