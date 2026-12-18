@@ -2130,9 +2130,13 @@ ${more || ''}
         const freshSourceVod = clip.vod_id && live.isId(String(clip.vod_id))
             ? await live.currentVod(Number(clip.vod_id)).then((d) => (d && d.vod) || null).catch(() => null)
             : null;
-        const partsWin = clipWindowOf(clip);
-        const spannedParts = freshSourceVod && freshSourceVod.visibility === 'public' && partsWin
-            ? verifiedPartsOf(freshSourceVod).map((p, i) => ({ p, n: i + 1 })).filter(({ p }) => p.start + p.duration > partsWin.start && p.start < partsWin.stop)
+        // The clip's own visibility is rechecked fresh too (22:03): a clip unlisted since the
+        // catalog copy was warmed lists no part timings, whatever the source still says.
+        const freshClipData = live.currentClip ? await live.currentClip(id).catch(() => null) : null;
+        const freshClip = freshClipData && freshClipData.clip;
+        const partsWin = clipWindowOf(freshClip || clip);
+        const spannedParts = freshClip && freshClip.visibility === 'public' && freshSourceVod && freshSourceVod.visibility === 'public' && partsWin
+            ? verifiedPartsOf(freshSourceVod).map((p, i) => ({ p, n: Number.isSafeInteger(p.index) ? p.index + 1 : i + 1 })).filter(({ p }) => p.start + p.duration > partsWin.start && p.start < partsWin.stop)
             : [];
         const sourcePartsList = spannedParts.length && sourceHref ? html`<div class="ovv-about-parts"><h3>Source parts</h3>${spannedParts.map(({ p, n }) => html`<a href="${sourceHref}${sourceHref.includes('?') ? '&' : '?'}t=${Math.round(p.start * 1000) / 1000}">Part ${n} · ${clock(p.start)} · ${durationWords(p.duration)}</a>`)}</div>` : '';
 
