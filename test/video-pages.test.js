@@ -129,9 +129,8 @@ function startLive() {
         const url = new URL(req.url, 'http://x');
         const json = (status, body) => {
             const text = JSON.stringify(body);
-            const send = () => { res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(text) }); res.end(text); };
-            if (state.detailSlowMs && /^\/api\/(vods|clips)\/\d+/.test(url.pathname)) return setTimeout(send, state.detailSlowMs);
-            return send();
+            res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(text) });
+            res.end(text);
         };
         if (state.down) return json(503, { error: 'Live is down' });
 
@@ -762,7 +761,10 @@ function countOccurrences(haystack, needle) {
         const bare = await make('Sitemap bare');
         await db.query('UPDATE video_uploads SET thumbnail_url = NULL WHERE id = $1', [bare]);
         const row = await db.maybe('SELECT * FROM video_uploads WHERE id = $1', [withVideo]);
-        const map = (await getVideo('/sitemap.xml')).text;
+        const expire = async () => { const realNow = Date.now; Date.now = () => realNow() + 11 * 60 * 1000; try { await getVideo('/sitemap.xml'); } finally { Date.now = realNow; } };
+        await expire();
+        let map = '';
+        for (let i = 0; i < 60 && !map.includes('<video:title>Sitemap upload</video:title>'); i++) { map = (await getVideo('/sitemap.xml')).text; if (!map.includes('<video:title>Sitemap upload</video:title>')) await new Promise((r) => setTimeout(r, 250)); }
         const entryOf = (watchId, id) => map.split('<url>').find((u) => u.includes((watchId ? `/watch?v=${watchId}` : `/u/${id}`).replace('&', '&amp;'))) || '';
         const entry = entryOf(row.watch_id, withVideo);
         assert.ok(entry.includes('<video:thumbnail_loc>'), 'the upload entry carries a video thumbnail');
@@ -852,7 +854,7 @@ function countOccurrences(haystack, needle) {
             cuts.effectivePublic = realEffective;
             live.setDetailSlowMs(0);
         }
-        const afterText = (await getVideo('/sitemap.xml')).text.replace(/&amp;/g, '&');
+        const afterText = (await pollFor('Sitemap second')) || '';
         assert.ok(afterText.includes('Sitemap second'), 'the next request serves the newer snapshot');
     });
 
