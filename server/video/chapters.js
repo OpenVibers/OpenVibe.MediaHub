@@ -372,6 +372,10 @@ function seekOffset(t, startedAt, durationSeconds, baseOffset = 0, parts = null)
 function seekRedirect(req, res, path, offset) {
     if (offset == null) return false;
     const q = new URLSearchParams(req.query);
+    // The path may already carry a parameter (a canonical /watch?v=<id> page): it stays once,
+    // from the path, never duplicated out of req.query (a doubled v reads as one bad id).
+    const qi = path.indexOf('?');
+    if (qi >= 0) for (const k of new URLSearchParams(path.slice(qi + 1)).keys()) q.delete(k);
     q.set('t', String(offset));
     res.redirect(302, `${path}${path.includes('?') ? '&' : '?'}${q.toString()}`);
     return true;

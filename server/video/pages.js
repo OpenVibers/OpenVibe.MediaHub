@@ -501,7 +501,7 @@ function chatMessageRows(vod, messages, limit = 1000) {
         return { rows: rows.slice(0, limit), leftOut: rows.length > limit ? rows.length - limit : 0 };
     }
     const partAt = Number(vod.stream_offset_sec);
-    const inPart = vod.stream_offset_sec != null && Number.isFinite(partAt) && partAt >= 0;
+    const inPart = vod.stream_offset_sec != null && String(vod.stream_offset_sec).trim() !== '' && Number.isFinite(partAt) && partAt >= 0;
     const start = streamStart + (inPart ? partAt : 0);
     const end = inPart && Number(vod.duration_seconds) > 0 ? start + Number(vod.duration_seconds) : utcSeconds(vod.stream_ended_at);
     const rows = [];
@@ -1163,7 +1163,8 @@ function createVideoRoutes(ctx) {
     function seekPartsOf(vod) {
         const joined = joinedVerifiedParts(vod);
         if (joined) return joined;
-        const off = vod && vod.stream_offset_sec != null ? Number(vod.stream_offset_sec) : NaN;
+        const offRaw = vod && vod.stream_offset_sec;
+        const off = offRaw != null && String(offRaw).trim() !== '' ? Number(offRaw) : NaN;
         if (!Number.isFinite(off) || off < 0) return null;
         const dur = Number(vod.duration_seconds);
         return [{ start: 0, duration: Number.isFinite(dur) && dur > 0 ? dur : Infinity, streamOffset: off }];
