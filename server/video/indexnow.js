@@ -176,11 +176,13 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
                                 let rowsNow = [];
                                 let stable = false;
                                 let lookupFailed = false;
+                                let completeNow = false;
                                 for (let attempt = 0; attempt < 2 && !stable; attempt++) {
                                     const winAt = clipWindowOf(clipNow);
                                     const revAt = String(sourceNow.updated_at || '');
                                     const resolvedNow = await resolveNow(clipNow, sourceNow);
                                     if (!resolvedNow) lookupFailed = true;
+                                    completeNow = Boolean(resolvedNow && resolvedNow.complete);
                                     rowsNow = clipChaptersOf(resolvedNow && resolvedNow.chapters, clipNow).slice(0, 200);
                                     const clipCheck = await live.currentClip(cand.id).catch(() => null);
                                     const clip2 = clipCheck && clipCheck.clip;
@@ -193,6 +195,7 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
                                     if (stable) {
                                         const resolvedAgain = await resolveNow(clipNow, sourceNow);
                                         if (!resolvedAgain) lookupFailed = true;
+                                        completeNow = completeNow && Boolean(resolvedAgain && resolvedAgain.complete);
                                         const rowsAgain = clipChaptersOf(resolvedAgain && resolvedAgain.chapters, clipNow).slice(0, 200);
                                         stable = rowsKey(rowsAgain) === rowsKey(rowsNow);
                                         if (stable) rowsNow = rowsAgain;
@@ -219,17 +222,20 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
                                         rowsNow = [];
                                     }
                                 }
-                                if (stable && (rowsNow.length || !cand.hadMoments || lookupFailed)) {
-                                    // A failed chapter lookup with a confirmed-public clip still
-                                    // announces the bare watch URL (01:52): moments are
-                                    // best-effort, the page announcement is not their hostage.
-                                    // (lookupFailed rows are empty by construction: a failed
-                                    // second resolve mismatches any non-empty first one.)
+                                if (stable) {
+                                    // The bare watch URL is independent of chapter enrichment
+                                    // (02:05): a chapter-source 503 reads as an empty chapter
+                                    // list and must not suppress a confirmed-public clip's page
+                                    // announcement. Moments resolved anyway still ride along;
+                                    // the item is remembered only when the lookup was COMPLETE
+                                    // (no source failed), or the next sweep treats the outage
+                                    // list as the final word and never retries for moments.
                                     // The verified clip's own watch address wins (01:31): if
                                     // it gained or changed a watch_id since the feed read,
                                     // the announcement submits the current URL, and the item
                                     // is remembered under it. A detail shape without the
                                     // field at all keeps the feed path.
+                                    cand.remember = !lookupFailed && completeNow;
                                     if ('watch_id' in clipNow) cand.path = clipNow.watch_id ? `/watch?v=${clipNow.watch_id}` : `/c/${cand.id}`;
                                     ok = true;
                                     cand.itemUrls = [`${base}${cand.path}`,
@@ -340,8 +346,7 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
                 if (!indexnow.ping) {
                     // No immediate-send form on this client: the queued batch is the only send
                     // to govern, and the validation above is its last word. Remembered as before.
-                    seen.add(cand.path);
-                    if (feedPath !== cand.path) seen.add(feedPath);
+                    if (cand.remember !== false) { seen.add(cand.path); if (feedPath !== cand.path) seen.add(feedPath); }
                     fresh++;
                     indexnow.pingSoon(cand.itemUrls);
                     continue;
@@ -370,7 +375,8 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
                     }
                     if (!sentChunk) allSent = false;
                 }
-                if (allSent) { seen.add(cand.path); if (feedPath !== cand.path) seen.add(feedPath); fresh++; }
+                if (allSent && cand.remember !== false) { seen.add(cand.path); if (feedPath !== cand.path) seen.add(feedPath); }
+                if (allSent) fresh++;
             }
             primed = true;
             while (seen.size > maxRemembered) seen.delete(seen.values().next().value);

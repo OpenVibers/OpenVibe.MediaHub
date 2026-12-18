@@ -179,7 +179,7 @@ async function resolveChapters({ id, vod, live, chat, own = false, asPerson = nu
     // The creator's own chapters (M38) replace the automatic merge everywhere this resolver
     // is used (watch page, seek bar, chapters.vtt, downloads); re-normalized defensively.
     const mine = normalizeStored(stored, vod && vod.duration_seconds);
-    if (mine) return { chapters: mine, counts: { own: mine.length } };
+    if (mine) return { chapters: mine, counts: { own: mine.length }, complete: true };
     const vid = String(id != null ? id : (vod && vod.id));
     const run = (pub, priv) => {
         const call = own && asPerson
@@ -191,7 +191,7 @@ async function resolveChapters({ id, vod, live, chat, own = false, asPerson = nu
     const [m, agent, rundown, events] = await Promise.all([
         run(() => live.vodMemories(vid), (token) => live.vodMemoriesAs(token, vid)),
         run(() => live.agentSteps(vid), (token) => live.agentStepsAs(token, vid)),
-        (live.isId(sid) ? Promise.resolve().then(() => live.rundownEpisode(sid)) : Promise.resolve(null)).catch(() => null),
+        (typeof live.isId === 'function' && live.isId(sid) ? Promise.resolve().then(() => live.rundownEpisode(sid)) : Promise.resolve(null)).catch(() => null),
         Promise.resolve().then(() => chat.streamEvents(sid)).catch(() => null),
     ]);
     let ai = [];
@@ -204,7 +204,14 @@ async function resolveChapters({ id, vod, live, chat, own = false, asPerson = nu
     const rundownRows = rundownChaptersOf(rundown, vod);
     const eventRows = eventChaptersOf(events && events.events, vod);
     const merged = mergeChapters({ ai, rundown: rundownRows, events: eventRows, durationSeconds: vod && vod.duration_seconds });
-    return { chapters: merged, counts: { ai: ai.length, rundown: rundownRows.length, events: eventRows.length } };
+    // Lookup completeness (02:05): a chapter source answering 503 reads null, exactly
+    // like a source with nothing stored -- only "every configured chapter source failed"
+    // proves the empty list is an outage, not the truth. (A client with no memories
+    // method at all has no source to fail: complete.) Callers announcing from this list
+    // (IndexNow) send the bare page URL either way but retry for moments only while
+    // incomplete.
+    const anySource = typeof (live && live.vodMemories) === 'function' || typeof (live && live.agentSteps) === 'function';
+    return { chapters: merged, counts: { ai: ai.length, rundown: rundownRows.length, events: eventRows.length }, complete: !anySource || m != null || agent != null };
 }
 
 /** A creator's stored chapters, re-checked ({ offset_seconds, description }[]) or null (M38). */

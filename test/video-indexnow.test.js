@@ -115,6 +115,30 @@ function request(base, path, host) {
         assert.deepStrictEqual(indexnow.pinged, [], 'nothing announced from a source that is no longer public, watch page included (20:53)');
     });
 
+    await check('a chapter-source outage still announces the bare clip URL, unremembered until moments resolve (02:05)', async () => {
+        const feeds = { vods: [], clips: [] };
+        const live = fakeLive(feeds);
+        live.currentClip = async (id) => ({ clip: { id: 206, vod_id: 101, start_time: 5, end_time: 15, duration_seconds: 10, visibility: 'public' } });
+        live.currentVod = async (id) => ({ vod: { id: 101, duration_seconds: 600, visibility: 'public' } });
+        live.vodMemories = async () => ({ memories: [{ offset_seconds: 10, description: 'Inside' }] });
+        let freshDown = true;
+        live.vodMemoriesFresh = async () => (freshDown ? null : { memories: [{ offset_seconds: 10, description: 'Inside' }] });
+        live.agentSteps = async () => null;
+        live.agentStepsFresh = async () => null;
+        live.isId = (x) => /^\d+$/.test(String(x || ''));
+        const indexnow = fakeIndexNow();
+        const v = createVideoIndexNow({ config, live, indexnow, log: quiet, recheckDelayMs: 0 });
+        assert.deepStrictEqual(await v.sweep(), { pinged: 0 }, 'prime');
+        feeds.clips.unshift({ kind: 'clip', id: 206, watch_id: 'w206', title: 'clip 206', channel: { username: 'clipper' } });
+        assert.deepStrictEqual(await v.sweep(), { pinged: 1 });
+        assert.ok(indexnow.pinged.includes('https://openvibe.video/watch?v=w206'), 'the confirmed-public bare URL is announced despite the chapter-source outage');
+        assert.ok(!indexnow.pinged.some((x) => x.includes('&t=')), 'no moment URLs from an empty outage list');
+        indexnow.pinged.length = 0;
+        freshDown = false;
+        assert.deepStrictEqual(await v.sweep(), { pinged: 1 }, 'not remembered while incomplete: the next sweep retries');
+        assert.ok(indexnow.pinged.includes('https://openvibe.video/watch?v=w206&t=5'), 'moments announce once the source recovers');
+    });
+
     await check('announcements use stored chapter overrides; a fresh-private clip enqueues nothing (20:53)', async () => {
         const feeds = { vods: [], clips: [{ kind: 'clip', id: 201, watch_id: 'w201', title: 'clip 201', channel: { username: 'clipper' } }] };
         const live = fakeLive(feeds);
