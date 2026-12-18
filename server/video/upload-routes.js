@@ -730,38 +730,35 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
     // Canonical capped tags via ai-edit (Review 6); the regex is the never-crashes fallback.
     const cleanLang = (v) => (ctx.videoAi && ctx.videoAi.canonicalLang ? ctx.videoAi.canonicalLang(v) : (/^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$/.test(String(v || '')) ? String(v) : null));
     const langBase = (v) => String(v || '').split('-')[0].toLowerCase();
-    /** Shared-cacheable only for an anonymous read of a currently-public upload (Review 6):
-     *  a signed-in (person-authorized) or restricted read is private, no-store, and the share
-     *  row outranks the legacy column exactly as maySeeUpload reads it. */
-    async function vttCacheable(req, row) {
-        if (signedIn(req) || !row || row.visibility !== 'public') return false;
-        if (ctx.sharing) {
-            let share;
-            try { share = await ctx.sharing.shareOf('video', row.id); } catch { return false; }   // fail closed (Review 7)
-            if (share && share.audience !== 'public') return false;
-        }
-        return true;
-    }
-    /** Upload-track authority re-read AFTER the AI read/fetch (21:53, 22:21): a revocation
-     *  that lands while forUpload/translationsFor are in flight must not ship guest bytes on
-     *  the entry-time allow. The SAME final share read decides access and caching: public or
-     *  link serves; people/private serves only a signed-in viewer canView admits; a failed
-     *  lookup fails closed for everyone but the owner/staff. */
-    async function trackStillAllowed(req, row) {
+    /** ONE final authority read for an upload track (21:53, 22:21, 23:30): re-read AFTER
+     *  the AI read/fetch, and the same fresh row + share read decides BOTH whether bytes
+     *  serve and whether they may be shared-cached -- a revocation that lands while
+     *  forUpload/translationsFor are in flight must not ship guest bytes on the entry-time
+     *  allow, and the cache label must never come from a different (staler or later) read
+     *  than the serve decision. Public serves anyone and is cacheable only anonymously;
+     *  link serves anyone with the link but is never cacheable; people/private serves only
+     *  a signed-in viewer canView admits; a failed lookup fails closed for everyone but
+     *  the owner/staff. `mine` (owner or staff on the FRESH row) gates paid-work enqueue. */
+    async function trackDecision(req, row) {
+        const deny = { serve: false, cacheable: false, mine: false };
         const fresh = row && row.id ? await up.byId(row.id).catch(() => null) : null;
-        if (!fresh || fresh.state === 'removed') return false;
+        if (!fresh || fresh.state === 'removed') return deny;
         const who = whoOf(req);
-        if (Boolean(who.requester && fresh.owner === who.requester) || who.staff) return true;
-        if (fresh.state !== 'active' || fresh.status !== 'ready') return false;
+        const mine = Boolean(who.requester && fresh.owner === who.requester) || who.staff;
+        if (mine) return { serve: true, cacheable: false, mine };
+        if (fresh.state !== 'active' || fresh.status !== 'ready') return deny;
         if (ctx.sharing) {
             let share;
-            try { share = await ctx.sharing.shareOf('video', fresh.id); } catch { return false; }
+            try { share = await ctx.sharing.shareOf('video', fresh.id); } catch { return deny; }
             if (share) {
-                if (share.audience === 'public' || share.audience === 'link') return true;
-                return Boolean(signedIn(req) && await ctx.sharing.canView(req.viewer, 'video', fresh.id).catch(() => false));
+                if (share.audience === 'public') return { serve: true, cacheable: !signedIn(req), mine };
+                if (share.audience === 'link') return { serve: true, cacheable: false, mine };
+                const serve = Boolean(signedIn(req) && await ctx.sharing.canView(req.viewer, 'video', fresh.id).catch(() => false));
+                return { serve, cacheable: false, mine };
             }
         }
-        return up.canSee(fresh, who);
+        const serve = up.canSee(fresh, who);
+        return { serve, cacheable: serve && !signedIn(req) && fresh.visibility === 'public', mine };
     }
     r.get('/u/:id/captions.vtt', async (req, res) => {
         const x = await aiOf(req);
@@ -769,24 +766,32 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
         const lang = cleanLang(req.query && req.query.lang);
         const sourceBase = langBase(x.ai.language || 'en');
         if (!lang || langBase(lang) === sourceBase) {
-            if (!await trackStillAllowed(req, x.row)) return notFoundVtt(req, res);
-            return sendVtt(res, renderCaptionsVtt(x.ai.segments), !(await vttCacheable(req, x.row)));
+            const decided = await trackDecision(req, x.row);
+            if (!decided.serve) return notFoundVtt(req, res);
+            return sendVtt(res, renderCaptionsVtt(x.ai.segments), !decided.cacheable);
         }
         // A GET never spends AI budget synchronously (Reviews 7-8): only an explicit,
         // OWNER-authorized ask (the upload's owner or staff) ENQUEUES the cold translation —
         // the ai-edit sweep rechecks authority + revision before spending; until then this
         // language answers a plain 404. Other signed-in viewers never queue spend.
-        const mayQueue = signedIn(req) && (x.row.owner === ownerOf(req) || isStaff(req));
+        // The pre-fetch decision gates the enqueue itself (23:30): authority revoked before
+        // this read queues no paid work. A revocation DURING the fetch is caught by the
+        // post-fetch decision below, which alone governs serve + cache at send.
+        const pre = await trackDecision(req, x.row);
+        if (!pre.serve) return notFoundVtt(req, res);
+        const mayQueue = Boolean(pre.mine && signedIn(req));
         const segs = ctx.videoAi && ctx.videoAi.translationsFor ? await ctx.videoAi.translationsFor(x.row, x.ai, lang, { mayQueue }).catch(() => null) : null;
         if (!segs || !segs.length) return notFoundVtt(req, res);
-        if (!await trackStillAllowed(req, x.row)) return notFoundVtt(req, res);
-        return sendVtt(res, renderCaptionsVtt(segs), !(await vttCacheable(req, x.row)));
+        const decided = await trackDecision(req, x.row);
+        if (!decided.serve) return notFoundVtt(req, res);
+        return sendVtt(res, renderCaptionsVtt(segs), !decided.cacheable);
     });
     r.get('/u/:id/chapters.vtt', async (req, res) => {
         const x = await aiOf(req);
         if (!x || !x.ai.chapters.length) return notFoundVtt(req, res);
-        if (!await trackStillAllowed(req, x.row)) return notFoundVtt(req, res);
-        return sendVtt(res, renderChaptersVtt(x.ai.chapters.map((c) => ({ offset_seconds: c.start, description: c.title })), x.row.duration_seconds), !(await vttCacheable(req, x.row)));
+        const decided = await trackDecision(req, x.row);
+        if (!decided.serve) return notFoundVtt(req, res);
+        return sendVtt(res, renderChaptersVtt(x.ai.chapters.map((c) => ({ offset_seconds: c.start, description: c.title })), x.row.duration_seconds), !decided.cacheable);
     });
 
     const commentFailure = (req, res, row, err) => page(req, res, { title: 'Comment not sent',

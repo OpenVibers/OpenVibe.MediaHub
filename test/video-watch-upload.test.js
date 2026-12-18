@@ -248,6 +248,29 @@ const VERSE = 'Got some ashwagandha. Got me some magnesium. Got me some daba. Go
             assert.strictEqual((await vreq(t.base, `/u/${main}/captions.vtt?lang=es`)).status, 404, 'final people-only audience: guest captions refused at send');
             assert.strictEqual((await vreq(t.base, `/u/${main}/captions.vtt`, { cookie: kimCookie })).status, 200, 'the owner is unaffected');
         } finally { t.ctx.sharing.shareOf = realShareOfT; }
+        // ONE final decision (23:30): the audience flips to people-only AFTER the deciding
+        // read -- serve and cache label come from that one read, so the guest is served
+        // revalidatable-public, never private bytes decided by a later second look.
+        const realShareOfU = t.ctx.sharing.shareOf;
+        let uCalls = 0;
+        t.ctx.sharing.shareOf = async (...a) => { uCalls++; const s = await realShareOfU(...a).catch(() => undefined); return uCalls > 2 && s ? { ...s, audience: 'people' } : s; };
+        try {
+            const guest = await vreq(t.base, `/u/${main}/captions.vtt`);
+            assert.strictEqual(guest.status, 200, 'the deciding read was public: the guest is served');
+            assert.ok(!String(guest.headers['cache-control'] || '').includes('private'), 'serve and cache label come from the one deciding read, not a later flip');
+        } finally { t.ctx.sharing.shareOf = realShareOfU; }
+        // No paid-work enqueue after authority lapses (23:30): the upload is removed while
+        // the AI read is in flight; the owner's cold-language ask queues no translation row.
+        const realForUpload2 = t.ctx.videoAi.forUpload;
+        t.ctx.videoAi.forUpload = async (row) => { await db.query("UPDATE video_uploads SET state = 'removed' WHERE id = $1", [row.id]); return realForUpload2(row); };
+        try {
+            assert.strictEqual((await vreq(t.base, `/u/${main}/captions.vtt?lang=de`, { cookie: kimCookie })).status, 404, 'removed during the AI read: nothing serves');
+            const queued = await db.maybe('SELECT lang FROM video_upload_captions WHERE upload_id = $1 AND lang = $2', [main, 'de']);
+            assert.strictEqual(queued, null, 'and no translation was enqueued for the removed upload');
+        } finally {
+            t.ctx.videoAi.forUpload = realForUpload2;
+            await db.query("UPDATE video_uploads SET state = 'active' WHERE id = $1", [main]);
+        }
         await db.query("UPDATE video_uploads SET visibility = 'unlisted' WHERE id = $1", [main]);
         if (origShare) await db.query("UPDATE shares SET audience = $2 WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [main, origShare.audience]);
     });
