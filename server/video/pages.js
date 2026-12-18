@@ -63,7 +63,7 @@ const { createUploadApi, mountUploadPages } = require('./upload-routes');
 const { ACCESS_COOKIE, REFRESH_COOKIE } = require('../auth/sso');
 const { mountDownloads, downloadMenu, translationEntriesFor } = require('./downloads');
 const { actionMenu, deleteAction, menuLinks, companion, momentAt, momentStrip, whatItIs, shareButton, lengthWords, dayLabel, streamDate } = require('./watch-ui');
-const { moments, chapters, chapterTitle, resolveChapters, chapterSourceNote, mergeChapters, streamEventTitle, rundownChaptersOf, eventChaptersOf, clipChaptersOf, clipWindowOf, clipMomentRows, seekOffset, seekRedirect } = require('./chapters');
+const { moments, chapters, chapterTitle, resolveChapters, chapterSourceNote, mergeChapters, streamEventTitle, rundownChaptersOf, eventChaptersOf, clipChaptersOf, clipWindowOf, clipMomentRows, seekOffset, seekRedirect, joinedPartsOf } = require('./chapters');
 const { renderThread } = require('openvibe-shared/thread');
 // The composer under videos and pictures is the flat skin (Shared 4.364.0; the owner, 12-05: "I do like this style and
 // theme of these comment section here under videos"): a tinted well without a border, kept apart from the forum's classic.
@@ -457,20 +457,22 @@ function chatMessageRows(vod, messages, limit = 1000) {
     const streamStart = utcSeconds(vod && vod.stream_started_at);
     if (!Number.isFinite(streamStart) || !Array.isArray(messages)) return null;
     // A whole recording (its parts joined, Live's recording.parts): each message at its moment in the video, the time
-    // between parts left out.
-    const rec = vod.recording;
-    const whole = rec && rec.joined && String(rec.vod_id) === String(vod.id) && Array.isArray(rec.parts)
-        ? rec.parts.filter((p) => p && p.stream_offset_sec != null && Number(p.duration_sec) > 0) : null;
-    if (whole && whole.length > 1) {
+    // between parts left out. A known joined recording maps only through its verified parts (re-checks
+    // 16:23/16:50, the same validated list chapters use): a part with unusable metadata -- or no parts
+    // list at all -- is left out (zero verified parts), never approximated by single-part math.
+    const whole = joinedPartsOf(vod);
+    if (whole) {
         const rows = [];
         for (const m of messages) {
             if (!m || typeof m !== 'object' || m.is_deleted || m.is_filtered || m.message_type !== 'chat') continue;
             const at = utcSeconds(m.timestamp);
             if (!Number.isFinite(at)) continue;
             const s = at - streamStart;
-            const p = whole.find((x) => s >= Number(x.stream_offset_sec) && s <= Number(x.stream_offset_sec) + Number(x.duration_sec) + 1);
+            const p = whole.find((x) => s >= x.streamOffset && s < x.streamOffset + x.duration);   // the chapters bound (re-check 17:06): no second of grace into the gap
             if (!p) continue;
-            rows.push({ offset: Math.floor(Number(p.start_sec) + s - Number(p.stream_offset_sec)), name: m.display_name || m.username || '', username: m.username || '', sentAt: new Date(at * 1000).toISOString(), text: m.message == null ? '' : String(m.message) });
+            // Fractional offset preserved (05:19): a message 0.3s into a part keeps
+            // its true place -- only the display label rounds (watch-ui clockOf).
+            rows.push({ offset: p.startSec + s - p.streamOffset, name: m.display_name || m.username || '', username: m.username || '', sentAt: new Date(at * 1000).toISOString(), text: m.message == null ? '' : String(m.message) });
         }
         rows.sort((a, b) => a.offset - b.offset);
         if (!rows.length) return null;
@@ -490,7 +492,7 @@ function chatMessageRows(vod, messages, limit = 1000) {
         const offset = at - start;
         if (offset < 0) continue;
         if (Number.isFinite(end) && offset > end - start + 60) continue;
-        rows.push({ offset: Math.floor(offset), name: m.display_name || m.username || '', username: m.username || '', sentAt: new Date(at * 1000).toISOString(), text: m.message == null ? '' : String(m.message) });
+        rows.push({ offset, name: m.display_name || m.username || '', username: m.username || '', sentAt: new Date(at * 1000).toISOString(), text: m.message == null ? '' : String(m.message) });
     }
     rows.sort((a, b) => a.offset - b.offset);
     if (!rows.length) return null;
@@ -3298,4 +3300,4 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
     return r;
 }
 
-module.exports = { createVideoRoutes, chapters, chapterTitle, mergeChapters, streamEventTitle, rundownChaptersOf, eventChaptersOf, clipChaptersOf, clipWindowOf, parseChaptersText };
+module.exports = { createVideoRoutes, chapters, chapterTitle, mergeChapters, streamEventTitle, rundownChaptersOf, eventChaptersOf, clipChaptersOf, clipWindowOf, parseChaptersText, chatMessageRows, renderChaptersVtt };
