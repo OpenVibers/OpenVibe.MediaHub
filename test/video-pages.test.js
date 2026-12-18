@@ -1223,10 +1223,11 @@ function countOccurrences(haystack, needle) {
         });
         t.media.seedVodCaptions(101, 'es', 'WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nHola a todos\n');
         t.media.seedVodCaptions(101, 'en-GB', 'WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nGday from the British track\n');
+        t.media.seedVodCaptions(101, 'zh-Hant-TW', 'WEBVTT\n\n00:00:00.000 --> 00:00:02.000\n大家好\n');
         const realLangs = t.ctx.videoAi.objectCaptionLangs;
         t.ctx.videoAi.objectCaptionLangs = async (objectId) => {
             assert.strictEqual(objectId, 'med_01M35V0D101ABJECT000000001', 'the probe asks for the resolved object');
-            return [{ lang: 'en', source_lang: 'en' }, { lang: 'es', source_lang: 'en' }, { lang: 'en-GB', source_lang: 'en' }];
+            return [{ lang: 'en', source_lang: 'en' }, { lang: 'es', source_lang: 'en' }, { lang: 'en-GB', source_lang: 'en' }, { lang: 'zh-Hant-TW', source_lang: 'en' }];
         };
         try {
             const page = await getVideo('/v/101');
@@ -1245,6 +1246,14 @@ function countOccurrences(haystack, needle) {
             assert.strictEqual(gb.status, 200, `the en-GB track proxies (${gb.status})`);
             assert.ok(gb.text.includes('Gday from the British track'), 'the en-GB track serves its own bytes, not the source');
             assert.strictEqual((await getVideo('/v/101/captions.vtt?lang=en-AU')).status, 404, 'an unstored en-AU variant 404s, never the English source');
+            // Script+region end to end (06:13): Media accepts the same canonical tags
+            // MediaHub advertises, so zh-Hant-TW proxies its own bytes and an unstored
+            // multi-subtag ask fails closed -- never default captions under that label.
+            assert.ok(page.text.includes('srclang="zh-Hant-TW"') && page.text.includes('/v/101/captions.vtt?lang=zh-Hant-TW'), 'the stored zh-Hant-TW track is advertised');
+            const zh = await getVideo('/v/101/captions.vtt?lang=zh-Hant-TW');
+            assert.strictEqual(zh.status, 200, `the zh-Hant-TW track proxies (${zh.status})`);
+            assert.ok(zh.text.includes('大家好'), 'the zh-Hant-TW track serves its own bytes, not the default');
+            assert.strictEqual((await getVideo('/v/101/captions.vtt?lang=zh-Hans-CN')).status, 404, 'an unstored multi-subtag language 404s');
             const en = await getVideo('/v/101/captions.vtt?lang=en');
             assert.strictEqual(en.status, 200);
             assert.ok(en.text.includes('Hi &amp; bye'), 'the source language serves the Live transcript');
