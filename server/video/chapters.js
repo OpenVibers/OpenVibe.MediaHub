@@ -196,9 +196,21 @@ async function resolveChapters({ id, vod, live, chat, own = false, asPerson = nu
     ]);
     // Fallback on USABLE results (05:27): an empty (or all-completed) steps
     // response yields no moments and must not shadow recovered AI memories.
+    // Usable means a started step with a finite scalar offset inside the recording
+    // and a title (05:45): boolean/array offsets and past-the-end rows contribute
+    // nothing, to the merge or to completeness.
+    const scalarOffset = (v) => {
+        if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+        if (typeof v === 'string' && v.trim() !== '') { const n = Number(v); return Number.isFinite(n) ? n : null; }
+        return null;
+    };
+    const stepLength = Math.max(0, Number(vod && vod.duration_seconds) || 0);
     const stepMoments = (agent && Array.isArray(agent.steps))
-        ? agent.steps.filter((s) => s && s.status === 'started' && Number.isFinite(Number(s.offset_seconds)))
-            .map((s) => ({ offset_seconds: Number(s.offset_seconds), description: String(s.title || '').slice(0, 120) }))
+        ? agent.steps.filter((s) => {
+            if (!s || s.status !== 'started') return false;
+            const off = scalarOffset(s.offset_seconds);
+            return off != null && off >= 0 && (stepLength === 0 || off < stepLength) && String(s.title || '').trim() !== '';
+        }).map((s) => ({ offset_seconds: scalarOffset(s.offset_seconds), description: String(s.title || '').slice(0, 120) }))
         : [];
     let ai = stepMoments;
     if (!ai.length) {
@@ -215,14 +227,24 @@ async function resolveChapters({ id, vod, live, chat, own = false, asPerson = nu
     // with no memories method at all has no source to fail: complete.) Callers announcing
     // from this list (IndexNow) send the bare page URL either way but retry for moments
     // only while incomplete.
-    const memoriesDown = typeof (live && live.vodMemories) === 'function' && m == null;
+    // Completeness (04:07, 05:45): every CONFIGURED source must have answered --
+    // a down source reads null exactly like a source with nothing stored, so an
+    // empty AI/events result beside a Rundown outage is unproven, never complete.
+    // A source with no stream to read (no valid stream id) is not configured and
+    // cannot fail a lookup. The AI source is proven by memories answering, by
+    // usable agent steps contributing, or by the only AI source available
+    // answering; memories down beside empty steps answers nothing. Known moments
+    // publish now either way; incomplete only keeps the item retryable.
+    const memoriesConfigured = typeof (live && (own && asPerson ? live.vodMemoriesAs : live.vodMemories)) === 'function';
+    const agentConfigured = typeof (live && (own && asPerson ? live.agentStepsAs : live.agentSteps)) === 'function';
+    const streamConfigured = typeof (live && live.isId) === 'function' && live.isId(sid);
+    const rundownFailed = streamConfigured && typeof live.rundownEpisode === 'function' && rundown == null;
+    const eventsFailed = streamConfigured && chat && typeof chat.streamEvents === 'function' && events == null;
     const agentContributed = stepMoments.length > 0;
-    // Complete only when the AI-moments source is proven (04:07): memories down
-    // leaves the lookup incomplete even when Rundown/events found moments -- those
-    // publish now, but the recording stays retryable so recovered memories get
-    // indexed instead of the sweep remembering an outage list as final. Agent
-    // steps that actually contributed answer for the AI source on their own.
-    const complete = !(memoriesDown && !agentContributed);
+    const aiProven = (memoriesConfigured && m != null) || agentContributed
+        || (!memoriesConfigured && agentConfigured && agent != null)
+        || (!memoriesConfigured && !agentConfigured);
+    const complete = aiProven && !rundownFailed && !eventsFailed;
     return { chapters: merged, counts: { ai: ai.length, rundown: rundownRows.length, events: eventRows.length }, complete };
 }
 

@@ -57,6 +57,36 @@ const { mergeChapters, streamEventTitle, rundownChaptersOf, eventChaptersOf, cli
     const liveCompletedOnly = { ...liveDown, agentSteps: async () => ({ steps: [{ status: 'completed', offset_seconds: 9, title: 'Done' }] }) };
     const outage = await resolveChapters({ id: 101, vod, live: liveCompletedOnly, chat });
     assert.strictEqual(outage.complete, false, 'completed-only steps mark no completeness during a memories outage');
+    // A Rundown outage beside confirmed-empty AI/events is unproven, not complete
+    // (05:45): the bare list publishes, the item stays retryable for recovered
+    // Rundown chapters, and a later confirmed-empty Rundown completes it.
+    const liveRundownDown = { ...liveUp, rundownEpisode: async () => null };
+    const rundownOutage = await resolveChapters({ id: 101, vod, live: liveRundownDown, chat });
+    assert.strictEqual(rundownOutage.complete, false, 'a Rundown outage beside empty AI/events is incomplete');
+    const liveRundownEmpty = { ...liveUp, rundownEpisode: async () => ({ chapters: [] }) };
+    const rundownConfirmed = await resolveChapters({ id: 101, vod, live: liveRundownEmpty, chat });
+    assert.strictEqual(rundownConfirmed.complete, true, 'a confirmed-empty Rundown completes the lookup');
+    // A chat-events outage on a recording with a stream id also stays incomplete.
+    const eventsOutage = await resolveChapters({ id: 101, vod, live: liveRundownEmpty, chat: { streamEvents: async () => null } });
+    assert.strictEqual(eventsOutage.complete, false, 'a chat-events outage is incomplete');
+    // Invalid agent steps contribute nothing (05:45): nonnumeric, boolean and
+    // past-the-end offsets cannot prove the AI source during a memories outage.
+    const liveInvalidSteps = {
+        ...liveDown,
+        agentSteps: async () => ({ steps: [
+            { status: 'started', offset_seconds: 'soon', title: 'Words' },
+            { status: 'started', offset_seconds: true, title: 'Boolean' },
+            { status: 'started', offset_seconds: 99999, title: 'Past the end' },
+            { status: 'started', offset_seconds: 9, title: '' },
+        ] }),
+    };
+    const invalidSteps = await resolveChapters({ id: 101, vod, live: liveInvalidSteps, chat });
+    assert.strictEqual(invalidSteps.complete, false, 'invalid steps mark no completeness during a memories outage');
+    assert.ok(!invalidSteps.chapters.some((c) => c.description === 'Past the end'), 'a past-the-end step never publishes');
+    // No stream id: Rundown/events are not configured, so their absence cannot
+    // fail the lookup.
+    const noStream = await resolveChapters({ id: 101, vod: { id: 101, duration_seconds: 600 }, live: liveRundownDown, chat });
+    assert.strictEqual(noStream.complete, true, 'a recording with no stream completes without Rundown/events');
 })().catch((e) => { console.error(e); process.exit(1); });
 
 // The creator editor's line format (M38): "m:ss Title", plain seconds, and its refusals.
