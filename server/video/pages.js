@@ -63,7 +63,7 @@ const { createUploadApi, mountUploadPages } = require('./upload-routes');
 const { ACCESS_COOKIE, REFRESH_COOKIE } = require('../auth/sso');
 const { mountDownloads, downloadMenu } = require('./downloads');
 const { actionMenu, deleteAction, menuLinks, companion, whatItIs, shareButton, lengthWords, dayLabel, streamDate } = require('./watch-ui');
-const { moments, chapters, chapterTitle, resolveChapters, chapterSourceNote, mergeChapters, streamEventTitle, rundownChaptersOf, eventChaptersOf, clipChaptersOf, clipWindowOf } = require('./chapters');
+const { moments, chapters, chapterTitle, resolveChapters, chapterSourceNote, mergeChapters, streamEventTitle, rundownChaptersOf, eventChaptersOf, clipChaptersOf, clipWindowOf, clipMomentRows } = require('./chapters');
 const { renderThread } = require('openvibe-shared/thread');
 // The composer under videos and pictures is the flat skin (Shared 4.364.0; the owner, 12-05: "I do like this style and
 // theme of these comment section here under videos"): a tinted well without a border, kept apart from the forum's classic.
@@ -2522,6 +2522,49 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
             ...uploaded.map((x) => ({ loc: `${base}${x.watch_id ? `/watch?v=${x.watch_id}` : `/u/${x.id}`}`, lastmod: day(x.updated_at) })),
             ...[...channels].map(([u, d]) => ({ loc: `${base}/@${u}`, lastmod: d })),
         ].map((u) => (u.lastmod ? u : { ...u, lastmod: undefined }));
+        // Chapter moments of the newest recordings and clips (M50): fresh reads decide (listed-public
+        // right now, not thin), with the shared resolver rows the pages show. The cold build must not
+        // wait on up to 200 sequential lookups (re-check): enrichment runs at bounded concurrency under
+        // a small explicit deadline — whatever is not reached this build is announced by the sweep at
+        // publish time instead. Best-effort: the watch pages above stand regardless.
+        try {
+            const jobs = [];
+            for (const it of vods.slice(0, 100)) { const id = Number(it && it.id); if (Number.isSafeInteger(id) && id > 0) jobs.push({ kind: 'vod', id, it }); }
+            for (const it of clips.slice(0, 100)) { const id = Number(it && it.id); if (Number.isSafeInteger(id) && id > 0) jobs.push({ kind: 'clip', id, it }); }
+            const momentRows = async (job) => {
+                if (job.kind === 'vod') {
+                    const data = await live.currentVod(job.id).catch(() => null);
+                    const vod = data && data.vod;
+                    if (!vod || vod.visibility !== 'public' || vod.is_recording || thinRecording(vod, transcriptSegments(vod).length)) return [];
+                    if (Date.now() > deadline) return [];
+                    const resolved = await resolveChapters({ id: String(job.id), vod, live, chat, own: false, asPerson: null, stored: null }).catch(() => null);
+                    const at = vod.watch_id ? `/watch?v=${vod.watch_id}` : `/v/${job.id}`;
+                    const cut = at.includes('?') ? '&' : '?';
+                    return ((resolved && resolved.chapters) || []).slice(0, 200).map((row) => ({ loc: `${base}${at}${cut}t=${row.offset_seconds}`, lastmod: day(vod.updated_at || vod.created_at) }));
+                }
+                const rows = await clipMomentRows(live, job.id, deadline);
+                const at = job.it.watch_id ? `/watch?v=${job.it.watch_id}` : `/c/${job.id}`;
+                const cut = at.includes('?') ? '&' : '?';
+                return rows.slice(0, 200).map((row) => ({ loc: `${base}${at}${cut}t=${row.offset_seconds}`, lastmod: day(job.it.updated_at || job.it.created_at) }));
+            };
+            const deadline = Date.now() + 1500;
+            const found = new Array(jobs.length);
+            let next = 0;
+            const workers = Promise.all(Array.from({ length: Math.min(8, jobs.length) }, async () => {
+                while (next < jobs.length) {
+                    const i = next++;
+                    if (Date.now() > deadline) return;
+                    found[i] = await momentRows(jobs[i]).catch(() => []);
+                }
+            }));
+            // The deadline binds the response (re-check 16:22): whatever finished by then is
+            // published; a lookup still in flight is ignored — its late write lands in `found`,
+            // which has already been read, never in this build.
+            let timer;
+            await Promise.race([workers, new Promise((resolve) => { timer = setTimeout(resolve, Math.max(0, deadline - Date.now())); })]);
+            clearTimeout(timer);
+            for (const rows of found) if (rows) urls.push(...rows);
+        } catch { /* moments are best-effort discovery; the watch pages above stand */ }
         sitemapCache = { at: Date.now(), xml: seo.sitemapXml(urls) };
         return sitemapCache;
     }
