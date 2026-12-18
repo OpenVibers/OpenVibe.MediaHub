@@ -134,6 +134,14 @@ function request(base, path, host) {
         assert.ok(indexnow.pinged.includes('https://openvibe.video/watch?v=w206'), 'the confirmed-public bare URL is announced despite the chapter-source outage');
         assert.ok(!indexnow.pinged.some((x) => x.includes('&t=')), 'no moment URLs from an empty outage list');
         indexnow.pinged.length = 0;
+        // (03:48) The second source answering EMPTY does not complete the lookup either:
+        // memories still down -> bare again, still unremembered.
+        live.agentStepsFresh = async () => ({ steps: [] });
+        assert.deepStrictEqual(await v.sweep(), { pinged: 1 }, 'memories down + agent empty stays retryable');
+        assert.ok(indexnow.pinged.includes('https://openvibe.video/watch?v=w206'), 'bare URL announced again while incomplete');
+        assert.ok(!indexnow.pinged.some((x) => x.includes('&t=')), 'still no moments');
+        indexnow.pinged.length = 0;
+        live.agentStepsFresh = async () => null;   // no agent steps for this vod: memories are its source
         freshDown = false;
         assert.deepStrictEqual(await v.sweep(), { pinged: 1 }, 'not remembered while incomplete: the next sweep retries');
         assert.ok(indexnow.pinged.includes('https://openvibe.video/watch?v=w206&t=5'), 'moments announce once the source recovers');

@@ -204,14 +204,18 @@ async function resolveChapters({ id, vod, live, chat, own = false, asPerson = nu
     const rundownRows = rundownChaptersOf(rundown, vod);
     const eventRows = eventChaptersOf(events && events.events, vod);
     const merged = mergeChapters({ ai, rundown: rundownRows, events: eventRows, durationSeconds: vod && vod.duration_seconds });
-    // Lookup completeness (02:05): a chapter source answering 503 reads null, exactly
-    // like a source with nothing stored -- only "every configured chapter source failed"
-    // proves the empty list is an outage, not the truth. (A client with no memories
-    // method at all has no source to fail: complete.) Callers announcing from this list
-    // (IndexNow) send the bare page URL either way but retry for moments only while
-    // incomplete.
-    const anySource = typeof (live && live.vodMemories) === 'function' || typeof (live && live.agentSteps) === 'function';
-    return { chapters: merged, counts: { ai: ai.length, rundown: rundownRows.length, events: eventRows.length }, complete: !anySource || m != null || agent != null };
+    // Lookup completeness (02:05, 03:48): a chapter source answering 503 reads null,
+    // exactly like a source with nothing stored. A DOWN source beside an empty-but-
+    // answering one still leaves the empty list unproven -- memories down + agent steps
+    // empty is an outage shape, not "no chapters" -- so while any configured source
+    // failed and nothing was found, the lookup stays incomplete and retryable. (A client
+    // with no memories method at all has no source to fail: complete.) Callers announcing
+    // from this list (IndexNow) send the bare page URL either way but retry for moments
+    // only while incomplete.
+    const memoriesDown = typeof (live && live.vodMemories) === 'function' && m == null;
+    const agentDown = typeof (live && live.agentSteps) === 'function' && agent == null;
+    const complete = !(merged.length === 0 && (memoriesDown || agentDown));
+    return { chapters: merged, counts: { ai: ai.length, rundown: rundownRows.length, events: eventRows.length }, complete };
 }
 
 /** A creator's stored chapters, re-checked ({ offset_seconds, description }[]) or null (M38). */
