@@ -96,7 +96,7 @@ function transcriptRev(ai) {
     return createHash('sha256').update(JSON.stringify({ segments: (ai && ai.segments) || [], language: sourceLangOf(ai) })).digest('hex').slice(0, 16);
 }
 
-function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = console }) {
+function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = console, indexnow = null }) {
     const url = String(config.ai.internalUrl || '').replace(/\/+$/, '');
     const enabled = Boolean(url && config.oauth.clientSecret && config.ai.videoAnalysis);
     const tokens = enabled ? createServiceTokenClient({
@@ -151,6 +151,138 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
         return s.db.query(`UPDATE video_upload_ai SET ${cols.map((c, i) => `${c} = $${i + 3}`).join(', ')}, updated_at = $2 WHERE upload_id = $1`, [id, s.iso(), ...cols.map((c) => patch[c])]);
     };
 
+    // Use one database snapshot for effective audience, canonical address and chapters.
+    // Sharing owns the audience when a share row exists; legacy uploads use their visibility.
+    // The same proof is checked atomically when recording that the acknowledged set is done.
+    const announceUpload = `video_uploads u LEFT JOIN shares sh
+        ON sh.service = 'mediahub' AND sh.kind = 'video' AND sh.resource_id = u.id`;
+    const announceEligible = `a.upload_id = $1 AND u.id = a.upload_id
+        AND a.status = 'done' AND a.announce_state = 'pending'
+        AND u.state = 'active' AND u.status = 'ready' AND COALESCE(sh.audience, u.visibility) = 'public'`;
+    const chapterOffset = (c) => {
+        if (!c || typeof c !== 'object' || Array.isArray(c)) return null;
+        const off = c.offset_seconds ?? c.start;
+        return typeof off === 'number' && Number.isFinite(off) && off >= 0 ? off : null;
+    };
+    async function announcementProof(id) {
+        const row = await s.db.maybe(`SELECT a.chapters, u.watch_id FROM ${announceUpload}
+            JOIN video_upload_ai a ON a.upload_id = u.id WHERE ${announceEligible}`, [id]);
+        if (!row) return null;
+        const chapters = parse(row.chapters, null);
+        if (!Array.isArray(chapters) || chapters.some((c) => chapterOffset(c) === null)) return null;
+        return { chapters, watchId: row.watch_id };
+    }
+    async function markAnnounced(id, proof) {
+        // Match the acknowledged contents, not a possibly stale timestamp. This is one
+        // statement: an intervening edit/reanalysis cannot mark its replacement done.
+        return Boolean(await s.db.maybe(`UPDATE video_upload_ai a SET announce_state = 'done', announce_at = $2, updated_at = $2
+            FROM ${announceUpload} WHERE ${announceEligible}
+              AND a.chapters = $3::jsonb AND u.watch_id IS NOT DISTINCT FROM $4 RETURNING a.upload_id`,
+        [id, s.iso(), JSON.stringify(proof.chapters), proof.watchId]));
+    }
+
+    /** Announce only the proved current public watch page and chapter URLs. Failed reads,
+     *  changed snapshots and unsent chunks stay pending; a permanent refusal backs off. */
+    async function announce(id) {
+        if (!indexnow || !indexnow.enabled || (!indexnow.ping && !indexnow.pingSoon)) return false;
+        try {
+            const base = String(config.video.url || '').replace(/\/+$/, '');
+            if (!base) return false;
+            const urlsOf = (proof) => {
+                const at = proof.watchId ? `/watch?v=${proof.watchId}` : `/u/${id}`;
+                const cut = at.includes('?') ? '&' : '?';
+                return [`${base}${at}`, ...proof.chapters.slice(0, 200).map((c) => `${base}${at}${cut}t=${chapterOffset(c)}`)];
+            };
+            let proof = await announcementProof(id);
+            if (!proof) return false;
+            let all = urlsOf(proof);
+            let snapshotKey = all.join('\n');
+            // One POST's verdict: accepted (the real client's {sent} covers it, a cooldown
+            // skip already went out inside the window, a fake's count covers it, or no
+            // verdict came back), permanent (4xx other than 429: stop, the sweep backs the
+            // row off instead of re-POSTing it every few minutes), or retryable.
+            const verdictOf = (r, n) => {
+                if (typeof r === 'number') return r >= n ? 'ok' : 'retry';
+                if (r && typeof r === 'object') {
+                    if (typeof r.sent === 'number') {
+                        if (r.sent >= n || r.skipped === 'cooldown') return 'ok';
+                        const st = Number(r.status);
+                        return Number.isFinite(st) && st >= 400 && st < 500 && st !== 429 ? 'permanent' : 'retry';
+                    }
+                    return 'ok';
+                }
+                return 'ok';
+            };
+            let restarts = 0;
+            for (let i = 0; i < all.length; i += 100) {
+                let sent = false;
+                let permanent = false;
+                let restarted = false;
+                for (let attempt = 0; attempt < 3 && !sent && !permanent && !restarted; attempt++) {
+                    // Re-proved before every actual POST (01:10). The URLs are rebuilt from
+                    // that fresh row (01:44), but if the rebuilt list differs from the
+                    // snapshot this announce started with, the announce RESTARTS from chunk
+                    // zero on the new list (01:52) -- resuming at the old offset into a
+                    // changed URL/chapter set would skip or repeat the wrong slice. The
+                    // client itself never retries blind (retries: 0 in server/app.js).
+                    proof = await announcementProof(id);
+                    if (!proof) return false;
+                    const rebuilt = urlsOf(proof);
+                    if (rebuilt.join('\n') !== snapshotKey) {
+                        if (i > 0) {
+                            if (++restarts > 2) return false;
+                            all = rebuilt;
+                            snapshotKey = all.join('\n');
+                            restarted = true;
+                            break;
+                        }
+                        all = rebuilt;
+                        snapshotKey = all.join('\n');
+                    }
+                    const chunk = all.slice(i, i + 100);
+                    if (indexnow.ping) {
+                        let verdict = 'retry';
+                        try { verdict = verdictOf(await indexnow.ping(chunk), chunk.length); }
+                        catch { verdict = 'retry'; }
+                        if (verdict === 'ok') sent = true;
+                        else if (verdict === 'permanent') permanent = true;
+                        else log.warn('[Video IndexNow] ping attempt was not accepted');
+                    } else { indexnow.pingSoon(chunk); sent = true; }
+                }
+                if (restarted) { i = -100; continue; }
+                if (permanent) return 'permanent';
+                if (!sent) return false;
+            }
+            return await markAnnounced(id, proof);
+        } catch { /* announcing is best-effort; the sweep resumes it from announce_state */ return false; }
+    }
+
+    /** Resume announcements whose chunks never landed (01:20): each sweep takes the oldest
+     *  pending rows (bounded), re-announces from the stored chapters under the same
+     *  per-POST eligibility proofs, and persists the outcome -- 'done' only when every
+     *  chunk was accepted, otherwise the attempt stamp keeps its place in the queue.
+     *  A removed or unfinished upload has nothing to announce and leaves the queue. */
+    async function drainAnnouncements() {
+        if (!indexnow || !indexnow.enabled) return 0;
+        const rows = await s.db.many(`SELECT * FROM video_upload_ai
+                                       WHERE status = 'done' AND announce_state = 'pending'
+                                         AND (announce_at IS NULL OR announce_at <= $1)
+                                       ORDER BY announce_at ASC NULLS FIRST LIMIT 10`, [s.iso()]);
+        let sent = 0;
+        for (const ai of rows) {
+            const upload = await s.db.maybe('SELECT * FROM video_uploads WHERE id = $1', [ai.upload_id]);
+            if (!upload || upload.state === 'removed' || upload.status !== 'ready') {
+                await save(ai.upload_id, { announce_state: 'done', announce_at: s.iso() });
+                continue;
+            }
+            const announced = await announce(ai.upload_id);
+            if (announced === true) sent++;
+            else if (announced === 'permanent') await save(ai.upload_id, { announce_state: 'pending', announce_at: later(60) });
+            else await save(ai.upload_id, { announce_at: s.iso() });
+        }
+        return sent;
+    }
+
     async function work(ai) {
         const upload = await s.db.maybe('SELECT * FROM video_uploads WHERE id = $1', [ai.upload_id]);
         if (!upload || upload.state === 'removed' || upload.status !== 'ready') return save(ai.upload_id, { status: 'failed', error: 'The video is gone.', next_at: null });
@@ -172,16 +304,20 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
             if (!out || !out.transcript || !Array.isArray(out.transcript.segments)) throw new Error((r && r.error && (r.error.code || r.error.detail)) || (r && r.status) || 'no result');
             const segments = out.transcript.segments.filter((x) => x && Number.isFinite(Number(x.start)) && Number.isFinite(Number(x.end)) && clean(x.text, 500))
                 .map((x) => ({ start: Number(x.start), end: Number(x.end), text: clean(x.text, 500) })).slice(0, 5000);
-            return save(ai.upload_id, {
-                status: 'done', run_id: r.id || null, error: null, next_at: null,
+            const chapters = chaptersOf(out.highlights);
+            const saved = await save(ai.upload_id, {
+                status: 'done', run_id: r.id || null, error: null, next_at: null, announce_state: 'pending', announce_at: null,
                 overview: out.overview && out.overview.text ? (clean(out.overview.text, 1500).trim() || null) : null,
-                chapters: JSON.stringify(chaptersOf(out.highlights)), segments: JSON.stringify(segments),
+                chapters: JSON.stringify(chapters), segments: JSON.stringify(segments),
                 highlights: JSON.stringify(highlightsOf(out.highlights)),
                 language: out.transcript.language ? clean(out.transcript.language, 8) : null,
                 tags: JSON.stringify((Array.isArray(out.tags) ? out.tags : []).map((t) => clean(t, 40).toLowerCase()).filter(Boolean).slice(0, 12)),
                 seen: JSON.stringify((Array.isArray(out.seen) ? out.seen : []).filter((f) => f && Number.isFinite(Number(f.t)) && clean(f.description, 400))
                     .map((f) => ({ t: Number(f.t), description: clean(f.description, 400) })).slice(0, 8)),
             });
+            const announced = await announce(ai.upload_id);
+            if (announced === 'permanent') await save(ai.upload_id, { announce_state: 'pending', announce_at: later(60) });
+            return saved;
         } catch (err) {
             log.warn(`[OpenVibe.Video] AI edit of ${ai.upload_id} (attempt ${attempt}):`, err.message);
             // Asked again only for a model's summary (the first run's was the analyser's facts): a failure keeps what that
@@ -205,6 +341,7 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
             const due = await s.db.many(`SELECT * FROM video_upload_ai WHERE status IN ('queued', 'running') AND (next_at IS NULL OR next_at <= $1)
                                           ORDER BY updated_at LIMIT 2`, [s.iso()]);
             for (const ai of due) await work(ai);
+            await drainAnnouncements();
             await drainTranslations().catch(() => {});
             return due.length;
         } finally { sweeping = false; }
