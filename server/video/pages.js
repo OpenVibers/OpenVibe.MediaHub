@@ -2740,29 +2740,24 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
                     const resolved = await resolveChapters({ id: String(job.id), vod, live, chat, own: false, asPerson: null, stored: null }).catch(() => null);
                     const at = vod.watch_id ? `/watch?v=${vod.watch_id}` : `/v/${job.id}`;
                     const cut = at.includes('?') ? '&' : '?';
-                    // A moment is its own video entry (M67): the chapter's title, its run to the next
-                    // chapter (or the video's end), the item's thumbnail and file -- the same shape
-                    // sitemapVideo builds for the item entry itself. No thumb or file, no video entry.
+                    // A moment entry carries no <video:video> of its own (20:14): pairing a chapter's
+                    // segment duration with the whole recording file misdescribes both. The one accurate
+                    // video entry stays on the item's own URL (sitemapVideo above); chapters ride as
+                    // Clip hasPart metadata in the watch page's JSON-LD. The moment carries the fresh
+                    // thumbnail as its image, like M64.
                     const rows = ((resolved && resolved.chapters) || []).slice(0, 200);
                     const thumb = thumbVariant(vod.thumbnail_url);
-                    const file = crawlFile(`https://openvibe.media/v/${vod.id}`);
-                    return rows.map((row, i) => {
-                        const dur = Number(i + 1 < rows.length ? rows[i + 1].offset_seconds : vod.duration_seconds) - Number(row.offset_seconds);
-                        const video = thumb && file && Number.isFinite(dur) && dur > 0 ? { thumbnail_loc: thumb, title: String(row.description || 'Chapter').slice(0, 110), description: factualDescription('vod', { duration_seconds: dur, created_at: vod.created_at, username: vod.username }), content_loc: file, duration: dur, publication_date: isoTime(vod.created_at), ...(/^[A-Za-z0-9_]{1,32}$/.test(String(vod.username || '')) ? { uploader: vod.username, uploader_info: `${base}/@${vod.username}` } : {}) } : null;
-                        return { loc: `${base}${at}${cut}t=${row.offset_seconds}`, lastmod: day(vod.updated_at || vod.created_at), ...(video ? { videos: [video], images: [thumb] } : {}) };
-                    });
+                    return rows.map((row) => ({ loc: `${base}${at}${cut}t=${row.offset_seconds}`, lastmod: day(vod.updated_at || vod.created_at), ...(thumb ? { images: [thumb] } : {}) }));
                 }
-                const { rows: foundRows, thumbnail_url, preview_url, username } = await clipMomentRows(live, job.id, deadline);
+                const { rows: foundRows, thumbnail_url } = await clipMomentRows(live, job.id, deadline);
                 const rows = foundRows.slice(0, 200);
                 const at = job.it.watch_id ? `/watch?v=${job.it.watch_id}` : `/c/${job.id}`;
                 const cut = at.includes('?') ? '&' : '?';
                 const thumb = thumbVariant(thumbnail_url);
-                const file = crawlFile(httpsUrl(preview_url));
-                return rows.map((row, i) => {
-                    const dur = Number(i + 1 < rows.length ? rows[i + 1].offset_seconds : job.it.duration_seconds) - Number(row.offset_seconds);
-                    const video = thumb && file && Number.isFinite(dur) && dur > 0 ? { thumbnail_loc: thumb, title: String(row.description || 'Chapter').slice(0, 110), description: factualDescription('clip', { duration_seconds: dur, created_at: job.it.created_at, username }), content_loc: file, duration: dur, publication_date: isoTime(job.it.created_at), ...(/^[A-Za-z0-9_]{1,32}$/.test(String(username || '')) ? { uploader: username, uploader_info: `${base}/@${username}` } : {}) } : null;
-                    return { loc: `${base}${at}${cut}t=${row.offset_seconds}`, lastmod: day(job.it.updated_at || job.it.created_at), ...(video ? { videos: [video], images: [thumb] } : {}) };
-                });
+                // As for recordings above: no per-moment video entry pairing a chapter segment with
+                // the whole clip file, and no duration from the cached catalog row -- the clip's own
+                // entry keeps the one accurate video entry; the moment carries the fresh thumbnail.
+                return rows.map((row) => ({ loc: `${base}${at}${cut}t=${row.offset_seconds}`, lastmod: day(job.it.updated_at || job.it.created_at), ...(thumb ? { images: [thumb] } : {}) }));
             };
             const deadline = Date.now() + 1500;
             const found = new Array(jobs.length);

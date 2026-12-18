@@ -696,10 +696,11 @@ function countOccurrences(haystack, needle) {
         assert.ok(elapsed < 3500, `the stale answer stayed within its enrichment budget (${elapsed}ms)`);
         assert.ok(map.includes('<loc>https://openvibe.video/v/101?t=10</loc>'), 'the public recording\'s chapter moment is in the sitemap');
         const momentEntry = map.split('<url>').find((u) => u.includes('/v/101?t=10')) || '';
-        assert.ok(momentEntry.includes('<video:thumbnail_loc>') && /<video:title>[^<]+<\/video:title>/.test(momentEntry), 'the moment entry is a video entry carrying its chapter title (M67)');
-        assert.ok(momentEntry.includes('<video:uploader'), 'the moment video names its uploader, like sitemapVideo entries do (re-check)');
+        assert.ok(momentEntry.includes('<image:image>') && momentEntry.includes('https://openvibe.media/t/101.jpg?w=640&fmt=webp'), 'the moment entry carries the recording thumbnail as its image (M64)');
+        assert.ok(!momentEntry.includes('<video:video>'), 'no per-moment video entry pairs a chapter segment with the whole recording file (20:14)');
         const clipMomentEntry = map.split('<url>').find((u) => u.includes('/c/201?t=5')) || '';
-        assert.ok(clipMomentEntry.includes('<video:thumbnail_loc>') && clipMomentEntry.includes('<video:content_loc>https://openvibe.media/c/201.mp4</video:content_loc>'), 'the clip moment is a video entry from the FRESH clip read (thumb + preview), never the catalog copy (re-check)');
+        assert.ok(clipMomentEntry.includes('<image:image>') && clipMomentEntry.includes('https://openvibe.media/t/201.jpg?w=640&fmt=webp'), 'the clip moment carries the FRESH clip thumbnail as its image, never the stale catalog one (20:14)');
+        assert.ok(!clipMomentEntry.includes('<video:video>') && !clipMomentEntry.includes('/c/201.mp4'), 'no per-moment video entry from a stale preview or catalog duration (20:14)');
         assert.ok(map.includes('<loc>https://openvibe.video/c/201?t=5</loc>'), 'the public clip\'s rebased moment is in the sitemap');
         assert.ok(!map.includes('/v/102?t='), 'no moment from the unlisted recording, chapters or not');
         assert.ok(!map.includes('/c/203?t='), 'no moment from the private clip');
@@ -1020,15 +1021,17 @@ function countOccurrences(haystack, needle) {
             + '<video:content_loc>https://openvibe.media/v/101?raw=1</video:content_loc><video:duration>45</video:duration><video:view_count>100</video:view_count>'
             + '<video:publication_date>2026-10-12T10:00:00.000Z</video:publication_date><video:uploader info="https://openvibe.video/@streamer">streamer</video:uploader></video:video></url>'), map);
         assert.ok(map.includes('<loc>https://openvibe.video/c/201</loc><lastmod>2026-10-12</lastmod></url>'), 'a clip without a thumbnail has no video entry');
-        // Every entry with a video thumbnail carries that thumbnail as <image:image> on the same entry (SEO-17), and
-        // an entry with nothing to show carries no image either.
+        // Every entry with a video thumbnail carries that thumbnail as <image:image> on the same entry (SEO-17); a
+        // chapter-moment entry may carry the item's thumbnail without a <video:video> of its own (20:14); any other
+        // entry with nothing to show carries no image either.
         const entries = [...map.matchAll(/<url>([\s\S]*?)<\/url>/g)].map((m) => m[1]);
         assert.ok(entries.some((body) => body.includes('<video:thumbnail_loc>')));
         for (const body of entries) {
             const thumb = /<video:thumbnail_loc>([^<]+)<\/video:thumbnail_loc>/.exec(body);
             const image = /<image:image><image:loc>([^<]+)<\/image:loc><\/image:image>/.exec(body);
+            const loc = /<loc>([^<]+)<\/loc>/.exec(body);
             if (thumb) assert.deepStrictEqual(image && image[1], thumb[1], `the image is the video's own thumbnail: ${body.slice(0, 160)}`);
-            else assert.strictEqual(image, null, `no image without a thumbnail: ${body.slice(0, 160)}`);
+            else if (image) assert.ok(loc && /\?t=\d/.test(loc[1]) && /^https:/.test(image[1]), `an image without a video entry only rides a chapter-moment entry, https: ${body.slice(0, 160)}`);
         }
     });
 
