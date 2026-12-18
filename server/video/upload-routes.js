@@ -682,12 +682,19 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
         // itself fails. Two reads could disagree mid-flip -- page allowed by the second
         // while the first's public verdict shipped indexable JSON-LD and public caching.
         let audienceNow = null;
+        let shareNow = null;
         if (freshRow) {
             if (ctx.sharing) {
                 const sNow = await ctx.sharing.shareOf('video', freshRow.id).catch(() => undefined);
+                shareNow = sNow || null;
                 audienceNow = sNow === undefined ? null : (sNow ? sNow.audience : (freshRow.visibility === 'unlisted' ? 'link' : freshRow.visibility));
             } else audienceNow = freshRow.visibility === 'unlisted' ? 'link' : freshRow.visibility;
         }
+        // The audience revision this form was built from (02:29): the share row's own
+        // revision (legacy rows: their visibility). The manage POST refuses an audience
+        // change carrying an older token, so a stale form can never undo a concurrent
+        // privacy change -- it saves the metadata only.
+        const audRevNow = shareNow ? `${shareNow.audience}:${shareNow.revision}` : `legacy:${freshRow ? freshRow.visibility : ''}`;
         const listedNow = Boolean(freshRow && freshRow.state === 'active' && freshRow.status === 'ready' && audienceNow === 'public');
         // The final authorization decides the response itself (22:03): a guest whose access
         // was revoked mid-render gets the plain 404, never this rendered page. Link
@@ -714,13 +721,13 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
         if (!mayWatchNow) return notFound(req, res);
         const ownerBar = manageNow ? html`<div class="ovv-ownerbar${staffOnly ? ' is-staff' : ''}" role="group" aria-label="${staffOnly ? 'Staff tools on this video' : 'Your video'}">${staffOnly
             ? html`<span class="ovv-ownerbar-who is-staff"><i class="ovg-fill" data-ov-icon="key" aria-hidden="true"></i> As staff${channel ? html` · <span${markAttr({ username: channel })}>@${channel}</span>'s video` : ''}</span>`
-            : html`<span class="ovv-ownerbar-who"><i class="ovg-fill" data-ov-icon="user" aria-hidden="true"></i> Your video</span>`}<a class="ovv-vis-link" href="#manage" data-ovv-open="manage" title="Change who can see it">${visibilityBadge(row.visibility)}</a><span class="ovv-ownerbar-tools">${editButton('video')}${deleteAction({ action: `/u/${row.id}`, what: 'video' })}</span></div>` : '';
+            : html`<span class="ovv-ownerbar-who"><i class="ovg-fill" data-ov-icon="user" aria-hidden="true"></i> Your video</span>`}<a class="ovv-vis-link" href="#manage" data-ovv-open="manage" title="Change who can see it">${visibilityBadge(freshRow.visibility)}</a><span class="ovv-ownerbar-tools">${editButton('video')}${deleteAction({ action: `/u/${row.id}`, what: 'video' })}</span></div>` : '';
         const studio = ownNow && ready && row.state === 'active' && studioVideoEdit ? html`<a class="ovv-btn" href="${studioEditUrl(row)}"><i class="ovg-fill" data-ov-icon="scissors" aria-hidden="true"></i> Trim and cover in Studio</a>` : '';
         const ownerPanel = manageNow ? html`<details class="ovv-panel ovv-owner" id="manage"${req.query.edit === '1' ? raw(' open') : ''}><summary><h2 id="h-owner"><i class="ovg-fill" data-ov-icon="pencil" aria-hidden="true"></i> Edit this video</h2><span class="ovv-fine">Title, description, who can see it</span></summary>
-<form class="ovv-owner-form" method="post" action="/u/${row.id}/manage">
+<form class="ovv-owner-form" method="post" action="/u/${row.id}/manage"><input type="hidden" name="aud_rev" value="${audRevNow}">
 <label class="ovv-field"><span>Title</span><input name="title" type="text" maxlength="120" value="${row.title}" required></label>
 <label class="ovv-field"><span>Description</span><textarea name="description" rows="4" maxlength="5000" placeholder="What is it about? Words people search for help them find it.">${row.description}</textarea></label>
-${ownNow && audienceNow === 'people' ? html`<label class="ovv-field"><span>Who can see it</span><select name="audience">${audienceOptions(audienceNow)}</select></label>` : visibilityChoices(VIS.includes(row.visibility) ? row.visibility : 'public')}
+${ownNow && audienceNow === 'people' ? html`<label class="ovv-field"><span>Who can see it</span><select name="audience">${audienceOptions(audienceNow)}</select></label>` : visibilityChoices(VIS.includes(freshRow.visibility) ? freshRow.visibility : 'public')}
 <button class="ovv-btn ovv-btn--primary" type="submit">Save changes</button>
 </form>
 ${aiSummary && aiSummary !== row.description ? html`<form class="ovv-owner-ai" method="post" action="/u/${row.id}/manage"><input type="hidden" name="description" value="${aiSummary}"><p class="ovv-fine"><span class="ovv-ai-chip">AI summary</span> ${aiSummary}</p><button class="ovv-btn ovv-btn--small" type="submit">Use it as the description</button></form>` : ''}
@@ -743,7 +750,7 @@ ${cutsOn && ownNow ? cutPanel(row, cuts, cutBusy, reel) : ''}
             body: html`<div class="ovv-watch ovv-watch--vod ovv-watch--upload">
 <div class="ovv-col ovv-col--main">
 <div class="ovv-stage">
-${req.query.saved === '1' ? notice('Saved.', 'ok') : ''}${req.query.reported === '1' ? notice('Thanks: the report reached OpenVibe staff.', 'ok') : ''}
+${req.query.saved === '1' ? notice('Saved.', 'ok') : ''}${req.query.aud === 'stale' ? notice('Who can see it was changed elsewhere, so that part was not saved. Your title and description were.', 'warn') : ''}${req.query.reported === '1' ? notice('Thanks: the report reached OpenVibe staff.', 'ok') : ''}
 ${row.state === 'hidden' ? notice('Hidden after reports: only you and OpenVibe staff can see it until staff decide.', 'warn') : ''}
 ${row.visibility === 'private' && ready ? notice('Private: only you (and OpenVibe staff) can see this video.', 'info') : ''}
 ${original && original.state !== 'removed' ? html`<p class="ovv-fine ovv-edited-from">An edited copy of <a href="${original.watch_id ? `/watch?v=${original.watch_id}` : `/u/${original.id}`}">${original.title}</a>, made by the AI cut.</p>` : ''}
@@ -761,8 +768,8 @@ ${ready ? html`<div class="ovv-actions-shell"><div class="ovv-actions">${likes ?
 </div>
 </div>
 ${ownerPanel}
-${watchAbout({ related: [row.title, ...(aiDone && Array.isArray(ai.tags) ? ai.tags.filter((t) => typeof t === 'string' && t).slice(0, 4) : [])].filter(Boolean).join(' '), facts: watchFacts(row.views, row.created_at, row.duration_seconds, row.visibility), description: said || aiSummary || opening || (manage ? 'No description yet: add one with Edit.' : 'No description yet.'), ai: said ? aiSummary : '', path: watchPath, chapters: [], tags: aiDone && Array.isArray(ai.tags) ? ai.tags.filter((t) => typeof t === 'string' && t).slice(0, 12) : [],
-        from: html`${!said && manage ? html`<p class="ovv-about-from"><a href="#manage" data-ovv-open="manage">Add a description</a>: the words people search for help them find it.</p>` : ''}${manage && ready && ai && (ai.status === 'queued' || ai.status === 'running') ? html`<p class="ovv-about-from">Captions, chapters and a summary are being made by OpenVibe.AI.</p>` : ''}` })}
+${watchAbout({ related: [row.title, ...(aiDone && Array.isArray(ai.tags) ? ai.tags.filter((t) => typeof t === 'string' && t).slice(0, 4) : [])].filter(Boolean).join(' '), facts: watchFacts(row.views, row.created_at, row.duration_seconds, row.visibility), description: said || aiSummary || opening || (manageNow ? 'No description yet: add one with Edit.' : 'No description yet.'), ai: said ? aiSummary : '', path: watchPath, chapters: [], tags: aiDone && Array.isArray(ai.tags) ? ai.tags.filter((t) => typeof t === 'string' && t).slice(0, 12) : [],
+        from: html`${!said && manageNow ? html`<p class="ovv-about-from"><a href="#manage" data-ovv-open="manage">Add a description</a>: the words people search for help them find it.</p>` : ''}${manageNow && ready && ai && (ai.status === 'queued' || ai.status === 'running') ? html`<p class="ovv-about-from">Captions, chapters and a summary are being made by OpenVibe.AI.</p>` : ''}` })}
 <section class="ovv-panel ovv-comments">${commentsHtml}</section>
 ${!own && ready ? html`<details class="ovv-panel ovv-report"><summary>Report this video</summary>
 <form method="post" action="/u/${row.id}/report">
@@ -869,7 +876,16 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
         if (!sameSite(req, res, `/u/${row.id}`)) return undefined;
         try {
             const b = req.body || {};
-            await up.update(row, { title: b.title === undefined ? undefined : b.title, description: b.description, visibility: b.visibility === undefined ? undefined : b.visibility, audience: b.audience === undefined ? undefined : b.audience });
+            // Audience revision guard (02:29): a form built before a concurrent privacy
+            // change must not undo it. Stale token -> metadata saves, audience does not.
+            let audStale = false;
+            if (b.aud_rev !== undefined && (b.visibility !== undefined || b.audience !== undefined)) {
+                const cur = ctx.sharing ? await ctx.sharing.shareOf('video', row.id).catch(() => null) : null;
+                const curToken = cur ? `${cur.audience}:${cur.revision}` : `legacy:${row.visibility}`;
+                audStale = String(b.aud_rev) !== curToken;
+            }
+            await up.update(row, { title: b.title === undefined ? undefined : b.title, description: b.description, visibility: audStale || b.visibility === undefined ? undefined : b.visibility, audience: audStale || b.audience === undefined ? undefined : b.audience });
+            if (audStale) return res.redirect(303, `/u/${row.id}?saved=1&aud=stale`);
         } catch (err) {
             if (!(err instanceof UploadError || err instanceof ShareError)) throw err;
             return page(req, res, { title: 'Not saved', body: html`<h1>Not saved</h1><p>${err.detail}</p><p><a href="${row.watch_id ? `/watch?v=${row.watch_id}` : `/u/${row.id}`}">Back</a></p>` }, err.status);
