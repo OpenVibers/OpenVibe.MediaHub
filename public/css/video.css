@@ -454,6 +454,10 @@ a.ovv-channel-name:hover { text-decoration: underline; }
 .ovv-line .ovv-time { padding-top: 2px; }
 .ovv-line:hover .ovv-time, .ovv-line:focus-visible .ovv-time { text-decoration: underline; }
 .ovv-line[hidden] { display: none; }
+.ovv-line-row { display: flex; align-items: start; gap: 6px; }
+.ovv-line-row .ovv-line { flex: 1 1 auto; width: auto; min-width: 0; }
+.ovv-line-row[hidden] { display: none; }
+.ovv-line-clip { flex: none; margin: 2px 0 0; }
 .ovv-line.is-current { background: color-mix(in srgb, var(--ovv-accent) 13%, transparent); }
 .ovv-chat-row.is-current { background: none; }
 
@@ -484,6 +488,7 @@ a.ovv-channel-name:hover { text-decoration: underline; }
 .ovv-about-parts, .ovv-about-from { margin: 0; font-size: .88rem; color: var(--ovv-dim); }
 .ovv-about-parts i, .ovv-about-from i { margin-right: 6px; color: var(--ovv-faint); }
 .ovv-about-parts a, .ovv-about-from a { font-weight: 700; }
+.ovv-about-part-gap { color: var(--ovv-faint); }
 
 /* A panel's heading with a link on the right (Comments → Discuss on OpenVibe.Community). */
 .ovv-panel-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px 12px; margin-bottom: 4px; }
@@ -894,6 +899,7 @@ html[data-ov-motion=off] .ovv-stat:hover{transform: none}
 .ovv-watch .ovv-about-rest { display: grid; gap: 10px; padding-top: 10px; }
 .ovv-watch .ovv-about-rest h3 { margin: 0; font-size: .88rem; }
 .ovv-watch .ovv-about-chapters { display: grid; gap: 4px; }
+.ovv-watch .ovv-about-parts { display: grid; gap: 4px; }
 .ovv-watch .ovv-about-rest .ovv-about-text { line-height: 1.55; }
 .ovv-watch .ovv-about-source .ovv-source { margin: 5px 0 0; font-size: .82rem; }
 .ovv-watch .ovv-about::details-content { height: 0; overflow: hidden; interpolate-size: allow-keywords; transition: content-visibility .25s allow-discrete, height .25s ease; }
