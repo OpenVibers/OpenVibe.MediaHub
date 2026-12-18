@@ -50,6 +50,14 @@ async function publicViewRefs(s, rows) {
     const found = new Map(current.map((row) => [row.id, row.object_id]));
     return new Map(rows.filter((row) => row.object_id && found.get(row.id) === row.object_id).map((row) => [row.id, row.object_id]));
 }
+/** Owner and revision in one current local snapshot, on the same explicitly public picture/object. */
+async function pictureViewSnapshot(s, row) {
+    if (!row.object_id) return null;
+    return s.db.maybe(`SELECT i.owner, sh.owner_subject, sh.revision FROM pics_images i
+        JOIN shares sh ON sh.service = 'mediahub' AND sh.kind = 'picture' AND sh.resource_id = i.id
+        WHERE i.id = $1 AND i.object_id = $2 AND i.listed = true AND i.state = 'active'
+          AND i.audience = 'public' AND sh.audience = 'public'`, [row.id, row.object_id]).catch(() => null);
+}
 async function counts(s, id) {
     return s.db.maybe(`SELECT (SELECT count(*)::int FROM pics_likes WHERE image_id = $1) AS likes,
         (SELECT count(*)::int FROM pics_views WHERE image_id = $1) AS views`, [id]);
@@ -91,4 +99,4 @@ ${!result.rows.length ? raw(`<div class="ovp-gallery-empty">${result.q || result
     : kit.empty({ icon: 'image', title: 'The gallery is waiting for its first picture', text: 'Upload a picture, then choose Publish to gallery on its page. Until you do, it stays out of the gallery.', action: { href: '/mine', label: 'Your pictures', icon: 'image' } })}</div>`) : ''}
 ${result.next ? html`<a class="ovp-btn" data-gallery-next href="${href(result.sort, result.next)}">More pictures</a>` : ''}<p role="status" data-gallery-status></p></section>`;
 }
-module.exports = { PUBLIC, isPublic, tags, parseTags, options, browse, publicViewRefs, counts, publish, wire, cards, render };
+module.exports = { PUBLIC, isPublic, tags, parseTags, options, browse, publicViewRefs, pictureViewSnapshot, counts, publish, wire, cards, render };

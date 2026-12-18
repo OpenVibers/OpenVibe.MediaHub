@@ -80,5 +80,32 @@ const { createMediaViews } = require('../server/views/media-views');
     assert.ok(read('server/http/pages.js').includes('data-ov-view-count'), 'the file page carries the owner count element');
     assert.ok(read('server/video/pages.js').includes('data-ov-view-count'), 'watch facts carry the owner count element');
 
+    // Exercise both exact browser entry points, including the order of Pics' deferred assets.
+    const vm = require('node:vm');
+    const mount = (asset, cssClass, deferredTracker, ref) => {
+        const opens = [];
+        const events = new Map();
+        const tracker = { open: (ref) => opens.push(JSON.stringify(ref)) };
+        const node = { getAttribute: () => ref, querySelector: () => null };
+        const document = {
+            readyState: 'interactive',
+            addEventListener: (name, fn) => events.set(name, fn),
+            querySelectorAll: () => [],
+            querySelector: (selector) => ref && selector.split(/, */).includes(`.${cssClass}[data-ov-page-open]`) ? node : null,
+        };
+        const window = deferredTracker ? {} : { OpenVibeViews: tracker };
+        vm.runInNewContext(read('public/js/' + asset), { document, window, navigator: {} });
+        if (deferredTracker) {
+            assert.deepEqual(opens, [], 'the page script starts before the tracker');
+            window.OpenVibeViews = tracker;
+            events.get('DOMContentLoaded')?.();
+        }
+        return opens.map(JSON.parse);
+    };
+    const ref = { service: 'media', kind: 'object', id: 'object-1' };
+    assert.deepEqual(mount('pics.js', 'ovp-picture', true, 'media:object:object-1'), [ref]);
+    assert.deepEqual(mount('upload.js', 'fv-visitor', false, 'media:object:object-1'), [ref]);
+    assert.deepEqual(mount('upload.js', 'fv-visitor', false, null), [], 'private/link-only visitor markup never opens a view');
+
     console.log('views-counts: ok');
 })().catch((e) => { console.error(e); process.exit(1); });

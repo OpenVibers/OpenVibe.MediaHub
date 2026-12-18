@@ -62,29 +62,54 @@ const { SAME, bytes, upload, share } = require('./helpers/drive');
         assert.match(r.headers.get('cache-control'), /private/);
     });
 
-    await check('only an explicitly public live file emits analytics refs', async () => {
-        const viewer = t.network.addUser('public_view_fixture');
+    await check('only an explicitly public live file tracks opens for all its readers', async () => {
+        const owner = t.network.addUser('public_view_fixture');
         const fileOf = async (name, audience) => {
-            const r = await upload(t, viewer, bytes(70, name), { name, audience });
+            const r = await upload(t, owner, bytes(70, name), { name, audience });
             assert.strictEqual(r.status, 201, r.text);
             return t.ctx.store.getFile(t.ctx.s, r.json().file.id);
         };
         const mine = await fileOf('analytics-private.bin', 'private');
+        const linkOnly = await fileOf('analytics-link.bin', 'link');
         const publicFile = await fileOf('analytics-public.bin', 'public');
-        const list = await t.get('/files', { as: viewer });
-        assert.ok(!list.text.includes(`data-ov-view="media:object:${mine.object_id}"`));
-        assert.ok(list.text.includes(`data-ov-view="media:object:${publicFile.object_id}"`));
-        const privatePage = await t.get(`/files/${mine.id}`, { as: viewer });
-        assert.strictEqual(privatePage.status, 200);
-        assert.ok(!privatePage.text.includes('data-ov-page-open=') && !privatePage.text.includes('data-ov-views-real='));
-        const publicPage = await t.get(`/files/${publicFile.id}`, { as: viewer });
-        assert.strictEqual(publicPage.status, 200);
-        assert.ok(publicPage.text.includes(`data-ov-page-open="media:object:${publicFile.object_id}"`));
-        assert.ok(!publicPage.text.includes(`data-ov-view="media:object:${publicFile.object_id}"`), 'opens are not also impressions');
-        await t.ctx.sharing.applyDefault(`user:${viewer.subject}`, 'download', 'private');
-        const revoked = await t.get(`/files/${publicFile.id}`, { as: viewer });
-        assert.strictEqual(revoked.status, 200);
-        assert.ok(!revoked.text.includes('data-ov-page-open=') && !revoked.text.includes('data-ov-views-real='));
+        const open = `data-ov-page-open="media:object:${publicFile.object_id}"`;
+        const impression = `data-ov-view="media:object:${publicFile.object_id}"`;
+        t.media.state.viewCounts = (refs, real) => Object.fromEntries(refs.map((r) =>
+            [`${r.service}:${r.kind}:${r.id}`, { views: 47, ...(real ? { real: { watched: 11 } } : {}) }]));
+        try {
+            const list = await t.get('/files', { as: owner });
+            assert.ok(!list.text.includes(`data-ov-view="media:object:${mine.object_id}"`));
+            assert.ok(!list.text.includes(`data-ov-view="media:object:${linkOnly.object_id}"`));
+            assert.ok(list.text.includes(impression));
+            const privatePage = await t.get(`/files/${mine.id}`, { as: owner });
+            assert.strictEqual(privatePage.status, 200);
+            assert.doesNotMatch(privatePage.text, /data-ov-page-open=|data-ov-views-real=/);
+            for (const as of [undefined, sam, owner]) {
+                t.media.reset();
+                const publicPage = await t.get(`/files/${publicFile.id}`, { as });
+                assert.strictEqual(publicPage.status, 200);
+                assert.ok(publicPage.text.includes(open), 'a public visitor gets the exact open ref');
+                assert.ok(!publicPage.text.includes(impression), 'opens are not also impressions');
+                assert.match(publicPage.text, />47 views</);
+                assert.match(publicPage.text, /ov-views\.js/);
+                assert.match(publicPage.text, /js\/upload\.js/);
+                assert.strictEqual(publicPage.text.includes('data-ov-views-real='), as === owner);
+                assert.strictEqual(t.media.requests.some((r) => r.path === '/api/v1/views/counts' && new URLSearchParams(r.query).has('real')), as === owner);
+            }
+            for (const as of [undefined, sam, owner]) {
+                t.media.reset();
+                const linkedPage = await t.get(`/files/${linkOnly.id}`, { as });
+                assert.strictEqual(linkedPage.status, 200);
+                assert.doesNotMatch(linkedPage.text, /data-ov-page-open=|data-ov-views-real=|47 views/);
+                assert.ok(!t.media.requests.some((r) => r.path === '/api/v1/views/counts'), 'no analytics request for a link');
+            }
+            await t.ctx.sharing.applyDefault(`user:${owner.subject}`, 'download', 'private');
+            const revoked = await t.get(`/files/${publicFile.id}`, { as: owner });
+            assert.strictEqual(revoked.status, 200);
+            assert.doesNotMatch(revoked.text, /data-ov-page-open=|data-ov-views-real=/);
+        } finally {
+            t.media.state.viewCounts = null;
+        }
     });
 
     await check('folders: made from the form, browsed, and never two of the same name in one place', async () => {
@@ -229,6 +254,7 @@ const { SAME, bytes, upload, share } = require('./helpers/drive');
         const bin = await t.get('/files/bin', { as: kim });
         assert.strictEqual(bin.status, 200);
         assert.ok(bin.text.includes('bin-page.txt'), 'the bin lists it');
+        assert.doesNotMatch(bin.text, /data-ov-(?:page-open|view|views-real)=/, 'nothing in the bin emits a view ref');
         assert.ok(bin.text.includes(`action="/files/${file.id}/restore"`) && bin.text.includes(`action="/files/${file.id}/purge"`), 'with Restore and Delete forever');
         assert.ok(bin.text.includes('action="/files/bin/empty"'), 'and a way to empty it');
         await t.get(`/files/${file.id}/restore`, { as: kim, form: {}, headers: SAME });

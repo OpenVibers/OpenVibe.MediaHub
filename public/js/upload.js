@@ -431,7 +431,7 @@
         // Views (12-17, M12): a file page records its open, and the owner's count opens the views sheet.
         var viewsApi = window.OpenVibeViews;
         if (viewsApi) {
-            var fv = document.querySelector('.fv[data-ov-page-open]');
+            var fv = document.querySelector('.fv[data-ov-page-open], .fv-visitor[data-ov-page-open]');
             if (fv) {
                 var parts = String(fv.getAttribute('data-ov-page-open')).split(':');
                 if (parts.length === 3) {

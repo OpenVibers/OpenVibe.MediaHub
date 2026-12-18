@@ -333,13 +333,27 @@ ${folder ? html`<input type="hidden" name="folder" value="${folder.id}">` : ''}
     async function publicFileViews(rows) {
         const ids = rows.filter((row) => !row.source && row.object_id).map((row) => row.id);
         if (!mediaViews || !ids.length) return new Map();
-        const live = await s.db.many(`SELECT f.id, f.object_id FROM mh_files f
+        const live = await s.db.many(`SELECT f.id, f.object_id, f.owner FROM mh_files f
             JOIN shares sh ON sh.service = 'mediahub' AND sh.kind = 'download' AND sh.resource_id = f.id
               AND sh.owner_subject->>'type' = 'user' AND 'user:' || (sh.owner_subject->>'id') = f.owner
             WHERE f.id = ANY($1::text[]) AND f.deleted_at IS NULL AND f.binned_at IS NULL AND sh.audience = 'public'`, [ids])
             .catch(() => []);
-        return new Map(live.map((row) => [row.id, row.object_id]));
+        const proof = new Map(live.map((row) => [row.id, row]));
+        return new Map(rows.filter((row) => {
+            const current = proof.get(row.id);
+            return current && current.owner === row.owner && current.object_id === row.object_id;
+        }).map((row) => [row.id, row.object_id]));
     }
+
+    async function fileDetailViews(row, viewerSubject = null) {
+        const isPublic = async () => !!row.object_id && (await publicFileViews([row])).get(row.id) === row.object_id;
+        if (!await isPublic()) return false;
+        await mediaViews.decorate([row], viewerSubject);
+        // A revoked/rebound share must not leave its ref or counts in the finished page.
+        return await isPublic();
+    }
+
+    const fileViewCount = (row) => html`<span${row.views_real ? html` data-ov-view-count data-ov-views="${row.views}" data-ov-views-real='${JSON.stringify(row.views_real)}'` : ''}>${row.views} ${row.views === 1 ? 'view' : 'views'}</span>`;
 
     r.get('/files', mustSignIn('/files'), async (req, res) => {
         const owner = requesterOf(req);
@@ -487,10 +501,14 @@ ${files.length ? html`<ul class="dr-files" data-items>${files.map((row) => ui.fi
             return notFoundFile(req, res);
         }
         if (!row) return notFoundFile(req, res);
-        if (!mine) return page(req, res, {
-            title: row.name,
-            body: html`<h1>${row.name}</h1><p>${fileSize(row)} · ${row.content_type}</p><p><a class="ovk-btn ovk-btn--primary" href="/files/${row.id}/download">Download</a> ${raw(shareButton({ url: `${config.baseUrl}/files/${row.id}`, title: row.name }))}</p>`,
-        });
+        if (!mine) {
+            const trackFile = await fileDetailViews(row);
+            return page(req, res, {
+                title: row.name,
+                ...(trackFile ? { sharedScripts: ['ov-views.js'], scripts: ['js/upload.js'] } : {}),
+                body: html`<div class="fv-visitor"${trackFile ? html` data-ov-page-open="media:object:${row.object_id}"` : ''}><h1>${row.name}</h1><p>${fileSize(row)} · ${row.content_type}${trackFile && row.views != null ? html` · ${fileViewCount(row)}` : ''}</p><p><a class="ovk-btn ovk-btn--primary" href="/files/${row.id}/download">Download</a> ${raw(shareButton({ url: `${config.baseUrl}/files/${row.id}`, title: row.name }))}</p></div>`,
+            });
+        }
         const owner = requesterOf(req);
         const shares = (await drive.listShares(owner)).filter((sh) => sh.file_id === row.id);
         const agentGrants = await drive.listAgentGrants(owner, row.id);
@@ -504,16 +522,11 @@ ${files.length ? html`<ul class="dr-files" data-items>${files.map((row) => ui.fi
         const radioTrack = /^audio\/(mpeg|mp4|ogg|webm|wav|flac)$/.test(row.content_type)
             ? await s.db.maybe('SELECT id FROM mh_radio_tracks WHERE file_id = $1 AND revoked_at IS NULL', [row.id]) : null;
         const choices = [...labels.entries()].sort((a, b) => a[1].localeCompare(b[1], 'en', { numeric: true, sensitivity: 'base' }));
-        let trackFile = !!row.object_id && (await publicFileViews([row])).get(row.id) === row.object_id;
-        if (trackFile) {
-            await mediaViews.decorate([row], req.viewer.subject);
-            // A revoked/rebound share must not leave its ref or its counts in the finished page.
-            trackFile = (await publicFileViews([row])).get(row.id) === row.object_id;
-        }
+        const trackFile = await fileDetailViews(row, req.viewer.subject);
         return page(req, res, {
             title: row.name,
             styles: ['kit.css'],
-            sharedScripts: ['ov-transfer.js', 'ov-views.js'], scripts: font ? ['js/upload.js', 'js/font-specimen.js'] : ['js/upload.js'],
+            sharedScripts: ['ov-transfer.js', ...(trackFile ? ['ov-views.js'] : [])], scripts: font ? ['js/upload.js', 'js/font-specimen.js'] : ['js/upload.js'],
             css: ['css/drive.css'],
             body: html`<div class="fv" data-drive${trackFile ? html` data-ov-page-open="media:object:${row.object_id}"` : ''}>
 ${pathBar(path, row.name)}
@@ -525,7 +538,7 @@ ${pathBar(path, row.name)}
                     : html`<span class="fv-tile">${ui.icon(ui.KINDS[kind].icon)}${ext ? html`<b>${ext.slice(0, 6)}</b>` : ''}</span>`}</figure>
 <div class="fv-side">
 <h1 class="fv-name">${row.name}</h1>
-<p class="fv-sub"><span class="fv-kind" data-kind="${kind}">${ui.icon(ui.KINDS[kind].icon)}${ui.kindWord(row)}</span><span>${fileSize(row)}</span><span>Added ${ui.when(row.created_at)}</span>${trackFile && row.views != null ? html`<span${row.views_real ? html` data-ov-view-count data-ov-views="${row.views}" data-ov-views-real='${JSON.stringify(row.views_real)}'` : ''}>${row.views} ${row.views === 1 ? 'view' : 'views'}</span>` : ''}</p>
+<p class="fv-sub"><span class="fv-kind" data-kind="${kind}">${ui.icon(ui.KINDS[kind].icon)}${ui.kindWord(row)}</span><span>${fileSize(row)}</span><span>Added ${ui.when(row.created_at)}</span>${trackFile && row.views != null ? fileViewCount(row) : ''}</p>
 <div class="fv-actions"><a class="dr-btn is-primary" href="/files/${row.id}/download">${ui.icon('download')}Download</a>${raw(shareButton({ url: `${config.baseUrl}/files/${row.id}`, title: row.name, text: `${row.name} — a file on ${SITE_NAME}.`, image: pic ? `${config.baseUrl}/files/${row.id}/preview?w=640` : '', cls: 'dr-btn', kind: 'download', id: row.id }))}${raw(askAgent({ text: `About my file “${row.name}” (${ui.kindWord(row)}, ${fileSize(row)}): ` }))}</div>
 ${/^audio\/(mpeg|mp4|ogg|webm|wav|flac)$/.test(row.content_type) ? html`<section class="fv-card"><h2>OpenVibe Radio</h2>${radioTrack
     ? html`<p>This music is published for listening parties.</p><a class="dr-btn" href="/radio/tracks/${radioTrack.id}">Open in Radio</a>`
