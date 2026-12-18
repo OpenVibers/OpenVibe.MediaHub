@@ -41,6 +41,8 @@ async function startMedia({ maxSingle = 256 * 1024 * 1024 } = {}) {
     const vods = new Map();        // OpenVibe.Video uploads: id → { id, title, visibility, user_id, bytes, types, status }
     const clipCaptions = new Map(); // "clipId|lang" → WebVTT text (seeded by tests)
     const clipCaptionRevs = new Map(); // "clipId|lang" → source-revision stamp the track proves (00:49)
+    const captions = new Map();    // "v6026|es" → WebVTT text (seeded by tests)
+    const vodCaptions = new Map(); // "vodId|lang" → WebVTT text (seeded by tests)
     const deletedVods = [];
     const vodState = { duration: 42.5, completeFails: false };
     let vodSeq = 0;
@@ -96,12 +98,31 @@ async function startMedia({ maxSingle = 256 * 1024 * 1024 } = {}) {
         const entry = { method: req.method, path, query: url.search, authorization: req.headers.authorization || null, subject: req.headers['x-ov-subject'] || null, bytes: raw.length };
         requests.push(entry);
         if (state.down) return problem(res, 503, 'media.down', 'Media is restarting');
-        // ── Clip captions tracks (/c/:id/captions.vtt?lang=, the M36 proxy's upstream) ──
-        const clipCapMatch = /^\/c\/(\d+)\/captions\.vtt$/.exec(path);
-        if (clipCapMatch && req.method === 'GET') {
-            const text = clipCaptions.get(`${clipCapMatch[1]}|${url.searchParams.get('lang') || ''}`);
+        // ── Stored caption tracks (/v/:id/captions.vtt, /c/:id/captions.vtt?lang=, the M37 upstream) ──
+        const capMatch = /^\/(v|c)\/(\d+)\/captions\.vtt$/.exec(path);
+        if (capMatch && req.method === 'GET') {
+            const lang = url.searchParams.get('lang') || '';
+            const hit = captions.get(`${capMatch[1]}${capMatch[2]}|${lang}`);
+            if (hit) {
+                // Restricted tracks ride only with a viewer token (never the bare service read, never anonymous).
+                const auth = String(req.headers.authorization || '');
+                const isViewer = auth.startsWith('Bearer ') && auth !== `Bearer ${SERVICE_TOKEN}`;
+                if (hit.visibility !== 'public' && !isViewer) return problem(res, 404, 'media.not_found', 'No captions in that language');
+                res.writeHead(200, { 'Content-Type': 'text/vtt; charset=utf-8' });
+                return res.end(hit.text);
+            }
+            // The #692 reader's upstream: seeded clip tracks with a generation-stamp header.
+            if (capMatch[1] === 'c') {
+                const text = clipCaptions.get(`${capMatch[2]}|${lang}`);
+                if (text) {
+                    res.writeHead(200, { 'Content-Type': 'text/vtt; charset=utf-8', 'x-ov-caption-rev': clipCaptionRevs.get(`${capMatch[2]}|${lang}`) ?? 'a'.repeat(64) });
+                    return res.end(text);
+                }
+            }
+            // The M35 proxy's VOD tracks (seedVodCaptions) share this one handler.
+            const text = capMatch[1] === 'v' ? vodCaptions.get(`${capMatch[2]}|${lang}`) : null;
             if (!text) return problem(res, 404, 'media.not_found', 'No captions in that language');
-            res.writeHead(200, { 'Content-Type': 'text/vtt; charset=utf-8', 'x-ov-caption-rev': clipCaptionRevs.get(`${clipCapMatch[1]}|${url.searchParams.get('lang') || ''}`) || '2026-10-12T10:00:00.000Z' });
+            res.writeHead(200, { 'Content-Type': 'text/vtt; charset=utf-8' });
             return res.end(text);
         }
         if (!path.startsWith('/api/v2/') && !path.startsWith('/o/') && !path.startsWith('/api/v1/') && !path.startsWith('/v/')) return problem(res, 404, 'route.not_found', 'no such route');
@@ -273,6 +294,8 @@ async function startMedia({ maxSingle = 256 * 1024 * 1024 } = {}) {
 
         const obj = objects.get(tail[0]) || [...objects.values()].find((o) => o.legacy_ref === tail[0]) || null;
         if (!obj) return problem(res, 404, 'media.object.not_found', 'No such object in this namespace');
+        // Real tenant boundary (M37 fix): an object seeded with an app_id resolves only in its own tenant.
+        if (obj.app_id && obj.app_id !== rest[0]) return problem(res, 404, 'media.object.not_found', 'No such object in this namespace');
         const sub = tail.slice(1);
 
         // PUT /objects/:id/content
@@ -389,8 +412,10 @@ async function startMedia({ maxSingle = 256 * 1024 * 1024 } = {}) {
         objectOf: (id) => objects.get(id) || null,
         seedClipCaptions: (id, lang, text) => clipCaptions.set(`${id}|${lang}`, text),
         seedClipCaptionRev: (id, lang, rev) => { if (rev == null) clipCaptionRevs.delete(`${id}|${lang}`); else clipCaptionRevs.set(`${id}|${lang}`, rev); },
+        seedCaptions: (kind, id, lang, text, visibility = 'public') => captions.set(`${kind}${id}|${lang}`, { text, visibility }),
         setDown: (v) => { state.down = v; },
         setTokenRejects: (v) => { state.tokenRejects = v; },
+        seedVodCaptions: (id, lang, text) => vodCaptions.set(`${id}|${lang}`, text),
         downloadCalls: () => state.downloadCalls,
         busyDownloads: (n = 1) => { state.downloadBusy = n; },
         reset: () => { requests.length = 0; },

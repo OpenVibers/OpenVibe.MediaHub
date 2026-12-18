@@ -180,8 +180,16 @@ function createMediaClient({ config, fetchImpl = globalThis.fetch, log = console
         watchResolve: (watchId) => call(`/${encodeURIComponent(String(watchId || ''))}`, { root: watch() }),
         /** A signed URL to read the VOD's file for `ttlS` seconds (private ones too): what OpenVibe.AI reads it through. */
         vodSignedUrl: (vodId, ttlS = 3600) => call(`/${Number(vodId)}/signed-url?ttl=${Number(ttlS)}`, { root: vods() }),
-        /** The captions track Media serves for a clip in one language, as WebVTT text (M36 proxy read).
+        /** The captions track Media serves for a VOD in one language, as WebVTT text (M35 proxy read).
          *  With a viewer token it rides as the viewer (Media authorizes the audience itself). */
+        async vodCaptionsText(vodId, lang, token = null) {
+            const headers = { Accept: 'text/vtt' };
+            if (token) headers.Authorization = `Bearer ${token}`;
+            const r = await call(`/v/${encodeURIComponent(vodId)}/captions.vtt?lang=${encodeURIComponent(lang)}`, { root: media.url, raw: true, headers }).catch(() => null);
+            if (!r || !r.ok || !r.res) return null;
+            return await r.res.text().catch(() => null);
+        },
+        /** The captions track Media serves for a clip in one language, as WebVTT text (M37). */
         async clipCaptionsText(clipId, lang, token = null) {
             const headers = { Accept: 'text/vtt' };
             if (token) headers.Authorization = `Bearer ${token}`;

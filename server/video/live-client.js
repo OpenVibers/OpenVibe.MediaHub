@@ -48,6 +48,7 @@ class LiveUnavailableError extends Error {
 
 function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console } = {}) {
     const cache = new Map();   // url → { at, value }
+    // (freshness proof rides on each fresh response itself, below -- never a shared marker)
 
     function hit(key) {
         const entry = cache.get(key);
@@ -132,7 +133,7 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
             return unavailable(url, 'not JSON');
         }
         if (fresh && body && typeof body === 'object') {
-            // Explicit per-response freshness proof (01:09): this exact response came down
+            // Explicit per-response freshness proof (00:58): this exact response came down
             // the authority path. Non-enumerable: the body is otherwise untouched.
             Object.defineProperty(body, '_freshProof', { value: freshProof === true, enumerable: false });
         }
@@ -164,10 +165,11 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
             log.warn('[OpenVibe.Video] Live did not answer an owner call', err && err.name);
             throw new LiveUnavailableError('OpenVibe.Live did not answer; try again in a minute.');
         }
+        const freshProofP = path.includes('fresh=1') && res.headers && typeof res.headers.get === 'function'
+            ? String(res.headers.get('x-ov-fresh-read') || '') === '1' : false;
         const data = await res.json().catch(() => null);
         if (path.includes('fresh=1') && data && typeof data === 'object') {
-            const cc = res.headers && typeof res.headers.get === 'function' ? String(res.headers.get('x-ov-fresh-read') || '') : '';
-            Object.defineProperty(data, '_freshProof', { value: cc === '1', enumerable: false });
+            Object.defineProperty(data, '_freshProof', { value: freshProofP === true, enumerable: false });
         }
         if (res.ok) return data || {};
         if (res.status >= 400 && res.status < 500) {
@@ -195,6 +197,8 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
         forgetItem,
         /** The person's own view of one item (a private one they own or may moderate included); null when Live says 404. */
         async vodAs(token, id) {
+            // Authenticated authority read (00:46): ?fresh=1 as the person -- Live bypasses
+            // its shared-read cache, records no view, and still applies the person's access.
             try { return await asPerson(token, 'GET', `/api/vods/${id}?fresh=1`); } catch (err) { if (err.status === 404) return null; throw err; }
         },
         async clipAs(token, id) {
@@ -263,8 +267,9 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
         vod(id) {
             return getJson(`/api/vods/${id}`);
         },
-        /** One detail read at serve time (re-check 10:57): fresh from Live, never the stale-revalidate cache,
-         *  so a warmed public answer cannot outlive the item going private. Null when Live says 404. */
+        /** One detail read at serve time (re-check 10:57): an authority read (?fresh=1 -- bypasses Live's
+         *  shared-read cache and records no view), never this client's stale-revalidate cache, so a warmed
+         *  public answer cannot outlive the item going private. Null when Live says 404. */
         currentVod(id) {
             return getJson(`/api/vods/${id}`, { fresh: true });
         },
@@ -273,6 +278,11 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
         },
         vodMemories(id) {
             return getJson(`/api/vods/${id}/memories`);
+        },
+        /** Authority read of a recording's moments (?fresh=1): bypasses the shared-read cache, so
+         *  two reads around an edit actually differ (IndexNow's send-time approval, 10:17). */
+        vodMemoriesFresh(id) {
+            return getJson(`/api/vods/${id}/memories`, { fresh: true });
         },
         /** A stream's Rundown episode (its chapters come from topic shifts), or null when there is none. */
         rundownEpisode(streamId) {
