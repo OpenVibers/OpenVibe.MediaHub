@@ -5,7 +5,12 @@
  *     bar seeks the video);
  *   - hovering while paused paints the storyboard sheet tile at the resolved frame (Media thumbnails.vtt, 08:01);
  *   - hovering while playing paints the sheet tile, and the sheet loads once however often the same
- *     area is hovered (no request storm).
+ *     area is hovered (no request storm);
+ *   - the contract is CROSS-ORIGIN (08:26): the page is Video's origin, the timelines JSON, VTT and
+ *     sprite are Media's, the root-relative vtt_url resolves against Media, and sparse cues paint
+ *     by their explicit sprite coordinates, not cue order;
+ *   - Media's real completed-recording shape with no sprite (thumbnails: null): the hover shows
+ *     the time on the quiet glyph and no storyboard is ever asked for.
  *
  *   node test/video-timeline-chrome.test.js
  *   PLAYWRIGHT_PATH=/path/to/playwright CHROME_BIN=/usr/bin/google-chrome node test/video-timeline-chrome.test.js
@@ -54,7 +59,7 @@ const page0 = `<!doctype html><meta charset="utf-8"><title>Timeline bar test</ti
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>body{margin:0;background:#111;color:#eee;font:14px system-ui}.ovv-player-wrap{position:relative;width:720px;background:#000;margin:20px;border-radius:14px}
 .ovv-player-wrap>video{display:block;width:100%}</style>
-<div class="ovv-player-wrap"><video id="main" data-ov-player src="/main.webm" controls preload="metadata" playsinline muted></video><div class="ovv-timelinebar" data-ovv-timeline data-ovv-frames-url="/v1/timelines/med_test" data-ovv-chapters='[{"at_ms":1000,"title":"Opening"},{"at_ms":4500,"title":"Late chapter"}]'></div></div>
+<div class="ovv-player-wrap"><video id="main" data-ov-player src="/main.webm" controls preload="metadata" playsinline muted></video><div class="ovv-timelinebar" data-ovv-timeline data-ovv-frames-url="__MEDIA_BASE__/v1/timelines/med_test" data-ovv-chapters='[{"at_ms":1000,"title":"Opening"},{"at_ms":4500,"title":"Late chapter"}]'></div></div>
 <script src="/ov-timeline.js"></script>
 <script src="/video-timeline.js"></script>
 <script>
@@ -67,20 +72,51 @@ window.__hoverFrac = (frac, commit) => {
 };
 window.__thumb = () => {
     const th = document.querySelector('.ovtl-thumb');
-    return th ? { bg: th.style.backgroundImage, size: th.style.backgroundSize, empty: th.classList.contains('is-empty'), shown: document.querySelector('.ovtl-preview').classList.contains('is-show'), title: document.querySelector('.ovtl-preview-t b').textContent, behind: document.querySelector('.ovtl-behind').textContent, goLiveHidden: document.querySelector('.ovtl-btn.is-golive').style.display === 'none' } : null;
+    return th ? { bg: th.style.backgroundImage, size: th.style.backgroundSize, posX: th.style.backgroundPositionX || '', posY: th.style.backgroundPositionY || '', empty: th.classList.contains('is-empty'), shown: document.querySelector('.ovtl-preview').classList.contains('is-show'), title: document.querySelector('.ovtl-preview-t b').textContent, behind: document.querySelector('.ovtl-behind').textContent, goLiveHidden: document.querySelector('.ovtl-btn.is-golive').style.display === 'none' } : null;
 };
 </script>`;
 
 const framesIx = {
-    // D17 snapshot fields (M27): watchable ranges split by a restart gap, the gap with its reason,
-    // and the restart marker at the gap's end.
+    // Media's timeline snapshot (server/timelines/service.js): identity + revision, the D17
+    // fields (M27: watchable ranges split by a restart gap, the gap with its reason, the
+    // restart marker at the gap's end), and the preview shape -- a root-relative WebVTT
+    // storyboard URL on MEDIA's origin, not a frames index (08:26).
+    object_id: 'med_test', revision: 1, snapshot_at: '2026-12-18T00:00:00.000Z',
     ranges: [{ from_ms: 0, to_ms: 2000 }, { from_ms: 3000, to_ms: 6000 }],
     gaps: [{ from_ms: 2000, to_ms: 3000, reason: 'restart' }],
     markers: [{ id: 'restart_e1', at_ms: 3000, kind: 'restart' }],
-    // Media's ACTUAL preview shape (08:01): a WebVTT storyboard, not a frames index.
-    thumbnails: { vtt_url: '/v1/timelines/med_test/thumbnails.vtt', interval_seconds: 6 },
+    hls: null,
+    thumbnails: { vtt_url: '/v1/timelines/med_test/storyboard.vtt', interval_seconds: 6 },
 };
 const hits = {};
+let mediaBase = '';
+const mediaServer = http.createServer((req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    const p = url.pathname;
+    hits[p] = (hits[p] || 0) + 1;
+    res.setHeader('access-control-allow-origin', '*');
+    if (p === '/v1/timelines/med_test') {
+        const body = { ...framesIx };
+        if (globalThis.__emptyRanges) { body.ranges = []; body.gaps = []; body.markers = []; }
+        if (globalThis.__noThumbs) body.thumbnails = null;
+        res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+        return res.end(JSON.stringify(body));
+    }
+    if (p === '/v1/timelines/med_test/storyboard.vtt') {
+        // Sparse on purpose (08:26): the x=320 tile is missing, so the x=480 cue must paint
+        // by its explicit coordinates (three tile-widths), never by cue order (two).
+        const cue = (a, b, x) => `${a} --> ${b}\n/v1/timelines/med_test/sprite.jpg#xywh=${x},0,160,90`;
+        const cues = [cue('00:00:00.000', '00:00:02.000', 0), cue('00:00:02.000', '00:00:04.000', 160), cue('00:00:04.000', '00:00:06.000', 480), cue('00:00:06.000', '00:00:08.000', 640)].join('\n\n');
+        res.writeHead(200, { 'content-type': 'text/vtt', 'cache-control': 'no-store' });
+        return res.end(`WEBVTT\n\n${cues}\n`);
+    }
+    if (p === '/v1/timelines/med_test/sprite.jpg') {
+        res.writeHead(200, { 'content-type': 'image/jpeg', 'cache-control': 'no-store' });
+        res.end('<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="90"><rect width="1920" height="90" fill="#345"/></svg>');
+        return;
+    }
+    res.writeHead(404); res.end();
+});
 const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
     const p = url.pathname;
@@ -104,29 +140,15 @@ const server = http.createServer((req, res) => {
         res.end(fs.readFileSync(p === '/ov-timeline.js' ? timelineJs : path.join(root, 'public', 'js', 'video-timeline.js')));
         return;
     }
-    if (p === '/v1/timelines/med_test' && globalThis.__emptyRanges) { res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ ranges: [], gaps: [], markers: [], thumbnails: framesIx.thumbnails })); }
-    if (p === '/v1/timelines/med_test') {
-        res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
-        res.end(JSON.stringify(framesIx));
-        return;
-    }
-    if (p === '/v1/timelines/med_test/thumbnails.vtt') {
-        const cues = Array.from({ length: 12 }, (_, i) => `${String(Math.floor(i * 6 / 3600)).padStart(2, '0')}:${String(Math.floor(i * 6 / 60) % 60).padStart(2, '0')}:${String((i * 6) % 60).padStart(2, '0')}.000 --> ${String(Math.floor((i * 6 + 6) / 3600)).padStart(2, '0')}:${String(Math.floor((i * 6 + 6) / 60) % 60).padStart(2, '0')}:${String(((i * 6 + 6) % 60)).padStart(2, '0')}.000\n/frames/s0.webp#xywh=${i * 160},0,160,90`).join('\n\n');
-        res.writeHead(200, { 'content-type': 'text/vtt', 'cache-control': 'no-store' });
-        return res.end(`WEBVTT\n\n${cues}\n`);
-    }
-    if (p.startsWith('/frames/')) {
-        res.writeHead(200, { 'content-type': 'image/svg+xml', 'cache-control': 'no-store' });
-        res.end('<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="90"><rect width="1920" height="90" fill="#345"/></svg>');
-        return;
-    }
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-    res.end(page0);
+    res.end(page0.replace('__MEDIA_BASE__', mediaBase));
 });
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 (async () => {
+    await new Promise((ok) => mediaServer.listen(0, '127.0.0.1', ok));
+    mediaBase = `http://127.0.0.1:${mediaServer.address().port}`;
     await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
     const base = `http://127.0.0.1:${server.address().port}/`;
     const browser = await playwright.chromium.launch({
@@ -168,22 +190,30 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
         await wait(400);
         let t = await page.evaluate(() => window.__thumb());
         assert.ok(t && t.shown && !t.empty, 'the paused hover shows a frame');
-        assert.ok(t.bg.includes('/frames/s0.webp'), `the paused still comes from the storyboard sheet (${t.bg})`);
+        assert.ok(t.bg.includes(mediaBase + '/v1/timelines/med_test/sprite.jpg'), `the paused still comes from the storyboard sheet on Media's origin (${t.bg}; media=${mediaBase})`);
         assert.ok(/^\d+:\d{2}$/.test(t.title), `the preview title is elapsed time in vod mode, not a wall clock (${t.title})`);
         assert.ok(t.goLiveHidden && !/live/i.test(t.behind), `vod mode hides Go live and the Live label (behind="${t.behind}")`);
         assert.ok(/left$/.test(t.behind), `at the start the bar says how much is left, position 0 included (behind="${t.behind}")`);
+        // Sparse cues keep explicit coordinates (08:26): the x=480 tile (x=320 missing) paints
+        // three tile-widths from the left edge, where cue order would paint two. Same element,
+        // same scale both hovers, so the offsets stand in exact ratio.
+        const posAt = async (ms) => { await page.evaluate((f) => window.__hoverFrac(f, false), ms / (duration * 1000)); await wait(300); return page.evaluate(() => window.__thumb()); };
+        const at2 = await posAt(2000); const at4 = await posAt(4000);
+        const x2 = parseFloat(at2 && at2.posX), x4 = parseFloat(at4 && at4.posX);
+        assert.ok(x2 < 0 && x4 < 0, `both hovers paint a sheet tile (${at2 && at2.posX}, ${at4 && at4.posX})`);
+        assert.ok(Math.abs(x4 / x2 - 3) < 0.05, `the x=480 tile paints at three tile-widths, not cue-order two (${x2} -> ${x4})`);
 
         // Playing: the sheet tile paints, and the sheet loads once across repeated hovers.
         await page.evaluate(() => document.getElementById('main').play());
         await page.waitForFunction(() => !document.getElementById('main').paused, null, { timeout: 8000 });
-        const sheetBefore = hits['/frames/s0.webp'] || 0;
+        const sheetBefore = hits['/v1/timelines/med_test/sprite.jpg'] || 0;
         for (const frac of [0.25, 0.3, 0.25]) {
             await page.evaluate((f) => window.__hoverFrac(f, false), frac);
             await wait(300);
         }
         t = await page.evaluate(() => window.__thumb());
-        assert.ok(t.bg.includes('/frames/s0.webp'), `the playing hover paints the sheet tile (${t.bg})`);
-        assert.ok((hits['/frames/s0.webp'] || 0) <= sheetBefore + 2, `the sheet loads once per area (${sheetBefore} -> ${hits['/frames/s0.webp']})`);
+        assert.ok(t.bg.includes(mediaBase + '/v1/timelines/med_test/sprite.jpg'), `the playing hover paints the sheet tile (${t.bg})`);
+        assert.ok((hits['/v1/timelines/med_test/sprite.jpg'] || 0) <= sheetBefore + 2, `the sheet loads once per area (${sheetBefore} -> ${hits['/v1/timelines/med_test/sprite.jpg']})`);
 
         // A scrub on the bar seeks the video (bindVideo both ways). Down/move/up across frames,
         // the way a finger produces them (the paint is rAF-throttled).
@@ -228,9 +258,25 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
         assert.ok(Math.abs(ctAfter) < 1, `a scrub on an empty snapshot does not seek (${ctAfter}s)`);
         globalThis.__emptyRanges = false;
 
+        // Media's real completed-recording shape with no sprite served (thumbnails: null):
+        // the bar still draws, the hover shows the time on the quiet glyph, and no
+        // storyboard is ever asked for (08:26).
+        globalThis.__noThumbs = true;
+        const vttBefore = hits['/v1/timelines/med_test/storyboard.vtt'] || 0;
+        await page.reload();
+        await wait(700);
+        await page.evaluate(() => window.__hoverFrac(0.5, false));
+        await wait(400);
+        const nt = await page.evaluate(() => window.__thumb());
+        assert.ok(nt && nt.empty, 'with thumbnails null the hover is the quiet glyph, no invented frame');
+        assert.ok(/^\d+:\d{2}$/.test(nt.title), `the preview title still shows the time (${nt.title})`);
+        assert.strictEqual(hits['/v1/timelines/med_test/storyboard.vtt'] || 0, vttBefore, 'no storyboard is asked for when Media sends none');
+        globalThis.__noThumbs = false;
+
         console.log('video-timeline-chrome: bar mounts, paused still, playing sheet tile once, bar scrub seeks, confirmed-empty ranges stay empty');
     } finally {
         await browser.close().catch(() => {});
         server.close();
+        mediaServer.close();
     }
 })().catch((e) => { console.error(e); process.exit(1); });

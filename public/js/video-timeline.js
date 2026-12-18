@@ -41,11 +41,13 @@
                 cues.sort((a, b) => a.at - b.at);
                 const tile_w = cues[0].w || 160;
                 const tile_h = cues[0].h || 90;
+                const cols = Math.max(...cues.map((c) => Math.round(c.x / tile_w))) + 1;
+                const rows = Math.max(...cues.map((c) => Math.round(c.y / tile_h))) + 1;
                 sheets.push({
-                    url, tile_w, tile_h,
-                    cols: Math.max(...cues.map((c) => Math.round(c.x / tile_w))) + 1,
-                    rows: Math.max(...cues.map((c) => Math.round(c.y / tile_h))) + 1,
-                    tiles: cues.map((c, i) => ({ index: i, at_ms: c.at })),
+                    url, tile_w, tile_h, cols, rows,
+                    // The explicit sprite coordinates, not cue order (08:26): a skipped tile
+                    // keeps its hole, and a cue's grid slot is where the sheet actually is.
+                    tiles: cues.map((c) => ({ index: Math.round(c.y / tile_h) * cols + Math.round(c.x / tile_w), at_ms: c.at })),
                 });
             }
             return sheets.length ? { status: 'ready', sheets, recent: [] } : null;
@@ -190,7 +192,9 @@
                         // Media's actual preview shape (08:01): a WebVTT storyboard under
                         // thumbnails, not a frames index. Synthesize Shared's sheets from its
                         // cues (one sheet per sprite image, tiles in cue order).
-                        const vttUrl = new URL(body.thumbnails.vtt_url, typeof location !== "undefined" ? location.href : framesUrl).toString();
+                        // Against the MEDIA origin that served this snapshot (framesUrl), never
+                        // the watch page's own: vtt_url is root-relative to Media (08:26).
+                        const vttUrl = new URL(body.thumbnails.vtt_url, framesUrl).toString();
                         fetch(vttUrl, { credentials: 'same-origin' })
                             .then((r) => (r.ok ? r.text() : ''))
                             .then((txt) => {
