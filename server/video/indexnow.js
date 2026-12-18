@@ -50,7 +50,6 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
                 log.warn(`[Video IndexNow] the feed could not be read: ${(err && err.message) || err}`);
                 return { pinged: 0, skipped: 'feed' };
             }
-            const urls = [];
             const pending = [];
             let fresh = 0;
             for (const it of pages.flatMap((p) => (p && Array.isArray(p.items) ? p.items : []))) {
@@ -151,11 +150,19 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
                 if (!ok) continue;
                 seen.add(cand.path);
                 fresh++;
-                urls.push(...cand.itemUrls);
+                // Sent NOW, per entry (00:49): the validation above is the last word before
+                // this send -- no queue entry, no transport chunks straddling a later
+                // revocation. The sitemap rides its own final ping below.
+                if (indexnow.ping) void indexnow.ping(cand.itemUrls).catch((err) => log.warn(`[Video IndexNow] ping failed: ${(err && err.message) || err}`));
+                else indexnow.pingSoon(cand.itemUrls);
             }
             primed = true;
             while (seen.size > maxRemembered) seen.delete(seen.values().next().value);
-            if (urls.length) indexnow.pingSoon([...urls, `${base}/sitemap.xml`]);
+            if (fresh > 0) {
+                const sm = [`${base}/sitemap.xml`];
+                if (indexnow.ping) void indexnow.ping(sm).catch((err) => log.warn(`[Video IndexNow] ping failed: ${(err && err.message) || err}`));
+                else indexnow.pingSoon(sm);
+            }
             return { pinged: fresh };
         } finally { running = false; }
     }

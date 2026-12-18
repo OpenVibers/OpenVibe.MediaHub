@@ -249,6 +249,30 @@ function request(base, path, host) {
         assert.ok(!indexnow.pinged.includes('https://openvibe.video/watch?v=w601&t=8'), 'not a mix of new chapters with the old window (13-5)');
     });
 
+    await check('a revocation between entries is caught before the later entry sends (00:49)', async () => {
+        const feeds = { vods: [], clips: [] };
+        const live = fakeLive(feeds);
+        const backing = { private702: false };
+        live.currentClip = async (id) => ({ clip: { id: Number(id), vod_id: 101, start_time: 5, end_time: 15, duration_seconds: 10, visibility: 'public' } });
+        live.currentVod = async (id) => ({ vod: { id: Number(id), duration_seconds: 45, visibility: Number(id) === 101 && backing.private702 ? 'private' : 'public' } });
+        live.vodMemories = async () => ({ memories: [{ offset_seconds: 0, description: 'Cold open' }, { offset_seconds: 10, description: 'Intro setup' }] });
+        live.agentSteps = async () => null;
+        live.isId = (x) => /^\d+$/.test(String(x || ''));
+        const pinged = [];
+        let pings = 0;
+        const indexnow = { enabled: true, pinged,
+            ping: async (urls) => { pinged.push(...urls); pings++; if (pings === 1) backing.private702 = true; return urls.length; },
+            pingSoon: (urls) => { pinged.push(...urls); return urls.length; } };
+        const v = createVideoIndexNow({ config, live, indexnow, log: quiet, recheckDelayMs: 0 });
+        assert.deepStrictEqual(await v.sweep(), { pinged: 0 }, 'prime');
+        feeds.clips.unshift({ kind: 'clip', id: 701, watch_id: 'w701', title: 'clip 701', channel: { username: 'clipper' } });
+        feeds.clips.unshift({ kind: 'clip', id: 702, watch_id: 'w702', title: 'clip 702', channel: { username: 'clipper' } });
+        const r = await v.sweep();
+        assert.strictEqual(r.pinged, 1, 'only the first entry announces; its send revokes the second source');
+        assert.ok(pinged.includes('https://openvibe.video/watch?v=w702'), 'the first entry sent');
+        assert.ok(!pinged.includes('https://openvibe.video/watch?v=w701'), 'the second entry is rechecked at its send and refused');
+    });
+
     await check('without a key nothing is read and nothing starts', async () => {
         const live = fakeLive({ vods: [], clips: [] });
         const v = createVideoIndexNow({ config, live, indexnow: fakeIndexNow(false), log: quiet });
