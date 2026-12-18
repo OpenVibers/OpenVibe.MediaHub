@@ -525,6 +525,20 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
         // Done, or asked again for a summary with its first run's captions and chapters kept (ai-edit.js).
         const aiDone = Boolean(ai && (ai.status === 'done' || (Array.isArray(ai.segments) && ai.segments.length)));
         const tracks = aiDone ? html`${ai.segments.length ? html`<track kind="captions" label="Captions (AI)" src="/u/${row.id}/captions.vtt" default>` : ''}${ai.chapters.length ? html`<track kind="chapters" src="/u/${row.id}/chapters.vtt">` : ''}` : '';
+        // The page's one address: /watch?v=<watch id> (its /u/<id> redirects here until an id exists).
+        const watchPath = row.watch_id ? `/watch?v=${row.watch_id}` : `/u/${row.id}`;
+        // Relative ?t=-90s (plan-dvr §2.1, M54): an upload has no stream start, so only the relative
+        // form maps -- to seconds before its own end -- before any view is counted or anything renders.
+        // Plain seconds stay untouched (the player reads them itself); a wall-clock date stays on the
+        // plain page, unmappable here exactly as on a clip with no window.
+        const relT = /^-((?:\d+(?:\.\d+)?))s$/.exec(String((req.query || {}).t || '').trim());
+        const relDur = Number(row.duration_seconds);
+        if (relT && ready && Number.isFinite(relDur) && relDur > 0) {
+            const q = new URLSearchParams(req.query);
+            q.delete('v');   // the watch path already carries ?v=; the copied query must not repeat it
+            q.set('t', String(Math.min(relDur, Math.max(0, Math.round((relDur - Number(relT[1])) * 1000) / 1000))));
+            return res.redirect(302, `${watchPath}${watchPath.includes('?') ? '&' : '?'}${q.toString()}`);
+        }
         if (ready && !own) await up.view(row);
         const listed = ready && row.state === 'active' && row.visibility === 'public';
         const channel = row.owner_username;
@@ -537,8 +551,6 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
             views: Number(row.views) || 0,
         });
         const thumb = httpsUrl(row.thumbnail_url);
-        // The page's one address: /watch?v=<watch id> (its /u/<id> redirects here until an id exists).
-        const watchPath = row.watch_id ? `/watch?v=${row.watch_id}` : `/u/${row.id}`;
         const commentsHtml = await uploadThread(req, row, watchPath);
         if (row.status === 'processing') res.set('Refresh', '15');   // the page reloads itself until Media is done
         // Playlists (kind upload, by seq): a ready video anyone else may watch can be saved, and ?list= plays the next one.
