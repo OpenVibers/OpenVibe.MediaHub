@@ -14,7 +14,7 @@ const usernameOf = (auth) => {
 };
 
 function startLive() {
-    const vod = { id: 101, title: 'A long stream', description: '', duration_seconds: 3600, created_at: '2026-10-12T10:00:00.000Z', playback_url: 'https://openvibe.media/v/101', visibility: 'public', username: 'kim', display_name: 'Kim' };
+    const vod = { id: 101, title: 'A long stream', description: '', duration_seconds: 3600, created_at: '2026-10-12T10:00:00.000Z', playback_url: 'https://openvibe.media/v/101', visibility: 'public', username: 'kim', display_name: 'Kim', object_id: 'med_01JAB2C3D4E5F6G7H8J9K0MNPQ' };
     const clips = {};
     const calls = [];
     let refuse = null;
@@ -28,7 +28,7 @@ function startLive() {
                 const body = JSON.parse(raw || '{}');
                 calls.push({ who: usernameOf(req.headers.authorization), xff: req.headers['x-forwarded-for'] || null, body });
                 if (refuse) return json(refuse.status, { error: refuse.error });
-                const clip = { id: 301, vod_id: body.vod_id, title: body.title || 'Clip', start_time: body.start_time, end_time: body.end_time, duration_seconds: body.end_time - body.start_time, status: 'processing', visibility: 'public', username: usernameOf(req.headers.authorization), playback_url: 'https://openvibe.media/c/301', created_at: '2026-10-12T21:00:00.000Z' };
+                const clip = { id: 301, vod_id: body.vod_id, title: body.title || 'Clip', start_time: body.start_time, end_time: body.end_time, duration_seconds: body.end_time - body.start_time, status: 'processing', visibility: 'public', username: usernameOf(req.headers.authorization), playback_url: 'https://openvibe.media/c/301', created_at: '2026-10-12T21:00:00.000Z', object_id: 'med_01JAB2C3D4E5F6G7H8J9K0MNPR' };
                 clips[301] = clip;
                 return json(201, { clip });
             }
@@ -71,6 +71,10 @@ function vreq(base, path, { method = 'GET', cookie, form, same = true } = {}) {
         assert.ok(/<a class="ovv-btn" href="\/auth\/login\?next=%2Fv%2F101" title="Sign in to make a clip of up to 60 seconds">[^<]*<i class="ovg-fill" data-ov-icon="scissors"/.test(anon.text), 'the Clip button signs in first');
         assert.ok(!anon.text.includes('action="/v/101/clip"'));
         const r = await vreq(t.base, '/v/101', { cookie: samCookie });
+        // Server-rendered with a canonical Media object id: the timeline bar carries the frames URL
+        // (12-17, D19 review: this path crashed on an undefined esc before the import was restored).
+        assert.strictEqual(r.status, 200, r.text.slice(0, 300));
+        assert.ok(r.text.includes('data-ovv-frames-url="') && r.text.includes('/v1/timelines/med_01JAB2C3D4E5F6G7H8J9K0MNPQ"'), 'the frames URL rides the watch page');
         assert.ok(r.text.includes('action="/v/101/clip"'), 'any signed-in viewer, not only the channel');
         assert.ok(r.text.includes('within 1:00:00'), 'the recording length');
         assert.ok(r.text.includes('data-ovv-clip-now'), 'the Start here / End here buttons (shown by the script)');
@@ -98,6 +102,7 @@ function vreq(base, path, { method = 'GET', cookie, form, same = true } = {}) {
         live.clips[301].status = 'ready';
         const ready = await vreq(t.base, '/c/301', { cookie: samCookie });
         assert.ok(ready.text.includes('<video') && !ready.text.includes('being cut'), 'the player once it is ready');
+        assert.ok(ready.text.includes('/v1/timelines/med_01JAB2C3D4E5F6G7H8J9K0MNPR'), 'and the clip page carries its frames URL too');
     });
 
     await check('times are checked before Live is called', async () => {
