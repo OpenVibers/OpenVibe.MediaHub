@@ -124,17 +124,31 @@ function startLive() {
     // Live's answer since T4 step 5: playback_url is the playlist, file_url the file.
     const hlsFirstVod = { ...secondVod, id: 105, title: 'Playlist first', playback_url: 'https://openvibe.media/o/med_105/master.m3u8',
         hls_url: 'https://openvibe.media/o/med_105/master.m3u8', file_url: 'https://openvibe.media/v/105' };
-    const state = { down: false, chatDown: false, commentPosts: [], detailSlowMs: 0, clip210Unlisted: false, clip210VodId: 0 };
+    const state = { down: false, chatDown: false, commentPosts: [], detailSlowMs: 0, clip210Unlisted: false, clip210VodId: 0, warmCache: false, warm: new Map() };
     const server = http.createServer(async (req, res) => {
         const url = new URL(req.url, 'http://x');
+        let captureKey = null;
         const json = (status, body) => {
             const text = JSON.stringify(body);
             res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(text) });
             res.end(text);
+            if (captureKey && status >= 200 && status < 300) state.warm.set(captureKey, { status, text });
         };
         if (state.down) return json(503, { error: 'Live is down' });
 
         const p = url.pathname;
+        // A warm HTTP cache between MediaHub and Live (23:30): detail answers are served from
+        // the warmed copy unless the caller revalidates (Cache-Control: no-cache).
+        if (state.warmCache && req.method === 'GET' && /^\/api\/(vods|clips)\/\d+$/.test(p)) {
+            captureKey = p;
+            const cc = String(req.headers['cache-control'] || '').toLowerCase();
+            if (state.warm.has(p) && !cc.includes('no-cache')) {
+                const hit = state.warm.get(p);
+                res.writeHead(hit.status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(hit.text) });
+                res.end(hit.text);
+                return;
+            }
+        }
         if (state.detailSlowMs && /^\/api\/(vods|clips)\/\d+/.test(p)) await new Promise((r) => setTimeout(r, state.detailSlowMs));
         // Who is live (Live's /api/streams): one stream to show, one marked adult (left out), one with a foreign thumbnail.
         if (p === '/api/streams') {
@@ -306,6 +320,7 @@ function startLive() {
             setClip210Unlisted: (v) => { state.clip210Unlisted = v; },
             setClip210VodId: (v) => { state.clip210VodId = v; },
             setDetailSlowMs: (v) => { state.detailSlowMs = v; },
+            setWarmCache: (v) => { state.warmCache = v; if (!v) state.warm.clear(); },
             setWithRevokedClip: (v) => { state.withRevokedClip = v; },
             setChatDown: (v) => { state.chatDown = v; },
             commentPosts: state.commentPosts,
@@ -1275,6 +1290,23 @@ function countOccurrences(haystack, needle) {
             const repointed = (await getVideo('/c/210')).text;
             assert.ok(!repointed.includes('ovv-about-parts'), 'a clip re-pointed at another recording lists no parts from either');
         } finally { live.setClip210VodId(0); }
+        // Warm upstream cache (23:30): the gate's fresh reads revalidate past the warmed
+        // public copies, so a revocation the cache has not caught up with still hides parts.
+        live.setWarmCache(true);
+        try {
+            const warmed = (await getVideo('/c/210')).text;
+            assert.ok(warmed.includes('ovv-about-parts'), 'with a warm upstream cache the public parts list renders (and fills it)');
+            live.setVod6025Private(true);
+            try {
+                const revokedWarm = (await getVideo('/c/210')).text;
+                assert.ok(!revokedWarm.includes('ovv-about-parts'), 'source revoked while the upstream cache is warm: no part timings');
+            } finally { live.setVod6025Private(false); }
+            live.setClip210Unlisted(true);
+            try {
+                const unlistedWarm = (await getVideo('/c/210')).text;
+                assert.ok(!unlistedWarm.includes('ovv-about-parts'), 'clip unlisted while the upstream cache is warm: no parts');
+            } finally { live.setClip210Unlisted(false); }
+        } finally { live.setWarmCache(false); }
     });
 
     await t.close();

@@ -102,7 +102,10 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
         try {
             res = await fetchImpl(url, {
                 method: 'GET',
-                headers: { Accept: 'application/json' },
+                // A fresh authority read (currentVod/currentClip) must not be answered from an
+                // HTTP cache between here and Live (Live's public answers carry a max-age): the
+                // revalidation request makes the origin answer for itself (23:30).
+                headers: { Accept: 'application/json', ...(fresh ? { 'Cache-Control': 'no-cache' } : {}) },
                 credentials: 'omit',
                 cache: 'no-store',
                 signal: AbortSignal.timeout(TIMEOUT_MS),
@@ -249,7 +252,8 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
             return getJson(`/api/vods/${id}`);
         },
         /** One detail read at serve time (re-check 10:57): fresh from Live, never the stale-revalidate cache,
-         *  so a warmed public answer cannot outlive the item going private. Null when Live says 404. */
+         *  and revalidated past any HTTP cache on the way (23:30), so a warmed public answer cannot outlive
+         *  the item going private. Null when Live says 404. */
         currentVod(id) {
             return getJson(`/api/vods/${id}`, { fresh: true });
         },
