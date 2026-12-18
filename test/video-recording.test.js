@@ -75,6 +75,11 @@ function startLive() {
                 { vod_id: 6037, start_sec: 678, duration_sec: 1221, stream_offset_sec: '' },
                 { vod_id: 6038, start_sec: 1899, duration_sec: 100, stream_offset_sec: -50 },
             ] } },
+        6038: { id: 6038, stream_id: 2795, title: 'BIRD DRAMA (part with a watch id)', duration_seconds: 1221, created_at: '2026-10-26T21:05:28.000Z', watch_id: 'PartWatch38',
+            playback_url: 'https://openvibe.media/v/6038', file_url: 'https://openvibe.media/v/6038', visibility: 'public', username: 'Maticus', display_name: 'Maticus',
+            recording: { id: 'med_REC', vod_id: 6025, joined: true, duration_seconds: 1899, start_sec: 678, parts: [
+                { vod_id: 6038, start_sec: 678, duration_sec: 1221, stream_offset_sec: 709 },
+            ] } },
     };
     const at = (sec) => new Date(Date.parse('2026-10-26T20:53:39Z') + sec * 1000).toISOString();
     const messages = [
@@ -213,6 +218,16 @@ function vreq(base, path, { method = 'GET', cookie, form } = {}) {
         assert.ok(!broken.includes('Resumed') && !broken.includes('Recorded in'), 'with only one verified part, nothing is claimed');
         const invalid = (await vreq(t.base, '/v/6036')).text;
         assert.ok(!invalid.includes('Resumed') && !invalid.includes('Recorded in'), 'blank and negative offsets never verify a part, so nothing is claimed');
+    });
+
+    await check('seek forms survive the watch-address chain into a part redirect (M66)', async () => {
+        t.media.vods.set(6038, { id: 6038, watch_id: 'PartWatch38', title: 'VOD 6038', visibility: 'public', status: 'ready', bytes: Buffer.alloc(0), types: [] });
+        const wall = await vreq(t.base, '/watch?v=PartWatch38&t=2026-10-26T21%3A06%3A59Z');
+        assert.strictEqual(wall.status, 301);
+        assert.strictEqual(wall.headers.location, '/v/6025?t=769', 'ISO through /watch?v= lands translated on the joined page (stream second 800, part start 678 at offset 709)');
+        const rel = await vreq(t.base, '/watch?v=PartWatch38&t=-5s');
+        assert.strictEqual(rel.status, 301);
+        assert.strictEqual(rel.headers.location, '/v/6025?t=1894', 'relative counts from the whole video end (1899 - 5)');
     });
 
     await t.close();

@@ -238,6 +238,15 @@ const VERSE = 'Got some ashwagandha. Got me some magnesium. Got me some daba. Go
         }
     });
 
+    await check('relative ?t= survives the /u/:id 301 into the watch conversion (M66)', async () => {
+        const wid = await watchOf(kimOther);
+        const rel = await vreq(t.base, `/u/${kimOther}?t=-5s`);
+        assert.strictEqual(rel.status, 302, 'the chain ends in the conversion redirect');
+        assert.strictEqual(rel.headers.location, `/watch?v=${wid}&t=295`, 'five seconds before the end, converted once, parameters intact');
+        const wall = await vreq(t.base, `/u/${kimOther}?t=2026-10-12T09%3A30%3A10Z`);
+        assert.strictEqual(wall.status, 200, 'a wall-clock date stays plain after the chain too');
+    });
+
     await t.close();
     await live.close();
     done();
