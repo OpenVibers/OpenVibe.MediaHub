@@ -24,6 +24,14 @@ assert.strictEqual(chapterTitle('A streamer waves.'), 'A streamer waves');
 const long = chapterTitle('word '.repeat(40));
 assert.ok(long.length <= 91 && long.endsWith('…'), long);
 
+// The shared parts harness is strict (20:53): blank/negative/non-finite timings are not verified
+// parts, for the chapters VTT and the chat replay alike.
+const { joinedPartsOf, streamToVodSeconds } = require('../server/video/chapters');
+const joinedVod = (parts) => ({ id: 101, recording: { joined: true, vod_id: 101, parts } });
+assert.deepStrictEqual(joinedPartsOf(joinedVod([{ stream_offset_sec: '', start_sec: 0, duration_sec: 678 }, { stream_offset_sec: 709, start_sec: 678, duration_sec: 1221 }])), [{ streamOffset: 709, startSec: 678, duration: 1221 }], 'a blank stream offset is not a verified part, never 0');
+assert.deepStrictEqual(joinedPartsOf(joinedVod([{ stream_offset_sec: -5, start_sec: 0, duration_sec: 678 }, { stream_offset_sec: 709, start_sec: -1, duration_sec: 1221 }, { stream_offset_sec: '  ', start_sec: 0, duration_sec: 10 }, { stream_offset_sec: 28, start_sec: 0, duration_sec: 678 }])), [{ streamOffset: 28, startSec: 0, duration: 678 }], 'negative and blank timings are not verified parts');
+assert.strictEqual(streamToVodSeconds(joinedVod([{ stream_offset_sec: '', start_sec: 0, duration_sec: 678 }, { stream_offset_sec: 709, start_sec: 678, duration_sec: 1221 }]), 800), 769, 'chat replay maps through the verified part only');
+assert.strictEqual(streamToVodSeconds(joinedVod([{ stream_offset_sec: '', start_sec: 0, duration_sec: 678 }]), 100), null, 'a joined recording with no verified part has no video moment, never a flat fallback');
 // Chapter sources beyond AI moments: Rundown topics, Task AA broadcast events, and their merge.
 const { mergeChapters, streamEventTitle, rundownChaptersOf, eventChaptersOf, clipChaptersOf, clipWindowOf, parseChaptersText } = require('../server/video/pages');
 // The creator editor's line format (M38): "m:ss Title", plain seconds, and its refusals.

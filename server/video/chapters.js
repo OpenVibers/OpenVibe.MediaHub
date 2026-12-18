@@ -97,9 +97,12 @@ function joinedPartsOf(vod) {
     // Known joined (re-check 16:50): a missing or non-array parts list is zero verified parts,
     // never a single-part fallback. The one validator chapters and the chat replay both map through.
     const raw = Array.isArray(rec.parts) ? rec.parts : [];
+    // The shared strict validator (20:53): blank reads as NaN, never 0; negative timings are not
+    // verified parts. Chapters and the chat replay both map through this one harness.
+    const strictNum = (v) => (v == null || (typeof v === 'string' && v.trim() === '') ? NaN : Number(v));
     return raw
-        .filter((p) => p && p.stream_offset_sec != null && p.start_sec != null && Number.isFinite(Number(p.stream_offset_sec)) && Number.isFinite(Number(p.start_sec)) && Number(p.duration_sec) > 0)
-        .map((p) => ({ streamOffset: Number(p.stream_offset_sec), startSec: Number(p.start_sec), duration: Number(p.duration_sec) }))
+        .filter((p) => p && Number.isFinite(strictNum(p.stream_offset_sec)) && strictNum(p.stream_offset_sec) >= 0 && Number.isFinite(strictNum(p.start_sec)) && strictNum(p.start_sec) >= 0 && strictNum(p.duration_sec) > 0)
+        .map((p) => ({ streamOffset: strictNum(p.stream_offset_sec), startSec: strictNum(p.start_sec), duration: strictNum(p.duration_sec) }))
         .sort((a, b) => a.streamOffset - b.streamOffset);
 }
 
@@ -282,5 +285,5 @@ function clipChaptersOf(list, clip) {
 
 module.exports = {
     moments, chapterTitle, chapters, streamEventTitle, rundownChaptersOf, eventChaptersOf,
-    mergeChapters, chapterSourceNote, resolveChapters, normalizeStored, clipChaptersOf, clipWindowOf, joinedPartsOf,
+    mergeChapters, chapterSourceNote, resolveChapters, normalizeStored, clipChaptersOf, clipWindowOf, joinedPartsOf, streamToVodSeconds,
 };
