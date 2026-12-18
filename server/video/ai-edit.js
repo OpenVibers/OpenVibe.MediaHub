@@ -82,9 +82,11 @@ function canonicalLang(v) {
 }
 
 /** The transcript revision a translation entry is versioned by: any reanalysis that changes
- *  words or timings changes it, so stale translations miss and idempotency keys rotate. */
+ *  words, timings OR the source language sent to the translator changes it (02:18 -- a
+ *  language-only correction must not reuse translations made from the old source language),
+ *  so stale translations miss and idempotency keys rotate. */
 function transcriptRev(ai) {
-    return createHash('sha256').update(JSON.stringify((ai && ai.segments) || [])).digest('hex').slice(0, 16);
+    return createHash('sha256').update(JSON.stringify({ segments: (ai && ai.segments) || [], language: (ai && ai.language) || '' })).digest('hex').slice(0, 16);
 }
 
 function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = console }) {
@@ -244,6 +246,11 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
         // revision is queued, done at it is ready, anything else is rejected -- a lost race
         // against a newer revision must not surface as a successful queueing.
         try {
+            // Bound to the CURRENT AI revision (02:18): a reanalysis landing between the
+            // enqueue and this read makes the queued row stale work -- report rejected,
+            // never queued/ready for a revision that is no longer current.
+            const nowRow = await s.db.maybe('SELECT segments, language FROM video_upload_ai WHERE upload_id = $1', [row.id]);
+            if (!nowRow || transcriptRev({ segments: parse(nowRow.segments, []), language: nowRow.language }) !== rev) return null;
             const left = await s.db.maybe('SELECT segments, state, rev FROM video_upload_captions WHERE upload_id = $1 AND lang = $2', [row.id, canon]);
             if (!left || left.rev !== rev) return null;
             if (left.state === 'done') return parse(left.segments, []);

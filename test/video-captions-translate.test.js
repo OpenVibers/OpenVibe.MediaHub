@@ -104,6 +104,7 @@ const { createAiEdit } = require('../server/video/ai-edit');
     ais.set('vup_1', ai);
     const rev = aiEdit.transcriptRev(ai);
     assert.match(rev, /^[0-9a-f]{16}$/, 'revision is a short hash');
+    assert.notStrictEqual(aiEdit.transcriptRev({ segments, language: 'de' }), rev, 'a language-only correction changes the revision (02:18)');
 
     // Cold + anonymous: nothing serves, nothing queues, no AI run.
     assert.strictEqual(await aiEdit.translationsFor(row, ai, 'es', { mayQueue: false }), null, 'anonymous cold ask queues nothing');
