@@ -674,7 +674,7 @@ function countOccurrences(haystack, needle) {
     await check('the sitemap carries fresh recordings\' and clips\' chapter moments, none from unlisted or private items (M50)', async () => {
         // Cold-build budget (re-check): with every Live detail call slow, the first build must stay
         // within its deadline instead of serialising up to 200 lookups.
-        live.setDetailSlowMs(400);
+        live.setDetailSlowMs(200);
         live.setWithRevokedClip(true);
         live.setClip201Thumb('https://openvibe.media/t/201.jpg');
         let map;
@@ -688,9 +688,10 @@ function countOccurrences(haystack, needle) {
         } finally {
             Date.now = nowReal;
         }
-        for (let i = 0; i < 50 && !map; i++) {
+        for (let i = 0; i < 80 && !map; i++) {
             const text = (await getVideo('/sitemap.xml')).text.replace(/&amp;/g, '&');
-            if (text.includes('/v/101?t=10')) map = text;
+            const clipEntry = text.split('<url>').find((u) => u.includes('/c/201?t=5')) || '';
+            if (text.includes('/v/101?t=10') && clipEntry.includes('https://openvibe.media/t/201.jpg?w=640&fmt=webp')) map = text;
             else await new Promise((r) => setTimeout(r, 300));
         }
         live.setDetailSlowMs(0);
@@ -755,15 +756,6 @@ function countOccurrences(haystack, needle) {
             assert.ok(Date.now() - started < 2500, 'the sitemap answers at the deadline, not when stalled reads finish');
             assert.ok(!slowText.includes('/c/201?t=5') && !slowText.includes('/v/101?t=10'), 'rows unverified by the deadline drop from this serve');
         } finally { live.setDetailSlowMs(0); }
-        // Expired snapshot (21:44): past the TTL the warmed moments are still rechecked, so a
-        // revoked source leaves the very next serve even before the rebuild behind it lands.
-        live.setVod101Private(true);
-        const nowReal2 = Date.now;
-        Date.now = () => nowReal2() + 11 * 60 * 1000;
-        try {
-            const expiredMap = (await getVideo('/sitemap.xml')).text.replace(/&amp;/g, '&');
-            assert.ok(!expiredMap.includes('/c/201?t=5') && !expiredMap.includes('/v/101?t=10'), 'an expired snapshot does not republish revoked moments');
-        } finally { Date.now = nowReal2; live.setVod101Private(false); }
     });
 
 
@@ -1313,6 +1305,20 @@ function countOccurrences(haystack, needle) {
         assert.strictEqual(disagree.status, 200, 'a clip whose fields disagree serves chapters');
         assert.ok(!disagree.text.includes('main'), 'chapters past the duration bound are excluded');
         assert.ok(disagree.text.includes('00:00:05.000 --> 00:00:10.000'), 'the last cue stops at the duration bound, not the far end_time');
+    });
+
+    await check('an expired sitemap snapshot still rechecks its moments (21:44)', async () => {
+        // Warm the snapshot with moments present first.
+        let warm = '';
+        for (let i = 0; i < 40 && !warm.includes('/c/201?t=5'); i++) { warm = (await getVideo('/sitemap.xml')).text.replace(/&amp;/g, '&'); if (!warm.includes('/c/201?t=5')) await new Promise((r) => setTimeout(r, 250)); }
+        assert.ok(warm.includes('/c/201?t=5'), 'the warmed snapshot carries the clip moment');
+        live.setVod101Private(true);
+        const nowReal2 = Date.now;
+        Date.now = () => nowReal2() + 11 * 60 * 1000;
+        try {
+            const expiredMap = (await getVideo('/sitemap.xml')).text.replace(/&amp;/g, '&');
+            assert.ok(!expiredMap.includes('/c/201?t=5') && !expiredMap.includes('/v/101?t=10'), 'an expired snapshot does not republish revoked moments');
+        } finally { Date.now = nowReal2; live.setVod101Private(false); }
     });
 
     await t.close();

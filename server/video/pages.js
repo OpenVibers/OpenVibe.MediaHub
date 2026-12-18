@@ -2610,12 +2610,12 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
     }
     /** The whole catalog, waiting for a walk when there is none yet or it is old (the sitemap). */
     function catalog() {
-        if (catalogCache && Date.now() - catalogCache.at < SITEMAP_TTL_MS) return Promise.resolve(catalogCache);
+        if (catalogCache && catalogCache.at - Date.now() <= 60_000 && Date.now() - catalogCache.at < SITEMAP_TTL_MS) return Promise.resolve(catalogCache);
         return refreshCatalog();
     }
     /** What is known now, never waiting: a stale or missing catalog starts a walk in the background. */
     async function catalogIndex() {
-        if (!catalogCache || Date.now() - catalogCache.at >= SITEMAP_TTL_MS) refreshCatalog().catch(() => {});
+        if (!catalogCache || catalogCache.at - Date.now() > 60_000 || Date.now() - catalogCache.at >= SITEMAP_TTL_MS) refreshCatalog().catch(() => {});
         return catalogCache ? catalogCache.index : new Map();
     }
 
@@ -2672,9 +2672,12 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
             if (!byItem.size) return urls;
             const ok = new Set();
             const items = [...byItem.values()];
+            const deadlineAt = Date.now() + 600;
             const runChecks = (async () => {
             for (let i = 0; i < items.length; i += 8) {
+                if (Date.now() > deadlineAt) break;
                 await Promise.all(items.slice(i, i + 8).map(async (c) => {
+                    if (Date.now() > deadlineAt) return;
                     try {
                         if (c.kind === 'vod') {
                             const d = await live.currentVod(c.id);
@@ -2697,7 +2700,7 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
             // The checks answer within a small deadline (21:44): a stalled read must not hold the
             // sitemap, and a row it could not verify by then drops from this serve (fail closed).
             let timer;
-            await Promise.race([runChecks, new Promise((r) => { timer = setTimeout(r, 1500); })]);
+            await Promise.race([runChecks, new Promise((r) => { timer = setTimeout(r, Math.max(0, deadlineAt - Date.now())); })]);
             clearTimeout(timer);
             return urls.filter((u) => { const c = checks.get(u.loc); return !c || ok.has(`${c.kind}:${c.id}`); });
         };
@@ -2722,7 +2725,9 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
             }
             return sendXml(seo.sitemapXml(await momentsStillPublic(fresh, fresh.urls)));
         }
-        if (Date.now() - served.at >= SITEMAP_TTL_MS) rebuildSitemap();
+        // Expired -- or stamped far in the future by a clock step (22:03): a snapshot whose
+        // build finished under a jumped clock would otherwise never expire again.
+        if (served.at - Date.now() > 60_000 || Date.now() - served.at >= SITEMAP_TTL_MS) rebuildSitemap();
         return sendXml(seo.sitemapXml(await momentsStillPublic(served, served.urls)));
     });
     async function buildSitemap() {
