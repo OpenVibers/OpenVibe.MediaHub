@@ -129,14 +129,16 @@ function startLive() {
     const state = { down: false, chatDown: false, commentPosts: [], detailSlowMs: 0, vod101Private: false, clip201Unlisted: false, clip201Thumb: null, clip201VodId: 0 };
     const server = http.createServer(async (req, res) => {
         const url = new URL(req.url, 'http://x');
+        let freshReq = false;
         const json = (status, body) => {
             const text = JSON.stringify(body);
-            res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(text) });
+            res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(text), ...(freshReq ? { 'x-ov-fresh-read': '1' } : {}) });
             res.end(text);
         };
         if (state.down) return json(503, { error: 'Live is down' });
 
         const p = url.pathname;
+        freshReq = String(url.searchParams.get('fresh') || '') === '1' && !state.freshUnsupported;
         if (state.detailSlowMs && /^\/api\/(vods|clips)\/\d+/.test(p)) await new Promise((r) => setTimeout(r, state.detailSlowMs));
         // Who is live (Live's /api/streams): one stream to show, one marked adult (left out), one with a foreign thumbnail.
         if (p === '/api/streams') {
@@ -300,6 +302,7 @@ function startLive() {
             setDown: (v) => { state.down = v; },
             setVod101Private: (v) => { state.vod101Private = v; },
             setVod101UpdatedAt: (v) => { state.vod101UpdatedAt = v; },
+            setFreshUnsupported: (v) => { state.freshUnsupported = v; },
             setClip201Unlisted: (v) => { state.clip201Unlisted = v; },
             setClip201VodId: (v) => { state.clip201VodId = v; },
             setClip201Start: (v) => { state.clip201Start = v; },
@@ -1273,6 +1276,15 @@ function countOccurrences(haystack, needle) {
             assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 404, 'a track generated against an older source revision does not serve');
             t.media.seedClipCaptionRev(201, 'es', '2026-10-12T10:00:00.000Z');
             assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 200, 'track revision matches the entry source again: serves');
+            // No freshness proof on the decision reads (01:09): a Live that ignores
+            // ?fresh=1 answers without the proof header -- tracks are refused outright
+            // (anonymous and owner alike) until corrected Live #1509 is deployed.
+            live.setFreshUnsupported(true);
+            try {
+                assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 404, 'no freshness proof on the clip/source reads: no track exposed');
+                assert.strictEqual((await getVideo('/c/201/captions.vtt')).status, 404, 'source track alike refuses without proof');
+            } finally { live.setFreshUnsupported(false); }
+            assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 200, 'proof back: the translation serves again');
             // Viewer-aware source authority (22:03): the SOURCE owner keeps the borrowed
             // track while the source is private -- the anonymous 404 must not deny them.
             live.setVod101Private(true);

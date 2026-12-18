@@ -1829,7 +1829,7 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         const srcVodOf = async (vodId) => {
             if (!vodId || !live.isId(String(vodId))) return null;
             const d = await live.currentVod(Number(vodId)).catch(() => null);
-            return d && d.vod && d.vod.visibility === 'public' ? d.vod : null;
+            return d && d.vod && d.vod.visibility === 'public' ? { vod: d.vod, proof: d._freshProof === true } : null;
         };
         // Exact source revision (00:36): the source row the bytes were fetched against must
         // still be the source row now -- its updated-at stamp proves no edit (chapters,
@@ -1837,24 +1837,26 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         const sourceRevisionOk = (vod) => !expect || expect.sourceUpdatedAt == null || String((vod && vod.updated_at) || '') === String(expect.sourceUpdatedAt);
         if (signedIn(req)) {
             const ownClip = await ownView(req, res, 'clip', id).catch(() => null);
-            if (ownClip && ownClip.clip && clipBound(ownClip.clip, expect)) {
+            // Proof on the exact responses (01:09): the owner read and the source read must
+            // each carry their own freshness proof -- a client-wide marker proves neither.
+            if (ownClip && ownClip.clip && clipBound(ownClip.clip, expect) && ownClip._freshProof === true) {
                 const srcPublic = await srcVodOf(ownClip.clip.vod_id);
-                let srcOk = Boolean(srcPublic && sourceRevisionOk(srcPublic));
+                let srcOk = Boolean(srcPublic && srcPublic.proof && sourceRevisionOk(srcPublic.vod));
                 if (!srcOk && ownClip.clip.vod_id) {
                     const srcOwn = await ownView(req, res, 'vod', String(ownClip.clip.vod_id)).catch(() => null);
-                    srcOk = Boolean(srcOwn && srcOwn.vod && sourceRevisionOk(srcOwn.vod));
+                    srcOk = Boolean(srcOwn && srcOwn.vod && srcOwn._freshProof === true && sourceRevisionOk(srcOwn.vod));
                 }
                 return { serve: srcOk, cacheable: false };
             }
         }
         const again = await live.currentClip(id).catch(() => null);
         const clip = again && again.clip;
-        if (!clip || clip.visibility !== 'public' || !live.isId(String(clip.vod_id)) || !clipBound(clip, expect)) return { serve: false, cacheable: false };
+        if (!clip || clip.visibility !== 'public' || !live.isId(String(clip.vod_id)) || !clipBound(clip, expect) || again._freshProof !== true) return { serve: false, cacheable: false };
         const srcPublic = await srcVodOf(clip.vod_id);
-        if (srcPublic && sourceRevisionOk(srcPublic)) return { serve: true, cacheable: !signedIn(req) };
+        if (srcPublic && srcPublic.proof && sourceRevisionOk(srcPublic.vod)) return { serve: true, cacheable: !signedIn(req) };
         if (signedIn(req)) {
             const srcOwn = await ownView(req, res, 'vod', String(clip.vod_id)).catch(() => null);
-            if (srcOwn && srcOwn.vod && sourceRevisionOk(srcOwn.vod)) return { serve: true, cacheable: false };
+            if (srcOwn && srcOwn.vod && srcOwn._freshProof === true && sourceRevisionOk(srcOwn.vod)) return { serve: true, cacheable: false };
         }
         return { serve: false, cacheable: false };
     }

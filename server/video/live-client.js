@@ -116,6 +116,8 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
             return unavailable(url, err && err.name);
         }
 
+        const freshProof = fresh && res.headers && typeof res.headers.get === 'function'
+            ? String(res.headers.get('x-ov-fresh-read') || '') === '1' : false;
         if (res.status === 404) return null;
         if (!res.ok) {
             if (fresh) throw new LiveUnavailableError(`OpenVibe.Live answered ${res.status}; try again in a minute.`);
@@ -128,6 +130,11 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
         } catch {
             if (fresh) throw new LiveUnavailableError('OpenVibe.Live did not answer with JSON.');
             return unavailable(url, 'not JSON');
+        }
+        if (fresh && body && typeof body === 'object') {
+            // Explicit per-response freshness proof (01:09): this exact response came down
+            // the authority path. Non-enumerable: the body is otherwise untouched.
+            Object.defineProperty(body, '_freshProof', { value: freshProof === true, enumerable: false });
         }
         return fresh ? body : remember(url, body);
     }
@@ -158,6 +165,10 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
             throw new LiveUnavailableError('OpenVibe.Live did not answer; try again in a minute.');
         }
         const data = await res.json().catch(() => null);
+        if (path.includes('fresh=1') && data && typeof data === 'object') {
+            const cc = res.headers && typeof res.headers.get === 'function' ? String(res.headers.get('x-ov-fresh-read') || '') : '';
+            Object.defineProperty(data, '_freshProof', { value: cc === '1', enumerable: false });
+        }
         if (res.ok) return data || {};
         if (res.status >= 400 && res.status < 500) {
             throw new LiveRefusedError(res.status, (data && typeof data.error === 'string' && data.error.slice(0, 200)) || 'OpenVibe.Live refused that.');
@@ -184,10 +195,10 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
         forgetItem,
         /** The person's own view of one item (a private one they own or may moderate included); null when Live says 404. */
         async vodAs(token, id) {
-            try { return await asPerson(token, 'GET', `/api/vods/${id}`); } catch (err) { if (err.status === 404) return null; throw err; }
+            try { return await asPerson(token, 'GET', `/api/vods/${id}?fresh=1`); } catch (err) { if (err.status === 404) return null; throw err; }
         },
         async clipAs(token, id) {
-            try { return await asPerson(token, 'GET', `/api/clips/${id}`); } catch (err) { if (err.status === 404) return null; throw err; }
+            try { return await asPerson(token, 'GET', `/api/clips/${id}?fresh=1`); } catch (err) { if (err.status === 404) return null; throw err; }
         },
         /** A private recording's moments, as its owner (the public read answers 404 for it). */
         async vodMemoriesAs(token, id) {
