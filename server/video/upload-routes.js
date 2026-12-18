@@ -705,6 +705,10 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
         // privacy change -- it saves the metadata only.
         const audRevNow = shareNow ? `${shareNow.audience}:${shareNow.revision}` : `legacy:${freshRow ? freshRow.visibility : ''}`;
         const listedNow = Boolean(freshRow && freshRow.state === 'active' && freshRow.status === 'ready' && audienceNow === 'public');
+        // The badge and radio show the CURRENT audience, never the legacy column
+        // (05:56): the column can diverge from the share row, and a Public radio on
+        // an unlisted video would publish it on a title-only save.
+        const visNow = audienceNow === 'link' ? 'unlisted' : audienceNow === 'public' ? 'public' : 'private';
         // The final authorization decides the response itself (22:03): a guest whose access
         // was revoked mid-render gets the plain 404, never this rendered page. Link
         // audiences still watch (unlisted, unindexed above); the owner/staff keep their page.
@@ -730,13 +734,13 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
         if (!mayWatchNow) return notFound(req, res);
         const ownerBar = manageNow ? html`<div class="ovv-ownerbar${staffOnly ? ' is-staff' : ''}" role="group" aria-label="${staffOnly ? 'Staff tools on this video' : 'Your video'}">${staffOnly
             ? html`<span class="ovv-ownerbar-who is-staff"><i class="ovg-fill" data-ov-icon="key" aria-hidden="true"></i> As staff${channel ? html` · <span${markAttr({ username: channel })}>@${channel}</span>'s video` : ''}</span>`
-            : html`<span class="ovv-ownerbar-who"><i class="ovg-fill" data-ov-icon="user" aria-hidden="true"></i> Your video</span>`}<a class="ovv-vis-link" href="#manage" data-ovv-open="manage" title="Change who can see it">${visibilityBadge(freshRow.visibility)}</a><span class="ovv-ownerbar-tools">${editButton('video')}${deleteAction({ action: `/u/${row.id}`, what: 'video' })}</span></div>` : '';
+            : html`<span class="ovv-ownerbar-who"><i class="ovg-fill" data-ov-icon="user" aria-hidden="true"></i> Your video</span>`}<a class="ovv-vis-link" href="#manage" data-ovv-open="manage" title="Change who can see it">${visibilityBadge(visNow)}</a><span class="ovv-ownerbar-tools">${editButton('video')}${deleteAction({ action: `/u/${row.id}`, what: 'video' })}</span></div>` : '';
         const studio = ownNow && ready && row.state === 'active' && studioVideoEdit ? html`<a class="ovv-btn" href="${studioEditUrl(row)}"><i class="ovg-fill" data-ov-icon="scissors" aria-hidden="true"></i> Trim and cover in Studio</a>` : '';
         const ownerPanel = manageNow ? html`<details class="ovv-panel ovv-owner" id="manage"${req.query.edit === '1' ? raw(' open') : ''}><summary><h2 id="h-owner"><i class="ovg-fill" data-ov-icon="pencil" aria-hidden="true"></i> Edit this video</h2><span class="ovv-fine">Title, description, who can see it</span></summary>
 <form class="ovv-owner-form" method="post" action="/u/${row.id}/manage"><input type="hidden" name="aud_rev" value="${audRevNow}">
 <label class="ovv-field"><span>Title</span><input name="title" type="text" maxlength="120" value="${row.title}" required></label>
 <label class="ovv-field"><span>Description</span><textarea name="description" rows="4" maxlength="5000" placeholder="What is it about? Words people search for help them find it.">${row.description}</textarea></label>
-${ownNow && audienceNow === 'people' ? html`<label class="ovv-field"><span>Who can see it</span><select name="audience">${audienceOptions(audienceNow)}</select></label>` : visibilityChoices(VIS.includes(freshRow.visibility) ? freshRow.visibility : 'public')}
+${ownNow && audienceNow === 'people' ? html`<label class="ovv-field"><span>Who can see it</span><select name="audience">${audienceOptions(audienceNow)}</select></label>` : visibilityChoices(visNow)}
 <button class="ovv-btn ovv-btn--primary" type="submit">Save changes</button>
 </form>
 ${aiSummary && aiSummary !== row.description ? html`<form class="ovv-owner-ai" method="post" action="/u/${row.id}/manage"><input type="hidden" name="description" value="${aiSummary}"><p class="ovv-fine"><span class="ovv-ai-chip">AI summary</span> ${aiSummary}</p><button class="ovv-btn ovv-btn--small" type="submit">Use it as the description</button></form>` : ''}

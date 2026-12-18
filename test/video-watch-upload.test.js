@@ -85,6 +85,29 @@ const VERSE = 'Got some ashwagandha. Got me some magnesium. Got me some daba. Go
         assert.ok(!page.text.includes('class="ovv-btn ovv-follow"'), 'no Follow on your own video');
     });
 
+    await check('the editor badge and radio follow the current audience, not the legacy column (05:56)', async () => {
+        // Diverge the share row from the column directly: the upload is public in its
+        // legacy column but Anyone-with-the-link in Sharing, right now.
+        await db.exec("UPDATE shares SET audience = 'link' WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [String(kimOther)]);
+        assert.strictEqual((await db.maybe('SELECT visibility FROM video_uploads WHERE id = $1', [kimOther])).visibility, 'public', 'the legacy column still says public');
+        const page = await vreq(t.base, `/watch?v=${await watchOf(kimOther)}`, { cookie: kimCookie });
+        assert.strictEqual(page.status, 200);
+        assert.ok(/ovv-vis-badge--unlisted/.test(page.text), 'the badge shows the current link audience');
+        assert.ok(/name="visibility" value="unlisted" checked/.test(page.text), 'the current choice is picked in the editor');
+        assert.ok(!/name="visibility" value="public" checked/.test(page.text), 'Public is not picked');
+        // A title-only save from that editor keeps the link audience: it submits the
+        // picked radio and the form's own revision token, and publishes nothing.
+        const rev = (/name="aud_rev" value="([^"]+)"/.exec(page.text) || [])[1];
+        assert.ok(rev && rev.startsWith('link:'), `the form carries the current audience token (got ${rev})`);
+        const saved = await vreq(t.base, `/u/${kimOther}/manage`, { method: 'POST', cookie: kimCookie, form: { title: 'Cat on the stairs, renamed', visibility: 'unlisted', aud_rev: rev } });
+        assert.ok(saved.status >= 200 && saved.status < 400, `the save lands (${saved.status})`);
+        assert.strictEqual((await db.maybe("SELECT audience FROM shares WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [String(kimOther)])).audience, 'link', 'a title-only save does not publish the video');
+        assert.strictEqual((await db.maybe('SELECT title FROM video_uploads WHERE id = $1', [kimOther])).title, 'Cat on the stairs, renamed', 'the title saved');
+        // Restore the shared fixture for the checks that follow.
+        await db.exec("UPDATE shares SET audience = 'public' WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [String(kimOther)]);
+        await db.exec("UPDATE video_uploads SET title = 'Cat on the stairs' WHERE id = $1", [kimOther]);
+    });
+
     await check('a guest: one row of actions, the channel with its videos and Follow; no owner tools', async () => {
         const page = await vreq(t.base, path, { cookie: samCookie });
         assert.strictEqual(page.status, 200, 'unlisted: anyone with the link');
