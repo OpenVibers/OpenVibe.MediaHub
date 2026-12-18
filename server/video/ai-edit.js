@@ -85,8 +85,13 @@ function canonicalLang(v) {
  *  words, timings OR the source language sent to the translator changes it (02:18 -- a
  *  language-only correction must not reuse translations made from the old source language),
  *  so stale translations miss and idempotency keys rotate. */
+function sourceLangOf(ai) {
+    // One normalization for the revision hash AND the provider request (02:29):
+    // equivalent tags ('en', 'en-US', 'EN') are the same source language.
+    return String((ai && ai.language) || 'en').split('-')[0].toLowerCase() || 'en';
+}
 function transcriptRev(ai) {
-    return createHash('sha256').update(JSON.stringify({ segments: (ai && ai.segments) || [], language: (ai && ai.language) || '' })).digest('hex').slice(0, 16);
+    return createHash('sha256').update(JSON.stringify({ segments: (ai && ai.segments) || [], language: sourceLangOf(ai) })).digest('hex').slice(0, 16);
 }
 
 function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = console }) {
@@ -208,16 +213,23 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
         // (01:44) -- never from the caller's snapshot: a slow ask carrying an old transcript
         // revision must neither overwrite a newer pending job nor claim queued for a
         // revision that is no longer current. No stored row, no job.
+        // One snapshot for revision + cache row (02:29): separate reads could pair a
+        // fresh AI revision with a caption row read before a reanalysis committed
+        // (or the reverse) and acknowledge obsolete work. REPEATABLE READ holds both
+        // reads to the same instant.
         let rev;
         try {
-            const cur = await s.db.maybe('SELECT segments, language, updated_at FROM video_upload_ai WHERE upload_id = $1', [row.id]);
-            if (!cur) return null;
-            rev = transcriptRev({ segments: parse(cur.segments, []), language: cur.language });
+            const snap = await s.db.tx(async (t) => {
+                const cur = await t.maybe('SELECT segments, language FROM video_upload_ai WHERE upload_id = $1', [row.id]);
+                if (!cur) return null;
+                const r = transcriptRev({ segments: parse(cur.segments, []), language: cur.language });
+                const hit = await t.maybe("SELECT segments FROM video_upload_captions WHERE upload_id = $1 AND lang = $2 AND rev = $3 AND state = 'done'", [row.id, canon, r]);
+                return { rev: r, hit };
+            }, { isolation: 'repeatable read' });
+            if (!snap) return null;
+            rev = snap.rev;
+            if (snap.hit) return parse(snap.hit.segments, []);
         } catch { return null; }
-        try {
-            const hit = await s.db.maybe("SELECT segments FROM video_upload_captions WHERE upload_id = $1 AND lang = $2 AND rev = $3 AND state = 'done'", [row.id, canon, rev]);
-            if (hit) return parse(hit.segments, []);
-        } catch { /* cache read failed; queue below still applies */ }
         if (!enabled || !opts.mayQueue || !ai || !Array.isArray(ai.segments) || !ai.segments.length) return null;
         try {
             // Locked recheck through the write (01:52, hardened 02:08): the AI row is
@@ -246,12 +258,17 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
         // revision is queued, done at it is ready, anything else is rejected -- a lost race
         // against a newer revision must not surface as a successful queueing.
         try {
-            // Bound to the CURRENT AI revision (02:18): a reanalysis landing between the
-            // enqueue and this read makes the queued row stale work -- report rejected,
-            // never queued/ready for a revision that is no longer current.
-            const nowRow = await s.db.maybe('SELECT segments, language FROM video_upload_ai WHERE upload_id = $1', [row.id]);
-            if (!nowRow || transcriptRev({ segments: parse(nowRow.segments, []), language: nowRow.language }) !== rev) return null;
-            const left = await s.db.maybe('SELECT segments, state, rev FROM video_upload_captions WHERE upload_id = $1 AND lang = $2', [row.id, canon]);
+            // Bound to the CURRENT AI revision in ONE snapshot with the caption row
+            // (02:18, hardened 02:29): a reanalysis landing between the enqueue and
+            // this read makes the queued row stale work -- report rejected, never
+            // queued/ready for a revision that is no longer current.
+            const snap = await s.db.tx(async (t) => {
+                const nowRow = await t.maybe('SELECT segments, language FROM video_upload_ai WHERE upload_id = $1', [row.id]);
+                const left = await t.maybe('SELECT segments, state, rev FROM video_upload_captions WHERE upload_id = $1 AND lang = $2', [row.id, canon]);
+                return { nowRow, left };
+            }, { isolation: 'repeatable read' });
+            if (!snap.nowRow || transcriptRev({ segments: parse(snap.nowRow.segments, []), language: snap.nowRow.language }) !== rev) return null;
+            const left = snap.left;
             if (!left || left.rev !== rev) return null;
             if (left.state === 'done') return parse(left.segments, []);
             return left.state === 'pending' ? [] : null;
@@ -262,7 +279,7 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
      *  workflow's 120 texts per call), versioned by transcript revision. Null on any
      *  refusal or mismatched reply. Only the sweep's drain calls this — never a web GET. */
     async function translateChunked(uploadId, ai, canon, rev) {
-        const sourceLang = String((ai && ai.language) || 'en').split('-')[0] || 'en';
+        const sourceLang = sourceLangOf(ai);
         const segs = ((ai && ai.segments) || []).filter((x) => x && Number.isFinite(Number(x.start)) && Number.isFinite(Number(x.end)) && Number(x.end) > Number(x.start) && typeof x.text === 'string' && x.text.trim());
         if (!segs.length) return null;
         const out = segs.map((x) => ({ start: Number(x.start), end: Number(x.end), text: x.text }));

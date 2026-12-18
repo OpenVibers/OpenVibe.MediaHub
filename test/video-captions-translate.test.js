@@ -105,6 +105,8 @@ const { createAiEdit } = require('../server/video/ai-edit');
     const rev = aiEdit.transcriptRev(ai);
     assert.match(rev, /^[0-9a-f]{16}$/, 'revision is a short hash');
     assert.notStrictEqual(aiEdit.transcriptRev({ segments, language: 'de' }), rev, 'a language-only correction changes the revision (02:18)');
+    assert.strictEqual(aiEdit.transcriptRev({ segments, language: 'en-US' }), rev, 'equivalent English tags hash as the same source language (02:29)');
+    assert.strictEqual(aiEdit.transcriptRev({ segments, language: 'EN' }), rev, 'case variants hash as the same source language');
 
     // Cold + anonymous: nothing serves, nothing queues, no AI run.
     assert.strictEqual(await aiEdit.translationsFor(row, ai, 'es', { mayQueue: false }), null, 'anonymous cold ask queues nothing');
