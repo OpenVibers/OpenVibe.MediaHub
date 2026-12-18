@@ -278,13 +278,18 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
     /** Translate one upload's segments into lang through ai.translate (chunked at the
      *  workflow's 120 texts per call), versioned by transcript revision. Null on any
      *  refusal or mismatched reply. Only the sweep's drain calls this — never a web GET. */
-    async function translateChunked(uploadId, ai, canon, rev) {
+    const STALE_JOB = Symbol('stale-caption-job');
+    async function translateChunked(uploadId, ai, canon, rev, stillCurrent = null) {
         const sourceLang = sourceLangOf(ai);
         const segs = ((ai && ai.segments) || []).filter((x) => x && Number.isFinite(Number(x.start)) && Number.isFinite(Number(x.end)) && Number(x.end) > Number(x.start) && typeof x.text === 'string' && x.text.trim());
         if (!segs.length) return null;
         const out = segs.map((x) => ({ start: Number(x.start), end: Number(x.end), text: x.text }));
         try {
             for (let i = 0; i < out.length; i += 120) {
+                // Recheck immediately before EVERY dispatch (05:46): while an earlier
+                // chunk ran, the upload may have been removed or the transcript
+                // reanalysed -- the old transcript must not be sent on.
+                if (stillCurrent && !(await stillCurrent())) return STALE_JOB;
                 const chunk = out.slice(i, i + 120);
                 const r = await run(
                     { object_id: `video-upload:${uploadId}`, lang: canon, source_lang: sourceLang, texts: chunk.map((x) => x.text) },
@@ -327,13 +332,31 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
                 WHERE c.state = 'pending' AND u.state <> 'removed' AND u.status = 'ready' AND a.status = 'done' ORDER BY c.created_at ASC LIMIT 2`) || [];
         } catch { return 0; }
         const dropPending = (r) => s.db.query("DELETE FROM video_upload_captions WHERE upload_id = $1 AND lang = $2 AND rev = $3 AND state = 'pending'", [r.upload_id, r.lang, r.rev]).catch(() => {});
+        // One snapshot, current authorization + revision (05:46): upload still ready
+        // and not removed, AI row still done at the job's revision, caption row
+        // still pending at that revision. Any doubt fails closed.
+        const stillCurrent = async (r) => {
+            try {
+                const snap = await s.db.tx(async (t) => {
+                    const up = await t.maybe('SELECT status, state FROM video_uploads WHERE id = $1', [r.upload_id]);
+                    const aiRow = await t.maybe('SELECT segments, language, status FROM video_upload_ai WHERE upload_id = $1', [r.upload_id]);
+                    const cap = await t.maybe('SELECT rev, state FROM video_upload_captions WHERE upload_id = $1 AND lang = $2', [r.upload_id, r.lang]);
+                    return { up, aiRow, cap };
+                }, { isolation: 'repeatable read' });
+                if (!snap.up || snap.up.state === 'removed' || snap.up.status !== 'ready') return false;
+                if (!snap.aiRow || snap.aiRow.status !== 'done') return false;
+                if (transcriptRev({ segments: parse(snap.aiRow.segments, []), language: snap.aiRow.language }) !== r.rev) return false;
+                return !!(snap.cap && snap.cap.rev === r.rev && snap.cap.state === 'pending');
+            } catch { return false; }
+        };
         let done = 0;
         for (const r of rows) {
             if (r.upload_state === 'removed' || r.upload_status !== 'ready') { await dropPending(r); continue; }
             if (r.ai_status !== 'done') continue;
             const ai = { segments: parse(r.ai_segments, []), language: r.language };
             if (transcriptRev(ai) !== r.rev) { await dropPending(r); continue; }
-            const out = await translateChunked(r.upload_id, ai, String(r.lang), r.rev);
+            const out = await translateChunked(r.upload_id, ai, String(r.lang), r.rev, () => stillCurrent(r));
+            if (out === STALE_JOB) { await dropPending(r); continue; }
             if (!out) {
                 const attemptKey = `${r.upload_id}|${r.lang}|${r.rev}`;
                 const tries = (translateAttempts.get(attemptKey) || 0) + 1;

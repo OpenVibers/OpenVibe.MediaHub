@@ -18,20 +18,25 @@ const { createAiEdit } = require('../server/video/ai-edit');
     let flipArm = null;       // knob: land a newer revision between read and write (01:52)
     const db = {
         maybe: async (sql, [id, lang, rev]) => {
+            if (/FROM video_uploads/.test(sql)) {
+                const up = uploadStates.get(id) || {};
+                return { status: up.status || 'ready', state: up.state || 'active' };
+            }
             if (/FROM video_upload_ai/.test(sql)) {
                 if (flipArm && !flipArm.done) {
                     // Interleaving (01:52): this read returns the A snapshot, then B lands
                     // (newer AI row + its own pending job) before the caller's write.
                     flipArm.done = true;
-                    const snap = { segments: flipArm.snapshot.segments, language: flipArm.snapshot.language, updated_at: flipArm.snapshot.updated_at };
+                    const snap = { segments: flipArm.snapshot.segments, language: flipArm.snapshot.language, updated_at: flipArm.snapshot.updated_at, status: 'done' };
                     ais.set(flipArm.id, flipArm.current);
                     cache.set(`${flipArm.id}|${flipArm.lang}`, { segments: '[]', rev: flipArm.currentRev, state: 'pending' });
                     return snap;
                 }
                 const aiRow = ais.get(id);
-                return aiRow ? { segments: aiRow.segments, language: aiRow.language, updated_at: aiRow.updated_at } : null;
+                return aiRow ? { segments: aiRow.segments, language: aiRow.language, updated_at: aiRow.updated_at, status: (uploadStates.get(id) || {}).ai || 'done' } : null;
             }
             if (/SELECT segments, state, rev/.test(sql)) return cache.get(`${id}|${lang}`) || null;
+            if (/SELECT rev, state FROM video_upload_captions/.test(sql)) return cache.get(`${id}|${lang}`) || null;
             const h = cache.get(`${id}|${lang}`);
             return h && h.state === 'done' && (rev === undefined || h.rev === rev) ? h : null;
         },
@@ -78,12 +83,14 @@ const { createAiEdit } = require('../server/video/ai-edit');
         },
     };
     const runCalls = [];
+    let onRun = null;   // knob: act while a translate run is in flight (05:46 mid-drain recheck)
     const failLangs = new Set();   // languages whose translate runs always fail (bounded-retry knob)
     const fetchImpl = async (url, opts = {}) => {
         const json = (obj) => ({ ok: true, status: 200, json: async () => obj });
         if (String(url).includes('/oauth/token')) return json({ access_token: 'tok', token_type: 'Bearer', expires_in: 3600 });
         const body = JSON.parse(opts.body || '{}');
         runCalls.push(body);
+        if (onRun) onRun(body);
         if (failLangs.has(body.input.lang)) return { ok: false, status: 500, json: async () => ({ error: 'forced failure' }) };
         return json({ run: { id: `run-${runCalls.length}`, output: { translations: body.input.texts.map((t) => `ES:${t}`) } } });
     };
@@ -225,6 +232,22 @@ const { createAiEdit } = require('../server/video/ai-edit');
     assert.strictEqual(racedAsk, null, 'the losing interleaved ask reports rejected, not queued');
     assert.strictEqual(cache.get('vup_4|es').rev, rev2, 'the newer pending job was not overwritten by the losing ask');
     assert.strictEqual(cache.get('vup_4|es').state, 'pending', 'the newer job is still pending for the drain');
+
+    // Mid-drain recheck (05:46): the upload is removed while chunk 1 is translating;
+    // chunks 2-3 must never dispatch the old transcript, and the job drops stale.
+    {
+        assert.deepStrictEqual(await aiEdit.translationsFor(row, ai2, 'it', { mayQueue: true }), [], 'the mid-drain scenario queues ([] = queued)');
+        const runsBefore = runCalls.length;
+        onRun = () => { uploadStates.set('vup_1', { state: 'removed' }); };
+        const unrelatedPending = [...cache.entries()].filter(([k, v]) => v.state === 'pending' && k !== 'vup_1|it').length;
+        try {
+            assert.strictEqual(await aiEdit.drainTranslations(), unrelatedPending, 'only unrelated pending rows land; the removed upload\'s job drops stale mid-drain');
+        } finally { onRun = null; }
+        const itRuns = runCalls.slice(runsBefore).filter((c) => c.input.lang === 'it');
+        assert.ok(itRuns.length <= 1, `at most the chunk already in flight was spent on the removed upload (got ${itRuns.length} runs)`);
+        assert.strictEqual(cache.has('vup_1|it'), false, 'the stale mid-drain job was dropped');
+        uploadStates.delete('vup_1');
+    }
 
     console.log('video-captions-translate: canonical tags, revision versioning, GET queues never spends, bounded drain, warm serve, disabled');
 })().catch((e) => { console.error(e); process.exit(1); });
