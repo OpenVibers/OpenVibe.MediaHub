@@ -76,8 +76,7 @@ function createMediaClient({ config, fetchImpl = globalThis.fetch, log = console
                 return { ok: false, status: 502, code: 'media.unreachable', detail: 'OpenVibe.Network could not issue a Media token' };
             }
         }
-        // A caller-supplied Authorization (a viewer's token, M37 fix) rides as-is; the service
-        // token is only the fallback, never an override.
+        // A caller-supplied Authorization (a viewer's token) rides as-is; service token is fallback only.
         const h = { Accept: 'application/json', ...headers, ...(token ? { Authorization: `Bearer ${token}` } : {}) };
         let payload = body;
         if (json !== undefined) { payload = JSON.stringify(json); h['Content-Type'] = 'application/json'; }
@@ -181,9 +180,8 @@ function createMediaClient({ config, fetchImpl = globalThis.fetch, log = console
         watchResolve: (watchId) => call(`/${encodeURIComponent(String(watchId || ''))}`, { root: watch() }),
         /** A signed URL to read the VOD's file for `ttlS` seconds (private ones too): what OpenVibe.AI reads it through. */
         vodSignedUrl: (vodId, ttlS = 3600) => call(`/${Number(vodId)}/signed-url?ttl=${Number(ttlS)}`, { root: vods() }),
-        /** The captions track Media serves for a VOD in one language, as WebVTT text (M37).
-         *  With a viewer token it rides as the viewer (Media authorizes the audience itself);
-         *  without, the service read serves public items only. */
+        /** The captions track Media serves for a VOD in one language, as WebVTT text (M35 proxy read).
+         *  With a viewer token it rides as the viewer (Media authorizes the audience itself). */
         async vodCaptionsText(vodId, lang, token = null) {
             const headers = { Accept: 'text/vtt' };
             if (token) headers.Authorization = `Bearer ${token}`;

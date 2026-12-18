@@ -47,7 +47,7 @@ class LiveUnavailableError extends Error {
 }
 
 function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console } = {}) {
-    const cache = new Map();
+    const cache = new Map();   // url → { at, value }
     // (freshness proof rides on each fresh response itself, below -- never a shared marker)
 
     function hit(key) {
@@ -165,7 +165,12 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
             log.warn('[OpenVibe.Video] Live did not answer an owner call', err && err.name);
             throw new LiveUnavailableError('OpenVibe.Live did not answer; try again in a minute.');
         }
+        const freshProofP = path.includes('fresh=1') && res.headers && typeof res.headers.get === 'function'
+            ? String(res.headers.get('x-ov-fresh-read') || '') === '1' : false;
         const data = await res.json().catch(() => null);
+        if (path.includes('fresh=1') && data && typeof data === 'object') {
+            Object.defineProperty(data, '_freshProof', { value: freshProofP === true, enumerable: false });
+        }
         if (res.ok) return data || {};
         if (res.status >= 400 && res.status < 500) {
             throw new LiveRefusedError(res.status, (data && typeof data.error === 'string' && data.error.slice(0, 200)) || 'OpenVibe.Live refused that.');
@@ -192,10 +197,12 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
         forgetItem,
         /** The person's own view of one item (a private one they own or may moderate included); null when Live says 404. */
         async vodAs(token, id) {
-            try { return await asPerson(token, 'GET', `/api/vods/${id}`); } catch (err) { if (err.status === 404) return null; throw err; }
+            // Authenticated authority read (00:46): ?fresh=1 as the person -- Live bypasses
+            // its shared-read cache, records no view, and still applies the person's access.
+            try { return await asPerson(token, 'GET', `/api/vods/${id}?fresh=1`); } catch (err) { if (err.status === 404) return null; throw err; }
         },
         async clipAs(token, id) {
-            try { return await asPerson(token, 'GET', `/api/clips/${id}`); } catch (err) { if (err.status === 404) return null; throw err; }
+            try { return await asPerson(token, 'GET', `/api/clips/${id}?fresh=1`); } catch (err) { if (err.status === 404) return null; throw err; }
         },
         /** A private recording's moments, as its owner (the public read answers 404 for it). */
         async vodMemoriesAs(token, id) {

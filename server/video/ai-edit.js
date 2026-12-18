@@ -69,7 +69,7 @@ function highlightsOf(highlights) {
         .slice(0, 10);
 }
 
-/** Canonical capped language tag or null (M37): Intl canonical form, shape-checked. */
+/** Canonical capped language tag or null (M35): Intl canonical form, shape-checked. */
 function canonicalTag(v) {
     const raw = String(v || '').trim();
     if (!raw || raw.length > 35) return null;
@@ -182,9 +182,9 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
     }
 
     /**
-     * Languages AI has stored captions for one Media object (M37): the read-only langs
-     * probe behind translated transcript downloads. Returns [{ lang, source_lang }]
-     * canonicalized; [] on any failure (AI off, unreachable, refused).
+     * Languages AI has stored captions for one Media object (M35): the read-only langs
+     * probe behind MediaHub's VOD translation tracks. Returns [{ lang, source_lang }]
+     * canonicalized; [] on any failure (AI off, unreachable, refused) — source-only page.
      */
     async function objectCaptionLangs(objectId, viewerToken = null) {
         if (!enabled || !objectId) return [];
@@ -207,7 +207,10 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
                 const lang = canonicalTag(e && e.lang);
                 if (!lang || seen.has(lang)) continue;
                 seen.add(lang);
-                out.push({ lang, source_lang: canonicalTag(e && e.source_lang) || lang.split('-')[0] });
+                // Keep auto unknown (06:26): an unparseable declared source (auto) stays
+                // null -- falling back to the entry's own base promoted a Spanish
+                // translation (source_lang auto) over the verified French source.
+                out.push({ lang, source_lang: canonicalTag(e && e.source_lang) });
             }
             return out;
         } catch { return []; }
