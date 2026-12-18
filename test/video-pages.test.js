@@ -856,6 +856,50 @@ function countOccurrences(haystack, needle) {
         assert.ok(afterText.includes('Sitemap second'), 'the next request serves the newer snapshot');
     });
 
+    await check('a mixed channel keeps only its Live items day once its newer upload is revoked (re-check 18:11)', async () => {
+        const db = t.ctx.s.db;
+        const expire = async () => { const realNow = Date.now; Date.now = () => realNow() + 11 * 60 * 1000; try { await getVideo('/sitemap.xml'); } finally { Date.now = realNow; } };
+        const pollFor = async (needle) => { for (let i = 0; i < 60; i++) { const text = (await getVideo('/sitemap.xml')).text.replace(/&amp;/g, '&'); if (text.includes(needle)) return text; await new Promise((r) => setTimeout(r, 250)); } return null; };
+        const streamerDay = (xml) => { const m = /<loc>https:\/\/openvibe\.video\/@streamer<\/loc>(?:<lastmod>([^<]*)<\/lastmod>)?/.exec(xml || ''); return m && m[1] ? m[1] : null; };
+        // The channel's own day first, from its Live items alone ('streamer' owns the public recording).
+        await expire();
+        const baseline = await pollFor('/@streamer</loc>');
+        assert.ok(baseline, 'the streamer channel entry is in the sitemap');
+        const itemDay = streamerDay(baseline);
+        assert.ok(itemDay, 'the channel entry carries its Live items day');
+        const kim = t.network.addUser('streamer');
+        const cookie = t.signIn(kim);
+        const sameSite = { Cookie: cookie, Origin: 'https://openvibe.video', 'Sec-Fetch-Site': 'same-origin' };
+        const start = await request(t.base, '/api/v1/videos', 'openvibe.video', { method: 'POST', body: JSON.stringify({ title: 'Sitemap mixed channel', size: 10, content_type: 'video/mp4', name: 'v.mp4', visibility: 'public' }), headers: sameSite });
+        assert.strictEqual(start.status, 201, start.text);
+        const id = JSON.parse(start.text).upload.id;
+        await request(t.base, `/api/v1/videos/${id}/parts/1`, 'openvibe.video', { method: 'PUT', body: Buffer.alloc(10, 1), headers: { ...sameSite, 'Content-Type': 'application/octet-stream' } });
+        await request(t.base, `/api/v1/videos/${id}/complete`, 'openvibe.video', { method: 'POST', headers: sameSite });
+        for (let i = 0; i < 80; i++) { const row = await db.maybe('SELECT status, thumbnail_url FROM video_uploads WHERE id = $1', [id]); if (row && row.status === 'ready' && row.thumbnail_url) break; await new Promise((r) => setTimeout(r, 50)); }
+        // A newer day than the channel's Live items: while public, the upload advances the entry.
+        await db.query("UPDATE video_uploads SET ready_at = '2026-12-25T00:00:00.000Z' WHERE id = $1", [id]);
+        await expire();
+        const advanced = await pollFor('/@streamer</loc><lastmod>2026-12-25</lastmod>');
+        assert.ok(advanced, 'while public, the upload advanced the mixed channel entry');
+        // Sharing-only revocation (the legacy column still says public), then a request whose every
+        // rebuild check keeps failing -- forced with a counter stub: rebuild verdicts pass this
+        // upload, serve-time rechecks fail it, so the answer comes from the fail-closed fallback.
+        await db.query("UPDATE shares SET audience = 'people' WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [String(id)]);
+        const cuts = t.ctx.videoCuts;
+        const realEffective = cuts.effectivePublic;
+        let calls = 0;
+        try {
+            cuts.effectivePublic = async (row) => { if (String(row.id) !== String(id)) return realEffective(row); calls++; return calls % 2 === 0; };
+            const res = await getVideo('/sitemap.xml');
+            const text = res.text.replace(/&amp;/g, '&');
+            assert.ok(!text.includes(`/u/${id}</loc>`) && !text.includes('Sitemap mixed channel'), 'the revoked upload is gone');
+            assert.strictEqual(streamerDay(text), itemDay, 'the mixed channel keeps only its Live items day, not the revoked upload\'s newer day');
+        } finally {
+            cuts.effectivePublic = realEffective;
+            await db.query("UPDATE shares SET audience = 'public' WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [String(id)]);
+        }
+    });
+
     await check('a category page lists its recordings from Search, with the thumbnails Live has', async () => {
         const r = await getVideo('/category/gaming');
         assert.strictEqual(r.status, 200);

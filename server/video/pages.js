@@ -2609,7 +2609,14 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
                 fresh = sitemapCache;
             }
             if (fresh.uploads.length && !await uploadsStillPublic(fresh.uploads)) {
-                return sendXml(seo.sitemapXml(fresh.urls.filter((u) => !u.upload && !u.uploadOnly)));
+                // Fail-closed fallback (re-check 18:11): uploads and upload-only channels go, and a
+                // mixed channel's lastmod is rebuilt from Live items only -- this snapshot may carry
+                // a revoked upload's newer day, which no verified read has confirmed.
+                const kept = fresh.urls.filter((u) => !u.upload && !u.uploadOnly).map((u) => {
+                    const name = /\/@([A-Za-z0-9_]{1,32})$/.exec(String(u.loc || ''));
+                    return name && fresh.itemDays && fresh.itemDays.has(name[1]) ? { ...u, lastmod: fresh.itemDays.get(name[1]) } : u;
+                });
+                return sendXml(seo.sitemapXml(kept));
             }
             return sendXml(fresh.xml);
         }
@@ -2641,6 +2648,7 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
             const d = day(it.created_at);
             if (!channels.has(u) || (d && d > channels.get(u))) channels.set(u, d);
         }
+        const itemDays = new Map(channels);   // the Live-items-only days, before uploads advance any channel (re-check 18:11)
         const uploadChannels = new Set();
         for (const x of published) {
             const u = x.owner_username;
@@ -2720,7 +2728,7 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
             clearTimeout(timer);
             for (const rows of found) if (rows) urls.push(...rows);
         } catch { /* moments are best-effort discovery; the watch pages above stand */ }
-        sitemapCache = { at: Date.now(), xml: seo.sitemapXml(urls), uploads: published, urls };
+        sitemapCache = { at: Date.now(), xml: seo.sitemapXml(urls), uploads: published, urls, itemDays };
         return sitemapCache;
     }
 
