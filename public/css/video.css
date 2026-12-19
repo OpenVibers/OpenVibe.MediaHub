@@ -1181,6 +1181,26 @@ html[data-ov-motion=off] .ovv-follow--pop { animation: none; }
   #ov-footer a, .ovv-chips a, .ovv-dl-format, .ovv-btn--small, .ovv-search input[type=search], .ovv-channel-name { display: inline-flex; align-items: center; min-height: 44px; }
 }
 
-/* The shared timeline bar under the player (M24): ov-timeline on the wrap's black ground. */
-.ovv-timelinebar { border-radius: inherit; padding: 2px 12px 10px; }
-.ovv-timelinebar .ovtl-trackwrap { padding-top: 40px; }
+/* Watch/clip timeline replaces the Shared scrubber inside the same player bar. */
+.ovv-timelinebar[hidden] { display: none; }
+.ovv-timelinebar .ovtl-trackwrap { padding: 0 2px; }
+.ovv-timelinebar .ovtl-times { display: none; }
+.ovv-timeline-status { display: flex; justify-content: space-between; gap: 8px; min-height: 1.25rem; padding: 0 2px; color: #fff; font-size: 0.75rem; }
+.ovv-timeline-status .ovtl-behind { margin-inline-start: auto; color: inherit; white-space: nowrap; }
+.ovv-timeline-chapter { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ov-player-row:has(.ovv-timeline-menu) { position: relative; }
+.ovv-timeline-menu { flex: none; }
+.ovv-timeline-menu summary { display: grid; place-items: center; width: 30px; height: 32px; border-radius: 6px; color: #fff; font: bold 21px/1 system-ui; cursor: pointer; list-style: none; }
+.ovv-timeline-menu summary::-webkit-details-marker { display: none; }
+.ovv-timeline-menu summary:hover, .ovv-timeline-menu summary:focus-visible { background: #ffffff26; }
+.ovv-timeline-menu summary:focus-visible { outline: 2px solid #fff; outline-offset: -2px; }
+.ovv-timeline-menu .ovtl-controls {
+  position: absolute; z-index: 5; inset-inline-start: 0; inset-block-end: calc(100% + 6px);
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 3px;
+  box-sizing: border-box; width: min(100%, 16rem); max-height: min(8.5rem, 50vh); overflow: auto; padding: 5px;
+  border-radius: 8px; background: var(--bg-card, #192338); color: var(--text-primary, #fff); box-shadow: 0 4px 18px #0009;
+}
+.ovv-timeline-menu:not([open]) .ovtl-controls { display: none; }
+.ovv-timeline-menu .ovtl-btn { justify-content: flex-start; min-height: 36px; padding: 4px 7px; font-size: 0.75rem; }
+.ov-player.is-idle:has(.ovv-timeline-menu[open], .ovv-timelinebar .ovtl.is-scrubbing) .ov-player-bar,
+.ov-player.is-idle:has(.ovv-timeline-menu[open], .ovv-timelinebar .ovtl.is-scrubbing) .ov-player-bar > * { opacity: 1; pointer-events: auto; transform: none; }

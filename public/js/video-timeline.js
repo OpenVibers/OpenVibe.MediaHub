@@ -1,7 +1,6 @@
-/* OpenVibe.Video — the shared timeline bar under the watch/clip player (M24, plan-dvr §4):
- * ov-timeline (openvibe-shared) bound to the <video>, so hover previews, touch scrubbing and
- * the seek buttons are the same control as everywhere else. The native controls stay for
- * play/volume/fullscreen; this bar is the seek surface.
+/* OpenVibe.Video — one seek surface in the watch/clip player:
+ * keep the Shared player's other controls, but replace its basic scrubber with the richer
+ * Shared timeline. If enhancement is unavailable, the native or basic scrubber still works.
  *
  * Times are elapsed milliseconds on the media object, anchored at the video's own zero, so
  * bindVideo maps currentTime straight across. The D17 timeline snapshot behind the same URL
@@ -83,10 +82,68 @@
         } catch { return src; }
     }
 
+    function playerControls(video) {
+        const player = video.closest('.ov-player');
+        const basic = player && player.querySelector('.ov-player-bar > .ov-player-scrub');
+        const row = player && player.querySelector('.ov-player-bar > .ov-player-row');
+        return basic && row ? { basic, row } : null;
+    }
+
+    function placeTimeline(host, slot) {
+        const actions = host.querySelector('.ovtl-controls');
+        const remaining = host.querySelector('.ovtl-behind');
+        const slider = host.querySelector('.ovtl-track');
+        if (!actions || !remaining || !slider) return null;
+
+        const status = document.createElement('div');
+        status.className = 'ovv-timeline-status';
+        const currentChapter = document.createElement('span');
+        currentChapter.className = 'ovv-timeline-chapter';
+        currentChapter.hidden = true;
+        status.append(currentChapter, remaining);
+        host.prepend(status);
+
+        // Retain the timeline's own handlers, disabled states, and copy/share feedback.
+        const menu = document.createElement('details');
+        menu.className = 'ovv-timeline-menu';
+        const summary = document.createElement('summary');
+        summary.setAttribute('aria-label', 'Timeline options');
+        summary.title = 'Timeline options';
+        const icon = document.createElement('span');
+        icon.setAttribute('aria-hidden', 'true');
+        icon.textContent = '⋯';
+        summary.appendChild(icon);
+        actions.setAttribute('aria-label', 'Timeline actions');
+        actions.setAttribute('role', 'group');
+        menu.append(summary, actions);
+        menu.addEventListener('keydown', (event) => {
+            // The player handles Space and arrows globally; native details/buttons own them here.
+            if (event.key === 'Escape' && menu.open) {
+                event.preventDefault();
+                menu.open = false;
+                summary.focus();
+            }
+            event.stopPropagation();
+        });
+        // Already handled by ov-timeline. Do not let Shared player seek again on the same key.
+        host.addEventListener('keydown', (event) => { if (event.defaultPrevented) event.stopPropagation(); });
+
+        const wasFocused = document.activeElement === slot.basic;
+        slot.row.insertBefore(menu, slot.row.querySelector('.ov-player-spacer'));
+        slot.basic.replaceWith(host);
+        host.hidden = false;
+        if (wasFocused) slider.focus();
+        return (label) => {
+            currentChapter.textContent = label ? `Chapter: ${label}` : '';
+            currentChapter.title = currentChapter.textContent;
+            currentChapter.hidden = !label;
+        };
+    }
+
     function mount(barEl) {
-        if (barEl.dataset.ovvTimelineMounted || !window.OpenVibeTimeline) return;
+        if (barEl.dataset.ovvTimelineMounted || !window.OpenVibeTimeline || !window.OpenVibePlayer) return;
         const wrap = barEl.closest('.ovv-player-wrap');
-        const video = (wrap && wrap.querySelector('video[data-ov-player]')) || document.querySelector('video[data-ov-player]');
+        const video = wrap && wrap.querySelector('video[data-ov-player]');
         if (!video) return;
         barEl.dataset.ovvTimelineMounted = '1';
         const framesUrl = barEl.getAttribute('data-ovv-frames-url') || '';
@@ -101,6 +158,14 @@
         let serverGaps = null;
         let serverMarkers = null;
         let serverBroadcast = null;
+        let showChapter = null, chapterStops = [];
+        function paintChapter() {
+            if (!showChapter || !tl) return;
+            const at = tl.position();
+            let i = chapterStops.length - 1;
+            while (i >= 0 && chapterStops[i].at > at) i--;
+            showChapter(i >= 0 ? chapterStops[i].label : '');
+        }
 
         // The reconnecting chip over the last frame (M27): shown while the playhead sits in a
         // snapshot gap, naming the reason and the wait left in it. Created once per player.
@@ -116,9 +181,9 @@
             chip.textContent = 'Reconnecting… ';
             chip.appendChild(overlayText);
             overlay.appendChild(chip);
-            const videoEl = wrap.querySelector('video[data-ov-player]');
-            if (videoEl && videoEl.nextSibling) wrap.insertBefore(overlay, videoEl.nextSibling);
-            else wrap.appendChild(overlay);
+            // Shared wraps video before this runs; the next sibling belongs to that player,
+            // not the outer MediaHub wrapper. Keeping it inside also covers fullscreen.
+            video.after(overlay);
         }
         const GAP_WORDS = { restart: 'Stream restarted', network: 'Network lost', away: 'Unreachable', unavailable: 'No recording there' };
         function paintOverlay() {
@@ -148,6 +213,8 @@
             const durationMs = Number.isFinite(video.duration) && video.duration > 0 ? video.duration * 1000 : 0;
             if (!durationMs) return;
             if (!tl) {
+                const slot = playerControls(video);
+                if (!slot) return; // No second seek bar alongside the native or basic player.
                 // M29: resume is keyed to the broadcast (the timeline's object id, from its URL), not
                 // the part — except a shared ?t= link, which always wins over the remembered place.
                 const hasT = /[?&]t=/.test(location.search);
@@ -169,17 +236,29 @@
                         if (action === 'golive') tl.seek(durationMs, 'button');
                     },
                 });
+                showChapter = placeTimeline(barEl, slot);
+                if (!showChapter) {
+                    tl.destroy();
+                    tl = null;
+                    return;
+                }
                 tl.bindVideo(video, { startMs: 0 });
                 if (!hasT && tl.position() > (video.currentTime || 0) * 1000 + 1000 && tl.position() < durationMs - 2000) {
                     try { video.currentTime = tl.position() / 1000; } catch { /* metadata still settling */ }
                 }
+                // The live-oriented timeline defaults to the far edge without an explicit position.
+                // Before a paused VOD's first timeupdate, its chapter and remaining time must already be correct.
+                tl.setPosition((video.currentTime || 0) * 1000);
                 video.addEventListener('timeupdate', () => {
+                    paintChapter();
                     if (video.playbackRate !== 1 && video.duration && video.currentTime >= video.duration - 0.5) video.playbackRate = 1;
                     if (currentGap) paintOverlay();
                 });
             } else {
                 tl.setTimeline(timelineObj(durationMs));
             }
+            chapterStops = tl.chapters();
+            paintChapter();
         }
 
         // A sheet's true grid comes from the image itself (08:35): guessing cols from the
@@ -279,5 +358,7 @@
         loadFrames(true);
     }
 
-    document.querySelectorAll('[data-ovv-timeline]').forEach(mount);
+    const mountAll = () => document.querySelectorAll('[data-ovv-timeline]').forEach(mount);
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mountAll, { once: true });
+    else mountAll();
 })();
