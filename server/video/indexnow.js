@@ -25,12 +25,14 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
     // resolves through -- announcements must not ignore them (20:53).
     async function storedChaptersOf(vodId) {
         if (!s || !s.db || !s.db.maybe) return null;
-        try {
-            const row = await s.db.maybe('SELECT chapters FROM video_chapters WHERE vod_id = $1', [Number(vodId)]);
-            if (!row) return null;
-            const rows = typeof row.chapters === 'string' ? JSON.parse(row.chapters) : row.chapters;
-            return Array.isArray(rows) && rows.length ? rows : null;
-        } catch { return null; }
+        // A FAILED read throws (never 'no override'): falling back to the automatic
+        // chapters would announce moments the creator's stored chapters withhold.
+        // Callers treat a throw as withhold-the-moments. No row / empty is a
+        // legitimate 'no override' and still resolves the automatic chapters.
+        const row = await s.db.maybe('SELECT chapters FROM video_chapters WHERE vod_id = $1', [Number(vodId)]);
+        if (!row) return null;
+        const rows = typeof row.chapters === 'string' ? JSON.parse(row.chapters) : row.chapters;
+        return Array.isArray(rows) && rows.length ? rows : null;
     }
     let running = false;
     let timer = null;
@@ -116,8 +118,14 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
                     const sourceData = await live.currentVod(clipVodId).catch(() => null);
                     const sourceVod = sourceData && sourceData.vod;
                     if (!sourceVod || sourceVod.visibility !== 'public') continue;
-                    const resolved = await resolveChapters({ id: String(clipVodId), vod: sourceVod, live, chat: { streamEvents: async () => [] }, own: false, asPerson: null, stored: await storedChaptersOf(clipVodId) }).catch(() => null);
-                    momentRows = clipChaptersOf(resolved && resolved.chapters, freshItem).slice(0, 200);
+                    let stored = null;
+                    let overrideFailed = false;
+                    try { stored = await storedChaptersOf(clipVodId); } catch (err) {
+                        overrideFailed = true;
+                        log.warn(`[Video IndexNow] the creator chapter override for ${clipVodId} could not be read, withholding its moments: ${(err && err.message) || err}`);
+                    }
+                    const resolved = overrideFailed ? null : await resolveChapters({ id: String(clipVodId), vod: sourceVod, live, chat: { streamEvents: async () => [] }, own: false, asPerson: null, stored }).catch(() => null);
+                    momentRows = overrideFailed ? [] : clipChaptersOf(resolved && resolved.chapters, freshItem).slice(0, 200);
                 }
                 const itemUrls = [`${base}${path}`];
                 if (it.kind === 'clip') {
@@ -223,7 +231,13 @@ function createVideoIndexNow({ config, live, indexnow, log = console, intervalMs
                     const sourceData = await live.currentVod(Number(clip.vod_id)).catch(() => null);
                     const sourceVod = sourceData && sourceData.vod;
                     if (!sourceVod || sourceVod.visibility !== 'public') return null;
-                    const resolved = await resolveChapters({ id: String(Number(clip.vod_id)), vod: sourceVod, live: liveNow, chat: { streamEvents: async () => [] }, own: false, asPerson: null, stored: await storedChaptersOf(Number(clip.vod_id)) }).catch(() => null);
+                    let stored = null;
+                    try { stored = await storedChaptersOf(Number(clip.vod_id)); } catch {
+                        // Failed override read: withhold the moments, keep the
+                        // confirmed-public bare watch URL, retry next sweep.
+                        return { clip, sourceVod, rows: [], complete: false, lookupFailed: true };
+                    }
+                    const resolved = await resolveChapters({ id: String(Number(clip.vod_id)), vod: sourceVod, live: liveNow, chat: { streamEvents: async () => [] }, own: false, asPerson: null, stored }).catch(() => null);
                     // A FAILED lookup is not ineligibility (#705 01:52): the pair above is
                     // confirmed public, so the bare watch URL still announces (rows empty,
                     // lookupFailed marks it unremembered so a later sweep retries moments).

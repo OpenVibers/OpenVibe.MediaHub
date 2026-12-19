@@ -669,10 +669,9 @@ function request(base, path, host) {
         live.vodMemories = async () => ({ memories: [{ offset_seconds: 10, description: 'Intro setup' }] });
         live.agentSteps = async () => null;
         // Stored-chapter reads work for eligibility, then fail; and from then on the
-        // resolver's own id check throws, so every send-time chapter lookup FAILS outright
-        // (storedChaptersOf itself swallows its error and falls back to the automatic
-        // sources -- the throw is what makes the lookup failed, not empty). The clip is
-        // confirmed public throughout.
+        // resolver's own id check throws, so every send-time chapter lookup FAILS outright.
+        // (A failed override read now withholds moments itself; the id throw keeps this
+        // the failed-lookup case.) The clip is confirmed public throughout.
         let storedReads = 0;
         live.isId = (x) => { if (storedReads > 1) throw new Error('chapter lookup down'); return /^\d+$/.test(String(x || '')); };
         const s = { db: { maybe: async () => {
@@ -688,6 +687,43 @@ function request(base, path, host) {
         assert.ok(indexnow.pinged.includes('https://openvibe.video/watch?v=w991'), 'the plain watch URL rides');
         assert.ok(indexnow.pinged.includes('https://openvibe.video/@clipper'), 'and the channel page');
         assert.ok(!indexnow.pinged.some((u) => u.includes('&t=')), 'no moment URLs fabricate from a failed lookup');
+    });
+
+    await check('a refused creator-override read withholds automatic moments, never falls back to them', async () => {
+        const feeds = { vods: [], clips: [] };
+        const live = fakeLive(feeds);
+        live.currentClip = async (id) => ({ clip: { id: Number(id), vod_id: 101, start_time: 5, end_time: 15, duration_seconds: 10, visibility: 'public' } });
+        live.currentVod = async (id) => ({ vod: { id: Number(id), duration_seconds: 45, visibility: 'public' } });
+        // Automatic moments exist and WOULD announce if the failed override read were
+        // mistaken for 'no override':
+        live.vodMemories = async () => ({ memories: [{ offset_seconds: 10, description: 'Intro setup' }] });
+        live.agentSteps = async () => null;
+        live.isId = (x) => /^\d+$/.test(String(x || ''));
+        const s = { db: { maybe: async () => { throw new Error('chapters store refused'); } } };
+        const indexnow = fakeIndexNow();
+        const v = createVideoIndexNow({ config, live, indexnow, log: quiet, s, recheckDelayMs: 0 });
+        assert.deepStrictEqual(await v.sweep(), { pinged: 0 }, 'prime');
+        feeds.clips.unshift({ kind: 'clip', id: 992, watch_id: 'w992', title: 'clip 992', channel: { username: 'clipper' } });
+        assert.deepStrictEqual(await v.sweep(), { pinged: 1 }, 'the confirmed-public clip still announces bare');
+        assert.ok(indexnow.pinged.includes('https://openvibe.video/watch?v=w992'), 'bare watch URL announces');
+        assert.ok(!indexnow.pinged.some((u) => u.includes('&t=')), 'no automatic moments publish on a failed override read');
+    });
+
+    await check('a malformed stored-chapters value also withholds (failed read, not no override)', async () => {
+        const feeds = { vods: [], clips: [] };
+        const live = fakeLive(feeds);
+        live.currentClip = async (id) => ({ clip: { id: Number(id), vod_id: 101, start_time: 5, end_time: 15, duration_seconds: 10, visibility: 'public' } });
+        live.currentVod = async (id) => ({ vod: { id: Number(id), duration_seconds: 45, visibility: 'public' } });
+        live.vodMemories = async () => ({ memories: [{ offset_seconds: 10, description: 'Intro setup' }] });
+        live.agentSteps = async () => null;
+        live.isId = (x) => /^\d+$/.test(String(x || ''));
+        const s = { db: { maybe: async () => ({ chapters: 'not json{' }) } };
+        const indexnow = fakeIndexNow();
+        const v = createVideoIndexNow({ config, live, indexnow, log: quiet, s, recheckDelayMs: 0 });
+        assert.deepStrictEqual(await v.sweep(), { pinged: 0 }, 'prime');
+        feeds.clips.unshift({ kind: 'clip', id: 993, watch_id: 'w993', title: 'clip 993', channel: { username: 'clipper' } });
+        assert.deepStrictEqual(await v.sweep(), { pinged: 1 }, 'the confirmed-public clip still announces bare');
+        assert.ok(!indexnow.pinged.some((u) => u.includes('&t=')), 'no moments publish on malformed stored chapters');
     });
 
     await check('a stale feed watch ID does not re-submit the same verified URLs next sweep (01:52)', async () => {
