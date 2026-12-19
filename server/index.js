@@ -44,7 +44,7 @@ async function start() {
     // New watch pages on openvibe.video reach search engines (server/video/indexnow.js; off without INDEXNOW_KEY).
     const { createVideoIndexNow } = require('./video/indexnow');
     const { createLiveClient } = require('./video/live-client');
-    const videoIndexNow = createVideoIndexNow({ config, live: createLiveClient({ config, fetchImpl: ctx.fetchImpl, log: ctx.log }), indexnow: ctx.indexnow, log: ctx.log });
+    const videoIndexNow = createVideoIndexNow({ config, live: createLiveClient({ config, fetchImpl: ctx.fetchImpl, log: ctx.log }), indexnow: ctx.indexnow, log: ctx.log, s: ctx.s });
     videoIndexNow.start();
     // OpenVibe.Pics: signed-out pictures nobody has viewed for MEDIAHUB_PICS_ANONYMOUS_IDLE_DAYS go, hourly (only while
     // signed-out uploads are on; account pictures stay until their owner deletes them).
@@ -63,8 +63,9 @@ async function start() {
     // The bin (server/drive/bin.js): files binned more than 30 days ago are purged, hourly, in batches of 200.
     const binPurge = require('./drive/bin').createBinPurge({ drive: ctx.drive, log: ctx.log });
     binPurge.start();
-    // OpenVibe.Video's AI edit (server/video/ai-edit.js): captions, chapters and a summary for finished uploads.
-    if (ctx.videoAi.enabled) {
+    // OpenVibe.Video's AI edit and durable upload announcements (server/video/ai-edit.js): captions,
+    // chapters and a summary for finished uploads; upload IndexNow announcements drain even when AI is off.
+    if (ctx.videoAi.enabled || (ctx.indexnow && ctx.indexnow.enabled)) {
         const aiTimer = setInterval(() => { ctx.videoAi.sweep().catch((err) => console.warn('[OpenVibe.Video] AI sweep failed:', err && err.message)); }, 3 * 60_000);
         aiTimer.unref();
         timers.push(aiTimer);

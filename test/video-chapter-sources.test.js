@@ -24,7 +24,7 @@ function request(base, path, host) {
 
 function jsonResponse(body, status = 200, freshProof = false) {
     // The real Live producer stamps x-ov-fresh-read: 1 on a ?fresh=1 authority read (Live
-    // #1509); the fixture models it so per-response proof gates see a valid producer.
+    // #1509, #1527); the fixture models it so per-response proof gates see a valid producer.
     const headers = { 'content-type': 'application/json' };
     if (freshProof) headers['x-ov-fresh-read'] = '1';
     return new Response(JSON.stringify(body), { status, headers });
@@ -50,28 +50,28 @@ const vod = {
             const p = u.pathname;
             if (p === '/api/vods/501') return jsonResponse({ vod, clips: [] }, 200, u.searchParams.get('fresh') === '1' && !state.proofMissing);
             if (p === '/api/vods/502') return jsonResponse({ vod: vod2, clips: [] }, 200, u.searchParams.get('fresh') === '1' && !state.proofMissing);
-            if (p === '/api/vods/502/memories') return jsonResponse({ memories: [{ offset_seconds: 15, description: 'Only AI chapter' }] });
+            if (p === '/api/vods/502/memories') return jsonResponse({ memories: [{ offset_seconds: 15, description: 'Only AI chapter' }] }, 200, u.searchParams.get('fresh') === '1' && !state.proofMissing);
             if (p === '/api/vods/503') return jsonResponse({ vod: vod3, clips: [] }, 200, u.searchParams.get('fresh') === '1' && !state.proofMissing);
-            if (p === '/api/vods/503/memories') return jsonResponse({ memories: [{ offset_seconds: 25, description: 'AI fallback moment' }] });
+            if (p === '/api/vods/503/memories') return jsonResponse({ memories: [{ offset_seconds: 25, description: 'AI fallback moment' }] }, 200, u.searchParams.get('fresh') === '1' && !state.proofMissing);
             if (p === '/api/vods/503/agent-steps') return jsonResponse({ task: 'Fix checkout', steps: [
                 { offset_seconds: 5, title: 'Agent setup', status: 'started' },
                 { offset_seconds: 45, title: 'A failed test', status: 'failed' },
                 { offset_seconds: 150, title: 'Agent check', status: 'started' },
-            ] });
-            if (p === '/api/rundown/e/2003') return jsonResponse({ episode: { chapters: [{ sec: 70, title: 'Rundown topic: the plan' }] } });
+            ] }, 200, u.searchParams.get('fresh') === '1' && !state.proofMissing);
+            if (p === '/api/rundown/e/2003') return jsonResponse({ episode: { chapters: [{ sec: 70, title: 'Rundown topic: the plan' }] } }, 200, u.searchParams.get('fresh') === '1' && !state.proofMissing);
             if (p === '/api/chat/2003/events') return jsonResponse({ stream_id: 2003, events: [{ id: 9, kind: 'source', from_source: 'camera', to_source: 'screen', timestamp: '2026-10-12T09:32:10Z' }] });
             if (p === '/api/chat/2003/replay') return jsonResponse({ messages: [] });
             if (p === '/api/rundown/e/2002' || p === '/api/chat/2002/events' || p === '/api/chat/2002/replay') return jsonResponse({ error: 'down' }, 503);
             if (p === '/api/vods/501/memories') return jsonResponse({ memories: [
                 { offset_seconds: 20, description: 'AI opening — heard: "hello"' },
                 { offset_seconds: 160, description: 'AI demo' },
-            ] });
+            ] }, 200, u.searchParams.get('fresh') === '1' && !state.proofMissing);
             if (p === '/api/rundown/e/2001') {
                 if (state.rundownDown) return jsonResponse({ error: 'down' }, 503);
                 return jsonResponse({ episode: { stream_id: 2001, chapters: [
                     { sec: 70, title: 'Rundown topic: the plan' },
                     { sec: 220, title: 'Rundown topic: the next build' },
-                ] } });
+                ] } }, 200, u.searchParams.get('fresh') === '1' && !state.proofMissing);
             }
             if (p === '/api/chat/2001/events') {
                 if (state.eventsDown) return jsonResponse({ error: 'down' }, 503);
