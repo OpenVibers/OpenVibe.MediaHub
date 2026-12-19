@@ -587,6 +587,7 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
         const effPublic = await effectivePublic(row);
         const listed = ready && row.state === 'active' && effPublic;
         const channel = row.owner_username;
+        const ownerSubject = ownerSubjectOf(row.owner);
         // What this video is (the market outcomes): an upload, the day it was uploaded, how long it is, how many people
         // watched it. The channel is in the byline under the title.
         const what = whatItIs({
@@ -785,7 +786,7 @@ ${titleLine('Upload', row.title)}
 ${momentStrip(moment)}
 ${ownerBar}
 <div class="ovv-head-row">
-${channel ? html`<div class="ovv-byline"><a class="ovv-avatar" href="/@${channel}" aria-hidden="true" tabindex="-1">${channel.slice(0, 1).toUpperCase()}${/^[A-Za-z0-9_]{1,32}$/.test(channel) ? html`<img src="${ctx.config.networkUrl}/avatar/${channel}" alt="" loading="lazy">` : ''}</a><div class="ovv-byline-text"><a class="ovv-channel-name" href="/@${channel}"${markAttr({ username: channel })}>@${channel}</a><span class="ovv-meta">${channelCount > 48 ? '48+ videos' : `${channelCount} ${channelCount === 1 ? 'video' : 'videos'}`}<span data-ovv-followers="${channel}" hidden></span></span></div>${own ? '' : html`<a class="ovv-btn ovv-follow" href="${livePublic}/@${channel}" data-ovv-follow="${channel}" title="Follow @${channel}"><i class="ovg-fill" data-ov-icon="plus" aria-hidden="true"></i> <span class="ovv-follow-w">Follow</span></a>`}</div>` : ''}
+${channel ? html`<div class="ovv-byline"><a class="ovv-avatar" href="/@${channel}" aria-hidden="true" tabindex="-1">${channel.slice(0, 1).toUpperCase()}${ownerSubject ? html`<img src="${ctx.config.networkUrl}/avatar/u/${ownerSubject}" alt="" loading="lazy">` : /^[A-Za-z0-9_]{1,32}$/.test(channel) ? html`<img src="${ctx.config.networkUrl}/avatar/${channel}" alt="" loading="lazy">` : ''}</a><div class="ovv-byline-text"><a class="ovv-channel-name" href="/@${channel}"${markAttr({ username: channel })}>@${channel}</a><span class="ovv-meta">${channelCount > 48 ? '48+ videos' : `${channelCount} ${channelCount === 1 ? 'video' : 'videos'}`}<span data-ovv-followers="${channel}" hidden></span></span></div>${own ? '' : html`<a class="ovv-btn ovv-follow" href="${livePublic}/@${channel}" data-ovv-follow="${channel}" title="Follow @${channel}"><i class="ovg-fill" data-ov-icon="plus" aria-hidden="true"></i> <span class="ovv-follow-w">Follow</span></a>`}</div>` : ''}
 ${ready ? html`<div class="ovv-actions-shell"><div class="ovv-actions">${likes ? likeButton(likes, 'upload', row.seq) : ''}${saveForm}${raw(shareButton({ cls: 'ovv-btn', url: `${ctx.config.video.url}${watchPath}`, title: row.title, text: about, image: thumb || '', timeFrom: vod ? '.ovv-player' : null, kind: 'video', id: row.id }))}${dlMenu}${clipForm}${bestClipForm}${watchMore({ path: watchPath, kind: 'video', items: [], extras: html`${vod ? partyLink(watchPath, row.title, vod) : ''}${raw(askAgent({ text: `About the video “${row.title}” on OpenVibe.Video (${ctx.config.video.url}${watchPath}): ` }))}` })}</div></div>` : ''}
 </div>
 </div>
@@ -1219,10 +1220,16 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
         return card({
             href: x.watch_id ? `/watch?v=${x.watch_id}` : `/u/${x.id}`, thumb: httpsUrl(x.thumbnail_url), title: x.title,
             channel: x.owner_username || null, channelHref: x.owner_username ? `/@${x.owner_username}` : null,
+            subject: ownerSubjectOf(x.owner),
             duration: x.duration_seconds ? durationLabel(x.duration_seconds) : null,
             date: dateLabel(x.ready_at || x.created_at) || null, iso: x.ready_at || x.created_at || null,
         });
     }
 }
 
-module.exports = { createUploadApi, mountUploadPages, REASON_TEXT };
+function ownerSubjectOf(owner) {
+    const s = String(owner || '').replace(/^user:/, '');
+    return /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(s) ? s : null;
+}
+
+module.exports = { createUploadApi, mountUploadPages, REASON_TEXT, ownerSubjectOf };
