@@ -277,6 +277,19 @@ const OUTPUT = {
     const db = t.ctx.s.db;
     const postChapters = (uploadId, chapters_text) => vreq(t.base, `/u/${uploadId}/chapters`, { method: 'POST', cookie: kimCookie, form: { chapters_text } });
     const queueFor = (uploadId) => db.maybe('SELECT state, attempts, next_at FROM video_upload_announce WHERE upload_id = $1', [uploadId]);
+    // Fail a real SQL statement on the same SDK transaction and non-owner app role,
+    // only at the outbox insert. This also works against native PostgreSQL without DDL rights.
+    async function withFailedQueueWrite(run) {
+        const tx = db.tx;
+        db.tx = (fn, options) => tx((q) => {
+            const query = q.query.bind(q);
+            q.query = (sql, params) => /^INSERT INTO video_upload_announce\b/.test(sql)
+                ? query('SELECT 1 / $1::integer', [0]) : query(sql, params);
+            return fn(q);
+        }, options);
+        try { return await run(); } finally { db.tx = tx; }
+    }
+
 
     await check('a saved reply completes with AI disabled and an unfinished AI row', async () => {
         const uploadId = await makeUpload('Creator after stopped analysis', kimCookie);
@@ -300,16 +313,13 @@ const OUTPUT = {
         const uploadId = await makeUpload('Atomic creator save', kimCookie);
         assert.strictEqual((await postChapters(uploadId, '0:00 Previous chapters')).status, 303);
         await t.ctx.videoAi.drainAnnouncements();
-        await db.exec('ALTER TABLE video_upload_announce ADD CONSTRAINT test_reject_announce CHECK (attempts < 0) NOT VALID');
-        try {
+        await withFailedQueueWrite(async () => {
             assert.strictEqual((await postChapters(uploadId, '0:00 New chapters')).status, 503);
             assert.strictEqual((await postChapters(uploadId, '')).status, 503);
             const stored = await db.value('SELECT chapters FROM video_upload_chapters WHERE upload_id = $1', [uploadId]);
             assert.strictEqual(stored[0].description, 'Previous chapters', 'neither transaction changes the previous chapters');
             assert.strictEqual((await queueFor(uploadId)).state, 'done', 'the queue also remains in the prior committed state');
-        } finally {
-            await db.exec('ALTER TABLE video_upload_announce DROP CONSTRAINT test_reject_announce');
-        }
+        });
         assert.strictEqual((await postChapters(uploadId, '')).status, 303);
         assert.strictEqual(await db.value('SELECT chapters FROM video_upload_chapters WHERE upload_id = $1', [uploadId]), null);
         assert.strictEqual((await queueFor(uploadId)).state, 'pending');
@@ -325,15 +335,12 @@ const OUTPUT = {
         await db.exec("UPDATE video_upload_ai SET next_at = '9999-01-01T00:00:00Z' WHERE upload_id <> $1 AND status IN ('queued', 'running')", [uploadId]);
         await db.exec("INSERT INTO video_upload_ai (upload_id, status, attempts, updated_at) VALUES ($1, 'queued', 3, $2)", [uploadId, now]);
         const postsBefore = aiPosts, getsBefore = aiGets;
-        await db.exec('ALTER TABLE video_upload_announce ADD CONSTRAINT test_reject_announce CHECK (attempts < 0) NOT VALID');
-        try {
+        await withFailedQueueWrite(async () => {
             await t.ctx.videoAi.sweep();
             const aiRow = await db.maybe('SELECT status, attempts, run_id, chapters FROM video_upload_ai WHERE upload_id = $1', [uploadId]);
             assert.deepStrictEqual(aiRow, { status: 'running', attempts: 4, run_id: 'run_1', chapters: [] }, 'successful output stays unpublished until it can be committed together with the queue');
             assert.strictEqual(await queueFor(uploadId), null);
-        } finally {
-            await db.exec('ALTER TABLE video_upload_announce DROP CONSTRAINT test_reject_announce');
-        }
+        });
         await db.exec('UPDATE video_upload_ai SET next_at = NULL WHERE upload_id = $1', [uploadId]);
         await t.ctx.videoAi.sweep();
         assert.strictEqual((await queueFor(uploadId)).state, 'done', 'the recovered generation is sent after the atomic commit');
@@ -347,15 +354,16 @@ const OUTPUT = {
         const due = await makeUpload('Legacy pending due', kimCookie);
         const deferred = await makeUpload('Legacy pending deferred', kimCookie);
         const stopped = await makeUpload('Legacy completed', kimCookie);
-        // This is a real upgrade of the hermetic database: retain old AI state, then create the new table.
-        await db.exec('DROP TABLE video_upload_announce');
+        // The harness has applied the schema migration. Add legacy rows that have no outbox entry
+        // and execute the exact backfill statement using the real database/app-role permissions.
         for (const [uploadId, state, nextAt] of [[due, 'pending', null], [deferred, 'pending', '9999-01-01T00:00:00Z'], [stopped, 'done', null]]) {
             await db.exec("INSERT INTO video_upload_ai (upload_id, status, chapters, updated_at, announce_state, announce_at) VALUES ($1, 'done', '[]', $2, $3, $4)", [uploadId, t.ctx.s.iso(), state, nextAt]);
         }
         const migration = readFileSync(join(__dirname, '../migrations/0046_video_upload_announce.sql'), 'utf8');
-        const migrate = () => db.tx(async (tx) => {
-            for (const sql of migration.replace(/^\s*--.*$/gm, '').split(';').map((v) => v.trim()).filter(Boolean)) await tx.exec(sql);
-        });
+        const backfill = migration.replace(/^\s*--.*$/gm, '').split(';').map((v) => v.trim())
+            .find((sql) => /^INSERT INTO video_upload_announce\b/.test(sql));
+        assert.ok(backfill, 'the migration contains the legacy outbox backfill');
+        const migrate = () => db.exec(backfill);
         await migrate();
         assert.deepStrictEqual(await queueFor(due), { state: 'pending', attempts: 0, next_at: null });
         assert.deepStrictEqual(await queueFor(deferred), { state: 'pending', attempts: 0, next_at: '9999-01-01T00:00:00Z' });
