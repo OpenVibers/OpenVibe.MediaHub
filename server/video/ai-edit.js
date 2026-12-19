@@ -97,7 +97,7 @@ function transcriptRev(ai) {
     return createHash('sha256').update(JSON.stringify({ segments: (ai && ai.segments) || [], language: sourceLangOf(ai) })).digest('hex').slice(0, 16);
 }
 
-function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = console, indexnow = null }) {
+function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = console, indexnow = null, events = null }) {
     const url = String(config.ai.internalUrl || '').replace(/\/+$/, '');
     const enabled = Boolean(url && config.oauth.clientSecret && config.ai.videoAnalysis);
     const tokens = enabled ? createServiceTokenClient({
@@ -421,6 +421,22 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
                 return await s.db.tx(async (db) => {
                     const saved = await save(ai.upload_id, patch, db);
                     await announceChapters(ai.upload_id, db);
+                    // plan-ai-activity-1217: one counts-only ai.activity event for a public ready upload whose
+                    // AI analysis just landed (never private/members work; no title, words, owner or media id).
+                    if (events) {
+                        const vis = await db.maybe(`SELECT u.visibility, sh.audience AS share_audience FROM video_uploads u
+                            LEFT JOIN shares sh ON sh.service = 'mediahub' AND sh.kind = 'video' AND sh.resource_id = u.id
+                            WHERE u.id = $1`, [ai.upload_id]);
+                        const audience = vis ? (vis.share_audience != null ? vis.share_audience : vis.visibility) : null;
+                        if (audience === 'public') {
+                            await events.emit({
+                                event_type: 'ai.activity', version: 1,
+                                actor: { type: 'service', id: 'media-hub' }, subject: { type: 'video', id: String(ai.upload_id) },
+                                visibility: 'internal', priority: 'low',
+                                payload: { kind: 'ai_run', site: 'media', at: new Date(Math.floor(s.now() / 60000) * 60000).toISOString(), counts: { actions: 1 }, actor: null },
+                            });
+                        }
+                    }
                     return saved;
                 });
             } catch (err) {
