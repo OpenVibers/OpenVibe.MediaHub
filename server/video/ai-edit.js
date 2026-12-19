@@ -20,6 +20,7 @@
  */
 const { createServiceTokenClient } = require('openvibe-sdk/auth');
 const { createHash } = require('crypto');
+const { effectiveUploadChapters, normaliseStoredChapters } = require('./upload-chapters');
 // AI text is stored as written: describing people is fine (owner, 2026-10-31). The overview is shown, indexed and
 // offered as the description.
 
@@ -146,9 +147,9 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
     }
 
     const later = (minutes) => new Date(s.now() + minutes * 60_000).toISOString();
-    const save = (id, patch) => {
+    const save = (id, patch, db = s.db) => {
         const cols = Object.keys(patch);
-        return s.db.query(`UPDATE video_upload_ai SET ${cols.map((c, i) => `${c} = $${i + 3}`).join(', ')}, updated_at = $2 WHERE upload_id = $1`, [id, s.iso(), ...cols.map((c) => patch[c])]);
+        return db.query(`UPDATE video_upload_ai SET ${cols.map((c, i) => `${c} = $${i + 3}`).join(', ')}, updated_at = $2 WHERE upload_id = $1`, [id, s.iso(), ...cols.map((c) => patch[c])]);
     };
 
     // Use one database snapshot for effective audience, canonical address and chapters.
@@ -156,35 +157,125 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
     // The same proof is checked atomically when recording that the acknowledged set is done.
     const announceUpload = `video_uploads u LEFT JOIN shares sh
         ON sh.service = 'mediahub' AND sh.kind = 'video' AND sh.resource_id = u.id`;
-    const announceEligible = `a.upload_id = $1 AND u.id = a.upload_id
-        AND a.status = 'done' AND a.announce_state = 'pending'
-        AND u.state = 'active' AND u.status = 'ready' AND COALESCE(sh.audience, u.visibility) = 'public'`;
+    const canAnnounce = () => Boolean(indexnow && indexnow.enabled && (indexnow.ping || indexnow.pingSoon));
     const chapterOffset = (c) => {
         if (!c || typeof c !== 'object' || Array.isArray(c)) return null;
         const off = c.offset_seconds ?? c.start;
         return typeof off === 'number' && Number.isFinite(off) && off >= 0 ? off : null;
     };
+    const chaptersArrayValid = (raw) => Array.isArray(raw) && raw.every((c) => chapterOffset(c) !== null);
     async function announcementProof(id) {
-        const row = await s.db.maybe(`SELECT a.chapters, u.watch_id FROM ${announceUpload}
-            JOIN video_upload_ai a ON a.upload_id = u.id WHERE ${announceEligible}`, [id]);
+        // Same effective chapter list as the watch page, sitemap and chapters.vtt: creator-saved chapters first,
+        // else the finished AI analysis. A verified public upload with zero chapters still proves the bare watch
+        // URL; malformed chapter data fails closed. The public audience is checked in this same read.
+        const row = await s.db.maybe(`SELECT a.chapters, c.chapters AS saved_chapters, u.watch_id, u.duration_seconds,
+            a.status AS ai_status, u.visibility AS legacy_visibility,
+            u.status AS upload_status, u.state AS upload_state, sh.audience AS share_audience
+            FROM ${announceUpload}
+            LEFT JOIN video_upload_chapters c ON c.upload_id = u.id
+            LEFT JOIN video_upload_ai a ON a.upload_id = u.id
+            WHERE u.id = $1`, [id]);
         if (!row) return null;
-        const chapters = parse(row.chapters, null);
-        if (!Array.isArray(chapters) || chapters.some((c) => chapterOffset(c) === null)) return null;
-        return { chapters, watchId: row.watch_id };
+        if (row.upload_status !== 'ready' || row.upload_state !== 'active') return null;
+        const audience = row.share_audience != null ? row.share_audience : row.legacy_visibility;
+        if (audience !== 'public') return null;
+        const own = normaliseStoredChapters(row.saved_chapters, row.duration_seconds);
+        let chapters = [], raw = [], source = 'none';
+        if (own) {
+            raw = parse(row.saved_chapters, null);
+            if (!Array.isArray(raw)) return null;
+            chapters = own;
+            source = 'saved';
+        } else {
+            const rawAi = parse(row.chapters, null);
+            if (row.chapters != null && !chaptersArrayValid(rawAi)) return null;
+            if (row.ai_status === 'done') {
+                if (!Array.isArray(rawAi)) return null;
+                chapters = effectiveUploadChapters({ saved: null, ai: rawAi, aiDone: true, durationSeconds: row.duration_seconds });
+                raw = rawAi;
+                source = 'ai';
+            }
+        }
+        if (chapters.some((c) => chapterOffset(c) === null)) return null;
+        return { chapters, rawChapters: raw, source, watchId: row.watch_id, duration: row.duration_seconds };
     }
-    async function markAnnounced(id, proof) {
-        // Match the acknowledged contents, not a possibly stale timestamp. This is one
-        // statement: an intervening edit/reanalysis cannot mark its replacement done.
-        return Boolean(await s.db.maybe(`UPDATE video_upload_ai a SET announce_state = 'done', announce_at = $2, updated_at = $2
-            FROM ${announceUpload} WHERE ${announceEligible}
-              AND a.chapters = $3::jsonb AND u.watch_id IS NOT DISTINCT FROM $4 RETURNING a.upload_id`,
-        [id, s.iso(), JSON.stringify(proof.chapters), proof.watchId]));
+    async function markAnnounced(id, generation, proof) {
+        const iso = s.iso();
+        const rawJson = JSON.stringify(proof.rawChapters);
+        return s.db.tx(async (db) => {
+            // Take the optional legacy AI lock first (analysis commits AI before its queue row).
+            // Its presence/status is NOT a precondition to completing a creator announcement.
+            const ai = proof.source !== 'none'
+                ? await db.maybe('SELECT status FROM video_upload_ai WHERE upload_id = $1 FOR UPDATE', [id]) : null;
+            let queued;
+            if (proof.source === 'saved') {
+                queued = await db.maybe(`UPDATE video_upload_announce q SET state = 'done', next_at = NULL, updated_at = $2
+                    FROM video_uploads u
+                    JOIN video_upload_chapters c ON c.upload_id = u.id
+                    LEFT JOIN shares sh ON sh.service = 'mediahub' AND sh.kind = 'video' AND sh.resource_id = u.id
+                    WHERE q.upload_id = $1 AND u.id = q.upload_id AND q.generation = $5 AND q.state = 'pending'
+                      AND u.state = 'active' AND u.status = 'ready' AND COALESCE(sh.audience, u.visibility) = 'public'
+                      AND c.chapters = $3::jsonb AND u.watch_id IS NOT DISTINCT FROM $4
+                      AND u.duration_seconds IS NOT DISTINCT FROM $6 RETURNING q.upload_id`,
+                [id, iso, rawJson, proof.watchId, generation, proof.duration]);
+            } else if (proof.source === 'ai') {
+                queued = await db.maybe(`UPDATE video_upload_announce q SET state = 'done', next_at = NULL, updated_at = $2
+                    FROM video_uploads u
+                    JOIN video_upload_ai a ON a.upload_id = u.id
+                    LEFT JOIN shares sh ON sh.service = 'mediahub' AND sh.kind = 'video' AND sh.resource_id = u.id
+                    WHERE q.upload_id = $1 AND u.id = q.upload_id AND q.generation = $5 AND q.state = 'pending'
+                      AND u.state = 'active' AND u.status = 'ready' AND COALESCE(sh.audience, u.visibility) = 'public'
+                      AND a.status = 'done' AND a.chapters = $3::jsonb
+                      AND NOT EXISTS (SELECT 1 FROM video_upload_chapters c WHERE c.upload_id = u.id)
+                      AND u.watch_id IS NOT DISTINCT FROM $4 AND u.duration_seconds IS NOT DISTINCT FROM $6
+                    RETURNING q.upload_id`, [id, iso, rawJson, proof.watchId, generation, proof.duration]);
+            } else {
+                queued = await db.maybe(`UPDATE video_upload_announce q SET state = 'done', next_at = NULL, updated_at = $2
+                    FROM video_uploads u
+                    LEFT JOIN shares sh ON sh.service = 'mediahub' AND sh.kind = 'video' AND sh.resource_id = u.id
+                    WHERE q.upload_id = $1 AND u.id = q.upload_id AND q.generation = $4 AND q.state = 'pending'
+                      AND u.state = 'active' AND u.status = 'ready' AND COALESCE(sh.audience, u.visibility) = 'public'
+                      AND u.watch_id IS NOT DISTINCT FROM $3 AND u.duration_seconds IS NOT DISTINCT FROM $5
+                      AND NOT EXISTS (SELECT 1 FROM video_upload_chapters c WHERE c.upload_id = u.id)
+                      AND NOT EXISTS (SELECT 1 FROM video_upload_ai a WHERE a.upload_id = u.id AND a.status = 'done')
+                    RETURNING q.upload_id`, [id, iso, proof.watchId, generation, proof.duration]);
+            }
+            if (!queued) return false;
+            if (ai && ai.status === 'done') {
+                await db.query("UPDATE video_upload_ai SET announce_state = 'done', announce_at = $2, updated_at = $2 WHERE upload_id = $1", [id, iso]);
+            }
+            return true;
+        });
+    }
+
+    /** Enqueue inside the caller's state transaction (no network call here). */
+    async function enqueueAnnouncement(id, db = s.db) {
+        await db.query(`INSERT INTO video_upload_announce (upload_id, state, attempts, next_at, updated_at)
+            VALUES ($1, 'pending', 0, NULL, $2)
+            ON CONFLICT (upload_id) DO UPDATE SET state = 'pending', attempts = 0, next_at = NULL,
+                generation = video_upload_announce.generation + 1, updated_at = EXCLUDED.updated_at`,
+        [id, s.iso()]);
+    }
+
+    async function scheduleAnnounceRetry(id, generation, nextAt, { permanent = false } = {}) {
+        const iso = s.iso();
+        await s.db.tx(async (db) => {
+            const ai = await db.maybe('SELECT status FROM video_upload_ai WHERE upload_id = $1 FOR UPDATE', [id]);
+            const row = await db.maybe(`UPDATE video_upload_announce SET next_at = $2, attempts = attempts + 1, updated_at = $3
+                WHERE upload_id = $1 AND generation = $4 AND state = 'pending' RETURNING upload_id`, [id, nextAt, iso, generation]);
+            if (!row || !ai || ai.status !== 'done') return;
+            if (permanent) {
+                await db.query("UPDATE video_upload_ai SET announce_state = 'pending', announce_at = $2, updated_at = $2 WHERE upload_id = $1", [id, nextAt]);
+            } else {
+                await db.query('UPDATE video_upload_ai SET announce_at = $2 WHERE upload_id = $1', [id, nextAt]);
+            }
+        }).catch(() => {}); // The generation stays pending when the retry stamp cannot be written.
     }
 
     /** Announce only the proved current public watch page and chapter URLs. Failed reads,
      *  changed snapshots and unsent chunks stay pending; a permanent refusal backs off. */
-    async function announce(id) {
-        if (!indexnow || !indexnow.enabled || (!indexnow.ping && !indexnow.pingSoon)) return false;
+    async function announce(id, generation) {
+        if (!canAnnounce()) return false;
         try {
             const base = String(config.video.url || '').replace(/\/+$/, '');
             if (!base) return false;
@@ -253,32 +344,43 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
                 if (permanent) return 'permanent';
                 if (!sent) return false;
             }
-            return await markAnnounced(id, proof);
-        } catch { /* announcing is best-effort; the sweep resumes it from announce_state */ return false; }
+            return await markAnnounced(id, generation, proof);
+        } catch { /* The durable queue keeps the generation pending. */ return false; }
     }
 
-    /** Resume announcements whose chunks never landed (01:20): each sweep takes the oldest
-     *  pending rows (bounded), re-announces from the stored chapters under the same
-     *  per-POST eligibility proofs, and persists the outcome -- 'done' only when every
-     *  chunk was accepted, otherwise the attempt stamp keeps its place in the queue.
-     *  A removed or unfinished upload has nothing to announce and leaves the queue. */
+    /** Creator chapter edits/clears: queue durably (independent of AI rows) and return without waiting on IndexNow. */
+    async function announceChapters(id, db = s.db) {
+        if (!canAnnounce()) return false;
+        await enqueueAnnouncement(id, db);
+        return true;
+    }
+
+    /** Resume queued announcements whose chunks never landed: each sweep takes the oldest due rows
+     *  (bounded), re-announces from the stored effective chapters under the same per-POST eligibility
+     *  proofs, and persists the outcome -- done only when the sent version is still current. */
     async function drainAnnouncements() {
-        if (!indexnow || !indexnow.enabled) return 0;
-        const rows = await s.db.many(`SELECT * FROM video_upload_ai
-                                       WHERE status = 'done' AND announce_state = 'pending'
-                                         AND (announce_at IS NULL OR announce_at <= $1)
-                                       ORDER BY announce_at ASC NULLS FIRST LIMIT 10`, [s.iso()]);
+        if (!canAnnounce()) return 0;
+        let rows = [];
+        try {
+            rows = await s.db.many(`SELECT upload_id, generation FROM video_upload_announce
+                                    WHERE state = 'pending' AND (next_at IS NULL OR next_at <= $1)
+                                    ORDER BY attempts ASC, next_at ASC NULLS FIRST, updated_at ASC LIMIT 10`, [s.iso()]) || [];
+        } catch { return 0; }
         let sent = 0;
-        for (const ai of rows) {
-            const upload = await s.db.maybe('SELECT * FROM video_uploads WHERE id = $1', [ai.upload_id]);
+        for (const row of rows) {
+            const id = row.upload_id;
+            const upload = await s.db.maybe('SELECT * FROM video_uploads WHERE id = $1', [id]);
             if (!upload || upload.state === 'removed' || upload.status !== 'ready') {
-                await save(ai.upload_id, { announce_state: 'done', announce_at: s.iso() });
+                await s.db.query(`UPDATE video_upload_announce q SET state = 'done', next_at = NULL, updated_at = $2
+                    WHERE q.upload_id = $1 AND q.generation = $3 AND q.state = 'pending'
+                      AND NOT EXISTS (SELECT 1 FROM video_uploads u WHERE u.id = q.upload_id AND u.state <> 'removed' AND u.status = 'ready')`,
+                [id, s.iso(), row.generation]).catch(() => {});
                 continue;
             }
-            const announced = await announce(ai.upload_id);
+            const announced = await announce(id, row.generation);
             if (announced === true) sent++;
-            else if (announced === 'permanent') await save(ai.upload_id, { announce_state: 'pending', announce_at: later(60) });
-            else await save(ai.upload_id, { announce_at: s.iso() });
+            else if (announced === 'permanent') await scheduleAnnounceRetry(id, row.generation, later(60), { permanent: true });
+            else await scheduleAnnounceRetry(id, row.generation, s.iso());
         }
         return sent;
     }
@@ -305,7 +407,7 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
             const segments = out.transcript.segments.filter((x) => x && Number.isFinite(Number(x.start)) && Number.isFinite(Number(x.end)) && clean(x.text, 500))
                 .map((x) => ({ start: Number(x.start), end: Number(x.end), text: clean(x.text, 500) })).slice(0, 5000);
             const chapters = chaptersOf(out.highlights);
-            const saved = await save(ai.upload_id, {
+            const patch = {
                 status: 'done', run_id: r.id || null, error: null, next_at: null, announce_state: 'pending', announce_at: null,
                 overview: out.overview && out.overview.text ? (clean(out.overview.text, 1500).trim() || null) : null,
                 chapters: JSON.stringify(chapters), segments: JSON.stringify(segments),
@@ -314,10 +416,19 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
                 tags: JSON.stringify((Array.isArray(out.tags) ? out.tags : []).map((t) => clean(t, 40).toLowerCase()).filter(Boolean).slice(0, 12)),
                 seen: JSON.stringify((Array.isArray(out.seen) ? out.seen : []).filter((f) => f && Number.isFinite(Number(f.t)) && clean(f.description, 400))
                     .map((f) => ({ t: Number(f.t), description: clean(f.description, 400) })).slice(0, 8)),
-            });
-            const announced = await announce(ai.upload_id);
-            if (announced === 'permanent') await save(ai.upload_id, { announce_state: 'pending', announce_at: later(60) });
-            return saved;
+            };
+            try {
+                return await s.db.tx(async (db) => {
+                    const saved = await save(ai.upload_id, patch, db);
+                    await announceChapters(ai.upload_id, db);
+                    return saved;
+                });
+            } catch (err) {
+                // The finished analysis and queue entry both rolled back. Retry storing the same run
+                // rather than consuming an AI attempt (including on the last allowed attempt).
+                log.warn(`[OpenVibe.Video] could not store AI edit of ${ai.upload_id}:`, err.message);
+                return await save(ai.upload_id, { run_id: r.id || ai.run_id || null, next_at: later(2) }).catch(() => null);
+            }
         } catch (err) {
             log.warn(`[OpenVibe.Video] AI edit of ${ai.upload_id} (attempt ${attempt}):`, err.message);
             // Asked again only for a model's summary (the first run's was the analyser's facts): a failure keeps what that
@@ -330,19 +441,23 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
 
     let sweeping = false;
     async function sweep() {
-        if (!enabled || sweeping) return 0;
+        if (sweeping) return 0;
         sweeping = true;
         try {
-            await s.db.query(`INSERT INTO video_upload_ai (upload_id, status, updated_at)
-                              SELECT u.id, 'queued', $1 FROM video_uploads u LEFT JOIN video_upload_ai a ON a.upload_id = u.id
-                               WHERE u.status = 'ready' AND u.state <> 'removed' AND a.upload_id IS NULL
-                              ON CONFLICT DO NOTHING`, [s.iso()]);
-            await requeueSummaries(s);
-            const due = await s.db.many(`SELECT * FROM video_upload_ai WHERE status IN ('queued', 'running') AND (next_at IS NULL OR next_at <= $1)
-                                          ORDER BY updated_at LIMIT 2`, [s.iso()]);
-            for (const ai of due) await work(ai);
+            let due = [];
+            if (enabled) {
+                await s.db.query(`INSERT INTO video_upload_ai (upload_id, status, updated_at)
+                                  SELECT u.id, 'queued', $1 FROM video_uploads u LEFT JOIN video_upload_ai a ON a.upload_id = u.id
+                                   WHERE u.status = 'ready' AND u.state <> 'removed' AND a.upload_id IS NULL
+                                  ON CONFLICT DO NOTHING`, [s.iso()]);
+                await requeueSummaries(s);
+                due = await s.db.many(`SELECT * FROM video_upload_ai WHERE status IN ('queued', 'running') AND (next_at IS NULL OR next_at <= $1)
+                                       ORDER BY updated_at LIMIT 2`, [s.iso()]);
+                for (const ai of due) await work(ai);
+            }
+            // Upload announcements have their own durable queue and drain even when AI is off.
             await drainAnnouncements();
-            await drainTranslations().catch(() => {});
+            if (enabled) await drainTranslations().catch(() => {});
             return due.length;
         } finally { sweeping = false; }
     }
@@ -576,7 +691,7 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
     }
 
     return {
-        enabled, sweep,
+        enabled, sweep, announceChapters, drainAnnouncements, enqueueAnnouncement,
         translationsFor, drainTranslations, captionLangs, canonicalLang, transcriptRev,
         objectCaptionLangs, canonicalTag,
         async forUpload(row) {

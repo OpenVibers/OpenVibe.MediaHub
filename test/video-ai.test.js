@@ -288,9 +288,9 @@ const OUTPUT = {
         try {
             editBId = await makeUpload('Chapter edit during send');
             await t.ctx.videoAi.sweep();
-            // The edit landed during a SUCCESSFUL send: that announce must not complete on the
-            // old revision -- the sweep's drain re-announces the edited set whole, and only
-            // then is the row done. (Without the completion binding, no t=23 post would exist.)
+            // The old revision was accepted, but only the next drain may complete the new revision.
+            assert.strictEqual((await t.ctx.videoAi.forUpload({ id: editBId })).announce_state, 'pending', 'the accepted old revision does not complete its replacement');
+            await t.ctx.videoAi.sweep();
             assert.ok(pinged.some((u) => u.endsWith('t=23')), 'the edited chapters are announced whole after the mid-send edit');
             assert.strictEqual((await t.ctx.videoAi.forUpload({ id: editBId })).announce_state, 'done', 'done only after the edited set lands');
         } finally { delete fakeIndexNow.ping; }
@@ -323,6 +323,7 @@ const OUTPUT = {
                 db.maybe = read;
                 // Other fixtures should not drain this intentionally broken announcement.
                 await db.query("UPDATE video_upload_ai SET announce_state = 'done' WHERE upload_id = $1", [uploadId]);
+                await db.query("UPDATE video_upload_announce SET state = 'done', next_at = NULL WHERE upload_id = $1", [uploadId]);
             }
         }
     });
@@ -330,22 +331,16 @@ const OUTPUT = {
     await check('IndexNow cannot complete a replaced canonical address after an accepted POST', async () => {
         const uploadId = await makeUpload('IndexNow completion compare-and-set', t.signIn(t.network.addUser('indexcompletion')));
         const db = t.ctx.s.db;
-        const read = db.maybe.bind(db);
-        const query = db.query.bind(db);
         let swapped = false;
-        const moved = async (sql, args) => {
-            if (!swapped && args?.[0] === uploadId && /^UPDATE video_upload_ai (?:a )?SET announce_state = /.test(sql)) {
-                swapped = true;
-                await query('UPDATE video_uploads SET watch_id = $1 WHERE id = $2', ['watchnew002', uploadId]);
-            }
-        };
-        db.maybe = async (sql, args) => { await moved(sql, args); return await read(sql, args); };
-        db.query = async (sql, args) => { await moved(sql, args); return await query(sql, args); };
         let acceptNewAddress = false;
         const accepted = [];
         fakeIndexNow.ping = async (urls) => {
             if (urls[0].includes('watchnew002') && !acceptNewAddress) return { sent: 0, status: 500 };
             accepted.push(...urls);
+            if (!swapped) {
+                swapped = true;
+                await db.query('UPDATE video_uploads SET watch_id = $1 WHERE id = $2', ['watchnew002', uploadId]);
+            }
             return { sent: urls.length, status: 200 };
         };
         try {
@@ -357,8 +352,6 @@ const OUTPUT = {
             assert.ok(accepted.some((u) => u.includes('watchnew002&t=40')), 'the current address and chapter set were submitted');
             assert.strictEqual((await t.ctx.videoAi.forUpload({ id: uploadId })).announce_state, 'done');
         } finally {
-            db.maybe = read;
-            db.query = query;
             delete fakeIndexNow.ping;
         }
     });

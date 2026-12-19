@@ -63,8 +63,9 @@ async function start() {
     // The bin (server/drive/bin.js): files binned more than 30 days ago are purged, hourly, in batches of 200.
     const binPurge = require('./drive/bin').createBinPurge({ drive: ctx.drive, log: ctx.log });
     binPurge.start();
-    // OpenVibe.Video's AI edit (server/video/ai-edit.js): captions, chapters and a summary for finished uploads.
-    if (ctx.videoAi.enabled) {
+    // OpenVibe.Video's AI edit and durable upload announcements (server/video/ai-edit.js): captions,
+    // chapters and a summary for finished uploads; upload IndexNow announcements drain even when AI is off.
+    if (ctx.videoAi.enabled || (ctx.indexnow && ctx.indexnow.enabled)) {
         const aiTimer = setInterval(() => { ctx.videoAi.sweep().catch((err) => console.warn('[OpenVibe.Video] AI sweep failed:', err && err.message)); }, 3 * 60_000);
         aiTimer.unref();
         timers.push(aiTimer);
