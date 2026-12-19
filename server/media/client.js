@@ -16,6 +16,7 @@
  *   downloadUrl(objectId)                                       GET   …/objects/:id/download
  *   bytes(objectId, { range })                                  GET   <signed URL on the Media host>
  *   remove(objectId)                                            DELETE …/objects/:id   (a soft delete in Media)
+ *   timeline(objectId, { authorization? })                      GET   /v1/timelines/:objectId (verified snapshot; item 165)
  *
  * OpenVibe.Video uploads use Media's VOD API in the same tenant (/api/v1/media-hub/vods, the media.object.upload grant),
  * which gives an uploaded video what Live's recordings get: probe, thumbnail, seekable file and the HLS timeline.
@@ -262,6 +263,31 @@ function createMediaClient({ config, fetchImpl = globalThis.fetch, log = console
         }),
 
         remove: (objectId) => { invalidateUrl(objectId); return call(`/${encodeURIComponent(objectId)}`, { method: 'DELETE' }); },
+
+        /**
+         * One canonical Media object's verified timeline snapshot (GET /v1/timelines/:objectId):
+         * ranges, gaps, markers, live edge, optional HLS and thumbnails. A viewer's `authorization`
+         * bearer rides as-is; otherwise MediaHub's service token is used (it needs Media's
+         * media.timeline.read grant). The snapshot is checked for the requested object id and the
+         * three array sections; anything else answers media.bad_timeline.
+         */
+        async timeline(objectId, { authorization = null } = {}) {
+            const id = String(objectId || '');
+            if (!/^med_[0-9A-HJKMNP-TV-Z]{26}$/.test(id)) {
+                return { ok: false, status: 400, code: 'media.invalid_object', detail: 'a canonical Media object id (med_…) is required' };
+            }
+            const root = String(media.url || '').replace(/\/+$/, '');
+            if (!root) return { ok: false, status: 503, code: 'media.not_configured', detail: 'MEDIAHUB_MEDIA_URL is not set' };
+            const out = await call(`/v1/timelines/${encodeURIComponent(id)}`, {
+                root, ...(authorization ? { headers: { Authorization: String(authorization) } } : {}),
+            });
+            if (!out.ok) return out;
+            const d = out.data;
+            if (!d || typeof d !== 'object' || d.object_id !== id || !Array.isArray(d.ranges) || !Array.isArray(d.gaps) || !Array.isArray(d.markers)) {
+                return { ok: false, status: 502, code: 'media.bad_timeline', detail: 'OpenVibe.Media gave an invalid timeline snapshot' };
+            }
+            return out;
+        },
 
         /**
          * Media's short-lived signed URL for an object's bytes, rewritten onto the configured Media host.
