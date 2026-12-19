@@ -70,11 +70,13 @@ function startLive() {
         source_streamer_username: 'streamer', source_streamer_display_name: 'Streamer',
         ai_overview: '', comment_count: 0,
     };
-    const publicClip = {
+    // object_id arrives via Live #1482's authorized detail projection.
+    const publicClip = { object_id: 'med_01M36C11P201ABJECT00000001',
         id: 201, vod_id: 101, title: 'A clip', start_time: 5, end_time: 15, duration_seconds: 10,
         created_at: '2026-10-26T11:00:00.000Z', view_count: 49,
         playback_url: 'https://openvibe.media/c/201', thumbnail_url: null, preview_url: 'https://openvibe.media/c/201.mp4', visibility: 'public',
         auto_generated: false, username: 'clipper', display_name: 'Clipper',
+        ai_transcript_json: [{ start: 5, end: 7, text: 'Clip words here' }],
         source_streamer_username: 'streamer', source_streamer_display_name: 'Streamer',
         ai_overview: 'A clip overview', comment_count: 2,
     };
@@ -128,9 +130,10 @@ function startLive() {
         hls_url: 'https://openvibe.media/o/med_105/master.m3u8', file_url: 'https://openvibe.media/v/105' };
     const state = {
         down: false, chatDown: false, commentPosts: [], detailSlowMs: 0, clip201Thumb: null, clipFeedThumb: null, clip201VodId: 0,
-        agent104FirstAt: 2, vod101Private: false, vod101Unlisted: false, vod101Visibility: null, clip210Unlisted: false, clip210VodId: 0,
+        agent104FirstAt: 2, vod101Private: false, vod101Unlisted: false, vod101Visibility: null, vod101UpdatedAt: null, vod101Revision: null,
+        clip201Unlisted: false, clip210Unlisted: false, clip210VodId: 0,
         clip201Visibility: null, clip201Window: null, clip201Gone: false, clip201Title: null, clip201Detached: false, clip201AltVersion: false,
-        clip201AltHls: false, clip201AltTranscript: false, warmCache: false, warm: new Map(),
+        clip201AltHls: false, clip201AltTranscript: false, clip201Start: null, freshUnsupported: false, warmCache: false, warm: new Map(),
     };
     const feedClip = () => (state.clipFeedThumb ? { ...clipListItem, thumbnail_url: state.clipFeedThumb } : clipListItem);
     const server = http.createServer(async (req, res) => {
@@ -274,6 +277,8 @@ function startLive() {
                 const vod = { ...publicVod,
                     ...(state.vod101Visibility ? { visibility: state.vod101Visibility } : {}),
                     ...(state.vod101Thumb !== undefined ? { thumbnail_url: state.vod101Thumb } : {}),
+                    updated_at: state.vod101UpdatedAt || '2026-10-12T10:00:00.000Z',
+                    source_revision: state.vod101Revision != null ? state.vod101Revision : 'a'.repeat(64),
                 };
                 return json(200, { vod, clips: [clipListItem] });
             }
@@ -292,11 +297,12 @@ function startLive() {
                 return json(200, { clip: {
                     ...publicClip,
                     ...(state.clip201Visibility ? { visibility: state.clip201Visibility } : {}),
+                    ...(state.clip201Unlisted ? { visibility: 'unlisted' } : {}),
+                    ...(state.clip201Start ? { start_time: state.clip201Start } : {}),
                     ...(state.clip201Window ? { start_time: state.clip201Window[0], end_time: state.clip201Window[1] } : {}),
                     ...(state.clip201Title ? { title: state.clip201Title } : {}),
                     ...(state.clip201VodId ? { vod_id: state.clip201VodId } : {}),
                     ...(state.clip201Thumb ? { thumbnail_url: state.clip201Thumb } : {}),
-                    ...(state.clip201Start ? { start_time: state.clip201Start } : {}),
                     ...(state.clip201Auto ? { auto_generated: true } : {}),
                     ...(state.clip201WatchId ? { watch_id: state.clip201WatchId } : {}),
                     ...(state.clip201Detached ? { vod_id: null } : {}),
@@ -357,6 +363,12 @@ function startLive() {
             url: `http://127.0.0.1:${server.address().port}`,
             setDown: (v) => { state.down = v; },
             setVod101Private: (v) => { state.vod101Private = v; },
+            setVod101UpdatedAt: (v) => { state.vod101UpdatedAt = v; },
+            setVod101Revision: (v) => { state.vod101Revision = v; },
+            setClip201Unlisted: (v) => { state.clip201Unlisted = v; },
+            setClip201VodId: (v) => { state.clip201VodId = v; },
+            setClip201Start: (v) => { state.clip201Start = v; },
+            setFreshUnsupported: (v) => { state.freshUnsupported = v; },
             setVod101Visibility: (v) => { state.vod101Visibility = v; },
             setVod101Thumb: (v) => { state.vod101Thumb = v; },
             setOnClipComments: (fn) => { state.onClipComments = fn; },
@@ -787,6 +799,7 @@ function countOccurrences(haystack, needle) {
 
     await check('captions.vtt is exact, escaping and collapsing cue text, with what was heard in time order', async () => {
         const r = await getVideo('/v/101/captions.vtt');
+        assert.ok(/max-age=0/.test(String(r.headers['cache-control'])) && !String(r.headers['cache-control']).includes('no-store'), 'anonymous public source captions revalidate, never private (00:59 flag fix)');
         assert.strictEqual(r.status, 200);
         assert.ok(String(r.headers['content-type']).includes('text/vtt'));
         assert.strictEqual(r.text, 'WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nHi &amp; bye &lt;tag&gt; here\n\n00:00:01.000 --> 00:00:02.500\n[laughter]\n\n00:00:02.000 --> 00:00:04.000\nSecond line done\n',
@@ -1803,6 +1816,117 @@ function countOccurrences(haystack, needle) {
             assert.ok(!fr.text.includes('Bonjour le monde'), 'the source ask never proxies a stored track');
         } finally {
             t.ctx.videoAi.objectCaptionLangs = realLangs;
+        }
+    });
+
+    await check('Clip caption tracks: page advertises source + stored languages, ?lang= proxies Media, unknown language 404s (M36)', async () => {
+        t.media.objects.set('med_01M36C11P201ABJECT00000001', {
+            id: 'med_01M36C11P201ABJECT00000001', legacy_ref: 'legacy:live:clip:201',
+            visibility: 'public', lifecycle_status: 'ready', mime_type: 'video/webm', size_bytes: 10,
+            content_hash: 'x', owner_subject: 'user:clipper', filename: 'clip201.webm', created_at: '2026-10-12T10:00:00.000Z',
+        });
+        t.media.seedClipCaptions(201, 'es', 'WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nHola a todos\n');
+        const realLangs = t.ctx.videoAi && t.ctx.videoAi.objectCaptionLangs;
+        t.ctx.videoAi = t.ctx.videoAi || {};
+        t.ctx.videoAi.objectCaptionLangs = async (objectId) => {
+            assert.strictEqual(objectId, 'med_01M36C11P201ABJECT00000001', 'the probe asks for the resolved object');
+            return [{ lang: 'en', source_lang: 'en' }, { lang: 'es', source_lang: 'en' }];
+        };
+        try {
+            const page = await getVideo('/c/201');
+            assert.strictEqual(page.status, 200);
+            assert.ok(page.text.includes('<track kind="captions" label="Transcript (AI)" src="/c/201/captions.vtt" default>'), 'the source track is advertised');
+            assert.ok(page.text.includes('srclang="es"') && page.text.includes('/c/201/captions.vtt?lang=es'), 'the es track is advertised');
+            const es = await getVideo('/c/201/captions.vtt?lang=es');
+            assert.strictEqual(es.status, 200, `the es track proxies (${es.status})`);
+            assert.ok(es.text.includes('Hola a todos'));
+            assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=fr')).status, 404, 'an unstored language 404s, never relabelled');
+            const en = await getVideo('/c/201/captions.vtt?lang=en');
+            assert.strictEqual(en.status, 200);
+            assert.ok(en.text.includes('Clip words here'), 'the source language serves the clip transcript');
+            const plain = await getVideo('/c/201/captions.vtt');
+            assert.strictEqual(plain.status, 200);
+            assert.ok(plain.text.includes('Clip words here'), 'no ask serves the source transcript');
+            assert.ok(String(es.headers['cache-control']).includes('max-age=0') && !String(es.headers['cache-control']).includes('private') && !String(es.headers['cache-control']).includes('max-age=300'), 'an anonymous public clip translation revalidates on every serve, never fresh');
+            assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=../../etc')).status, 404, 'an invalid language tag 404s instead of returning source text');
+            // Each revocation separately (20:53): clip unlisted only, then source private only.
+            live.setClip201Unlisted(true);
+            try {
+                assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 404, 'clip unlisted: translation stops serving');
+                assert.strictEqual((await getVideo('/c/201/captions.vtt')).status, 404, 'clip unlisted: source track stops serving');
+                const maker = t.network.addUser('clipper');
+                const own = await request(t.base, '/c/201/captions.vtt?lang=es', 'openvibe.video', { headers: { Cookie: t.signIn(maker) } });
+                assert.strictEqual(own.status, 200, 'the maker still reads their unlisted clip translation');
+                assert.ok(String(own.headers['cache-control']).includes('private') && String(own.headers['cache-control']).includes('no-store'), 'a viewer-only track is never shared-cached');
+            } finally { live.setClip201Unlisted(false); }
+            live.setVod101Private(true);
+            try {
+                assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 404, 'source private: translation stops serving though the clip is public');
+                assert.strictEqual((await getVideo('/c/201/captions.vtt')).status, 404, 'source private: source track stops serving');
+            } finally { live.setVod101Private(false); }
+            // Revoked during the downstream fetch (21:52): bytes in hand do not serve. The
+            // post-fetch recheck of clip and source decides -- the maker included.
+            const realClipText = t.ctx.media.clipCaptionsTrack;
+            t.ctx.media.clipCaptionsTrack = async (...a) => { live.setVod101Private(true); return realClipText(...a); };
+            try {
+                assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 404, 'source revoked during the translation fetch: no bytes for a guest');
+                const maker2 = t.network.addUser('clipper');
+                assert.strictEqual((await request(t.base, '/c/201/captions.vtt?lang=es', 'openvibe.video', { headers: { Cookie: t.signIn(maker2) } })).status, 404, 'the maker too: borrowed-source authority rechecked after the fetch');
+            } finally { t.ctx.media.clipCaptionsTrack = realClipText; live.setVod101Private(false); }
+            // Bound to the fetched revision (00:25): the clip is re-pointed at another
+            // public recording DURING the translation fetch -- both sources are public, so
+            // an unbound final check would approve and ship the previous source's bytes.
+            t.ctx.media.clipCaptionsTrack = async (...a) => { live.setClip201VodId(104); return realClipText(...a); };
+            try {
+                assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 404, 're-pointed during the fetch: previous source bytes do not serve under the new source');
+            } finally { t.ctx.media.clipCaptionsTrack = realClipText; live.setClip201VodId(0); }
+            assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 200, 'pointed back at its source, the translation serves again');
+            // Same binding for a same-source trim during the fetch (window moved).
+            t.ctx.media.clipCaptionsTrack = async (...a) => { live.setClip201Start(8); return realClipText(...a); };
+            try {
+                assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 404, 'trimmed during the fetch: bytes from the old window do not serve');
+            } finally { t.ctx.media.clipCaptionsTrack = realClipText; live.setClip201Start(0); }
+            // Exact source revision (00:36): the source RECORDING is edited during the fetch
+            // (same clip, same window, both public) -- its updated-at moves, so the delivered
+            // bytes no longer match the revision they were fetched against: refuse.
+            live.setVod101Revision('a'.repeat(64));
+            t.ctx.media.clipCaptionsTrack = async (...a) => { live.setVod101Revision('b'.repeat(64)); return realClipText(...a); };
+            try {
+                assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 404, 'source edited during the fetch: bytes from the old source revision do not serve');
+            } finally { t.ctx.media.clipCaptionsTrack = realClipText; live.setVod101Revision(null); }
+            assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 200, 'revision stable again: the translation serves');
+            // Stale track revision (00:49): entry and final reads agree with each other,
+            // but the DELIVERED track proves an older source revision -- refuse it.
+            t.media.seedClipCaptionRev(201, 'es', 'c'.repeat(64));
+            assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 404, 'a track generated against an older source revision does not serve');
+            t.media.seedClipCaptionRev(201, 'es', 'a'.repeat(64));
+            assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 200, 'track revision matches the entry source again: serves');
+            t.media.seedClipCaptionRev(201, 'es', '');
+            assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 404, 'a track with no generation stamp never serves (missing stays off)');
+            t.media.seedClipCaptionRev(201, 'es', null);
+            live.setVod101Revision('');
+            assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 404, 'a source read with no current revision cannot approve any track');
+            live.setVod101Revision(null);
+            // No freshness proof on the decision reads (01:09): a Live that ignores
+            // ?fresh=1 answers without the proof header -- tracks are refused outright
+            // (anonymous and owner alike) until corrected Live #1509 is deployed.
+            live.setFreshUnsupported(true);
+            try {
+                assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 404, 'no freshness proof on the clip/source reads: no track exposed');
+                assert.strictEqual((await getVideo('/c/201/captions.vtt')).status, 404, 'source track alike refuses without proof');
+            } finally { live.setFreshUnsupported(false); }
+            assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 200, 'proof back: the translation serves again');
+            // Viewer-aware source authority (22:03): the SOURCE owner keeps the borrowed
+            // track while the source is private -- the anonymous 404 must not deny them.
+            live.setVod101Private(true);
+            try {
+                const srcOwner = t.network.addUser('streamer');
+                const sr = await request(t.base, '/c/201/captions.vtt?lang=es', 'openvibe.video', { headers: { Cookie: t.signIn(srcOwner) } });
+                assert.strictEqual(sr.status, 200, 'the source owner reauthorizes as the viewer and keeps the track');
+                assert.ok(String(sr.headers['cache-control']).includes('private'), 'still never shared-cached');
+            } finally { live.setVod101Private(false); }
+        } finally {
+            if (realLangs) t.ctx.videoAi.objectCaptionLangs = realLangs; else delete t.ctx.videoAi.objectCaptionLangs;
         }
     });
 

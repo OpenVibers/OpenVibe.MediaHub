@@ -197,6 +197,22 @@ function createMediaClient({ config, fetchImpl = globalThis.fetch, log = console
             if (!r || !r.ok || !r.res) return null;
             return await r.res.text().catch(() => null);
         },
+        /** The track WITH its revision proof (00:49): { text, revision } -- revision is ONLY
+         *  the explicit x-ov-caption-rev response header (the source revision the track was
+         *  generated against); a generic ETag is not a source revision and never counts.
+         *  Callers gating delivery on revision must refuse when it is missing or stale. */
+        async clipCaptionsTrack(clipId, lang, token = null) {
+            const headers = { Accept: 'text/vtt' };
+            if (token) headers.Authorization = `Bearer ${token}`;
+            const r = await call(`/c/${encodeURIComponent(clipId)}/captions.vtt?lang=${encodeURIComponent(lang)}`, { root: media.url, raw: true, headers }).catch(() => null);
+            if (!r || !r.ok || !r.res) return null;
+            const text = await r.res.text().catch(() => null);
+            if (!text) return null;
+            const hdrs = r.res.headers;
+            const get = (n) => (hdrs && typeof hdrs.get === 'function' ? String(hdrs.get(n) || '') : '');
+            const revision = get('x-ov-caption-rev') || null;
+            return { text, revision: revision || null };
+        },
         vodUpdate: (vodId, patch) => call(`/${Number(vodId)}`, { root: vods(), method: 'PUT', json: patch }),
         vodDelete: (vodId) => call(`/${Number(vodId)}`, { root: vods(), method: 'DELETE' }),
         /** A custom JPEG cover for a VOD, through Media's own thumbnail route (the app credential, owner checked here). */
