@@ -225,7 +225,7 @@ async function resolveChapters({ id, vod, live, chat, own = false, asPerson = nu
     // The creator's own chapters (M38) replace the automatic merge everywhere this resolver
     // is used (watch page, seek bar, chapters.vtt, downloads); re-normalized defensively.
     const mine = normalizeStored(stored, vod && vod.duration_seconds);
-    if (mine) return { chapters: mine, counts: { own: mine.length } };
+    if (mine) return { chapters: mine, counts: { own: mine.length }, complete: true };
     const vid = String(id != null ? id : (vod && vod.id));
     const run = (pub, priv) => {
         const call = own && asPerson
@@ -237,20 +237,61 @@ async function resolveChapters({ id, vod, live, chat, own = false, asPerson = nu
     const [m, agent, rundown, events] = await Promise.all([
         run(() => live.vodMemories(vid), (token) => live.vodMemoriesAs(token, vid)),
         run(() => live.agentSteps(vid), (token) => live.agentStepsAs(token, vid)),
-        (live.isId(sid) ? Promise.resolve().then(() => live.rundownEpisode(sid)) : Promise.resolve(null)).catch(() => null),
+        (typeof live.isId === 'function' && live.isId(sid) ? Promise.resolve().then(() => live.rundownEpisode(sid, vid)) : Promise.resolve(null)).catch(() => null),
         Promise.resolve().then(() => chat.streamEvents(sid)).catch(() => null),
     ]);
-    let ai = [];
-    if (agent && Array.isArray(agent.steps)) {
-        ai = agent.steps.filter((s) => s && s.status === 'started' && Number.isFinite(Number(s.offset_seconds)))
-            .map((s) => ({ offset_seconds: Number(s.offset_seconds), description: String(s.title || '').slice(0, 120) }));
-    } else {
+    // Fallback on USABLE results (05:27): an empty (or all-completed) steps
+    // response yields no moments and must not shadow recovered AI memories.
+    // Usable means a started step with a finite scalar offset inside the recording
+    // and a title (05:45): boolean/array offsets and past-the-end rows contribute
+    // nothing, to the merge or to completeness.
+    const scalarOffset = (v) => {
+        if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+        if (typeof v === 'string' && v.trim() !== '') { const n = Number(v); return Number.isFinite(n) ? n : null; }
+        return null;
+    };
+    const stepLength = Math.max(0, Number(vod && vod.duration_seconds) || 0);
+    const stepMoments = (agent && Array.isArray(agent.steps))
+        ? agent.steps.filter((s) => {
+            if (!s || s.status !== 'started') return false;
+            const off = scalarOffset(s.offset_seconds);
+            return off != null && off >= 0 && (stepLength === 0 || off < stepLength) && String(s.title || '').trim() !== '';
+        }).map((s) => ({ offset_seconds: scalarOffset(s.offset_seconds), description: String(s.title || '').slice(0, 120) }))
+        : [];
+    let ai = stepMoments;
+    if (!ai.length) {
         try { ai = chapters(moments(m && m.memories), vod && vod.duration_seconds); } catch { ai = []; }
     }
     const rundownRows = rundownChaptersOf(rundown, vod);
     const eventRows = eventChaptersOf(events && events.events, vod);
     const merged = mergeChapters({ ai, rundown: rundownRows, events: eventRows, durationSeconds: vod && vod.duration_seconds });
-    return { chapters: merged, counts: { ai: ai.length, rundown: rundownRows.length, events: eventRows.length } };
+    // Lookup completeness (02:05, 03:48): a chapter source answering 503 reads null,
+    // exactly like a source with nothing stored. A DOWN source beside an empty-but-
+    // answering one still leaves the empty list unproven -- memories down + agent steps
+    // empty is an outage shape, not "no chapters" -- so while any configured source
+    // failed and nothing was found, the lookup stays incomplete and retryable. (A client
+    // with no memories method at all has no source to fail: complete.) Callers announcing
+    // from this list (IndexNow) send the bare page URL either way but retry for moments
+    // only while incomplete.
+    // Completeness (04:07, 05:45): every CONFIGURED source must have answered --
+    // a down source reads null exactly like a source with nothing stored, so an
+    // empty AI/events result beside a Rundown outage is unproven, never complete.
+    // A source with no stream to read (no valid stream id) is not configured and
+    // cannot fail a lookup. The AI source is proven by memories answering, by
+    // usable agent steps contributing, or by the only AI source available
+    // answering; memories down beside empty steps answers nothing. Known moments
+    // publish now either way; incomplete only keeps the item retryable.
+    const memoriesConfigured = typeof (live && (own && asPerson ? live.vodMemoriesAs : live.vodMemories)) === 'function';
+    const agentConfigured = typeof (live && (own && asPerson ? live.agentStepsAs : live.agentSteps)) === 'function';
+    const streamConfigured = typeof (live && live.isId) === 'function' && live.isId(sid);
+    const rundownFailed = streamConfigured && typeof live.rundownEpisode === 'function' && rundown == null;
+    const eventsFailed = streamConfigured && chat && typeof chat.streamEvents === 'function' && events == null;
+    const agentContributed = stepMoments.length > 0;
+    const aiProven = (memoriesConfigured && m != null) || agentContributed
+        || (!memoriesConfigured && agentConfigured && agent != null)
+        || (!memoriesConfigured && !agentConfigured);
+    const complete = aiProven && !rundownFailed && !eventsFailed;
+    return { chapters: merged, counts: { ai: ai.length, rundown: rundownRows.length, events: eventRows.length }, complete };
 }
 
 /** A creator's stored chapters, re-checked ({ offset_seconds, description }[]) or null (M38). */
