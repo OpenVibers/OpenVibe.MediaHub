@@ -40,6 +40,7 @@ const { assetVersion, send } = require('./render/layout');
 const { html, raw } = require('./render/html');
 const store = require('./drive/store');
 const { createMediaClient } = require('./media/client');
+const { createMediaViews } = require('./views/media-views');
 const { createIdentity } = require('./network/identity');
 const { createService } = require('./drive/service');
 const { createUploads } = require('./drive/upload');
@@ -67,6 +68,7 @@ async function createApp(opts = {}) {
     const principal = createPrincipal({ config, keys });
     // The product: bytes in OpenVibe.Media, the drive's own rules, and the two upload flows.
     const media = createMediaClient({ config, fetchImpl, log });
+    const mediaViews = createMediaViews({ config, fetchImpl });
     const identity = createIdentity({ config, fetchImpl, log });
     const membership = require('./billing/membership').createMembership({ config, fetchImpl, log });
     const drive = createService({ s, media, identity, config, membership, log });
@@ -106,7 +108,7 @@ async function createApp(opts = {}) {
     const drops = createDrops({ s, media, config, uploads, log });
     const videoSearch = require('./video/search-index').createVideoSearchIndex({ s, config, videoAi, videoCuts, fetchImpl, log });
     if (sharing.onChanged) sharing.onChanged((ref) => { if (ref.kind === 'video' && videoSearch) videoSearch.kick(); });
-    const ctx = { config, s, store, keys, sso, principal, media, identity, drive, uploads, account, playlists, pics, picsDescribe, picsFindLater, eventsOutbox, videoUploads, videoAi, videoCuts, videoStudio, syncKeys, drops, videoSearch, fetchImpl, log, sharing };
+    const ctx = { config, s, store, keys, sso, principal, media, identity, drive, uploads, account, playlists, pics, picsDescribe, picsFindLater, eventsOutbox, videoUploads, videoAi, videoCuts, videoStudio, syncKeys, drops, videoSearch, mediaViews, fetchImpl, log, sharing };
     ctx.indexnow = indexnow;
 
     const app = express();

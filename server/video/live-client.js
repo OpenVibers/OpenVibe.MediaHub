@@ -11,6 +11,7 @@
  * reach Live.
  */
 const TIMEOUT_MS = 5000;
+const RUNDOWN_STATUS_SCOPE = 'live.episodes.status.read';
 const CACHE_TTL_MS = 60_000;
 // Live waits on OpenVibe.Media for recordings, and Media can stall for seconds while it remuxes a live stream's DVR
 // (production, 10-16: 23 "Live did not answer" in 12 h, at random times). A page then shows the last answer, up to
@@ -49,6 +50,44 @@ class LiveUnavailableError extends Error {
 function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console } = {}) {
     const cache = new Map();   // url → { at, value }
     // (freshness proof rides on each fresh response itself, below -- never a shared marker)
+
+    // An anonymous Rundown 404 can mean hidden, missing, or denied. Only Live's
+    // protected status route can certify normal absence for a source recording.
+    let rundownStatusTokens;
+    async function provedRundownAbsent(streamId, vodId) {
+        const oauth = config.oauth;
+        if (!isId(vodId) || !config.networkInternalUrl || oauth?.clientId !== 'media-hub' || !oauth.clientSecret) return false;
+        try {
+            const origin = new URL(config.video.liveUrl);
+            // Never attach the service token to the public Live hostname, a proxy
+            // redirect, or a URL containing userinfo. This route is host-local only.
+            if (!['http:', 'https:'].includes(origin.protocol)
+                || !['127.0.0.1', '[::1]'].includes(origin.hostname)
+                || origin.username || origin.password || origin.pathname !== '/' || origin.search || origin.hash) return false;
+            if (!rundownStatusTokens) {
+                const { createServiceTokenClient } = require('openvibe-sdk/auth');
+                rundownStatusTokens = createServiceTokenClient({
+                    tokenUrl: String(config.networkInternalUrl).replace(/\/+$/, '') + '/oauth/token',
+                    clientId: oauth.clientId, clientSecret: oauth.clientSecret,
+                    audience: 'openvibe.live', scope: RUNDOWN_STATUS_SCOPE,
+                    fetch: (url, init) => fetchImpl(url, { ...init, redirect: 'error', credentials: 'omit' }),
+                });
+            }
+            const endpoint = new URL('/internal/rundown/episodes/' + streamId + '/status', origin);
+            endpoint.searchParams.set('vod_id', String(vodId));
+            const token = await rundownStatusTokens.getToken();
+            const res = await fetchImpl(endpoint.href, {
+                method: 'GET', headers: { Accept: 'application/json', Authorization: 'Bearer ' + token },
+                redirect: 'error', credentials: 'omit', cache: 'no-store', signal: AbortSignal.timeout(TIMEOUT_MS),
+            });
+            if (res.status === 401) rundownStatusTokens.invalidate();
+            if (res.status !== 200) return false;
+            const body = await res.json();
+            return Boolean(body && body.reason === 'no_episode' && Object.keys(body).length === 1);
+        } catch {
+            return false; // unavailable, unparseable or denied is not an absence proof
+        }
+    }
 
     function hit(key) {
         const entry = cache.get(key);
@@ -103,11 +142,11 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
         for (const key of inFlight.keys()) if (affected(key)) inFlight.delete(key);
     }
 
-    async function getJson(path, { fresh = false } = {}) {
+    async function getJson(path, { fresh = false, requireProof = false } = {}) {
         // Authority reads use an exact fresh request and carry only its proof. Never
         // consult the public result cache / in-flight map, even on a cold burst.
         const url = `${config.video.liveUrl}${path}${fresh ? `${path.includes('?') ? '&' : '?'}fresh=1` : ''}`;
-        if (fresh) return load(url, { fresh: true });
+        if (fresh) return load(url, { fresh: true, requireProof });
         const cached = hit(url);
         if (cached !== undefined) return cached;
         const entry = cache.get(url);
@@ -118,7 +157,7 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
         return sharedLoad(url);
     }
 
-    async function load(url, { fresh = false, isCurrent = null } = {}) {
+    async function load(url, { fresh = false, requireProof = false, isCurrent = null } = {}) {
         let res;
         try {
             res = await fetchImpl(url, {
@@ -144,6 +183,9 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
             if (fresh) throw new LiveUnavailableError(`OpenVibe.Live answered ${res.status}; try again in a minute.`);
             return unavailable(url, `HTTP ${res.status}`);
         }
+        // Some fresh reads (comments and replies) request no caching, not a media
+        // authority proof. Require the producer marker only on authority methods.
+        if (requireProof && !freshProof) throw new LiveUnavailableError('OpenVibe.Live answered a fresh read without its proof header; try again in a minute.');
 
         let body;
         try {
@@ -300,16 +342,39 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
             return getJson(`/api/vods/${id}/memories`);
         },
         /** Authority read of a recording's moments (?fresh=1): bypasses the shared-read cache, so
-         *  two reads around an edit actually differ (IndexNow's send-time approval, 10:17). */
+         *  two reads around an edit actually differ (IndexNow's send-time approval, 10:17). The
+         *  sitemap's serve-time chapter rebuild reads current chapters the same way. */
         vodMemoriesFresh(id) {
-            return getJson(`/api/vods/${id}/memories`, { fresh: true });
+            return getJson(`/api/vods/${id}/memories`, { fresh: true, requireProof: true });
         },
         /** A stream's Rundown episode (its chapters come from topic shifts), or null when there is none. */
         rundownEpisode(streamId) {
             return isId(streamId) ? getJson(`/api/rundown/e/${streamId}`) : Promise.resolve(null);
         },
+        /** Authority read of the Rundown episode (?fresh=1): the sitemap's serve-time chapter
+         *  rebuild must not emit this client's cached episode after the producer moved a topic. */
+        rundownEpisodeFresh(streamId) {
+            return isId(streamId) ? getJson(`/api/rundown/e/${streamId}`, { fresh: true, requireProof: true }) : Promise.resolve(null);
+        },
+        async rundownEpisodeForIndexNow(streamId, vodId) {
+            if (!isId(streamId)) return null;
+            const answer = await getJson(`/api/rundown/e/${streamId}`, { fresh: true });
+            // Public segments may be live before a draft episode publishes.
+            // They supply no chapter list, so they must not complete the sweep.
+            const episode = answer?.episode;
+            if (answer?._freshProof === true && episode?.type === 'episode' && isId(episode.stream_id) && String(episode.stream_id) === String(streamId)) return answer;
+            if (answer !== null || !await provedRundownAbsent(streamId, vodId)) return null;
+            const empty = { episode: null, segments: [] };
+            Object.defineProperty(empty, '_freshProof', { value: true });
+            return empty;
+        },
         agentSteps(id) {
             return getJson(`/api/vods/${id}/agent-steps`);
+        },
+        /** Authority read of an agent recording's steps (?fresh=1): step offsets update in
+         *  place, so the sitemap warm path reads past the cache (02:05). */
+        agentStepsFresh(id) {
+            return getJson(`/api/vods/${id}/agent-steps`, { fresh: true, requireProof: true });
         },
         agentStepsAs: (token, id) => asPerson(token, 'GET', `/api/vods/${id}/agent-steps`),
         /** What was heard in a VOD, as caption cues in its own time ("[laughter]"; Live's sound-captions.js), or null. */
