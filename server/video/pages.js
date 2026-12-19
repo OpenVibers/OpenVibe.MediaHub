@@ -708,9 +708,18 @@ function card(o) {
     const labels = o.labels || [];
     const viewRef = o.viewRef ? html` data-ov-view="${o.viewRef}"` : '';
     const media = html`<a class="ovv-card-media" href="${o.href}" tabindex="-1" aria-hidden="true">${o.thumb ? thumbImg(o.thumb, CARD_SIZES) : cardPlaceholder(o, icon)}${o.duration ? html`<span class="ovv-dur">${o.duration}</span>` : ''}${o.badge ? html`<span class="ovv-tag${o.live ? ' ovv-tag--live' : ''}">${o.badge}</span>` : ''}</a>`;
+    // The face and its destination must agree: a clip's clipper face over a link to the
+    // source streamer (or any link when there is no channel destination) misleads, so a
+    // mismatched or destination-less face renders decorative; the byline still links.
+    const faceImg = (subjOk || (o.channel && /^[A-Za-z0-9_]{1,32}$/.test(o.channel))) && faceBase
+        ? html`<img src="${faceBase}/avatar/${subjOk ? 'u/' + o.subject : o.channel}?s=80" alt="" loading="lazy" width="36" height="36">` : '';
+    const faceLinked = !!(faceImg && o.channelHref && o.channel && (!subjOk || String(o.subject) === String(o.channelSubject || '')));
+    const face = !faceImg ? '' : faceLinked
+        ? html`<a class="ovv-card-avatar" href="${o.channelHref}" tabindex="-1" aria-hidden="true">${faceImg}</a>`
+        : html`<span class="ovv-card-avatar" aria-hidden="true">${faceImg}</span>`;
     return html`<article class="ovv-card"${viewRef}${labelsUi.attrs(labels, { owner: o.owner || o.channel })}>
 ${labels.length ? html`<div class="ovv-card-cover" data-ov-labels-media>${media}</div>` : media}
-<div class="ovv-card-body">${faceBase && (subjOk || (o.channel && /^[A-Za-z0-9_]{1,32}$/.test(o.channel))) ? html`<a class="ovv-card-avatar" href="${o.channelHref}" tabindex="-1" aria-hidden="true"><img src="${faceBase}/avatar/${subjOk ? 'u/' + o.subject : o.channel}?s=80" alt="" loading="lazy" width="36" height="36"></a>` : ''}<div class="ovv-card-copy">
+<div class="ovv-card-body">${face}<div class="ovv-card-copy">
 <h3 class="ovv-card-title"><a href="${o.href}">${o.title}</a></h3>
 ${labelsUi.chips(labels)}
 ${meta([channel, o.extra || null, o.views ? viewsLabel(o.views) : null, o.date ? html`<time datetime="${o.iso}">${o.date}</time>` : null])}
@@ -734,6 +743,7 @@ function feedCard(item, { views = false } = {}) {
         // The face is the record author's own subject (a clip's clipper, a recording's
         // streamer): the feed channel is the source channel, kept for the byline.
         subject: item.creator_subject_id || (item.channel && (item.channel.subject_id || item.channel.subject)) || null,
+        channelSubject: (item.channel && (item.channel.subject_id || item.channel.subject)) || null,
         duration: item.duration_seconds != null ? durationLabel(item.duration_seconds) : null,
         views: views ? item.views : null,
         date: dateLabel(item.created_at) || null,
