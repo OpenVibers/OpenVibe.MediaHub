@@ -521,8 +521,12 @@ function countOccurrences(haystack, needle) {
         assert.ok(/<video class="ovv-player"[^>]* data-ov-thumb="https:\/\/openvibe\.media\/t\/101\.jpg\?w=32&amp;fmt=webp" data-ov-ambient/.test(vod.text), vod.text.match(/<video[^>]*>/)?.[0]);
         assert.ok(vod.text.includes(`/avatar/u/${S1}`), 'watch byline face is by the creator subject from the record');
         const clip = await getVideo('/c/201');
-        assert.ok(clip.text.includes(`/avatar/u/${S1}`), 'clip byline face is by the SOURCE streamer subject from the record (clipper and streamer distinct)');
-        assert.ok(clip.status !== 200 || !/<video class="ovv-player"[^>]* poster=/.test(clip.text), 'no thumbnail, no poster');
+        assert.strictEqual(clip.status, 200);
+        const clipPlayer = clip.text.match(/<video class="ovv-player"[^>]*>/)?.[0] || '';
+        assert.match(clipPlayer, new RegExp(`data-ov-avatar="[^"]*/avatar/u/${S2}"`), 'clip player shows the clipper face');
+        assert.ok(clipPlayer.includes(`data-ovv-subject="${S2}"`), 'clip views are attributed to the immutable clipper subject');
+        assert.match(clip.text, new RegExp(`class="ovv-avatar" href="https://openvibe[.]live/@streamer"[^>]*>S<img src="[^"]*/avatar/u/${S1}"`), 'clip byline links to the source streamer and shows their face');
+        assert.ok(!clipPlayer.includes(' poster='), 'no thumbnail, no poster');
     });
 
     await check('the video host answers /release.json too (the shared release check reads its own origin)', async () => {
@@ -564,6 +568,7 @@ function countOccurrences(haystack, needle) {
         assert.ok(/<video class="ovv-player" data-ov-player data-ov-mini data-ov-mini-title="[^"]+" data-ov-mini-by="[^"]*" data-ov-mini-page="[^"]+" data-ov-mini-src="[^"]+" controls /.test(r.text), 'the video takes the network player, and may come along in the small player');
         // The streamer's face for an audio-only recording (openvibe-shared 4.90 player.js, plan R4): Network's avatar URL.
         assert.match(r.text, new RegExp(`<video class="ovv-player"[^>]* data-ov-avatar="[^"]+/avatar/u/${S1}"`), 'the player knows the streamer\'s face, by subject');
+        assert.match(r.text, new RegExp(`<video class="ovv-player"[^>]* data-ovv-subject="${S1}"`), 'recording views are attributed to the immutable creator subject');
         assert.ok(/<link rel="stylesheet" href="\/shared\/player\.css\?v=[0-9a-f]+">/.test(r.text) && /<script src="\/shared\/player\.js\?v=[0-9a-f]+" defer><\/script>/.test(r.text), 'player.css and player.js load');
         assert.ok(r.text.includes('data-ovv-view="https://openvibe.live/api/views/vod/101"'), 'playback counts a view on Live');
         const ld = graphOf(r.text).find((x) => x['@type'] === 'VideoObject');

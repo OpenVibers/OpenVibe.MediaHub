@@ -12,7 +12,9 @@ assert.ok(pages.includes("ovServe.url(n)") && pages.includes("'player-prefs.js',
 assert.ok(pages.includes("ovServe.url('ov-timeline.js')"), 'ov-timeline.js joins only when the pin carries it');
 assert.ok(pages.includes('data-ovv-kind="vod" data-ovv-id="${id}"'), 'the VOD video carries its ref kind and id');
 assert.ok(pages.includes('data-ovv-kind="clip" data-ovv-id="${id}"'), 'the clip video carries its ref kind and id');
-assert.ok(pages.includes('await subjectOf(vod.username)') && pages.includes('await subjectOf(clip.username)'), 'the creator\'s canonical subject is resolved when known');
+assert.match(pages, /const creatorSubject = [^\n]*vod\.creator_subject_id/, 'a VOD player uses the immutable creator subject carried by the record');
+assert.match(pages, /const creatorSubject = [^\n]*clip\.creator_subject_id/, 'a clip player uses the immutable clipper subject carried by the record');
+assert.doesNotMatch(pages, /\bsubjectOf\((?:vod|clip)\.username\)/, 'neither player derives its creator subject from a mutable username');
 assert.ok(js.includes('window.OpenVibeViews') && js.includes('viewsApi.player(video, ref)'), 'the player calls OpenVibeViews.player');
 assert.ok(js.includes("service: 'media', kind: vKind, id: String(vId), site: 'video'"));
 assert.ok(pages.includes('viewRef: item.kind === \'clip\' ? `media:clip:${item.id}` : (item.kind === \'vod\' ? `media:vod:${item.id}` : null)'), 'feed cards carry data-ov-view for VODs and clips');
