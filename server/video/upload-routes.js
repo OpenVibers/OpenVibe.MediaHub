@@ -935,7 +935,7 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
         const text = String((req.body && req.body.chapters_text) || '');
         if (!text.trim()) {
             await ctx.s.db.exec('DELETE FROM video_upload_chapters WHERE upload_id = $1', [row.id]);
-            try { if (ctx.videoAi && typeof ctx.videoAi.announceChapters === 'function') await ctx.videoAi.announceChapters(row.id); } catch { /* announcement is best-effort */ }
+            try { if (ctx.videoAi && typeof ctx.videoAi.announceChapters === 'function') await ctx.videoAi.announceChapters(row.id); } catch { /* durable announcement queued in the background */ }
             return res.redirect(303, `/u/${row.id}?chapters=cleared`);
         }
         const parsed = parseChaptersText(text, row.duration_seconds);
@@ -944,7 +944,7 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
         }
         await ctx.s.db.exec('INSERT INTO video_upload_chapters (upload_id, chapters, updated_by, updated_at) VALUES ($1, $2, $3, $4) ON CONFLICT (upload_id) DO UPDATE SET chapters = EXCLUDED.chapters, updated_by = EXCLUDED.updated_by, updated_at = EXCLUDED.updated_at',
             [row.id, JSON.stringify(parsed.chapters), who.requester, ctx.s.iso()]);
-        try { if (ctx.videoAi && typeof ctx.videoAi.announceChapters === 'function') await ctx.videoAi.announceChapters(row.id); } catch { /* announcement is best-effort */ }
+        try { if (ctx.videoAi && typeof ctx.videoAi.announceChapters === 'function') await ctx.videoAi.announceChapters(row.id); } catch { /* durable announcement queued in the background */ }
         return res.redirect(303, `/u/${row.id}?chapters=saved`);
     });
 

@@ -117,6 +117,10 @@ const OUTPUT = {
         const save = await vreq(t.base, `/u/${id}/chapters`, { method: 'POST', cookie: kimCookie, form: { chapters_text: '0:00 Cold open\n0:10 The good part' } });
         assert.strictEqual(save.status, 303, save.text.slice(0, 300));
         assert.strictEqual(save.headers.location, `/u/${id}?chapters=saved`);
+        assert.deepStrictEqual(pinged, [], 'the save acknowledges without waiting on IndexNow');
+        const queued = await t.ctx.s.db.maybe('SELECT state FROM video_upload_announce WHERE upload_id = $1', [id]);
+        assert.strictEqual(queued.state, 'pending', 'the announcement is queued durably on save');
+        await t.ctx.videoAi.drainAnnouncements();
         assert.ok(pinged.includes(`https://openvibe.video${at}`) && pinged.includes(`https://openvibe.video${at}${sep}t=10`), 'IndexNow announces the edited chapter moments');
         assert.ok(!pinged.some((u) => u.endsWith('t=40') || u.endsWith('t=130')), 'IndexNow drops the stale AI moments');
         const warmAfter = await sitemapXml();
@@ -167,6 +171,8 @@ const OUTPUT = {
         const clear = await vreq(t.base, `/u/${id}/chapters`, { method: 'POST', cookie: kimCookie, form: { chapters_text: '   ' } });
         assert.strictEqual(clear.status, 303);
         assert.strictEqual(clear.headers.location, `/u/${id}?chapters=cleared`);
+        assert.deepStrictEqual(pinged, [], 'the clear acknowledges without waiting on IndexNow');
+        await t.ctx.videoAi.drainAnnouncements();
         assert.ok(pinged.includes(`https://openvibe.video${at}${sep}t=40`) && pinged.includes(`https://openvibe.video${at}${sep}t=130`), 'IndexNow announces the restored AI moments');
         assert.ok(!pinged.some((u) => u.endsWith('t=10')), 'IndexNow drops the cleared saved moment');
         const warmCleared = await sitemapXml();
@@ -187,7 +193,9 @@ const OUTPUT = {
         assert.strictEqual(save.status, 303);
         const view = await page(`/u/${id}`);
         assert.ok(view.text.includes('data-ovv-chapter="0"') && view.text.includes('Solo chapter'), 'the one saved chapter is listed on the page');
+        await t.ctx.videoAi.drainAnnouncements();
         await vreq(t.base, `/u/${id}/chapters`, { method: 'POST', cookie: kimCookie, form: { chapters_text: '' } });
+        await t.ctx.videoAi.drainAnnouncements();
     });
 
     await check('a saved-chapter upload with no AI analysis still appears on the page, sitemap and IndexNow', async () => {
@@ -197,6 +205,9 @@ const OUTPUT = {
         pinged.length = 0;
         const save = await vreq(t.base, `/u/${id2}/chapters`, { method: 'POST', cookie: kimCookie, form: { chapters_text: '0:00 Only saved' } });
         assert.strictEqual(save.status, 303);
+        assert.deepStrictEqual(pinged, [], 'a saved-only upload acknowledges without waiting on IndexNow');
+        assert.ok(await t.ctx.s.db.maybe('SELECT state FROM video_upload_announce WHERE upload_id = $1', [id2]), 'the saved-only upload is durably queued without an AI row');
+        await t.ctx.videoAi.drainAnnouncements();
         assert.ok(pinged.includes(`https://openvibe.video${at}`) && pinged.includes(`https://openvibe.video${at}${sep}t=0`), 'IndexNow announces a saved-only upload');
         const view = await page(`/u/${id2}`);
         assert.ok(view.text.includes('data-ovv-chapter="0"') && view.text.includes('Only saved'), 'single saved chapter on the watch page');
@@ -205,6 +216,55 @@ const OUTPUT = {
         let sm = '';
         for (let i = 0; i < 60 && !sm.includes(`${at}${sep}t=0`); i++) { sm = await sitemapXml(); if (!sm.includes(`${at}${sep}t=0`)) await new Promise((r) => setTimeout(r, 100)); }
         assert.ok(sm.includes(`<loc>https://openvibe.video${at}${sep}t=0</loc>`), 'the saved-only upload has its chapter moment in the sitemap');
+    });
+
+    await check('a verified public upload with zero chapters announces only the bare watch URL and completes its queue', async () => {
+        const id4 = await makeUpload('AI zero chapters', kimCookie);
+        const at = await watchAt(id4), sep = at.includes('?') ? '&' : '?';
+        await t.ctx.s.db.query(`INSERT INTO video_upload_ai (upload_id, status, attempts, overview, chapters, segments, highlights, language, updated_at)
+            VALUES ($1, 'done', 1, '', '[]', '[]', '[]', 'en', $2)
+            ON CONFLICT (upload_id) DO UPDATE SET status = 'done', chapters = '[]', updated_at = EXCLUDED.updated_at`, [id4, t.ctx.s.iso()]);
+        await t.ctx.videoAi.announceChapters(id4);
+        pinged.length = 0;
+        await t.ctx.videoAi.drainAnnouncements();
+        assert.deepStrictEqual(pinged, [`https://openvibe.video${at}`], 'zero chapters sends the bare watch URL exactly once');
+        assert.ok(!pinged.some((u) => u.includes(`${sep}t=`)), 'no fabricated chapter moment');
+        assert.strictEqual((await t.ctx.videoAi.forUpload({ id: id4 })).announce_state, 'done', 'the zero-chapter announcement is marked done, not retried forever');
+        await t.ctx.videoAi.drainAnnouncements();
+        assert.strictEqual(pinged.length, 1, 'a completed zero-chapter announcement is not re-sent');
+    });
+
+    await check('an in-flight AI announcement cannot mark a newer creator chapter override complete', async () => {
+        const id5 = await makeUpload('Override race', kimCookie);
+        const at = await watchAt(id5), sep = at.includes('?') ? '&' : '?';
+        await t.ctx.s.db.query(`INSERT INTO video_upload_ai (upload_id, status, attempts, overview, chapters, segments, highlights, language, updated_at, announce_state, announce_at)
+            VALUES ($1, 'done', 1, '', $2, '[]', '[]', 'en', $3, 'pending', NULL)
+            ON CONFLICT (upload_id) DO UPDATE SET status = 'done', chapters = EXCLUDED.chapters, announce_state = 'pending', announce_at = NULL, updated_at = EXCLUDED.updated_at`,
+        [id5, JSON.stringify([{ start: 0, title: 'AI start' }, { start: 40, title: 'AI middle' }]), t.ctx.s.iso()]);
+        await t.ctx.videoAi.announceChapters(id5);
+        pinged.length = 0;
+        let first = true;
+        fakeIndexNow.ping = async (urls) => {
+            pinged.push(...urls);
+            if (first) {
+                first = false;
+                await t.ctx.s.db.query(`INSERT INTO video_upload_chapters (upload_id, chapters, updated_by, updated_at) VALUES ($1, $2, 'kim', $3)
+                    ON CONFLICT (upload_id) DO UPDATE SET chapters = EXCLUDED.chapters, updated_at = EXCLUDED.updated_at`,
+                [id5, JSON.stringify([{ offset_seconds: 0, description: 'Creator override' }]), t.ctx.s.iso()]);
+                await t.ctx.videoAi.announceChapters(id5);
+            }
+            return { sent: urls.length, status: 200 };
+        };
+        try {
+            assert.strictEqual(await t.ctx.videoAi.drainAnnouncements(), 0, 'the stale AI send does not complete');
+            assert.strictEqual((await t.ctx.s.db.maybe('SELECT state FROM video_upload_announce WHERE upload_id = $1', [id5])).state, 'pending', 'the queued override stays pending');
+        } finally { delete fakeIndexNow.ping; }
+        pinged.length = 0;
+        await t.ctx.videoAi.drainAnnouncements();
+        assert.ok(pinged.includes(`https://openvibe.video${at}${sep}t=0`), 'the creator override announces after the stale AI send');
+        assert.ok(!pinged.some((u) => u.endsWith('t=40')), 'the stale AI chapter moment is never announced');
+        assert.strictEqual((await t.ctx.s.db.maybe('SELECT state FROM video_upload_announce WHERE upload_id = $1', [id5])).state, 'done', 'completion binds to the override version sent');
+        assert.strictEqual((await t.ctx.videoAi.forUpload({ id: id5 })).announce_state, 'done');
     });
 
     await t.close();

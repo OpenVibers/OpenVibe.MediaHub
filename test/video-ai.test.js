@@ -323,6 +323,7 @@ const OUTPUT = {
                 db.maybe = read;
                 // Other fixtures should not drain this intentionally broken announcement.
                 await db.query("UPDATE video_upload_ai SET announce_state = 'done' WHERE upload_id = $1", [uploadId]);
+                await db.query("UPDATE video_upload_announce SET state = 'done', next_at = NULL WHERE upload_id = $1", [uploadId]);
             }
         }
     });
