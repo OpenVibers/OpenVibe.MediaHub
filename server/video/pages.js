@@ -381,11 +381,16 @@ function videoLd({ base, path, item, title, description, chapterList, partOf }) 
     const cut = pageUrl.includes('?') ? '&' : '?';
     const thumb = thumbVariant(item.thumbnail_url);
     const channel = item.display_name || item.username;
+    // The last part ends at the verified window stop (20:53): exact, never floored, and for a clip
+    // the earlier of end_time/duration through clipWindowOf -- an unverified duration can no longer
+    // stretch the last chapter past the clip itself.
+    const itemWin = item && item.vod_id != null ? clipWindowOf(item) : null;
+    const lastStop = itemWin ? itemWin.stop - itemWin.start : Number(item.duration_seconds);
     const parts = (chapterList || []).map((m, i, all) => ({
         '@type': 'Clip',
         name: String(m.description || `Chapter ${i + 1}`).slice(0, 110),
         startOffset: m.offset_seconds,
-        ...(all[i + 1] ? { endOffset: all[i + 1].offset_seconds } : (Number(item.duration_seconds) > m.offset_seconds ? { endOffset: Math.floor(Number(item.duration_seconds)) } : {})),
+        ...(all[i + 1] ? { endOffset: all[i + 1].offset_seconds } : (Number.isFinite(lastStop) && lastStop > m.offset_seconds ? { endOffset: lastStop } : {})),
         url: `${pageUrl}${cut}t=${m.offset_seconds}`,
     }));
     return {
@@ -2404,11 +2409,30 @@ ${more || ''}
         // dies with the borrowed chapters -- no public metadata or cache survives a
         // revocation that landed during rendering.
         const finalSourcePublicNow = !clip.vod_id || (!repointed && Boolean(finalSource && finalSource.visibility === 'public'));
+        // Clip-parts proof (11:31): the VideoObject's chapter parts need both sides proven
+        // current in one bound sequence ending on the source read -- the clip re-read after
+        // the first source read must still describe the entry pair (same source, same
+        // window, still public), then the source is re-read last so its public decision is
+        // the final one. A trim, re-point or source turn-private during those waits refutes
+        // the bound pair and withholds the borrowed chapters everywhere, not only the parts.
+        // No one-response pair proof exists in the Live/Media contract, so the bound
+        // sequence is the proof; without fresh proof on both reads the parts never emit.
+        let partsProven = false;
+        if (clip.vod_id && finalClip && !repointed && !windowChanged && finalClip.visibility === 'public' && finalSourcePublicNow && live.currentClip && live.currentVod) {
+            const boundClip2 = await live.currentClip(id).catch(() => null);
+            const boundClipItem = boundClip2 && boundClip2.clip;
+            const boundSource2 = boundClipItem && String(boundClipItem.vod_id || '') === String(clip.vod_id) && live.isId(String(clip.vod_id))
+                ? await live.currentVod(Number(clip.vod_id)).catch(() => null) : null;
+            partsProven = Boolean(boundClip2 && boundClip2._freshProof === true && boundClipItem && boundClipItem.visibility === 'public'
+                && String(boundClipItem.vod_id || '') === String(clip.vod_id) && sameWindow(clipWindowOf(boundClipItem), clipWin)
+                && boundSource2 && boundSource2._freshProof === true && boundSource2.vod && boundSource2.vod.visibility === 'public');
+        }
         if (!finalClip || repointed || windowChanged || !finalSourcePublicNow) {
             clipChapterRows = [];
             moment = null;
         }
         if (!finalClip || finalClip.visibility !== 'public' || !finalSourcePublicNow) moment = null;
+        if (clip.vod_id && !partsProven) moment = null;
         const finalUnlisted = unlisted || !finalClip || finalClip.visibility !== 'public' || !finalSourcePublicNow;
         // The final read decides the WHOLE response (10:40), not only its metadata: a clip
         // removed or made private during rendering must not ship the entry-time player,
@@ -2471,7 +2495,8 @@ ${more || ''}
                 : html`<p class="ovv-source">Cut from <a href="${fullRecording}">${finalSource.title || 'the recording it came from'}</a>${finalWindow ? html` at ${clock(finalWindow.start)}` : ''}${sourceWho ? html` · <span${markAttr({ username: finalSource.username })}>${sourceWho}</span>'s stream` : ''}</p>`;
         // Parts were spanned on the verified entry window and path; don't ship old offsets or links.
         if (!sourceHref || sourceHref !== initialSourceHref || !sameWindow(partsWin, finalWindow)) sourcePartsList = '';
-        clipChapters = clipChaptersOf(clipChapterRows, clip);
+        const pairUnproven = Boolean(entryVodId && finalClip && finalClip.visibility === 'public' && !partsProven);
+        clipChapters = pairUnproven ? [] : clipChaptersOf(clipChapterRows, clip);
         // The moment excerpt is transcript text: rebuild it from the final transcript
         // when the identity changed (10:56), so withdrawn text cannot ride the title,
         // description or strip from the entry-time copy.
@@ -2480,13 +2505,16 @@ ${more || ''}
         return page(req, res, {
             index: !finalUnlisted && !ownOnly && !aiClip,
             noindex: finalUnlisted || ownOnly || aiClip,
-            ...(ownOnly || finalUnlisted ? { cache: cache.htmlHeaders({ private: true }) } : {}),
+            ...(ownOnly || finalUnlisted || pairUnproven ? { cache: cache.htmlHeaders({ private: true }) } : {}),
             title: moment ? `${moment.title} — ${watchTitle(clip.title || 'Clip', clip.source_streamer_username, clip.created_at)}` : watchTitle(clip.title || 'Clip', clip.source_streamer_username, clip.created_at),
             styles: ['kit.css', 'thread.css', 'thread-inline.css'],
             description: moment ? (moment.excerpt ? `${moment.title}: ${moment.excerpt}` : moment.title) : (clip.ai_overview || factualDescription('clip', clip)),
             canonical: moment ? `${base}${watchPath}${watchPath.includes('?') ? '&' : '?'}t=${moment.start}` : `${base}${watchPath}`,
             ...(ownOnly || aiClip || finalUnlisted ? {} : {
-                jsonLd: [videoLd({ base, path: watchPath, item: clip, title: clip.title || 'Clip', description: clip.ai_overview || factualDescription('clip', clip) || attribution, partOf: sourceHref }), clipLd({ base, path: watchPath, item: clip, title: clip.title || 'Clip', description: clip.ai_overview || factualDescription('clip', clip) || attribution, partOf: sourceHref })].filter(Boolean),
+                // The clip's chapters ride its VideoObject as Clip parts (M47), bounded by
+                // the final clip window; emitted only on the bound pair proof above (11:31).
+                // Beside it, the Clip node names the window in its source (M70).
+                jsonLd: [videoLd({ base, path: watchPath, item: clip, title: clip.title || 'Clip', description: clip.ai_overview || factualDescription('clip', clip) || attribution, chapterList: partsProven ? clipChapters : [], partOf: sourceHref }), clipLd({ base, path: watchPath, item: clip, title: clip.title || 'Clip', description: clip.ai_overview || factualDescription('clip', clip) || attribution, partOf: sourceHref })].filter(Boolean),
                 image: thumbVariant(clip.thumbnail_url) || undefined, ogType: 'video.other',
             }),
             sharedScripts: ['ov-views.js', 'ov-thread.js', ...PREFS_SHARED, ...TIMELINE_SHARED],

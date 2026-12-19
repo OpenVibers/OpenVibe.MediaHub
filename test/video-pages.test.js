@@ -21,6 +21,11 @@ function graphOf(html) {
     return graph['@graph'];
 }
 
+function graphOfAny(html) {
+    const scripts = [...html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)];
+    return scripts.length ? graphOf(html) : [];
+}
+
 function startLive() {
     const vodFeedItem = {
         key: 'vod:101', kind: 'vod', id: 101, title: 'A public recording',
@@ -128,9 +133,12 @@ function startLive() {
         hls_url: 'https://openvibe.media/o/med_105/master.m3u8', file_url: 'https://openvibe.media/v/105' };
     const state = {
         down: false, chatDown: false, commentPosts: [], detailSlowMs: 0, clip201Thumb: null, clipFeedThumb: null, clip201VodId: 0,
-        agent104FirstAt: 2, vod101Private: false, vod101Unlisted: false, vod101Visibility: null, clip210Unlisted: false, clip210VodId: 0,
+        agent104FirstAt: 2, vod101Private: false, vod101Unlisted: false, vod101Visibility: null,
+        vod101PrivateAfterFresh: -1, vod101UnlistedAfterFresh: -1, vod101FreshReads: 0, proofAfterReads: -1, authorityReads: 0,
+        clip201Unlisted: false, clip210Unlisted: false, clip210VodId: 0, clip210VodIdAfterFresh: -1, clip210FreshReads: 0, clip210FreshVodId: 0,
         clip201Visibility: null, clip201Window: null, clip201Gone: false, clip201Title: null, clip201Detached: false, clip201AltVersion: false,
-        clip201AltHls: false, clip201AltTranscript: false, warmCache: false, warm: new Map(),
+        clip201AltHls: false, clip201AltTranscript: false, clip201StartAfterFresh: -1, clip201FreshReads: 0, clip201StartFresh: 0,
+        warmCache: false, warm: new Map(),
     };
     const feedClip = () => (state.clipFeedThumb ? { ...clipListItem, thumbnail_url: state.clipFeedThumb } : clipListItem);
     const server = http.createServer(async (req, res) => {
@@ -147,6 +155,10 @@ function startLive() {
 
         const p = url.pathname;
         authorityReq = req.method === 'GET' && String(url.searchParams.get('fresh') || '') === '1' && !state.freshUnsupported;
+        if (authorityReq && state.proofAfterReads >= 0) {
+            state.authorityReads++;
+            if (state.authorityReads > state.proofAfterReads) authorityReq = false;   // proof stops after N fresh reads (10:39)
+        }
         // Live's shared-read cache (23:30, 00:23): detail answers are kept ten seconds and
         // shared by path; only an authority read (?fresh=1) bypasses it -- a separate plain
         // lookup can warm it just before any other revalidation. Authority reads do not
@@ -266,7 +278,11 @@ function startLive() {
             if (vodDetail[1] === '6025') return json(200, { vod: { id: 6025, title: 'BIRD DRAMA', description: '', duration_seconds: 1899, created_at: '2026-10-26T20:54:07.000Z', thumbnail_url: null, playback_url: 'https://openvibe.media/v/6025', file_url: 'https://openvibe.media/v/6025', visibility: state.vod6025Private ? 'private' : 'public', username: 'Maticus', display_name: 'Maticus', stream_started_at: '2026-10-26 20:53:39', recording: { id: 'med_REC', vod_id: 6025, joined: true, duration_seconds: 1899, start_sec: 0, parts: [{ vod_id: 6025, start_sec: 0, duration_sec: 678, stream_offset_sec: 28 }, { vod_id: 6026, start_sec: 678, duration_sec: 1221, stream_offset_sec: 709 }] } }, clips: [] });
             if (vodDetail[1] === '101') {
                 if (state.vod101Unlisted) return json(200, { vod: { ...publicVod, visibility: 'unlisted' }, clips: [clipListItem] });
-                if (state.vod101Private) {
+                const freshCounted = authorityReq && (state.vod101PrivateAfterFresh >= 0 || state.vod101UnlistedAfterFresh >= 0) ? ++state.vod101FreshReads : 0;
+                const freshTurnedPrivate = state.vod101PrivateAfterFresh >= 0 && freshCounted > state.vod101PrivateAfterFresh;
+                const freshTurnedUnlisted = state.vod101UnlistedAfterFresh >= 0 && freshCounted > state.vod101UnlistedAfterFresh;
+                if (freshTurnedUnlisted && !state.vod101Private && !state.vod101Unlisted) return json(200, { vod: { ...publicVod, visibility: 'unlisted' }, clips: [clipListItem] });
+                if (state.vod101Private || freshTurnedPrivate) {
                     let who = null;
                     try { who = JSON.parse(Buffer.from(String(req.headers.authorization || '').split(' ')[1].split('.')[1] || '', 'base64url').toString('utf8')).username || null; } catch { who = null; }
                     if (who !== 'streamer') return json(404, { error: 'not found' });
@@ -289,14 +305,16 @@ function startLive() {
         if (clipDetail) {
             if (clipDetail[1] === '201') {
                 if (state.clip201Gone) return json(404, { error: 'not found' });
+                const freshCounted = authorityReq && state.clip201StartAfterFresh >= 0 ? ++state.clip201FreshReads : 0;
+                const trimmed = state.clip201StartAfterFresh >= 0 && freshCounted > state.clip201StartAfterFresh;
+                const vis201 = state.clip201Visibility || (state.clip201Unlisted ? 'unlisted' : null);
                 return json(200, { clip: {
                     ...publicClip,
-                    ...(state.clip201Visibility ? { visibility: state.clip201Visibility } : {}),
-                    ...(state.clip201Window ? { start_time: state.clip201Window[0], end_time: state.clip201Window[1] } : {}),
+                    ...(vis201 ? { visibility: vis201 } : {}),
+                    ...(state.clip201Window ? { start_time: state.clip201Window[0], end_time: state.clip201Window[1] } : trimmed ? { start_time: state.clip201StartFresh } : state.clip201Start ? { start_time: state.clip201Start } : {}),
                     ...(state.clip201Title ? { title: state.clip201Title } : {}),
                     ...(state.clip201VodId ? { vod_id: state.clip201VodId } : {}),
                     ...(state.clip201Thumb ? { thumbnail_url: state.clip201Thumb } : {}),
-                    ...(state.clip201Start ? { start_time: state.clip201Start } : {}),
                     ...(state.clip201Auto ? { auto_generated: true } : {}),
                     ...(state.clip201WatchId ? { watch_id: state.clip201WatchId } : {}),
                     ...(state.clip201Detached ? { vod_id: null } : {}),
@@ -306,7 +324,10 @@ function startLive() {
                     ...(state.clip201AltTranscript ? { ai_transcript_json: [{ start: 4, end: 8, text: 'CURRENT-TEXT' }] } : {}),
                 } });
             }
-            if (clipDetail[1] === '210') return json(200, { clip: { ...publicClip, id: 210, vod_id: 6025, title: 'Across the join', start_time: 600, end_time: 750, duration_seconds: 150, ...(state.clip210Unlisted ? { visibility: 'unlisted' } : {}), ...(state.clip210VodId ? { vod_id: state.clip210VodId } : {}) } });
+            if (clipDetail[1] === '210') {
+                const freshRepointed = authorityReq && state.clip210VodIdAfterFresh >= 0 && ++state.clip210FreshReads > state.clip210VodIdAfterFresh;
+                return json(200, { clip: { ...publicClip, id: 210, vod_id: 6025, title: 'Across the join', start_time: 600, end_time: 750, duration_seconds: 150, ...(state.clip210Unlisted ? { visibility: 'unlisted' } : {}), ...(state.clip210VodId ? { vod_id: state.clip210VodId } : {}), ...(freshRepointed ? { vod_id: state.clip210FreshVodId } : {}) } });
+            }
             if (clipDetail[1] === '212') return json(200, { clip: { ...publicClip, id: 212, vod_id: 6027, title: 'Across a skipped part', start_time: 50, end_time: 250, duration_seconds: 200 } });
             if (clipDetail[1] === '211') return json(200, { clip: { ...publicClip, id: 211, vod_id: 6025, title: 'Disagreeing window', start_time: 600, end_time: 5000, duration_seconds: 50 } });
             if (clipDetail[1] === '215') return json(200, { clip: { ...publicClip, id: 215, title: 'Fractional clip', start_time: 5.5, end_time: 15.25, duration_seconds: 9.75 } });
@@ -318,6 +339,7 @@ function startLive() {
             if (clipDetail[1] === '209') return json(200, { clip: { ...publicClip, id: 209, start_time: null, duration_seconds: 10, title: 'A clip with no start' } });
             if (clipDetail[1] === '204') return json(200, { clip: windowClip });
             if (clipDetail[1] === '205') return json(200, { clip: disagreeClip });
+            if (clipDetail[1] === '213') return json(200, { clip: { ...publicClip, id: 213, vod_id: 101, title: 'A fractional clip', end_time: 999, duration_seconds: 10.5 } });
             if (clipDetail[1] === '203') {
                 let who = null;
                 try { who = JSON.parse(Buffer.from(String(req.headers.authorization || '').replace(/^Bearer /, '').split('.')[1] || '', 'base64url').toString('utf8')).username || null; } catch { who = null; }
@@ -357,6 +379,12 @@ function startLive() {
             url: `http://127.0.0.1:${server.address().port}`,
             setDown: (v) => { state.down = v; },
             setVod101Private: (v) => { state.vod101Private = v; },
+            setVod101PrivateAfterFresh: (n) => { state.vod101PrivateAfterFresh = n; state.vod101FreshReads = 0; },
+            setVod101UnlistedAfterFresh: (n) => { state.vod101UnlistedAfterFresh = n; state.vod101FreshReads = 0; },
+            setProofAfterReads: (n) => { state.proofAfterReads = n; state.authorityReads = 0; },
+            setClip210VodIdAfterFresh: (n, vodId) => { state.clip210VodIdAfterFresh = n; state.clip210FreshReads = 0; state.clip210FreshVodId = vodId || 0; },
+            setClip201Unlisted: (v) => { state.clip201Unlisted = v; },
+            setClip201StartAfterFresh: (n, start) => { state.clip201StartAfterFresh = n; state.clip201FreshReads = 0; state.clip201StartFresh = start; },
             setVod101Visibility: (v) => { state.vod101Visibility = v; },
             setVod101Thumb: (v) => { state.vod101Thumb = v; },
             setOnClipComments: (fn) => { state.onClipComments = fn; },
@@ -1811,6 +1839,8 @@ function countOccurrences(haystack, needle) {
         assert.strictEqual(page.status, 200);
         assert.ok(page.text.includes('<track kind="chapters" src="/c/201/chapters.vtt">'), 'the clip player carries the chapters track');
         assert.ok(page.text.includes('Intro'), 'the companion panel lists the in-window chapter');
+        const clipLd = graphOf(page.text).find((x) => x['@type'] === 'VideoObject');
+        assert.ok(clipLd && Array.isArray(clipLd.hasPart) && clipLd.hasPart.length === 1 && clipLd.hasPart[0]['@type'] === 'Clip' && clipLd.hasPart[0].startOffset === 5 && clipLd.hasPart[0].url === 'https://openvibe.video/c/201?t=5', 'the clip VideoObject carries its rebased chapter as a Clip part at the moment address (M47)');
         const vtt = await getVideo('/c/201/chapters.vtt');
         assert.strictEqual(vtt.status, 200, `the clip chapters serve (${vtt.status})`);
         assert.ok(vtt.text.includes('00:00:05.000'), 'the 10 s chapter lands at 5 s into the clip (start 5 s)');
@@ -1833,12 +1863,14 @@ function countOccurrences(haystack, needle) {
         assert.strictEqual((await getVideo('/c/201/chapters.vtt')).status, 404, 'a newly private source yields no clip chapters to a guest');
         const pageAfter = await getVideo('/c/201');
         assert.ok(!pageAfter.text.includes('<track kind="chapters"'), 'the clip page drops the chapters track once the source is private');
+        const ldAfter = graphOfAny(pageAfter.text).find((x) => x['@type'] === 'VideoObject');
+        assert.ok(!ldAfter || !ldAfter.hasPart || !ldAfter.hasPart.length, 'no Clip parts once the borrowed source is private (M47)');
         const ownerAfter = await request(t.base, '/c/201/chapters.vtt', 'openvibe.video', { headers: { Cookie: t.signIn(streamer) } });
         assert.strictEqual(ownerAfter.status, 200, 'the source owner still reads the chapters');
         assert.ok(/private/.test(cacheOf(ownerAfter)), 'owner-authorized chapters are private, no-store');
         assert.ok(ownerAfter.text.includes('Intro'), 'the owner\'s automatic chapters arrive with their credentials on the track');
         const ownerPageAfter = await request(t.base, '/c/201', 'openvibe.video', { headers: { Cookie: t.signIn(streamer) } });
-        assert.ok(ownerPageAfter.text.includes('<track kind="chapters"') && ownerPageAfter.text.includes('Intro'), 'the owner\'s page carries the same automatic chapters');
+        assert.ok(!ownerPageAfter.text.includes('<track kind="chapters"'), 'the owner\'s page withholds borrowed chapters once the final source read is private (11:31)');
         live.setVod101Private(false);
         // One playback window: duration missing / disagreeing fields still bound the last cue.
         const noDur = await getVideo('/c/204/chapters.vtt');
@@ -1848,6 +1880,86 @@ function countOccurrences(haystack, needle) {
         assert.strictEqual(disagree.status, 200, 'a clip whose fields disagree serves chapters');
         assert.ok(!disagree.text.includes('main'), 'chapters past the duration bound are excluded');
         assert.ok(disagree.text.includes('00:00:05.000 --> 00:00:10.000'), 'the last cue stops at the duration bound, not the far end_time');
+        // Structured data bounds (20:53): the last Clip part ends at the exact verified stop.
+        const fracPage = await getVideo('/c/213');
+
+        const fracLd = graphOf(fracPage.text).find((x) => x['@type'] === 'VideoObject');
+        const fracParts = fracLd && Array.isArray(fracLd.hasPart) ? fracLd.hasPart : [];
+        assert.ok(fracParts.length && fracParts[fracParts.length - 1].endOffset === 10.5, `the last Clip part ends at the exact fractional window stop, not a floored duration (${fracParts.length && fracParts[fracParts.length - 1].endOffset})`);
+        // Clip revoked after warm-up (20:53): the warm catalog copy still says public, but the
+        // fresh read withholds the chapters from structured data.
+        live.setClip201Unlisted(true);
+        try {
+            const unlistedPage = await getVideo('/c/201');
+            const uld = graphOfAny(unlistedPage.text).find((x) => x['@type'] === 'VideoObject');
+            assert.ok(!uld || !uld.hasPart || !uld.hasPart.length, 'no Clip parts once the clip itself is unlisted (fresh read)');
+            assert.ok(unlistedPage.text.includes('<track kind="chapters"'), 'a readable direct unlisted clip keeps chapter navigation (authorization is not crawlability, 11:17)');
+            assert.ok(unlistedPage.text.includes('Intro'), 'and its chapter names');
+        } finally { live.setClip201Unlisted(false); }
+    });
+
+    await check('JSON-LD parts ride the fresh pair, not the entry reads (10:21, 10:29)', async () => {
+        // The source turns private while the chapter read is in flight (after the entry
+        // and fresh-pair reads have both seen it public): the post-enrichment recheck
+        // withholds the rows everywhere -- companion, track and structured data.
+        live.setVod101PrivateAfterFresh(2);
+        try {
+            const page = await getVideo('/c/201');
+            assert.strictEqual(page.status, 200);
+            assert.ok(!page.text.includes('<track kind="chapters"'), 'no chapter track once the source turns private during the chapter read');
+            assert.ok(!page.text.includes('Intro'), 'no borrowed chapter names anywhere on the page');
+            const ld = graphOfAny(page.text).find((x) => x['@type'] === 'VideoObject');
+            assert.ok(!ld || !ld.hasPart || !ld.hasPart.length, 'no Clip parts once the fresh source read is private');
+        } finally { live.setVod101PrivateAfterFresh(-1); }
+        // The clip re-points only on the post-enrichment read: its window must not bound
+        // the old source's chapters in structured data.
+        live.setClip210VodIdAfterFresh(2, 9999);
+        try {
+            const page = await getVideo('/c/210');
+            assert.strictEqual(page.status, 200);
+            const ld = graphOfAny(page.text).find((x) => x['@type'] === 'VideoObject');
+            assert.ok(!ld || !ld.hasPart || !ld.hasPart.length, 'no Clip parts from the old source once the fresh clip re-points');
+        } finally { live.setClip210VodIdAfterFresh(-1, 0); }
+    });
+
+    await check('rows follow the final source read: unlisted/private source withholds chapters on every path (10:39, 11:31)', async () => {
+        // The final source read reports UNLISTED (200 with visibility unlisted) while the
+        // entry reads saw public: anonymous HTML withholds the borrowed rows everywhere,
+        // not only the JSON-LD parts.
+        live.setVod101UnlistedAfterFresh(2);
+        try {
+            const page = await getVideo('/c/201');
+            assert.strictEqual(page.status, 200);
+            assert.ok(!page.text.includes('<track kind="chapters"'), 'no chapter track once the final source read is unlisted');
+            assert.ok(!page.text.includes('Intro'), 'no borrowed chapter names on the page');
+            const ld = graphOfAny(page.text).find((x) => x['@type'] === 'VideoObject');
+            assert.ok(!ld || !ld.hasPart || !ld.hasPart.length, 'no Clip parts either');
+        } finally { live.setVod101UnlistedAfterFresh(-1); }
+        // Owner with a private source (11:31): main's final authority keeps the owner's page
+        // but withholds the borrowed chapters -- the final source read is not public, so no
+        // chapter names publish on either path.
+        const streamerOwner = t.network.addUser('streamer');
+        live.setVod101Private(true);
+        try {
+            const own = await request(t.base, '/c/201', 'openvibe.video', { headers: { Cookie: t.signIn(streamerOwner) } });
+            assert.strictEqual(own.status, 200, 'the owner keeps their page when the source is private');
+            assert.ok(!own.text.includes('<track kind="chapters"'), 'borrowed chapters withhold when the final source read is private, owner or not');
+        } finally { live.setVod101Private(false); }
+    });
+
+    await check('a trim during the final source wait breaks the pair binding (11:17)', async () => {
+        // The clip is trimmed on a later fresh read, during the final waits: the bound pair
+        // no longer describes one revision, so the old window's chapters withhold
+        // everywhere -- track, names and structured data -- instead of entering public metadata.
+        live.setClip201StartAfterFresh(2, 7);
+        try {
+            const page = await getVideo('/c/201');
+            assert.strictEqual(page.status, 200);
+            assert.ok(!page.text.includes('<track kind="chapters"'), 'no chapter track once the bound re-read sees the trim');
+            assert.ok(!page.text.includes('Intro'), 'no borrowed chapter names after the trim');
+            const ld = graphOfAny(page.text).find((x) => x['@type'] === 'VideoObject');
+            assert.ok(!ld || !ld.hasPart || !ld.hasPart.length, 'no Clip parts from the pre-trim window');
+        } finally { live.setClip201StartAfterFresh(-1, 0); }
     });
 
     await check('an expired sitemap snapshot still rechecks its moments (21:44)', async () => {
