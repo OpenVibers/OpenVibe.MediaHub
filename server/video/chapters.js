@@ -237,7 +237,7 @@ async function resolveChapters({ id, vod, live, chat, own = false, asPerson = nu
     const [m, agent, rundown, events] = await Promise.all([
         run(() => live.vodMemories(vid), (token) => live.vodMemoriesAs(token, vid)),
         run(() => live.agentSteps(vid), (token) => live.agentStepsAs(token, vid)),
-        (typeof live.isId === 'function' && live.isId(sid) ? Promise.resolve().then(() => live.rundownEpisode(sid)) : Promise.resolve(null)).catch(() => null),
+        (typeof live.isId === 'function' && live.isId(sid) ? Promise.resolve().then(() => live.rundownEpisode(sid, vid)) : Promise.resolve(null)).catch(() => null),
         Promise.resolve().then(() => chat.streamEvents(sid)).catch(() => null),
     ]);
     // Fallback on USABLE results (05:27): an empty (or all-completed) steps

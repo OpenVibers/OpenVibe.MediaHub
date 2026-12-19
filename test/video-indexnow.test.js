@@ -8,6 +8,9 @@ const assert = require('assert');
 const http = require('http');
 const { boot, check, done } = require('./helpers/boot');
 const { createVideoIndexNow } = require('../server/video/indexnow');
+const { createLiveClient } = require('../server/video/live-client');
+const CLIP_REV = 'c'.repeat(64);
+const SOURCE_REV = 'a'.repeat(64);
 
 const config = { video: { url: 'https://openvibe.video' } };
 const item = (kind, id, username) => ({ kind, id, title: `${kind} ${id}`, channel: { username } });
@@ -20,7 +23,18 @@ function fakeLive(feeds) {
         return { items: feeds[type].slice(), next: null };
     };
     live.currentVod = async (id) => ({ vod: { id, visibility: live.privateIds.has(`v${id}`) ? 'private' : 'public' } });
-    live.currentClip = async (id) => ({ clip: { id, visibility: live.privateIds.has(`c${id}`) ? 'private' : 'public' } });
+    live.currentClip = async (id) => ({ clip: { id, vod_id: 101, start_time: 5, end_time: 15, duration_seconds: 10, visibility: live.privateIds.has(`c${id}`) ? 'private' : 'public' } });
+    // Fresh fake details model the producer proof on each response, not a global
+    // trust bit. Individual tests can override a proof, stamp, or object identity.
+    for (const [method, key, revision] of [['currentClip', 'clip', CLIP_REV], ['currentVod', 'vod', SOURCE_REV]]) {
+        let reader = live[method];
+        const read = async (...args) => {
+            const result = await reader(...args);
+            return result && { _freshProof: true, ...result,
+                ...(result[key] ? { [key]: { source_revision: revision, ...result[key] } } : {}) };
+        };
+        Object.defineProperty(live, method, { enumerable: true, get: () => read, set: (fn) => { reader = fn; } });
+    }
     return live;
 }
 function fakeIndexNow(enabled = true) {
@@ -724,6 +738,196 @@ function request(base, path, host) {
         feeds.clips.unshift({ kind: 'clip', id: 993, watch_id: 'w993', title: 'clip 993', channel: { username: 'clipper' } });
         assert.deepStrictEqual(await v.sweep(), { pinged: 1 }, 'the confirmed-public clip still announces bare');
         assert.ok(!indexnow.pinged.some((u) => u.includes('&t=')), 'no moments publish on malformed stored chapters');
+    });
+
+    await check('a protected no-episode completes a clip; an outage or denial is reconsidered on later sweeps', async () => {
+        for (const [initialStatus, initialReason] of [[503, 'unavailable'], [404, 'not_allowed'], [200, 'no_episode']]) {
+            const feeds = { vods: [], clips: [] };
+            const live = fakeLive(feeds);
+            live.currentVod = async (id) => ({ vod: { id, stream_id: 55, visibility: 'public', duration_seconds: 100 } });
+            live.vodMemories = async () => ({ memories: [{ offset_seconds: 0, description: 'Opening frame' }] });
+            const liveUrl = 'http://127.0.0.1:3000';
+            const networkInternalUrl = 'http://127.0.0.1:4000';
+            let status = initialStatus;
+            let reason = initialReason;
+            let requests = 0;
+            const client = createLiveClient({
+                config: { video: { liveUrl }, networkInternalUrl, oauth: { clientId: 'media-hub', clientSecret: 'fixture-only' } },
+                log: quiet,
+                fetchImpl: async (url, init) => {
+                    if (url === networkInternalUrl + '/oauth/token') return Response.json({ access_token: 'fixture-token', expires_in: 300 });
+                    if (url === liveUrl + '/internal/rundown/episodes/55/status?vod_id=101') {
+                        requests++;
+                        assert.equal(init.headers.Authorization, 'Bearer fixture-token');
+                        return Response.json({ reason }, { status });
+                    }
+                    assert.ok(url === liveUrl + '/api/rundown/e/55' || url === liveUrl + '/api/rundown/e/55?fresh=1', url);
+                    return Response.json({ code: 'rundown.no_episode' }, { status: 404, headers: { 'x-ov-fresh-read': '1' } });
+                },
+            });
+            live.isId = client.isId;
+            live.rundownEpisode = client.rundownEpisode;
+            live.rundownEpisodeForIndexNow = client.rundownEpisodeForIndexNow;
+            const indexnow = fakeIndexNow();
+            indexnow.ping = async (urls) => { indexnow.pinged.push(...urls); return { sent: urls.length }; };
+            const v = createVideoIndexNow({ config, live, indexnow, log: quiet, recheckDelayMs: 0 });
+            assert.deepStrictEqual(await v.sweep(), { pinged: 0 });
+            feeds.clips.push(item('clip', 201, 'clipper'));
+            assert.deepStrictEqual(await v.sweep(), { pinged: 1 });
+            assert.ok(requests >= 2, 'the actual send-time check calls Live with the same exact source id');
+            assert.ok(indexnow.pinged.includes('https://openvibe.video/c/201?t=0'), 'healthy memories announce independently of Rundown');
+            assert.deepStrictEqual(await v.sweep(), { pinged: initialReason === 'no_episode' ? 0 : 1 });
+            status = 200;
+            reason = 'no_episode';
+            assert.deepStrictEqual(await v.sweep(), { pinged: initialReason === 'no_episode' ? 0 : 1 }, 'retry completes on protected recovery only');
+            assert.deepStrictEqual(await v.sweep(), { pinged: 0 }, 'confirmed no-episode is remembered, not resubmitted');
+        }
+    });
+
+    await check('public segments before a draft episode publishes do not strand its later chapters', async () => {
+        const feeds = { vods: [], clips: [] };
+        const live = fakeLive(feeds);
+        live.currentClip = async (id) => ({ clip: { id, vod_id: 101, start_time: 0, end_time: 30, duration_seconds: 30, visibility: 'public' } });
+        live.currentVod = async (id) => ({ vod: { id, stream_id: 55, visibility: 'public', duration_seconds: 100 } });
+        live.vodMemories = async () => ({ memories: [{ offset_seconds: 0, description: 'Opening frame' }] });
+        let published = false;
+        const liveUrl = 'http://127.0.0.1:3000';
+        const client = createLiveClient({
+            config: { video: { liveUrl } }, log: quiet,
+            fetchImpl: async (url) => {
+                assert.ok(url === liveUrl + '/api/rundown/e/55' || url === liveUrl + '/api/rundown/e/55?fresh=1', url);
+                const episode = published ? { type: 'episode', stream_id: 55, chapters: [{ sec: 15, title: 'Now published' }] } : null;
+                return Response.json({ episode, segments: [{ type: 'segment', stream_id: 55, sec: 0 }] }, { headers: { 'x-ov-fresh-read': '1' } });
+            },
+        });
+        live.isId = client.isId;
+        live.rundownEpisode = client.rundownEpisode;
+        live.rundownEpisodeForIndexNow = client.rundownEpisodeForIndexNow;
+        const indexnow = fakeIndexNow();
+        indexnow.ping = async (urls) => { indexnow.pinged.push(...urls); return { sent: urls.length }; };
+        const v = createVideoIndexNow({ config, live, indexnow, log: quiet, recheckDelayMs: 0 });
+        assert.deepStrictEqual(await v.sweep(), { pinged: 0 });
+        feeds.clips.push(item('clip', 201, 'clipper'));
+        assert.deepStrictEqual(await v.sweep(), { pinged: 1 });
+        assert.ok(indexnow.pinged.includes('https://openvibe.video/c/201?t=0'), 'the separately proven AI chapter still goes out');
+        assert.ok(!indexnow.pinged.includes('https://openvibe.video/c/201?t=15'));
+        published = true;
+        assert.deepStrictEqual(await v.sweep(), { pinged: 1 }, 'the segment-only tick did not mark the clip complete');
+        assert.ok(indexnow.pinged.includes('https://openvibe.video/c/201?t=15'), 'a later published Rundown chapter is announced');
+        assert.deepStrictEqual(await v.sweep(), { pinged: 0 }, 'the published episode completes the clip');
+    });
+
+    await check('a late override failure still sends only an independently verified bare clip; recovery completes it', async () => {
+        for (const revoke of [false, true]) {
+            const feeds = { vods: [], clips: [] };
+            const live = fakeLive(feeds);
+            let reads = 0, fail = true;
+            const s = { db: { maybe: async () => {
+                if (++reads === 4 && fail) {
+                    if (revoke) live.privateIds.add('v101');
+                    throw new Error('fixture: creator store unavailable after approval');
+                }
+                return { chapters: [{ offset_seconds: 12, description: 'Creator chapter' }] };
+            } } };
+            const indexnow = fakeIndexNow();
+            const sweep = createVideoIndexNow({ config, live, indexnow, log: quiet, s }).sweep;
+            await sweep();
+            feeds.clips.push(item('clip', 204, 'clipper'));
+            assert.deepStrictEqual(await sweep(), { pinged: revoke ? 0 : 1 });
+            assert.strictEqual(indexnow.pinged.includes('https://openvibe.video/c/204'), !revoke, 'fresh public pair required for the bare link');
+            assert.ok(!indexnow.pinged.some((url) => url.includes('t=')), 'no creator or automatic moments on override failure');
+            fail = false; live.privateIds.delete('v101'); indexnow.pinged.length = 0;
+            assert.deepStrictEqual(await sweep(), { pinged: 1 }, 'not remembered before recovery');
+            assert.ok(indexnow.pinged.includes('https://openvibe.video/c/204?t=7'), 'approved creator chapter after recovery');
+            assert.deepStrictEqual(await sweep(), { pinged: 0 }, 'complete after recovery');
+        }
+    });
+
+    await check('a missing source, mismatched source identity, or unproved clip admits no bare link', async () => {
+        for (const invalid of ['missing', 'wrong-id', 'unproved']) {
+            const feeds = { vods: [], clips: [] };
+            const live = fakeLive(feeds);
+            live.currentClip = async (id) => ({ _freshProof: invalid !== 'unproved', clip: { id, visibility: 'public',
+                vod_id: invalid === 'missing' ? undefined : 101, start_time: 0, end_time: 20 } });
+            live.currentVod = async () => ({ vod: { id: invalid === 'wrong-id' ? 999 : 101, visibility: 'public' } });
+            const indexnow = fakeIndexNow();
+            const sweep = createVideoIndexNow({ config, live, indexnow, log: quiet }).sweep;
+            await sweep(); feeds.clips.push(item('clip', 207, 'clipper'));
+            assert.deepStrictEqual(await sweep(), { pinged: 0 }, invalid);
+            assert.deepStrictEqual(indexnow.pinged, [], invalid);
+        }
+    });
+
+    await check('missing revisions keep only the public watch page; a same-window stamp change invalidates pending offsets', async () => {
+        for (const mode of ['missing-clip', 'missing-source', 'moved-clip', 'moved-source']) {
+            const feeds = { vods: [], clips: [] };
+            const live = fakeLive(feeds);
+            const clip = { id: 208, vod_id: 101, visibility: 'public', start_time: 5, end_time: 15 };
+            const source = { id: 101, duration_seconds: 35, visibility: 'public' };
+            if (mode === 'missing-clip') clip.source_revision = undefined;
+            if (mode === 'missing-source') source.source_revision = undefined;
+            live.currentClip = async () => ({ clip: { ...clip } });
+            live.currentVod = async () => ({ vod: { ...source } });
+            let reads = 0;
+            live.vodMemories = async () => {
+                if (++reads === 4 && mode === 'moved-clip') clip.source_revision = 'e'.repeat(64);
+                if (reads === 4 && mode === 'moved-source') source.source_revision = 'd'.repeat(64);
+                return { memories: [{ offset_seconds: 10, description: 'A moment' }] };
+            };
+            const indexnow = fakeIndexNow();
+            const sweep = createVideoIndexNow({ config, live, indexnow, log: quiet }).sweep;
+            await sweep(); feeds.clips.push(item('clip', 208, 'clipper'));
+            const missing = mode.startsWith('missing-');
+            assert.deepStrictEqual(await sweep(), { pinged: missing ? 1 : 0 });
+            assert.strictEqual(indexnow.pinged.includes('https://openvibe.video/c/208'), missing);
+            assert.ok(!indexnow.pinged.some((url) => url.includes('t=')), mode);
+            if (mode === 'missing-clip') clip.source_revision = CLIP_REV;
+            if (mode === 'missing-source') source.source_revision = SOURCE_REV;
+            assert.deepStrictEqual(await sweep(), { pinged: 1 }, 'matching authority proof can retry');
+            assert.ok(indexnow.pinged.includes('https://openvibe.video/c/208?t=5'), mode);
+            assert.deepStrictEqual(await sweep(), { pinged: 0 }, 'complete once stamp is valid and stable');
+        }
+    });
+
+    await check('a final chapter outage with identical approved rows stays retryable', async () => {
+        const feeds = { vods: [], clips: [] };
+        const live = fakeLive(feeds);
+        live.isId = (id) => Number(id) > 0;
+        live.currentVod = async (id) => ({ vod: { id, stream_id: 57, visibility: 'public', duration_seconds: 45 } });
+        live.vodMemories = async () => ({ memories: [{ offset_seconds: 10, description: 'Available memory' }] });
+        let freshCalls = 0;
+        live.rundownEpisodeForIndexNow = async () => (++freshCalls === 3 ? null : { episode: null, segments: [] });
+        const indexnow = fakeIndexNow();
+        const sweep = createVideoIndexNow({ config, live, indexnow, log: quiet }).sweep;
+        await sweep(); feeds.clips.push(item('clip', 209, 'clipper'));
+        assert.deepStrictEqual(await sweep(), { pinged: 1 }, 'healthy memories remain announceable');
+        assert.ok(indexnow.pinged.includes('https://openvibe.video/c/209?t=5'));
+        assert.deepStrictEqual(await sweep(), { pinged: 1 }, 'identical URLs did not conceal the incomplete result');
+        assert.deepStrictEqual(await sweep(), { pinged: 0 }, 'confirmed-empty Rundown completes the next sweep');
+    });
+
+    await check('a clip trimmed during the final source read is fenced before submit', async () => {
+        const feeds = { vods: [], clips: [] };
+        const live = fakeLive(feeds);
+        const clip = { id: 210, vod_id: 101, visibility: 'public', source_revision: CLIP_REV, start_time: 5, end_time: 15 };
+        live.currentClip = async () => ({ clip: { ...clip } });
+        let sourceReads = 0;
+        live.currentVod = async (id) => {
+            // Initial eligibility is 1; the two approval resolutions read the
+            // source before/after each lookup (2–5). The final send does the
+            // same (6–7); the clip changes DURING the last VOD authority read.
+            if (++sourceReads === 7) Object.assign(clip, { start_time: 8, end_time: 18, source_revision: 'e'.repeat(64) });
+            return { vod: { id, visibility: 'public', duration_seconds: 30 } };
+        };
+        live.vodMemories = async () => ({ memories: [{ offset_seconds: 10, description: 'Available memory' }] });
+        const indexnow = fakeIndexNow();
+        const sweep = createVideoIndexNow({ config, live, indexnow, log: quiet }).sweep;
+        await sweep(); feeds.clips.push(item('clip', 210, 'clipper'));
+        assert.deepStrictEqual(await sweep(), { pinged: 0 }, 'no approval from the pre-trim clip survives the final source await');
+        assert.deepStrictEqual(indexnow.pinged, []);
+        assert.deepStrictEqual(await sweep(), { pinged: 1 }, 'the new stable snapshot is still eligible');
+        assert.ok(indexnow.pinged.includes('https://openvibe.video/c/210?t=2'));
+        assert.ok(!indexnow.pinged.includes('https://openvibe.video/c/210?t=5'));
     });
 
     await check('a stale feed watch ID does not re-submit the same verified URLs next sweep (01:52)', async () => {
