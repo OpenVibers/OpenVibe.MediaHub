@@ -7,6 +7,8 @@
  */
 const assert = require('assert');
 const http = require('http');
+const { readFileSync } = require('node:fs');
+const { join } = require('node:path');
 const { boot, check, done } = require('./helpers/boot');
 
 function startStub(handler) {
@@ -52,7 +54,11 @@ const OUTPUT = {
 };
 
 (async () => {
-    const ai = await startStub((req, body) => ({ status: req.method === 'GET' ? 200 : 201, body: { run: { id: 'run_1', status: 'succeeded', output: OUTPUT } } }));
+    let aiGets = 0, aiPosts = 0;
+    const ai = await startStub((req) => {
+        if (req.method === 'GET') aiGets++; else aiPosts++;
+        return { status: req.method === 'GET' ? 200 : 201, body: { run: { id: 'run_1', status: 'succeeded', output: OUTPUT } } };
+    });
     const live = await startStub(() => ({ body: { vods: [], clips: [], items: [], hasMore: false } }));
     const pinged = [];
     const fakeIndexNow = { enabled: true, pingSoon: (urls) => { pinged.push(...urls); return urls.length; }, keyFile: (_req, _res, next) => next() };
@@ -257,7 +263,8 @@ const OUTPUT = {
         };
         try {
             assert.strictEqual(await t.ctx.videoAi.drainAnnouncements(), 0, 'the stale AI send does not complete');
-            assert.strictEqual((await t.ctx.s.db.maybe('SELECT state FROM video_upload_announce WHERE upload_id = $1', [id5])).state, 'pending', 'the queued override stays pending');
+            const pending = await t.ctx.s.db.maybe('SELECT state, attempts, next_at FROM video_upload_announce WHERE upload_id = $1', [id5]);
+            assert.deepStrictEqual(pending, { state: 'pending', attempts: 0, next_at: null }, 'the stale send cannot complete, count an attempt against, or delay the new generation');
         } finally { delete fakeIndexNow.ping; }
         pinged.length = 0;
         await t.ctx.videoAi.drainAnnouncements();
@@ -265,6 +272,105 @@ const OUTPUT = {
         assert.ok(!pinged.some((u) => u.endsWith('t=40')), 'the stale AI chapter moment is never announced');
         assert.strictEqual((await t.ctx.s.db.maybe('SELECT state FROM video_upload_announce WHERE upload_id = $1', [id5])).state, 'done', 'completion binds to the override version sent');
         assert.strictEqual((await t.ctx.videoAi.forUpload({ id: id5 })).announce_state, 'done');
+    });
+
+    const db = t.ctx.s.db;
+    const postChapters = (uploadId, chapters_text) => vreq(t.base, `/u/${uploadId}/chapters`, { method: 'POST', cookie: kimCookie, form: { chapters_text } });
+    const queueFor = (uploadId) => db.maybe('SELECT state, attempts, next_at FROM video_upload_announce WHERE upload_id = $1', [uploadId]);
+
+    await check('a saved reply completes with AI disabled and an unfinished AI row', async () => {
+        const uploadId = await makeUpload('Creator after stopped analysis', kimCookie);
+        const at = await watchAt(uploadId);
+        await db.exec("INSERT INTO video_upload_ai (upload_id, status, updated_at, next_at) VALUES ($1, 'queued', $2, '9999-01-01T00:00:00Z')", [uploadId, t.ctx.s.iso()]);
+        assert.strictEqual((await postChapters(uploadId, '0:00 Owner only')).status, 303);
+        const { createAiEdit } = require('../server/video/ai-edit');
+        const queueOnly = createAiEdit({ s: t.ctx.s, media: t.ctx.media, config: { ...t.config, ai: { ...t.config.ai, videoAnalysis: false } }, indexnow: fakeIndexNow });
+        assert.equal(queueOnly.enabled, false);
+        pinged.length = 0;
+        await queueOnly.sweep();
+        assert.ok(pinged.includes(`https://openvibe.video${at}`));
+        assert.deepStrictEqual(await queueFor(uploadId), { state: 'done', attempts: 0, next_at: null });
+        assert.equal((await db.maybe('SELECT status FROM video_upload_ai WHERE upload_id = $1', [uploadId])).status, 'queued');
+        pinged.length = 0;
+        await queueOnly.sweep();
+        assert.deepStrictEqual(pinged, [], 'a completed creator announcement is not repeated');
+    });
+
+    await check('a real outbox write error rolls back both a creator replace and clear; retry works', async () => {
+        const uploadId = await makeUpload('Atomic creator save', kimCookie);
+        assert.strictEqual((await postChapters(uploadId, '0:00 Previous chapters')).status, 303);
+        await t.ctx.videoAi.drainAnnouncements();
+        await db.exec('ALTER TABLE video_upload_announce ADD CONSTRAINT test_reject_announce CHECK (attempts < 0) NOT VALID');
+        try {
+            assert.strictEqual((await postChapters(uploadId, '0:00 New chapters')).status, 503);
+            assert.strictEqual((await postChapters(uploadId, '')).status, 503);
+            const stored = await db.value('SELECT chapters FROM video_upload_chapters WHERE upload_id = $1', [uploadId]);
+            assert.strictEqual(stored[0].description, 'Previous chapters', 'neither transaction changes the previous chapters');
+            assert.strictEqual((await queueFor(uploadId)).state, 'done', 'the queue also remains in the prior committed state');
+        } finally {
+            await db.exec('ALTER TABLE video_upload_announce DROP CONSTRAINT test_reject_announce');
+        }
+        assert.strictEqual((await postChapters(uploadId, '')).status, 303);
+        assert.strictEqual(await db.value('SELECT chapters FROM video_upload_chapters WHERE upload_id = $1', [uploadId]), null);
+        assert.strictEqual((await queueFor(uploadId)).state, 'pending');
+        await t.ctx.videoAi.drainAnnouncements();
+        assert.strictEqual((await queueFor(uploadId)).state, 'done');
+    });
+
+    await check('a real outbox write error rolls back completed AI analysis even on its last attempt; retry uses the same run', async () => {
+        const uploadId = await makeUpload('Atomic analysis result', kimCookie);
+        const now = t.ctx.s.iso();
+        // Only this upload is due. Do not start unrelated analyses created by earlier cases.
+        await db.exec("INSERT INTO video_upload_ai (upload_id, status, updated_at) SELECT id, 'failed', $2 FROM video_uploads WHERE id <> $1 ON CONFLICT DO NOTHING", [uploadId, now]);
+        await db.exec("UPDATE video_upload_ai SET next_at = '9999-01-01T00:00:00Z' WHERE upload_id <> $1 AND status IN ('queued', 'running')", [uploadId]);
+        await db.exec("INSERT INTO video_upload_ai (upload_id, status, attempts, updated_at) VALUES ($1, 'queued', 3, $2)", [uploadId, now]);
+        const postsBefore = aiPosts, getsBefore = aiGets;
+        await db.exec('ALTER TABLE video_upload_announce ADD CONSTRAINT test_reject_announce CHECK (attempts < 0) NOT VALID');
+        try {
+            await t.ctx.videoAi.sweep();
+            const aiRow = await db.maybe('SELECT status, attempts, run_id, chapters FROM video_upload_ai WHERE upload_id = $1', [uploadId]);
+            assert.deepStrictEqual(aiRow, { status: 'running', attempts: 4, run_id: 'run_1', chapters: [] }, 'successful output stays unpublished until it can be committed together with the queue');
+            assert.strictEqual(await queueFor(uploadId), null);
+        } finally {
+            await db.exec('ALTER TABLE video_upload_announce DROP CONSTRAINT test_reject_announce');
+        }
+        await db.exec('UPDATE video_upload_ai SET next_at = NULL WHERE upload_id = $1', [uploadId]);
+        await t.ctx.videoAi.sweep();
+        assert.strictEqual((await queueFor(uploadId)).state, 'done', 'the recovered generation is sent after the atomic commit');
+        const finished = await db.maybe('SELECT status, attempts, run_id FROM video_upload_ai WHERE upload_id = $1', [uploadId]);
+        assert.deepStrictEqual(finished, { status: 'done', attempts: 4, run_id: 'run_1' });
+        assert.strictEqual(aiPosts, postsBefore + 1, 'one analysis request');
+        assert.strictEqual(aiGets, getsBefore + 1, 'retry reads the existing completed run');
+    });
+
+    await check('migration carries pending legacy announcements forward with their due times and does not reopen newer queue work', async () => {
+        const due = await makeUpload('Legacy pending due', kimCookie);
+        const deferred = await makeUpload('Legacy pending deferred', kimCookie);
+        const stopped = await makeUpload('Legacy completed', kimCookie);
+        // This is a real upgrade of the hermetic database: retain old AI state, then create the new table.
+        await db.exec('DROP TABLE video_upload_announce');
+        for (const [uploadId, state, nextAt] of [[due, 'pending', null], [deferred, 'pending', '9999-01-01T00:00:00Z'], [stopped, 'done', null]]) {
+            await db.exec("INSERT INTO video_upload_ai (upload_id, status, chapters, updated_at, announce_state, announce_at) VALUES ($1, 'done', '[]', $2, $3, $4)", [uploadId, t.ctx.s.iso(), state, nextAt]);
+        }
+        const migration = readFileSync(join(__dirname, '../migrations/0046_video_upload_announce.sql'), 'utf8');
+        const migrate = () => db.tx(async (tx) => {
+            for (const sql of migration.replace(/^\s*--.*$/gm, '').split(';').map((v) => v.trim()).filter(Boolean)) await tx.exec(sql);
+        });
+        await migrate();
+        assert.deepStrictEqual(await queueFor(due), { state: 'pending', attempts: 0, next_at: null });
+        assert.deepStrictEqual(await queueFor(deferred), { state: 'pending', attempts: 0, next_at: '9999-01-01T00:00:00Z' });
+        assert.strictEqual(await queueFor(stopped), null);
+        // Fail the first sweep over the due legacy job, then recover without losing its new queue state.
+        fakeIndexNow.ping = async () => ({ sent: 0, status: 503 });
+        try { await t.ctx.videoAi.drainAnnouncements(); } finally { delete fakeIndexNow.ping; }
+        assert.strictEqual((await queueFor(due)).attempts, 1);
+        pinged.length = 0;
+        await t.ctx.videoAi.drainAnnouncements();
+        assert.ok(pinged.includes(`https://openvibe.video${await watchAt(due)}`));
+        assert.ok(!pinged.includes(`https://openvibe.video${await watchAt(deferred)}`));
+        await migrate();
+        assert.strictEqual((await queueFor(due)).state, 'done');
+        assert.strictEqual((await queueFor(deferred)).next_at, '9999-01-01T00:00:00Z');
     });
 
     await t.close();

@@ -933,19 +933,25 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
         if (!sameSite(req, res, `/u/${row.id}`)) return undefined;
         if (row.status !== 'ready' || row.state !== 'active') return notFound(req, res);
         const text = String((req.body && req.body.chapters_text) || '');
-        if (!text.trim()) {
-            await ctx.s.db.exec('DELETE FROM video_upload_chapters WHERE upload_id = $1', [row.id]);
-            try { if (ctx.videoAi && typeof ctx.videoAi.announceChapters === 'function') await ctx.videoAi.announceChapters(row.id); } catch { /* durable announcement queued in the background */ }
-            return res.redirect(303, `/u/${row.id}?chapters=cleared`);
-        }
-        const parsed = parseChaptersText(text, row.duration_seconds);
-        if (parsed.error) {
+        const clear = !text.trim();
+        const parsed = clear ? null : parseChaptersText(text, row.duration_seconds);
+        if (parsed && parsed.error) {
             return page(req, res, { title: 'Chapters not saved', body: html`<h1>Those chapters were not saved</h1>${notice(parsed.error, 'bad')}<p><a class="ovv-btn" href="/u/${row.id}">Go back</a></p>` }, 400);
         }
-        await ctx.s.db.exec('INSERT INTO video_upload_chapters (upload_id, chapters, updated_by, updated_at) VALUES ($1, $2, $3, $4) ON CONFLICT (upload_id) DO UPDATE SET chapters = EXCLUDED.chapters, updated_by = EXCLUDED.updated_by, updated_at = EXCLUDED.updated_at',
-            [row.id, JSON.stringify(parsed.chapters), who.requester, ctx.s.iso()]);
-        try { if (ctx.videoAi && typeof ctx.videoAi.announceChapters === 'function') await ctx.videoAi.announceChapters(row.id); } catch { /* durable announcement queued in the background */ }
-        return res.redirect(303, `/u/${row.id}?chapters=saved`);
+        try {
+            await ctx.s.db.tx(async (db) => {
+                if (clear) {
+                    await db.exec('DELETE FROM video_upload_chapters WHERE upload_id = $1', [row.id]);
+                } else {
+                    await db.exec('INSERT INTO video_upload_chapters (upload_id, chapters, updated_by, updated_at) VALUES ($1, $2, $3, $4) ON CONFLICT (upload_id) DO UPDATE SET chapters = EXCLUDED.chapters, updated_by = EXCLUDED.updated_by, updated_at = EXCLUDED.updated_at',
+                        [row.id, JSON.stringify(parsed.chapters), who.requester, ctx.s.iso()]);
+                }
+                if (ctx.videoAi && typeof ctx.videoAi.announceChapters === 'function') await ctx.videoAi.announceChapters(row.id, db);
+            });
+        } catch {
+            return page(req, res, { title: 'Chapters not saved', body: html`<h1>Those chapters were not saved</h1>${notice('Unable to save your chapter changes. Please try again.', 'bad')}<p><a class="ovv-btn" href="/u/${row.id}">Go back</a></p>` }, 503);
+        }
+        return res.redirect(303, `/u/${row.id}?chapters=${clear ? 'cleared' : 'saved'}`);
     });
 
     const commentFailure = (req, res, row, err) => page(req, res, { title: 'Comment not sent',
