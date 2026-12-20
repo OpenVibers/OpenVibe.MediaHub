@@ -411,7 +411,7 @@ function createMediaClient({ config, fetchImpl = globalThis.fetch, log = console
                 if (typeof authorization !== 'string') {
                     return { ok: false, status: 400, code: 'media.invalid_auth', detail: 'timeline authorization must be a Bearer person token' };
                 }
-                if (!/^Bearer [A-Za-z0-9._~+/=-]+$/i.test(authorization)) {
+                if (!/^Bearer [A-Za-z0-9._~+/\-]+={0,2}$/i.test(authorization)) {
                     return { ok: false, status: 400, code: 'media.invalid_auth', detail: 'timeline authorization must be a non-blank Bearer person token' };
                 }
                 bearer = authorization;
