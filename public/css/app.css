@@ -17,7 +17,7 @@ h3 { font-size: 1.08rem; margin: 1.2rem 0 .4rem; }
 code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .88em; }
 code { overflow-wrap: anywhere; }
 pre { background: var(--bg-secondary, #0f1729); border: 1px solid var(--border, #1f2d47); border-radius: 8px; padding: 10px 12px; overflow-x: auto; white-space: pre; }
-/* 11-28: code in a block keeps the block's size (.88em twice = 11.4px, under the 12px floor). */
+/* 11-28: block code keeps the block's size. */
 pre code { overflow-wrap: normal; font-size: inherit; }
 .table-wrap { overflow-x: auto; }
 table { border-collapse: collapse; width: 100%; font-size: .92rem; }
@@ -38,13 +38,13 @@ form.inline { display: inline; }
 .prose table { margin: .6rem 0; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
 
-/* Showcase sections (shared showcase.css) sit inside .page and its gutter. */
+/* Showcase sections sit inside .page. */
 .page .sc-hero, .page .sc-sec, .page .sc-cta { padding-left: 0; padding-right: 0; }
 .page .sc-ic .ov-icon { --ovi-size: 28px !important; }
 button.sc-btn { background: transparent; }
 button.sc-btn.sc-primary { border: 0; }
 
-/* The drive: the usage bar, one folder or file per row, and the upload form. */
+/* The drive: usage bar, one row per item, upload form. */
 .card { background: var(--bg-card, #131c2e); border: 1px solid var(--border, #1f2d47); border-radius: 10px; padding: 14px 16px; margin: 14px 0; }
 .usage { margin: 10px 0 16px; }
 .usage progress { width: 100%; max-width: 420px; height: 12px; display: block; }
@@ -64,7 +64,7 @@ button.sc-btn.sc-primary { border: 0; }
 .field { margin: 8px 0; display: flex; flex-direction: column; gap: 4px; max-width: 520px; }
 .field input[type=text], .field input[type=search], .field select, .field textarea, form.inline input[type=text] { font: inherit; padding: 7px 9px; border-radius: 8px; border: 1px solid var(--border-light, #2c3d5c); background: var(--bg-secondary, #0f1729); color: inherit; }
 .field-row { display: flex; flex-wrap: wrap; gap: 12px; }
-/* Questions on a home page: each a disclosure, answer under its question */
+/* FAQ: a disclosure per question, answer under it. */
 .faq { display: grid; gap: 8px; max-width: 860px; }
 .faq details { border: 1px solid var(--border, #1f2d47); border-radius: 12px; background: var(--bg-card, var(--bg-secondary, #101828)); }
 .faq summary { cursor: pointer; padding: 12px 16px; font-weight: 700; }
@@ -114,9 +114,14 @@ button.sc-btn.sc-primary { border: 0; }
 /* Design rule 201 (owner, 11-14): 12px below the bar, 8px on a phone. */
 @media (max-width: 640px) { .page { padding-top: 8px; } }
 
-/* Task 109 (12-16): a bare video element gets a visible focus ring (#1232). */
+/* Task 109: a bare video gets a visible focus ring (#1232). */
 video:focus-visible { outline: 2px solid var(--ovv-accent, var(--accent, #2dd4bf)); outline-offset: -2px; }
 
 /* #762: rows reserve the rail width so Clip clears the pinned track (body padding moves both). */
 .ovv-watch .ovv-tp-body.ovs-overlay:not(.ovs-fits) .ovv-line-row { padding-right: 12px; }
+
+/* #762 follow-up: the phone cap on the companion clips long chapters; lift it in that scope. */
+@media (pointer: coarse), (max-width: 1000px) {
+    .ovv-watch .ovv-companion--tabs, .ovv-watch .ovv-companion--one { max-height: none; }
+}
 
