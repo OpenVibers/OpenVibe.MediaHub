@@ -120,8 +120,9 @@ video:focus-visible { outline: 2px solid var(--ovv-accent, var(--accent, #2dd4bf
 /* #762: rows reserve the rail width so Clip clears the pinned track (body padding moves both). */
 .ovv-watch .ovv-tp-body.ovs-overlay:not(.ovs-fits) .ovv-line-row { padding-right: 12px; }
 
-/* #762 follow-up: the phone cap on the companion clips long chapters; lift it in that scope. */
+/* #762/#763: phone cap clips chapters; when chapters is visible the companion grows with it. */
 @media (pointer: coarse), (max-width: 1000px) {
     .ovv-watch .ovv-companion--tabs, .ovv-watch .ovv-companion--one { max-height: none; }
+    .ovv-watch .ovv-companion:has(.ovv-tp:not([hidden]) > .ovv-chapter-list) { height: auto; max-height: none; overflow: visible; }
 }
 
