@@ -49,6 +49,27 @@ function hostGet(t, p) {
             assert.ok(res.text.includes(SHARED), 'JSON-LD carries the shared summary');
         });
 
+        await check('parsed JSON-LD: one WebSite identity with the shared summary; the home WebPage carries it too', async () => {
+            const res = await hostGet(t, '/');
+            const blocks = [...res.text.matchAll(/<script type="application\/ld\+json">(.*?)<\/script>/gs)].map((m) => JSON.parse(m[1]));
+            const nodes = blocks.flatMap((b) => (b['@graph'] || [b]));
+            const site = nodes.find((b) => b['@type'] === 'WebSite');
+            const pageNode = nodes.find((b) => b['@type'] === 'WebPage');
+            assert.ok(site && pageNode, 'WebSite and WebPage nodes present');
+            assert.strictEqual(site.description, SHARED, 'WebSite description is the shared summary');
+            assert.ok(String(site['@id']).endsWith('#site'), `WebSite id: ${site['@id']}`);
+            assert.strictEqual(pageNode.description, SHARED, 'WebPage description is the shared summary');
+            assert.ok(String(pageNode['@id']).endsWith('/#page'), `WebPage id: ${pageNode['@id']}`);
+            assert.strictEqual(pageNode.isPartOf['@id'], site['@id'], 'WebPage is part of the WebSite');
+        });
+
+        await check('layout, pages and the agent manifest share the one summary constant', async () => {
+            const { DESCRIPTION } = require('../server/pics/summary');
+            assert.strictEqual(DESCRIPTION, SHARED, 'the summary module is the shared text');
+            const descriptor = require('../server/pics/agent-descriptor');
+            assert.strictEqual(descriptor.purpose, SHARED, 'agent manifest purpose is the shared summary');
+        });
+
         await check('served llms.txt summary is the shared summary', async () => {
             const llms = await hostGet(t, '/llms.txt');
             assert.strictEqual(llms.status, 200);
