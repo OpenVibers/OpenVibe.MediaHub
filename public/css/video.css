@@ -1202,5 +1202,7 @@ html[data-ov-motion=off] .ovv-follow--pop { animation: none; }
 }
 .ovv-timeline-menu:not([open]) .ovtl-controls { display: none; }
 .ovv-timeline-menu .ovtl-btn { justify-content: flex-start; min-height: 36px; padding: 4px 7px; font-size: 0.75rem; }
+/* Open options sit above the fresh-paused big Play button (z-index 4), which otherwise taps through them at narrow widths. */
+.ov-player:has(.ovv-timeline-menu[open]) .ov-player-bar { z-index: 7; }
 .ov-player.is-idle:has(.ovv-timeline-menu[open], .ovv-timelinebar .ovtl.is-scrubbing) .ov-player-bar,
 .ov-player.is-idle:has(.ovv-timeline-menu[open], .ovv-timelinebar .ovtl.is-scrubbing) .ov-player-bar > * { opacity: 1; pointer-events: auto; transform: none; }

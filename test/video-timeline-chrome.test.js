@@ -441,6 +441,33 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
             } finally { await sized.close(); }
         }
 
+        // Fresh paused recording on a 390px touch screen: the big Play overlay (z-index 4) must not sit above
+        // the open Timeline options or intercept a tap on Next moment before the first playback.
+        {
+            const touch = await browser.newPage({ viewport: { width: 390, height: 850 }, hasTouch: true, isMobile: true });
+            try {
+                await touch.goto(base + '?t=0');
+                await touch.locator('.ov-player-bar .ovtl-track').waitFor();
+                await touch.locator('.ov-player-big').waitFor();
+                assert.ok(await touch.locator('.ov-player').evaluate((n) => n.classList.contains('is-start')), 'fresh recording starts with the Play overlay');
+                const tsummary = touch.locator('.ovv-timeline-menu summary');
+                await tsummary.tap();
+                assert.ok(await touch.locator('.ovv-timeline-menu').evaluate((node) => node.open), 'touch opens timeline options');
+                const tnext = touch.getByRole('group', { name: 'Timeline actions' }).getByRole('button', { name: 'Next moment', exact: true });
+                const tb = await tnext.boundingBox();
+                assert.ok(tb && tb.width > 0 && tb.height > 0, 'Next moment has a tappable box');
+                const cx = tb.x + tb.width / 2, cy = tb.y + tb.height / 2;
+                const hit = await touch.evaluate(({ x, y }) => {
+                    const el = document.elementFromPoint(x, y);
+                    return { btn: !!(el && el.closest('.ovtl-btn')), cls: el ? (el.className || el.tagName) : 'none', start: document.querySelector('.ov-player').classList.contains('is-start') };
+                }, { x: cx, y: cy });
+                assert.equal(hit.start, true, 'tap happens before first playback');
+                assert.ok(hit.btn, `open Timeline options sit above the fresh Play overlay at 390px (hit ${hit.cls})`);
+                await touch.touchscreen.tap(cx, cy);
+                await touch.waitForFunction(() => Math.abs(document.getElementById('main').currentTime - 1) < 0.2);
+            } finally { await touch.close(); }
+        }
+
         // Script delivery failure keeps either the Shared basic slider or native video controls, never an extra bar.
         for (const blocked of ['ov-timeline.js', 'player.js']) {
             const fallback = await browser.newPage();
