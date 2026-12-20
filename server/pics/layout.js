@@ -47,7 +47,7 @@ function hasTwin(o) {
 
 function renderPage(o) {
     // The front page's title says what the site is (search results show it; at most 60 characters).
-    const title = o.title || (o.path === '/' ? `${SITE_NAME}: share pictures, fast and open` : SITE_NAME);
+    const title = o.title || (o.path === '/' ? 'Share pictures, fast and open · OpenVibe.Pics' : SITE_NAME);
     const viewer = o.viewer || { kind: 'anonymous' };
     const signedIn = viewer.kind === 'user';
     const pathNow = o.path || '/';
@@ -78,7 +78,7 @@ ${render(o.body)}
         title,
         titleSuffix: o.title ? ` · ${SITE_NAME}` : '',
         siteName: SITE_NAME,
-        description: o.description || `${SITE_NAME} — ${TAGLINE}`,
+        description: o.description || 'Upload a picture and get a link to share or embed anywhere: albums, any size or format, and location and camera details removed from every picture.',
         canonical,
         ...(hasTwin(o) ? { agentLayer: true, llms: '/llms.txt' } : {}),
         robots: o.noindex ? 'noindex' : (o.index ? 'index, follow' : 'noindex, nofollow'),

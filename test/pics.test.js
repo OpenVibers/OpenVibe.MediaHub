@@ -82,7 +82,7 @@ function multipart(fields, file) {
         await check('the home: how it works, the links, the API, the limits from config, questions that match its FAQPage', async () => {
             const home = (await t.get('/', { headers: PICS })).text;
             assert.strictEqual((home.match(/<h1[\s>]/g) || []).length, 1, 'one h1');
-            assert.match(home, /<title>OpenVibe\.Pics: share and embed pictures with a link<\/title>/);
+            assert.match(home, /<title>Share and embed pictures with a link · OpenVibe\.Pics<\/title>/);
             // The duplicate check's hasher is Shared's ov-upload.js, from /shared/; the site never serves its own (a 404
             // the 11-11 browser sweep found).
             assert.ok(!/src="[^"]*\/ov-upload\.js\?v=dev"/.test(home) && !home.includes('src="/ov-upload.js'), 'not loaded as a site file');
