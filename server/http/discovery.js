@@ -15,7 +15,7 @@ const { asyncRouter } = require('./router');
 const securityTxt = require('./security-txt');
 
 const SITE_NAME = 'OpenVibe.Download';
-const DESCRIPTION = 'A private drive on your OpenVibe account: upload files, share them with links you can take back, and back up a folder from your computer.';
+const { DESCRIPTION } = require('../download/summary');
 // /s/ (with the slash) rather than /s, or the rule would also swallow /safety, which is a public page.
 const DISALLOW = ['/auth/', '/api/', '/files', '/s/', '/staff'];
 
