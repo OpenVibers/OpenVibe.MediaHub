@@ -83,7 +83,7 @@ function createDiscoveryRoutes(ctx) {
             // and other sites' links as they are). What an agent may skip is in `optional`, written last.
             markdown: true,
             base: site,
-            summary: 'OpenVibe.Download: a private drive on your OpenVibe account, with share links you control and folder backups.',
+            summary: DESCRIPTION,
             details: 'Upload files to your own drive, share a file or folder with named OpenVibe accounts, anyone signed in, or a public download page (links expire and can be revoked), and keep a folder on your computer backed up with the openvibe-download command (a sync key from /sync). A deleted file waits in the bin for 30 days before it is deleted for good. Every page is server-rendered and readable without JavaScript.',
             sections: [
                 { title: 'Start here', links: [

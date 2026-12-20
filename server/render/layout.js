@@ -86,10 +86,12 @@ function renderPage(o) {
     return shell.page({
         name: SITE_NAME,
         lang: 'en',
-        title: o.title || `${SITE_NAME}: ${TAGLINE}`,
+        title: o.title || `${TAGLINE.replace(/\.$/, '')} · ${SITE_NAME}`,
         titleSuffix: o.title ? ` · ${SITE_NAME}` : '',
         siteName: SITE_NAME,
-        description: o.description || `${SITE_NAME} — ${TAGLINE}`,
+        // The one shared static summary (discovery DESCRIPTION, pinned by test);
+        // the home page's quota-based dynamic description still wins when set.
+        description: o.description || 'A private drive on your OpenVibe account: upload files, share them with links you can take back, and back up a folder from your computer.',
         canonical,
         // The page names its Markdown twin (openvibe-shared/agent-layer) when it has one.
         ...(o.agentLayer ? { agentLayer: true, llms: '/llms.txt' } : {}),
