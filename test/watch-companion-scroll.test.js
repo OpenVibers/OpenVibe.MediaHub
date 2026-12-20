@@ -138,6 +138,28 @@ async function flowOn(p, width) {
         return { attr: el.getAttribute('data-ov-scroll'), end: !!el.querySelector('.ovs-end'), ov: getComputedStyle(el).overflowY }; })()`);
     if (width <= 1000) assert.strictEqual(chap.end, false, `phone chapters get no Jump (their list is not the scroller, overflow ${chap.ov})`);
     else assert.strictEqual(chap.end, true, 'desktop chapters keep their Jump');
+
+    // Round on 9144b3af: resizing across the breakpoint re-evaluates chapters live (1280→390 drops
+    // the overlay, 390→1280 regains it), and keyboard activation parks focus on the scroller when
+    // the Jump hides under it.
+    if (width === 1280) {
+        await p.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+        await settle(p, 800);
+        const phone = await ev(p, `(() => { const el = document.querySelector('.ovv-chapter-list');
+            return { end: !!el.querySelector('.ovs-end'), attr: el.getAttribute('data-ov-scroll'), handle: !!(window.OpenVibeScroll && window.OpenVibeScroll.handleOf(el)) }; })()`);
+        assert.deepStrictEqual(phone, { end: false, attr: null, handle: false }, `resizing to 390 drops the chapter overlay (${JSON.stringify(phone)})`);
+        await p.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+        await settle(p, 800);
+        assert.ok(await ev(p, `!!document.querySelector('.ovv-chapter-list .ovs-end')`), 'resizing back to 1280 regains the chapter Jump');
+        await ev(p, `document.querySelector('[data-ovv-tab="transcript"]').click()`);
+        await settle(p, 400);
+        await ev(p, `(() => { const j = document.querySelector('.ovv-transcript-body .ovs-end'); j.focus(); j.click(); })()`);
+        await settle(p, 1400);
+        const foc = await ev(p, `(() => { const ae = document.activeElement; const body = document.querySelector('.ovv-transcript-body');
+            return { onBody: ae === body, onJump: !!(ae && ae.classList && ae.classList.contains('ovs-end')) }; })()`);
+        assert.strictEqual(foc.onJump, false, 'focus left the Jump it hid');
+        assert.strictEqual(foc.onBody, true, `focus parked on the scroller (${JSON.stringify(foc)})`);
+    }
 }
 
 async function flowOff(p) {
