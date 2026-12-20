@@ -42,6 +42,16 @@ const path = require('path');
     assert.ok(pubHtml.includes('https://openvibe.video/@alice'), 'breadcrumb URLs are absolute');
     assert.ok(pubHtml.includes('https://openvibe.video/v/1'), 'current-page crumb resolves to the canonical');
 
+    // Crumbs-only page (no JSON-LD of its own): the BreadcrumbList is built independently.
+    const crumbsOnly = String(layout.renderPage({
+        baseUrl: 'https://openvibe.video', path: '/v/3', title: 'Crumbs only',
+        description: 'A recording.', index: true, crumbs,
+        body: layout.html`<p>watch</p>`,
+    }));
+    assert.ok(crumbsOnly.includes('"@type":"BreadcrumbList"'), 'a crumbs-only indexable page still carries BreadcrumbList JSON-LD');
+    assert.ok(crumbsOnly.includes('https://openvibe.video/@alice'), 'crumbs-only breadcrumb URLs are absolute');
+    assert.ok(!crumbsOnly.includes('VideoObject'), 'no structured-data node is invented for a crumbs-only page');
+
     // Noindex page: no breadcrumb structured data, even with crumbs.
     const priv = String(layout.renderPage({
         baseUrl: 'https://openvibe.video', path: '/v/2', title: 'Private',

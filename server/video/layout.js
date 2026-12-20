@@ -67,11 +67,12 @@ function renderPage(o) {
     const crumbs = (o.crumbs || []).length
         ? html`<nav class="crumbs" aria-label="Breadcrumbs">${o.crumbs.map((c, i) => html`${i ? ' / ' : ''}${c.href ? html`<a href="${c.href}">${c.label}</a>` : c.label}`)}</nav>`
         : '';
-    // An indexable page that already shows crumbs also carries them as BreadcrumbList JSON-LD,
-    // unless the page sent its own. A noindex page never gets structured breadcrumbs.
+    // An indexable page that already shows crumbs also carries them as BreadcrumbList JSON-LD —
+    // whether or not the page sent JSON-LD of its own — unless it sent its own breadcrumbs.
+    // A noindex page never gets structured breadcrumbs.
     const jsonLdNodes = (() => {
-        if (!o.jsonLd || !o.index || !(o.crumbs || []).length) return o.jsonLd;
-        const nodes = [].concat(o.jsonLd);
+        if (!o.index || !(o.crumbs || []).length) return o.jsonLd;
+        const nodes = [].concat(o.jsonLd || []);
         if (nodes.some((n) => n && n['@type'] === 'BreadcrumbList')) return o.jsonLd;
         const base = String(o.baseUrl || '').replace(/\/+$/, '');
         const absUrl = (href) => (/^https?:\/\//i.test(href) ? href : `${base}${href.startsWith('/') ? '' : '/'}${href}`);
