@@ -85,7 +85,9 @@
 
     function mount(barEl) {
         if (barEl.dataset.ovvTimelineMounted || !window.OpenVibeTimeline) return;
-        const wrap = barEl.closest('.ovv-player-wrap');
+        // The bar now sits after the (sticky) player wrap (polish V2), so the wrap is its previous
+        // sibling's — found by falling back to the page's player wrap for the reconnecting chip.
+        const wrap = barEl.closest('.ovv-player-wrap') || document.querySelector('.ovv-player-wrap');
         const video = (wrap && wrap.querySelector('video[data-ov-player]')) || document.querySelector('video[data-ov-player]');
         if (!video) return;
         barEl.dataset.ovvTimelineMounted = '1';
@@ -280,4 +282,14 @@
     }
 
     document.querySelectorAll('[data-ovv-timeline]').forEach(mount);
+
+    // Polish V1: the seek panel folds into its button (collapsed by default in the markup).
+    document.querySelectorAll('[data-ovv-timeline-toggle]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            const fold = btn.closest('.ovv-timeline-fold');
+            if (!fold) return;
+            const folded = fold.classList.toggle('is-folded');
+            btn.setAttribute('aria-expanded', String(!folded));
+        });
+    });
 })();
