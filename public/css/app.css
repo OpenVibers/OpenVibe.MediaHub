@@ -121,3 +121,12 @@ button.sc-btn.sc-primary { border: 0; }
 
 /* Task 109 (12-16): bare video element gets a visible keyboard focus ring (#1232). */
 video:focus-visible { outline: 2px solid var(--ovv-accent, var(--accent, #2dd4bf)); outline-offset: -2px; }
+
+/* M4-COMMENTS: Shared class collision — ov-captions.css (loaded on watch pages) styles its
+   overlay root as .ovc { position:absolute; pointer-events:none }, and the mounted comment
+   composer's form carries that same .ovc class, so the whole composer was click-transparent
+   (clicks landed on the host div; typing did nothing) whenever the thread had comments and
+   the composer mounted. Re-enable events and flow position on the composer form specifically
+   (specificity beats the captions rule at any sheet order). Root fix belongs in Shared:
+   rename the captions root class so it stops sharing .ovc with the composer. */
+form.ovt-composer.ovc { pointer-events: auto; position: relative; }
