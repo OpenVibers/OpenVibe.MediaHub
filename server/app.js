@@ -207,8 +207,11 @@ async function createApp(opts = {}) {
     const picsRoutes = createPicsRoutes(ctx);
     // GET /<key>.txt on the video host: IndexNow's key file, only when a key is configured.
     if (ctx.indexnow.enabled) app.use((req, res, next) => (videoHost && req.hostname === videoHost ? ctx.indexnow.keyFile(req, res, next) : next()));
-    // On Video only: the agent manifest, Network MCP discovery card, and signed-out Markdown twins. Ordinary
-    // browser pages still render their own session state (the owner panel and signed-in playlist forms).
+    const SEARCH_METHODS = new Set(['GET', 'HEAD', 'QUERY']);
+    const isSearchRoute = (req) => req.path === '/.well-known/search' && SEARCH_METHODS.has(req.method);
+    // On Video only: the agent manifest, Network MCP discovery card, signed-out Markdown twins and the per-site
+    // search facade. Ordinary browser pages still render their own session state (the owner panel and signed-in
+    // playlist forms).
     if (videoHost) {
         const agentRouter = express.Router();
         require('openvibe-shared/agent-layer').mount(agentRouter, {
@@ -220,13 +223,13 @@ async function createApp(opts = {}) {
             || req.accepts(['html', 'text/markdown']) === 'text/markdown';
         app.use((req, res, next) => {
             if (req.hostname !== videoHost) return next();
-            if (req.path === '/.well-known/agent.json' || req.path === '/.well-known/mcp.json' || req.path === '/.well-known/mcp'
+            if (isSearchRoute(req) || req.path === '/.well-known/agent.json' || req.path === '/.well-known/mcp.json' || req.path === '/.well-known/mcp'
                 || wantsTwin(req)) return agentRouter(req, res, next);
             return next();
         });
     }
     // The Markdown twins of the pics host's public pages (SEO-1): a twin request only; the manifest stays the pics
-    // routes' own (/.well-known/agent.json in server/pics/pages.js).
+    // routes' own (/.well-known/agent.json in server/pics/pages.js). The search facade also answers QUERY here.
     if (picsHost) {
         const picsAgent = express.Router();
         require('openvibe-shared/agent-layer').mount(picsAgent, {
@@ -234,7 +237,9 @@ async function createApp(opts = {}) {
             render: require('./pics/agent-pages').createAgentPages({ router: picsRoutes, host: picsHost }).renderPublicPage,
         });
         app.use((req, res, next) => {
-            if (req.hostname !== picsHost || (req.method !== 'GET' && req.method !== 'HEAD')) return next();
+            if (req.hostname !== picsHost) return next();
+            if (isSearchRoute(req)) return picsAgent(req, res, next);
+            if (req.method !== 'GET' && req.method !== 'HEAD') return next();
             const p = String(req.path || '');
             const twin = p.endsWith('.md') || req.query.format === 'markdown' || req.accepts(['html', 'text/markdown']) === 'text/markdown';
             return twin ? picsAgent(req, res, next) : next();
@@ -309,8 +314,9 @@ async function createApp(opts = {}) {
         });
         app.use((req, res, next) => {
             if (req.hostname !== downloadHost) return next();
-            // The manifest exactly: the rest of /.well-known/ belongs to the app and the host's security.txt.
-            if (req.path === '/.well-known/agent.json') return agentRouter(req, res, next);
+            // The manifest exactly: the rest of /.well-known/ belongs to the app and the host's security.txt, except the
+            // per-site search facade (GET|HEAD|QUERY).
+            if (isSearchRoute(req) || req.path === '/.well-known/agent.json') return agentRouter(req, res, next);
             const p = String(req.path || '');
             if (p.endsWith('.md') || (req.query && req.query.format === 'markdown')
                 || req.accepts(['html', 'text/markdown']) === 'text/markdown') return agentRouter(req, res, next);
