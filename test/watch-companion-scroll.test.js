@@ -27,7 +27,10 @@ async function gotoReady(p, url) {
     }, { timeout: 15000, every: 25 });
 }
 
-if (process.env.OV_SKIP_BROWSER === '1' || !h.findChrome()) { console.log('watch-companion-scroll: skipped (no Chrome)'); process.exit(0); }
+if (process.env.OV_SKIP_BROWSER === '1' || !h.findChrome()) {
+    if (process.env.OV_REQUIRE_BROWSER === '1') { console.error('watch-companion-scroll: OV_REQUIRE_BROWSER=1 but browser proof unavailable — failing instead of skipping'); process.exit(1); }
+    console.log('watch-companion-scroll: skipped (no Chrome)'); process.exit(0);
+}
 
 const root = path.join(__dirname, '..');
 const videoJs = fs.readFileSync(path.join(root, 'public/js/video.js'), 'utf8');
@@ -35,25 +38,44 @@ const scrollJs = fs.readFileSync(path.join(root, 'node_modules/openvibe-shared/o
 const scrollCss = fs.readFileSync(path.join(root, 'node_modules/openvibe-shared/ov-scroll.css'), 'utf8');
 
 const rows = (n, label) => Array.from({ length: n }, (_, i) => `<div class="ovv-chat-row">${label} ${i + 1}</div>`).join('');
+const lineRows = (n) => Array.from({ length: n }, (_, i) =>
+    `<div class="ovv-line-row"><button type="button" class="ovv-line"><span class="ovv-time">0:${String(i).padStart(2, '0')}</span><span>${i === 0 ? 'unique needle ' : ''}transcript line ${i + 1}</span></button><button type="button" class="ovv-line-clip" aria-label="Clip">Clip</button></div>`).join('');
+const chapters = (n) => Array.from({ length: n }, (_, i) => `<li><a href="?t=${i * 10}"><span class="ovv-time">0:${String(i).padStart(2, '0')}</span><span class="ovv-chapter-title">Chapter ${i + 1}</span></a></li>`).join('');
+// The companion in watch-ui.js's shape. tp-body padding/overflow mirror video.css (0 14px 12px,
+// chapters capped on desktop, visible on ≤1000px); app.css loads for real so the padding
+// compensation rule rides the production cascade.
 const page = (withScroll) => `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Watch companion scroll</title>
+<link rel="stylesheet" href="/css/app.css">
 <style>body{margin:0;background:#0a0f1c;color:#fff;font:14px system-ui}
 .ovv-companion{width:340px;border:1px solid #333}
-.ovv-tp-body{height:200px;overflow-y:auto;padding:0 14px}
-.ovv-chat-row{padding:6px 0;border-bottom:1px solid #222}</style>
-<div class="ovv-watch"><div class="ovv-companion" data-ovv-tabs>
-<div class="ovv-tabs" data-ovv-tablist role="tablist">
-<button type="button" role="tab" data-ovv-tab="chat" aria-selected="true">Chat</button>
-<button type="button" role="tab" data-ovv-tab="transcript" aria-selected="false" tabindex="-1">Transcript</button>
+.ovv-tp-body{height:200px;overflow-y:auto;padding:0 14px 12px}
+.ovv-chapter-list{list-style:none;margin:0;padding:0 8px 10px;max-height:520px}
+@media (max-width:1000px){.ovv-chapter-list{max-height:none;overflow:visible}}
+.ovv-chat-row{padding:6px 0;border-bottom:1px solid #222}
+.ovv-line-row{display:flex;align-items:start;gap:6px}
+.ovv-line-row[hidden]{display:none}
+.ovv-line{flex:1 1 auto;min-width:0;height:44px}
+.ovv-line-clip{flex:none;width:44px;height:44px}</style>
+<div class="ovv-watch"><div class="ovv-companion ovv-companion--tabs" data-ovv-tabs>
+<div class="ovv-tabs" role="tablist" hidden data-ovv-tablist>
+<button type="button" role="tab" id="ovv-tab-chat" aria-selected="true" tabindex="0" data-ovv-tab="chat">Chat</button>
+<button type="button" role="tab" id="ovv-tab-chapters" aria-selected="false" tabindex="-1" data-ovv-tab="chapters">Chapters</button>
+<button type="button" role="tab" id="ovv-tab-transcript" aria-selected="false" tabindex="-1" data-ovv-tab="transcript">Transcript</button>
 </div>
 <section class="ovv-tp" data-ovv-tp="chat" role="tabpanel"><div class="ovv-tp-body ovv-chat-body">${rows(60, 'msg')}</div></section>
-<section class="ovv-tp" data-ovv-tp="transcript" role="tabpanel" hidden><div class="ovv-tp-body ovv-transcript-body">${rows(60, 'line')}</div></section>
+<section class="ovv-tp" data-ovv-tp="chapters" role="tabpanel" hidden><ol class="ovv-tp-body ovv-chapter-list">${chapters(30)}</ol></section>
+<section class="ovv-tp" data-ovv-tp="transcript" role="tabpanel" hidden>
+<label class="ovv-tp-search" hidden data-ovv-search-wrap><input type="search" placeholder="Search the transcript" aria-label="Search the transcript" data-ovv-search></label>
+<div class="ovv-tp-body ovv-transcript-body" data-ovv-transcript>${lineRows(30)}<p class="ovv-tp-empty" hidden data-ovv-search-empty>No line has that.</p></div></section>
 </div></div>
 ${withScroll ? '<script src="/shared/ov-scroll.js"></script>' : ''}
 <script>${videoJs}</script>
 <script>window.__ends = 0; document.querySelector('.ovv-chat-body').addEventListener('ovscroll:end', () => { window.__ends++; });</script>`;
 
+const appCss = fs.readFileSync(path.join(root, 'public/css/app.css'), 'utf8');
 const server = http.createServer((req, res) => {
+    if (req.url.startsWith('/css/app.css')) { res.writeHead(200, { 'Content-Type': 'text/css' }); res.end(appCss); return; }
     if (req.url.startsWith('/shared/ov-scroll.js')) { res.writeHead(200, { 'Content-Type': 'text/javascript' }); res.end(scrollJs); return; }
     if (req.url.startsWith('/shared/ov-scroll.css')) { res.writeHead(200, { 'Content-Type': 'text/css' }); res.end(scrollCss); return; }
     if (req.url.startsWith('/plain')) { res.writeHead(200, { 'Content-Type': 'text/html' }); res.end(page(false)); return; }
@@ -62,7 +84,7 @@ const server = http.createServer((req, res) => {
 const ev = (p, expr) => p.evaluate(expr);
 const settle = (p, ms = 800) => ev(p, `new Promise((r) => setTimeout(r, ${ms}))`);
 
-async function flowOn(p) {
+async function flowOn(p, width) {
     await settle(p, 900);
     const s = await ev(p, `(() => { const el = document.querySelector('.ovv-chat-body');
         return { attr: el.getAttribute('data-ov-scroll'), thumb: !!el.querySelector('.ovs-thumb'),
@@ -81,6 +103,41 @@ async function flowOn(p) {
     // Native scrolling is untouched: the element itself still scrolls by assignment.
     await ev(p, `document.querySelector('.ovv-chat-body').scrollTop = 0`);
     assert.strictEqual(await ev(p, `document.querySelector('.ovv-chat-body').scrollTop`), 0, 'native scrollTop works');
+
+    // Round 2: the overlay rail must not steal the transcript rows' Clip buttons (rect + hit test),
+    // the Jump button must leave the tab order when hidden and follow filtering, and chapters on a
+    // phone (their list is not the scroller there) get no Jump at all.
+    await ev(p, `document.querySelector('[data-ovv-tab="transcript"]').click()`);
+    await settle(p, 400);
+    const clip = await ev(p, `(() => { const b = document.querySelector('.ovv-line-clip'); const t = document.querySelector('.ovv-transcript-body .ovs-track');
+        const br = b.getBoundingClientRect(), tr = t ? t.getBoundingClientRect() : null;
+        const hit = document.elementFromPoint(br.left + br.width / 2, br.top + br.height / 2);
+        return { clipRight: br.right, trackLeft: tr ? tr.left : null, hitClip: !!(hit && (hit === b || b.contains(hit))),
+            away: document.querySelector('.ovv-transcript-body').classList.contains('ovs-away'),
+            jumpTab: document.querySelector('.ovv-transcript-body .ovs-end')?.tabIndex ?? null }; })()`);
+    assert.ok(clip.trackLeft == null || clip.clipRight <= clip.trackLeft + 1, `Clip clear of the rail (clip right ${clip.clipRight}, track left ${clip.trackLeft})`);
+    assert.strictEqual(clip.hitClip, true, 'a tap at the Clip centre lands on Clip');
+    assert.strictEqual(clip.away, true, 'transcript starts away from its end');
+    assert.strictEqual(clip.jumpTab, 0, 'the visible Jump is the tab stop');
+    await ev(p, `(() => { const el = document.querySelector('.ovv-transcript-body'); el.scrollTop = el.scrollHeight; })()`);
+    await settle(p, 400);
+    assert.strictEqual(await ev(p, `document.querySelector('.ovv-transcript-body .ovs-end').tabIndex`), -1, 'hidden Jump leaves the tab order at the end');
+    await ev(p, `(() => { const el = document.querySelector('.ovv-transcript-body'); el.scrollTop = 0;
+        const inp = document.querySelector('[data-ovv-search]'); inp.value = 'unique needle'; inp.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    await settle(p, 400);
+    const filtered = await ev(p, `(() => { const el = document.querySelector('.ovv-transcript-body');
+        return { away: el.classList.contains('ovs-away'), tab: el.querySelector('.ovs-end')?.tabIndex ?? null, sh: el.scrollHeight, ch: el.clientHeight, vis: document.querySelectorAll('.ovv-line-row:not([hidden])').length, wrapH: document.querySelector('[data-ovv-search-wrap]').hidden, q: document.querySelector('[data-ovv-search]').value }; })()`);
+    assert.strictEqual(filtered.away, false, `filtered-to-fit list drops the away state (${JSON.stringify(filtered)})`);
+    assert.strictEqual(filtered.tab, -1, 'and Jump leaves the tab order');
+    await ev(p, `(() => { const inp = document.querySelector('[data-ovv-search]'); inp.value = ''; inp.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    await settle(p, 400);
+    assert.strictEqual(await ev(p, `document.querySelector('.ovv-transcript-body').classList.contains('ovs-away')`), true, 'clearing the filter brings Jump back');
+    await ev(p, `document.querySelector('[data-ovv-tab="chapters"]').click()`);
+    await settle(p, 400);
+    const chap = await ev(p, `(() => { const el = document.querySelector('.ovv-chapter-list');
+        return { attr: el.getAttribute('data-ov-scroll'), end: !!el.querySelector('.ovs-end'), ov: getComputedStyle(el).overflowY }; })()`);
+    if (width <= 1000) assert.strictEqual(chap.end, false, `phone chapters get no Jump (their list is not the scroller, overflow ${chap.ov})`);
+    else assert.strictEqual(chap.end, true, 'desktop chapters keep their Jump');
 }
 
 async function flowOff(p) {
@@ -102,7 +159,7 @@ async function flowOff(p) {
             const context = await browser.newContext();
             const p = await h.openPage(browser, context, { width, height: 800 });
             await gotoReady(p, base + '/', { timeout: 20000 });
-            await flowOn(p);
+            await flowOn(p, width);
             await p.close();
             const p2 = await h.openPage(browser, context, { width, height: 800 });
             await gotoReady(p2, base + '/plain', { timeout: 20000 });

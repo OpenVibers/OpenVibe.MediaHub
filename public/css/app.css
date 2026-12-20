@@ -117,3 +117,9 @@ button.sc-btn.sc-primary { border: 0; }
 /* Task 109 (12-16): a bare video element gets a visible focus ring (#1232). */
 video:focus-visible { outline: 2px solid var(--ovv-accent, var(--accent, #2dd4bf)); outline-offset: -2px; }
 
+/* Review round on #762: the pinned ov-scroll rail's right edge tracks the tp-body content box,
+   so padding on the body moves the rail and the rows together — a transcript row's Clip button
+   ends up under the 12px track either way. Reserve the rail width on the rows instead, while the
+   overlay is actually scrolling (not .ovs-fits), so Clip clears the track and takes the tap. */
+.ovv-watch .ovv-tp-body.ovs-overlay:not(.ovs-fits) .ovv-line-row { padding-right: 12px; }
+

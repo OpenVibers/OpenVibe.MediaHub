@@ -434,10 +434,29 @@
     // thumb plus jump-to-end on the long ones (R1220-0803-1). Guarded: ov-scroll.js arrives with the
     // kit's default loader (openvibe-shared #918 in flight); until then the lists keep native bars.
     function companionScroll() {
+        // Chapters only get the overlay while their list is the scroller: at ≤1000px/coarse
+        // video.css lets the list grow visible and the page scrolls instead, so a pinned Jump
+        // would be clipped with nothing to scroll (review round on #762).
+        const chaptersOverlay = !window.matchMedia('(max-width: 1000px), (pointer: coarse)').matches;
         document.querySelectorAll('.ovv-watch .ovv-tp-body').forEach(function (el) {
+            if (!chaptersOverlay && el.classList.contains('ovv-chapter-list')) return;
             if (!el.hasAttribute('data-ov-scroll')) el.setAttribute('data-ov-scroll', 'overlay end');
         });
         if (window.OpenVibeScroll) window.OpenVibeScroll.scan(document.querySelector('.ovv-watch') || document);
+        // The Jump button is opacity-0 whenever the list is at its end, but stays tabbable;
+        // keep its tab stop in step with .ovs-away here until Shared syncs it inside place()
+        // (then this observer can go).
+        document.querySelectorAll('.ovv-watch .ovv-tp-body').forEach(function (el) {
+            if (el.dataset.ovJumpTabSync) return;
+            el.dataset.ovJumpTabSync = '1';
+            const syncJump = function () {
+                const j = el.querySelector('.ovs-end');
+                if (j) j.tabIndex = el.classList.contains('ovs-away') ? 0 : -1;
+            };
+            syncJump();
+            if (typeof MutationObserver === 'function') new MutationObserver(syncJump).observe(el, { attributes: true, attributeFilter: ['class'] });
+            el.addEventListener('scroll', syncJump, { passive: true });
+        });
     }
 
     // Links that open a folded panel on this page (More → Manage), and the same for an address that names one.
@@ -479,6 +498,10 @@
                     if (hit) shown++;
                 });
                 if (empty) empty.hidden = shown > 0;
+                // Filtering changes the overflow, but ov-scroll only watches scroll/resize/childList;
+                // re-measure so the rail and Jump follow (a filtered-to-fit list drops both).
+                const h = window.OpenVibeScroll && window.OpenVibeScroll.handleOf(body);
+                if (h) h.update();
             });
         }
         if (!video) return;
