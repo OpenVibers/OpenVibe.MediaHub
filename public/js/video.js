@@ -437,7 +437,7 @@
         // Chapters only get the overlay while their list is the scroller: at ≤1000px/coarse
         // video.css lets the list grow visible and the page scrolls instead, so a pinned Jump
         // would be clipped with nothing to scroll (review round on #762).
-        const chaptersOverlay = !window.matchMedia('(max-width: 1000px), (pointer: coarse)').matches;
+        const chaptersOverlay = !(typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 1000px), (pointer: coarse)').matches);
         document.querySelectorAll('.ovv-watch .ovv-tp-body').forEach(function (el) {
             if (!chaptersOverlay && el.classList.contains('ovv-chapter-list')) return;
             if (!el.hasAttribute('data-ov-scroll')) el.setAttribute('data-ov-scroll', 'overlay end');
