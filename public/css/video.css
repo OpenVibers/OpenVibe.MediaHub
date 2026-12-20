@@ -251,7 +251,7 @@ a.ovv-channel-name:hover { text-decoration: underline; }
 .ovv-dl[open] > summary { border-color: var(--ovv-accent); background: var(--bg-hover, #1c2a44); }
 .ovv-dl-menu { position: absolute; z-index: 40; top: calc(100% + 8px); left: 0; width: min(430px, calc(100vw - 32px)); box-sizing: border-box; padding: 6px; border: 1px solid var(--ovv-line-strong); border-radius: 14px; background: var(--bg-secondary, #0f1729); box-shadow: 0 18px 48px rgba(0, 0, 0, .45); }
 .ovv-dl-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px 6px 10px; font-size: .9rem; font-weight: 700; }
-.ovv-dl-close { all: unset; display: none; place-items: center; width: 34px; height: 34px; border-radius: 8px; cursor: pointer; color: var(--ovv-dim); }
+.ovv-dl-close { all: unset; display: none; place-items: center; width: 44px; height: 44px; border-radius: 8px; cursor: pointer; color: var(--ovv-dim); }
 .ovv-dl--js .ovv-dl-close { display: grid; }
 .ovv-dl-close:hover, .ovv-dl-close:focus-visible { background: var(--bg-hover, #1c2a44); color: var(--text-primary, #e6edf7); }
 .ovv-dl-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
@@ -264,13 +264,13 @@ a.ovv-channel-name:hover { text-decoration: underline; }
 .ovv-dl-formats { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
 .ovv-dl-format { display: inline-flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; min-height: 30px; padding: 2px 10px; border-radius: 8px; border: 1px solid var(--ovv-line-strong); color: inherit !important; font-size: .78rem; font-weight: 700; letter-spacing: .3px; text-decoration: none; }
 /* Each format says what it is for, under its name: the menu reads without hovering (a phone has no hover). */
-.ovv-dl-format small { font-size: .66rem; font-weight: 500; letter-spacing: 0; opacity: .85; }
+.ovv-dl-format small { font-size: .75rem; font-weight: 500; letter-spacing: 0; opacity: .85; }
 .ovv-dl-format:hover, .ovv-dl-format:focus-visible { border-color: var(--ovv-accent); background: var(--bg-hover, #1c2a44); }
 .ovv-dl-format--main { border-color: var(--accent-strong, #2563eb); background: var(--accent-strong, #2563eb); color: var(--on-accent-strong, #fff) !important; }
 .ovv-dl-format--main:hover, .ovv-dl-format--main:focus-visible { background: var(--accent-dark, #1d4ed8); border-color: var(--accent-light, #60a5fa); }
 .ovv-dl--up .ovv-dl-menu { top: auto; bottom: calc(100% + 8px); }   /* no room below the button: it opens upward (video.js) */
 .ovv-dl-row--all { margin-top: 4px; padding-top: 10px; border-top: 1px solid var(--ovv-line); border-radius: 0 0 10px 10px; }
-.ovv-dl-hint { margin: 4px 10px 6px; font-size: .74rem; color: var(--ovv-faint); }
+.ovv-dl-hint { margin: 4px 10px 6px; font-size: .78rem; color: var(--ovv-faint); }
 .ovv-panel-dl { margin: .7rem 0 0; font-size: .82rem; color: var(--ovv-dim); }
 .ovv-panel .ovv-panel-dl a { display: inline; padding: 0; border-radius: 0; font-size: inherit; font-weight: 700; color: var(--accent-light, var(--ovv-accent)); text-decoration: underline; }   /* not a chapter row (.ovv-chapters a) */
 .ovv-panel-dl i { margin-right: 4px; color: var(--ovv-faint); }
@@ -467,7 +467,7 @@ a.ovv-channel-name:hover { text-decoration: underline; }
 .ovv-mini { position: relative; flex: none; }
 .ovv-mini > summary { list-style: none; }
 .ovv-mini > summary::-webkit-details-marker { display: none; }
-.ovv-mini-btn { display: grid; place-items: center; width: 34px; height: 34px; box-sizing: border-box; border-radius: 9px; border: 1px solid transparent; color: var(--ovv-dim); cursor: pointer; }
+.ovv-mini-btn { display: grid; place-items: center; width: 44px; height: 44px; box-sizing: border-box; border-radius: 9px; border: 1px solid transparent; color: var(--ovv-dim); cursor: pointer; }
 .ovv-mini-btn:hover, .ovv-mini-btn:focus-visible, .ovv-mini[open] > .ovv-mini-btn { border-color: var(--ovv-line-strong); background: var(--bg-hover, #1c2a44); color: var(--text-primary, #e6edf7); }
 .ovv-mini-btn:focus-visible { outline: 2px solid var(--ovv-accent); outline-offset: 1px; }
 .ovv-mini-menu { position: absolute; z-index: 45; top: calc(100% + 6px); right: 0; width: 264px; box-sizing: border-box; padding: 6px; border: 1px solid var(--ovv-line-strong); border-radius: 12px; background: var(--bg-secondary, #0f1729); box-shadow: 0 18px 44px rgba(0, 0, 0, .45); }
@@ -480,13 +480,13 @@ a.ovv-channel-name:hover { text-decoration: underline; }
 .ovv-mini-item > i { text-align: center; color: var(--accent-light, var(--ovv-accent)); font-size: 1rem; }
 .ovv-mini-item b { display: block; font-size: .88rem; }
 .ovv-mini-item small { display: block; font-size: .75rem; color: var(--ovv-dim); }
-.ovv-mini-ext { display: grid; place-items: center; height: 26px; border-radius: 7px; border: 1px solid var(--ovv-line-strong); font-size: .68rem; font-weight: 800; letter-spacing: .5px; color: var(--accent-light, var(--ovv-accent)); }
+.ovv-mini-ext { display: grid; place-items: center; height: 26px; border-radius: 7px; border: 1px solid var(--ovv-line-strong); font-size: .75rem; font-weight: 800; letter-spacing: .5px; color: var(--accent-light, var(--ovv-accent)); }
 
 /* About: the description, the AI summary, the stream's parts and where it was streamed. */
 .ovv-about { display: grid; gap: 8px; padding: 14px 16px; border: 1px solid var(--ovv-line); border-radius: 14px; background: var(--ovv-card); }
 .ovv-about-title { margin: 0; font-size: .95rem; }
 .ovv-about-text { margin: 0; line-height: 1.6; white-space: pre-line; overflow-wrap: anywhere; }
-.ovv-ai-chip { display: inline-block; margin-right: 6px; padding: 1px 8px; border-radius: 999px; background: color-mix(in srgb, var(--ovv-accent) 14%, transparent); color: var(--accent-light, var(--ovv-accent)); font-size: .72rem; font-weight: 700; vertical-align: 1px; }
+.ovv-ai-chip { display: inline-block; margin-right: 6px; padding: 1px 8px; border-radius: 999px; background: color-mix(in srgb, var(--ovv-accent) 14%, transparent); color: var(--accent-light, var(--ovv-accent)); font-size: .75rem; font-weight: 700; vertical-align: 1px; }
 .ovv-about-parts, .ovv-about-from { margin: 0; font-size: .88rem; color: var(--ovv-dim); }
 .ovv-about-parts i, .ovv-about-from i { margin-right: 6px; color: var(--ovv-faint); }
 .ovv-about-parts a, .ovv-about-from a { font-weight: 700; }
@@ -710,11 +710,11 @@ html[data-ov-motion="off"] .ovv-rec-tile { transition: none; }
 }
 .ovv-vis-card i { font-size: 1.05rem; color: var(--ovv-dim); }
 .ovv-vis-card b { font-size: .9rem; }
-.ovv-vis-card small { font-size: .74rem; color: var(--ovv-faint); line-height: 1.25; }
+.ovv-vis-card small { font-size: .78rem; color: var(--ovv-faint); line-height: 1.25; }
 .ovv-vis-opt input:checked + .ovv-vis-card { border-color: var(--ovv-accent); background: color-mix(in srgb, var(--ovv-accent) 14%, var(--ovv-card)); }
 .ovv-vis-opt input:checked + .ovv-vis-card i { color: var(--ovv-accent); }
 .ovv-vis-opt input:focus-visible + .ovv-vis-card { outline: 2px solid var(--ovv-accent); outline-offset: 2px; }
-.ovv-vis-badge { display: inline-flex; align-items: center; gap: 4px; padding: 0 7px; border-radius: 999px; font-size: .74rem; font-weight: 700; border: 1px solid var(--ovv-line-strong); }
+.ovv-vis-badge { display: inline-flex; align-items: center; gap: 4px; padding: 0 7px; border-radius: 999px; font-size: .78rem; font-weight: 700; border: 1px solid var(--ovv-line-strong); }
 .ovv-vis-badge--unlisted { color: var(--warning-text, #fbbf24); border-color: color-mix(in srgb, #fbbf24 40%, transparent); }
 .ovv-vis-badge--private { color: var(--danger-text, #f87171); border-color: color-mix(in srgb, #f87171 40%, transparent); }
 @media (max-width: 1000px) {
@@ -959,7 +959,7 @@ html[data-ov-motion=off] .ovv-stat:hover{transform: none}
   /* In a row the thumbnail is the large thing to press, so the title's link is its three lines and no taller. */
   .ovv-grid--side .ovv-card-title a { min-height: 0; -webkit-line-clamp: 3; }
   .ovv-grid--side .ovv-card-meta { margin-top: .3rem; font-size: .78rem; }
-  .ovv-grid--side :is(.ovv-dur, .ovv-tag) { bottom: 5px; padding: 0 5px; font-size: .68rem; border-radius: 5px; }
+  .ovv-grid--side :is(.ovv-dur, .ovv-tag) { bottom: 5px; padding: 0 5px; font-size: .75rem; border-radius: 5px; }
   .ovv-grid--side .ovv-dur { right: 5px; }
   .ovv-grid--side .ovv-tag { left: 5px; }
 }
@@ -1016,7 +1016,7 @@ html[data-ov-motion=off] .ovv-stat:hover{transform: none}
   .ovv-watch .ovv-head-row { display: block; }
   .ovv-watch .ovv-actions { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 6px; width: 100%; margin-top: 12px; }
   .ovv-watch .ovv-actions > * { min-width: 0; }
-  .ovv-watch .ovv-actions > .ovv-btn, .ovv-watch .ovv-actions > details > summary.ovv-btn { flex-direction: column; gap: 5px; width: 100%; min-height: 58px; padding: 8px 2px; border-radius: 14px; font-size: .74rem; }
+  .ovv-watch .ovv-actions > .ovv-btn, .ovv-watch .ovv-actions > details > summary.ovv-btn { flex-direction: column; gap: 5px; width: 100%; min-height: 58px; padding: 8px 2px; border-radius: 14px; font-size: .78rem; }
 }
 /* A clip's Full recording (12-12, UI note #646: a sixth tile on a phone, its words ran into Playlist): a tile beside the
    others on a wide screen; on a phone it is a row in More, and the "Cut from …" line under the title links it too. */
