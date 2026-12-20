@@ -19,6 +19,7 @@ const seo = require('openvibe-shared/seo');
 const cache = require('openvibe-shared/cache-policy');
 const { html, raw, esc } = require('./html');
 const { markAttr } = require('./name-mark');
+const { DESCRIPTION } = require('../download/summary');
 
 const NETWORK_URL = 'https://openvibe.network';
 // openvibe.download's name (the service is MediaHub; Video and Pics name themselves in their own pages).
@@ -89,9 +90,9 @@ function renderPage(o) {
         title: o.title || `${TAGLINE.replace(/\.$/, '')} · ${SITE_NAME}`,
         titleSuffix: o.title ? ` · ${SITE_NAME}` : '',
         siteName: SITE_NAME,
-        // The one shared static summary (discovery DESCRIPTION, pinned by test);
+        // The one shared static summary (server/download/summary, pinned by test);
         // the home page's quota-based dynamic description still wins when set.
-        description: o.description || 'A private drive on your OpenVibe account: upload files, share them with links you can take back, and back up a folder from your computer.',
+        description: o.description || DESCRIPTION,
         canonical,
         // The page names its Markdown twin (openvibe-shared/agent-layer) when it has one.
         ...(o.agentLayer ? { agentLayer: true, llms: '/llms.txt' } : {}),
