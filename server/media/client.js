@@ -44,6 +44,119 @@ function subjectHeader(requester) {
     return ids.isSubjectId('user', bare) ? bare : null;
 }
 
+
+const TL_OBJECT_ID = /^med_[0-9A-HJKMNP-TV-Z]{26}$/;
+const TL_MARKER_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
+const TL_ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
+const TL_MARKER_KINDS = new Set(['highlight', 'chapter', 'restart']);
+const TL_CHAPTER_BADGES = new Set(['device', 'scene', 'app', 'topic', 'speaker', 'raid', 'brb', 'restart', 'network', 'away']);
+const TL_RANGE_SOURCES = new Set(['ram', 'disk', 'archive']);
+const TL_MAX = Number.MAX_SAFE_INTEGER;
+const tlRecord = (value) => !!value && typeof value === 'object' && !Array.isArray(value);
+const tlOffset = (value) => Number.isSafeInteger(value) && value >= 0 && value <= TL_MAX;
+const tlRevision = (value) => Number.isSafeInteger(value) && value >= 1 && value <= TL_MAX;
+const tlIso = (value) => typeof value === 'string' && TL_ISO.test(value);
+function tlExact(value, required, optional = []) {
+    if (!tlRecord(value)) return false;
+    const allowed = new Set([...required, ...optional]);
+    return required.every((key) => Object.hasOwn(value, key)) && Object.keys(value).every((key) => allowed.has(key));
+}
+function tlWallPair(value) {
+    const hasFrom = Object.hasOwn(value, 'from');
+    const hasTo = Object.hasOwn(value, 'to');
+    if (hasFrom !== hasTo) return false;
+    return !hasFrom || (tlIso(value.from) && tlIso(value.to));
+}
+function tlValidRange(r) {
+    return tlExact(r, ['from_ms', 'to_ms', 'sources'], ['from', 'to'])
+        && tlOffset(r.from_ms) && tlOffset(r.to_ms) && r.from_ms < r.to_ms && tlWallPair(r)
+        && Array.isArray(r.sources) && r.sources.length >= 1 && r.sources.length <= TL_RANGE_SOURCES.size
+        && new Set(r.sources).size === r.sources.length && r.sources.every((x) => TL_RANGE_SOURCES.has(x));
+}
+function tlValidGap(g) {
+    return tlExact(g, ['from_ms', 'to_ms', 'reason'], ['from', 'to'])
+        && tlOffset(g.from_ms) && tlOffset(g.to_ms) && g.from_ms < g.to_ms && tlWallPair(g)
+        && (g.reason === 'restart' || g.reason === 'unavailable');
+}
+function tlValidMarker(m) {
+    return tlExact(m, ['id', 'at_ms', 'kind'], ['at']) && typeof m.id === 'string' && TL_MARKER_ID.test(m.id)
+        && tlOffset(m.at_ms) && TL_MARKER_KINDS.has(m.kind) && (!Object.hasOwn(m, 'at') || tlIso(m.at));
+}
+function tlFrameAssetUrl(value, object) {
+    return typeof value === 'string' && value.startsWith(`/v1/frames/${object}/assets/`)
+        && /^\/v1\/frames\/med_[0-9A-HJKMNP-TV-Z]{26}\/assets\/[A-Za-z0-9_-]{1,128}\.(?:jpg|jpeg|webp|avif)$/.test(value);
+}
+function tlValidFrames(frames, object) {
+    if (!tlRecord(frames) || !['ready', 'pending', 'unavailable'].includes(frames.status)) return false;
+    if (frames.status !== 'ready') return tlExact(frames, ['status']);
+    if (!tlExact(frames, ['status', 'max_distance_ms', 'sheets', 'recent', 'frame_url_template'])
+        || !Number.isSafeInteger(frames.max_distance_ms) || frames.max_distance_ms < 1 || frames.max_distance_ms > 30000
+        || !Array.isArray(frames.sheets) || frames.sheets.length > 64
+        || !Array.isArray(frames.recent) || frames.recent.length > 64
+        || frames.sheets.length + frames.recent.length < 1
+        || frames.frame_url_template !== `/v1/frames/${object}/image?at_ms={at_ms}`) return false;
+    for (const sheet of frames.sheets) {
+        if (!tlExact(sheet, ['url', 'from_ms', 'to_ms', 'cols', 'rows', 'tile_w', 'tile_h', 'tiles'])
+            || !tlFrameAssetUrl(sheet.url, object)
+            || !tlOffset(sheet.from_ms) || !tlOffset(sheet.to_ms) || sheet.from_ms >= sheet.to_ms
+            || !Number.isSafeInteger(sheet.cols) || sheet.cols < 1 || sheet.cols > 16
+            || !Number.isSafeInteger(sheet.rows) || sheet.rows < 1 || sheet.rows > 16
+            || !Number.isSafeInteger(sheet.tile_w) || sheet.tile_w < 1 || sheet.tile_w > 160
+            || !Number.isSafeInteger(sheet.tile_h) || sheet.tile_h < 1 || sheet.tile_h > 160
+            || !Array.isArray(sheet.tiles) || sheet.tiles.length < 1 || sheet.tiles.length > 256) return false;
+        const seen = new Set(); let prev = -1;
+        for (const tile of sheet.tiles) {
+            if (!tlExact(tile, ['index', 'at_ms']) || !Number.isSafeInteger(tile.index) || tile.index < 0 || tile.index >= sheet.cols * sheet.rows
+                || seen.has(tile.index) || !tlOffset(tile.at_ms) || tile.at_ms < sheet.from_ms || tile.at_ms >= sheet.to_ms
+                || tile.at_ms < prev) return false;
+            seen.add(tile.index); prev = tile.at_ms;
+        }
+    }
+    let prevRecent = -1;
+    for (const recent of frames.recent) {
+        if (!tlExact(recent, ['at_ms', 'url']) || !tlOffset(recent.at_ms) || recent.at_ms <= prevRecent || !tlFrameAssetUrl(recent.url, object)) return false;
+        prevRecent = recent.at_ms;
+    }
+    return true;
+}
+function tlValidChapterItem(it) {
+    return tlExact(it, ['id', 'from_ms', 'to_ms', 'title', 'badges', 'event_ids', 'playback'])
+        && typeof it.id === 'string' && TL_MARKER_ID.test(it.id)
+        && tlOffset(it.from_ms) && tlOffset(it.to_ms) && it.from_ms < it.to_ms
+        && typeof it.title === 'string' && it.title.length >= 1 && it.title.length <= 160
+        && Array.isArray(it.badges) && it.badges.length <= 8 && new Set(it.badges).size === it.badges.length
+        && it.badges.every((b) => TL_CHAPTER_BADGES.has(b))
+        && Array.isArray(it.event_ids) && it.event_ids.length <= 64
+        && it.event_ids.every((id) => typeof id === 'string' && /^evt_[0-9A-HJKMNP-TV-Z]{26}$/.test(id))
+        && (it.playback === null || (tlExact(it.playback, ['from_ms', 'to_ms']) && tlOffset(it.playback.from_ms)
+            && tlOffset(it.playback.to_ms) && it.playback.from_ms < it.playback.to_ms));
+}
+function tlValidChapters(chapters) {
+    if (!tlRecord(chapters)) return false;
+    if (chapters.status === 'pending' || chapters.status === 'unavailable') return tlExact(chapters, ['status']);
+    return chapters.status === 'ready' && tlExact(chapters, ['status', 'revision', 'items'])
+        && tlRevision(chapters.revision) && Array.isArray(chapters.items) && chapters.items.length <= 256
+        && chapters.items.every(tlValidChapterItem);
+}
+function validTimelineSnapshot(data, object) {
+    if (!tlExact(data, ['object_id', 'started_at', 'snapshot_at', 'revision', 'live_edge_at', 'ranges', 'gaps', 'markers', 'hls', 'thumbnails', 'live_edge_ms'], ['frames', 'chapters'])) return false;
+    if (data.object_id !== object || !tlRevision(data.revision)) return false;
+    if (!(data.started_at === null || tlIso(data.started_at)) || !tlIso(data.snapshot_at)) return false;
+    if (!(data.live_edge_at === null || tlIso(data.live_edge_at))) return false;
+    if (!(data.live_edge_ms === null || tlOffset(data.live_edge_ms))) return false;
+    if (!Array.isArray(data.ranges) || !data.ranges.every(tlValidRange)) return false;
+    if (!Array.isArray(data.gaps) || !data.gaps.every(tlValidGap)) return false;
+    if (!Array.isArray(data.markers) || !data.markers.every(tlValidMarker)) return false;
+    if (!(data.hls === null || (tlExact(data.hls, ['url']) && typeof data.hls.url === 'string' && /^https:\/\/\S+$/.test(data.hls.url)))) return false;
+    if (!(data.thumbnails === null || (tlExact(data.thumbnails, ['vtt_url', 'interval_seconds'])
+        && typeof data.thumbnails.vtt_url === 'string' && /^https:\/\/\S+$/.test(data.thumbnails.vtt_url)
+        && typeof data.thumbnails.interval_seconds === 'number' && Number.isFinite(data.thumbnails.interval_seconds)
+        && data.thumbnails.interval_seconds >= 5 && data.thumbnails.interval_seconds <= 10))) return false;
+    if (Object.hasOwn(data, 'frames') && !tlValidFrames(data.frames, object)) return false;
+    if (Object.hasOwn(data, 'chapters') && !tlValidChapters(data.chapters)) return false;
+    return true;
+}
+
 function createMediaClient({ config, fetchImpl = globalThis.fetch, log = console, now = () => Date.now() }) {
     const media = config.media;
     const base = () => `${media.url}/api/v2/${encodeURIComponent(media.app)}/objects`;
@@ -100,7 +213,8 @@ function createMediaClient({ config, fetchImpl = globalThis.fetch, log = console
             return { ok: false, status: res.status, code: p.code || `media.http_${res.status}`, detail: p.detail || 'OpenVibe.Media refused the request',
                 ...(retryAfter ? { retryAfter } : {}) };
         }
-        return { ok: true, status: res.status, data };
+        const type = res.headers && typeof res.headers.get === 'function' ? String(res.headers.get('content-type') || '') : '';
+        return { ok: true, status: res.status, data, contentType: type.split(';')[0].trim().toLowerCase() };
     }
 
     async function askDownload(objectId) {
@@ -297,11 +411,10 @@ function createMediaClient({ config, fetchImpl = globalThis.fetch, log = console
                 if (typeof authorization !== 'string') {
                     return { ok: false, status: 400, code: 'media.invalid_auth', detail: 'timeline authorization must be a Bearer person token' };
                 }
-                const trimmed = authorization.trim();
-                if (!/^Bearer [^ ,]+$/i.test(trimmed)) {
+                if (!/^Bearer [A-Za-z0-9._~+/=-]+$/i.test(authorization)) {
                     return { ok: false, status: 400, code: 'media.invalid_auth', detail: 'timeline authorization must be a non-blank Bearer person token' };
                 }
-                bearer = trimmed;
+                bearer = authorization;
             }
             if (hasAuthorization && wantsAnonymous) {
                 return { ok: false, status: 400, code: 'media.invalid_auth', detail: 'timeline takes a person token or anonymous public mode, not both' };
@@ -321,6 +434,7 @@ function createMediaClient({ config, fetchImpl = globalThis.fetch, log = console
             const d = out.data;
             if (!d || typeof d !== 'object' || Array.isArray(d) || d.object_id !== id) return bad;
             if (!validateContract('media.timeline@1', d).valid) return bad;
+            if (out.contentType !== 'application/json' || !validTimelineSnapshot(d, id)) return bad;
             return out;
         },
 

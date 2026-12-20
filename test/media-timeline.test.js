@@ -31,13 +31,27 @@ async function main() {
         if (url.includes('/oauth/token')) return tokenReply();
         return { ok: true, status: 200, json: async () => snap() };
     };
-    const fetchImpl = async (url, options) => { requests.push({ url: String(url), options }); return reply(String(url), options); };
+    const withJsonType = (r) => (r && !r.headers ? { ...r, headers: { get: (name) => (String(name).toLowerCase() === 'content-type' ? 'application/json; charset=utf-8' : null) } } : r);
+    const fetchImpl = async (url, options) => { requests.push({ url: String(url), options }); return withJsonType(reply(String(url), options)); };
     const config = load({
         OV_NETWORK_INTERNAL_URL: 'http://network.test', OV_OAUTH_CLIENT_ID: 'media-hub',
         OV_OAUTH_CLIENT_SECRET: 'test-secret', MEDIAHUB_MEDIA_URL: 'http://media.test',
     });
     const client = createMediaClient({ config, fetchImpl, log: { warn() {} } });
     const tokenCalls = () => requests.filter((r) => r.url.includes('/oauth/token')).length;
+
+    const rich = snap({
+        frames: { status: 'ready', max_distance_ms: 1000,
+            sheets: [{ url: `/v1/frames/${OBJECT}/assets/s.jpg`, from_ms: 0, to_ms: 1000, cols: 1, rows: 1, tile_w: 10, tile_h: 10, tiles: [{ index: 0, at_ms: 500 }] }],
+            recent: [{ at_ms: 1000, url: `/v1/frames/${OBJECT}/assets/r.jpg` }],
+            frame_url_template: `/v1/frames/${OBJECT}/image?at_ms={at_ms}` },
+        chapters: { status: 'ready', revision: 2, items: [{ id: 'c1', from_ms: 0, to_ms: 1000, title: 'Start', badges: ['topic'], event_ids: [], playback: null }] },
+    });
+    reply = (url) => (url.includes('/oauth/token') ? tokenReply() : { ok: true, status: 200, json: async () => rich });
+    const richOut = await client.timeline(OBJECT, { anonymous: true });
+    assert.strictEqual(richOut.ok, true, JSON.stringify(richOut));
+    reply = (url) => (url.includes('/oauth/token') ? tokenReply() : { ok: true, status: 200, json: async () => snap() });
+    requests.length = 0;
 
     // A supported person token rides as-is; no MediaHub service token is requested or used.
     const viewer = await client.timeline(OBJECT, { authorization: 'Bearer person-token' });
@@ -69,7 +83,7 @@ async function main() {
         assert.strictEqual(r.status, 400);
         assert.strictEqual(r.code, 'media.auth_required');
     }
-    for (const authorization of ['', '   ', 'Bearer ', 'Bearer two words', 'Bearer a,b', 'Basic abc', 'Token abc', 123, {}, []]) {
+    for (const authorization of ['', '   ', 'Bearer ', 'Bearer two words', 'Bearer a,b', 'Bearer abc\nX: y', 'Bearer abc\tdef', 'Bearer abc\r', 'Basic abc', 'Token abc', 123, {}, []]) {
         const r = await client.timeline(OBJECT, { authorization });
         assert.strictEqual(r.ok, false, JSON.stringify(authorization));
         assert.strictEqual(r.status, 400);
@@ -117,6 +131,14 @@ async function main() {
         snap({ markers: [{ id: 'm1', at_ms: 1000, kind: 'bookmark' }] }),
         snap({ markers: [{ id: 'm1', kind: 'chapter' }] }),
         snap({ extra: true }),
+        snap({ ranges: [{ from_ms: 60, to_ms: 60, sources: ['ram'] }] }),
+        snap({ ranges: [{ from_ms: 90, to_ms: 60, sources: ['ram'] }] }),
+        snap({ gaps: [{ from_ms: 60, to_ms: 60, reason: 'restart' }] }),
+        snap({ frames: { status: 'ready', max_distance_ms: 1000, sheets: [], recent: [{ at_ms: 1000, url: `/v1/frames/med_11111111111111111111111111/assets/r.jpg` }], frame_url_template: `/v1/frames/${OBJECT}/image?at_ms={at_ms}` } }),
+        snap({ frames: { status: 'ready', max_distance_ms: 1000, sheets: [], recent: [{ at_ms: 1000, url: `/v1/frames/${OBJECT}/assets/r.jpg` }, { at_ms: 1000, url: `/v1/frames/${OBJECT}/assets/s.jpg` }], frame_url_template: `/v1/frames/${OBJECT}/image?at_ms={at_ms}` } }),
+        snap({ frames: { status: 'ready', max_distance_ms: 1000, sheets: [{ url: `/v1/frames/${OBJECT}/assets/s.jpg`, from_ms: 0, to_ms: 1000, cols: 1, rows: 2, tile_w: 10, tile_h: 10, tiles: [{ index: 0, at_ms: 900 }, { index: 1, at_ms: 100 }] }], recent: [], frame_url_template: `/v1/frames/${OBJECT}/image?at_ms={at_ms}` } }),
+        snap({ chapters: { status: 'ready', revision: 1, items: [{ id: 'c1', from_ms: 0, to_ms: 1000, title: 'Chapter', badges: ['topic', 'topic'], event_ids: [], playback: null }] } }),
+        snap({ chapters: { status: 'ready', revision: 1, items: [{ id: 'c1', from_ms: 0, to_ms: 1000, title: 'Chapter', badges: ['topic'], event_ids: ['bad'], playback: null }] } }),
     ];
     for (const bad of malformed) {
         reply = (url) => url.includes('/oauth/token') ? tokenReply() : { ok: true, status: 200, json: async () => bad };
@@ -131,6 +153,8 @@ async function main() {
         { ok: true, status: 204, json: async () => snap() },
         { ok: true, status: 201, json: async () => snap() },
         { ok: true, status: 200, json: async () => { throw new SyntaxError('not json'); } },
+        { ok: true, status: 200, headers: { get: (name) => (String(name).toLowerCase() === 'content-type' ? 'text/html' : null) }, json: async () => snap() },
+        { ok: true, status: 200, headers: { get: () => null }, json: async () => snap() },
     ]) {
         reply = () => badReply;
         const r = await client.timeline(OBJECT, { anonymous: true });
