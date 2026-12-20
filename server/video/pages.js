@@ -796,10 +796,22 @@ function createVideoRoutes(ctx) {
     const subjects = new Map();   // username (lowercase) → { at, ttl, subject, unknown }
     async function identityOf(username, { fresh = false } = {}) {
         const key = username.toLowerCase();
-        const hit = subjects.get(key);
-        if (!fresh && hit && Date.now() - hit.at < hit.ttl) return hit;
-        const r = ctx.identity && ctx.identity.lookup ? await ctx.identity.lookup(username) : { status: 'error' };
+        const current = () => {
+            const hit = subjects.get(key);
+            return hit && Date.now() - hit.at < hit.ttl ? hit : null;
+        };
+        const hit = !fresh && current();
+        if (hit) return hit;
+        let r = { status: 'error' };
+        try { if (ctx.identity && ctx.identity.lookup) r = await ctx.identity.lookup(username); } catch { /* a failed read isn't a refusal */ }
         const entry = { at: Date.now(), ttl: r.status === 'found' ? 600_000 : 60_000, subject: r.status === 'found' ? r.id : null, unknown: r.status === 'unknown' };
+        // Do not replace or extend a good public lookup with a transient failure. Re-read the
+        // cache after the await: a parallel lookup may have populated it. This is not the fresh
+        // subject used to decide self-Follow for a signed-in visitor.
+        if (r.status === 'error') {
+            const keep = current();
+            if (keep?.subject) return { ...entry, cachedPublicSubject: keep.subject };
+        }
         subjects.delete(key);
         subjects.set(key, entry);
         if (subjects.size > 1000) subjects.delete(subjects.keys().next().value);
@@ -2713,8 +2725,8 @@ ${more || ''}
         const personal = signedIn(req);
         // A cached channel miss can survive a rename. Verify the displayed account for signed-in
         // ownership independently of cached anonymous pages, in parallel with the Live reads.
-        const channelSubject = personal || pageNum === 1
-            ? subjectOf(username, { fresh: personal }).catch(() => null)
+        const channelIdentity = personal || pageNum === 1
+            ? identityOf(username, { fresh: personal })
             : null;
 
         const out = await live.vodsByUser(username, { limit: PER_PAGE, offset });
@@ -2732,10 +2744,12 @@ ${more || ''}
                 : [];
         } catch { clips = []; }
 
-        const subject = await channelSubject;
+        const identity = await channelIdentity;
+        const subject = identity?.subject;
+        const playlistOwner = subject || identity?.cachedPublicSubject;
         let lists = [];
-        if (pageNum === 1 && subject) {
-            try { lists = (await playlists.publicByOwner(`user:${subject}`, { limit: 12 })).playlists; }
+        if (pageNum === 1 && playlistOwner) {
+            try { lists = (await playlists.publicByOwner(`user:${playlistOwner}`, { limit: 12 })).playlists; }
             catch (err) { log.warn('[OpenVibe.Video] channel playlists:', (err && err.message) || ''); }
         }
 

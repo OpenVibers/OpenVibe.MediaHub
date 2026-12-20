@@ -1,8 +1,8 @@
 'use strict';
 /**
  * V4 (plan-polish-1220): on your own recording/clip watch page (and your own channel page) there is no
- * Follow button — you cannot follow yourself. Anyone else (and a guest) still sees Follow. The byline's
- * The badge and full accessible @name share one group, while the follower count can wrap if needed.
+ * Follow button — you cannot follow yourself. Anyone else (and a guest) still sees Follow. The byline
+ * badge and full accessible @name share one group, while the follower count can wrap if needed.
  */
 const assert = require('assert');
 const fs = require('fs');
@@ -82,7 +82,7 @@ function vreq(base, p, { cookie } = {}) {
 
     const live = await startLive();
     const t = await boot({ env: { MEDIAHUB_VIDEO_URL: 'https://openvibe.video', MEDIAHUB_LIVE_URL: live.url, MEDIAHUB_LIVE_PUBLIC_URL: 'https://openvibe.live', MEDIAHUB_CHAT_URL: live.url } });
-    const maticus = t.network.addUser('Maticus');
+    const maticus = t.network.addUser('maticus');
     const sam = t.network.addUser('sam');
     const maticusCookie = t.signIn(maticus);
     const samCookie = t.signIn(sam);
@@ -153,12 +153,43 @@ function vreq(base, p, { cookie } = {}) {
             // A guest can warm a negative name lookup before the handle changes. Update the fake
             // Network's current username, not the already-minted access cookie or cached lookup.
             await checkPage('/@NewMaticus', null, 'NewMaticus');
+            t.network.state.byUsername.delete(maticus.username.toLowerCase());
             maticus.username = 'NewMaticus';
+            t.network.state.byUsername.set(maticus.username.toLowerCase(), maticus);
             for (const p of ['/@NewMaticus', '/@NewMaticus?page=2']) {
                 await checkPage(p, maticusCookie, null);
                 await checkPage(p, samCookie, 'NewMaticus');
                 await checkPage(p, null, 'NewMaticus');
             }
+        });
+        await check('transient identity failures keep public playlists but cannot decide stale-session self-Follow', async () => {
+            const path = '/@NewMaticus';
+            const marker = 'A fictional public playlist';
+            await t.ctx.playlists.create(`user:${maticus.subject}`, { title: marker, visibility: 'public' });
+            const includesPlaylist = (page) => page.text.includes(marker);
+            const lookup = t.ctx.identity.lookup;
+            const names = t.network.state.byUsername;
+            const key = maticus.username.toLowerCase();
+            assert.ok(includesPlaylist(await checkPage(path, null, 'NewMaticus')), 'warm the verified public list');
+            try {
+                for (const fail of [async () => ({ status: 'error' }), async () => { throw new Error('fake Network unavailable'); }]) {
+                    t.ctx.identity.lookup = fail;
+                    assert.ok(includesPlaylist(await checkPage(path, maticusCookie, 'NewMaticus')), 'stale cookie cannot use cached identity as a fresh ownership decision');
+                    assert.ok(!includesPlaylist(await checkPage(`${path}?page=2`, maticusCookie, 'NewMaticus')), 'later pages do not gain playlists');
+                    t.ctx.identity.lookup = lookup;
+                    assert.ok(includesPlaylist(await checkPage(path, null, 'NewMaticus')), 'guest list survives the failed fresh lookup');
+                    assert.ok(includesPlaylist(await checkPage(path, maticusCookie, null)), 'recover the verified owner after Network returns');
+                }
+                names.delete(key);
+                assert.ok(!includesPlaylist(await checkPage(path, maticusCookie, 'NewMaticus')), 'authoritative unknown replaces the old public cache');
+                assert.ok(!includesPlaylist(await checkPage(path, null, 'NewMaticus')), 'guest never reuses the contradicted owner');
+                t.ctx.identity.lookup = async () => ({ status: 'error' });
+                assert.ok(!includesPlaylist(await checkPage(path, maticusCookie, 'NewMaticus')), 'a failure with no valid positive entry cannot invent a playlist');
+            } finally {
+                names.set(key, maticus);
+                t.ctx.identity.lookup = lookup;
+            }
+            assert.ok(includesPlaylist(await checkPage(path, maticusCookie, null)), 'a fresh success repairs an old miss');
         });
     } finally {
         await t.close();
