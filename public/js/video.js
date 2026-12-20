@@ -430,6 +430,66 @@
         });
     }
 
+    // Shared scrollbars (chat-overhaul §4): the companion lists are this page's scrollers — overlay
+    // thumb plus jump-to-end on the long ones (R1220-0803-1). Guarded: ov-scroll.js arrives with the
+    // kit's default loader (openvibe-shared #918 in flight); until then the lists keep native bars.
+    function companionScroll() {
+        // Chapters only get the overlay while their list is the scroller: at ≤1000px/coarse
+        // video.css lets the list grow visible and the page scrolls instead, so a pinned Jump
+        // would be clipped with nothing to scroll (review round on #762). Re-evaluated live on
+        // width/pointer changes: detaching also drops the attribute, or ov-scroll's own
+        // mutation scan would re-attach it at phone widths.
+        const mq = typeof window.matchMedia === 'function' ? window.matchMedia('(max-width: 1000px), (pointer: coarse)') : null;
+        const chaptersOverlayNow = function () { return !mq || !mq.matches; };
+        document.querySelectorAll('.ovv-watch .ovv-tp-body').forEach(function (el) {
+            if (!chaptersOverlayNow() && el.classList.contains('ovv-chapter-list')) return;
+            if (!el.hasAttribute('data-ov-scroll')) el.setAttribute('data-ov-scroll', 'overlay end');
+        });
+        if (window.OpenVibeScroll) window.OpenVibeScroll.scan(document.querySelector('.ovv-watch') || document);
+        const applyChapters = function () {
+            const el = document.querySelector('.ovv-watch .ovv-chapter-list');
+            if (!el) return;
+            if (chaptersOverlayNow()) {
+                if (!el.hasAttribute('data-ov-scroll')) el.setAttribute('data-ov-scroll', 'overlay end');
+                if (window.OpenVibeScroll) window.OpenVibeScroll.scan(el.closest('.ovv-watch') || el);
+            } else {
+                const jump = el.querySelector(':scope > .ovs-end');
+                const jumpHadFocus = jump && document.activeElement === jump;
+                if (window.OpenVibeScroll) window.OpenVibeScroll.detach(el);
+                el.removeAttribute('data-ov-scroll');
+                // Chapter links survive the change; only replace focus lost with a removed Jump.
+                if (jumpHadFocus && !jump.isConnected && document.activeElement === document.body) {
+                    if (el.tabIndex < 0) el.tabIndex = -1;
+                    el.focus({ preventScroll: true });
+                }
+            }
+        };
+        if (mq && typeof mq.addEventListener === 'function') mq.addEventListener('change', applyChapters);
+        else if (mq && mq.addListener) mq.addListener(applyChapters);
+        // The Jump button is opacity-0 whenever the list is at its end, but stays tabbable;
+        // keep its tab stop in step with .ovs-away here until Shared syncs it inside place()
+        // (then this observer can go).
+        document.querySelectorAll('.ovv-watch .ovv-tp-body').forEach(function (el) {
+            if (el.dataset.ovJumpTabSync) return;
+            el.dataset.ovJumpTabSync = '1';
+            const syncJump = function () {
+                const j = el.querySelector('.ovs-end');
+                if (!j) return;
+                const away = el.classList.contains('ovs-away');
+                j.tabIndex = away ? 0 : -1;
+                // Keyboard activation sends the list to its end and hides the Jump under the
+                // focus: park focus on the scroller itself (review round on #762).
+                if (!away && document.activeElement === j) {
+                    if (el.tabIndex < 0) el.tabIndex = -1;
+                    el.focus({ preventScroll: true });
+                }
+            };
+            syncJump();
+            if (typeof MutationObserver === 'function') new MutationObserver(syncJump).observe(el, { attributes: true, attributeFilter: ['class'] });
+            el.addEventListener('scroll', syncJump, { passive: true });
+        });
+    }
+
     // Links that open a folded panel on this page (More → Manage), and the same for an address that names one.
     function openers() {
         const open = function (id) {
@@ -469,6 +529,10 @@
                     if (hit) shown++;
                 });
                 if (empty) empty.hidden = shown > 0;
+                // Filtering changes the overflow, but ov-scroll only watches scroll/resize/childList;
+                // re-measure so the rail and Jump follow (a filtered-to-fit list drops both).
+                const h = window.OpenVibeScroll && window.OpenVibeScroll.handleOf(body);
+                if (h) h.update();
             });
         }
         if (!video) return;
@@ -513,6 +577,7 @@
         copyButtons();
         moreTab();
         tabs();
+        companionScroll();
         openers();
 
         const video = document.querySelector('video[data-ovv-video]');

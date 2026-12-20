@@ -71,7 +71,7 @@ button.sc-btn.sc-primary { border: 0; }
 .faq details[open] summary { border-bottom: 1px solid var(--border, #1f2d47); }
 .faq p { margin: 0; padding: 12px 16px 14px; color: var(--text-secondary, #96a7c2); line-height: 1.6; }
 
-/* Phone tables (2026-11-01): 3+ columns with data-label cells become cards (first cell the title, the rest named by column); narrower stay tables, nothing scrolls sideways. */
+/* Phone tables (2026-11-01): 3+ columns with data-label cells become cards; narrower stay tables. */
 @media (max-width: 640px) {
     .table-wrap:has(> table thead th:nth-child(3)):has(> table td[data-label]) { overflow: visible; }
     .table-wrap > table:has(thead th:nth-child(3)):has(td[data-label]) { display: block; min-width: 0; }
@@ -84,13 +84,13 @@ button.sc-btn.sc-primary { border: 0; }
     .table-wrap > table:has(thead th:nth-child(3)):has(td[data-label]) td:empty { display: none; }
 }
 
-/* Content labels (L1): chips as Shared's kit.labels draws them (its sheet is not on every page); ov-labels.js shows/covers/hides per viewer. */
+/* Content labels (L1): chips as kit.labels draws them; ov-labels.js shows/covers/hides per viewer. */
 .ovk-labels { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0 0; padding: 0; list-style: none; }
 .ovk-label { display: inline-flex; align-items: center; min-height: 20px; padding: 0 8px; border-radius: 999px; font-size: .7rem; font-weight: 700; letter-spacing: .02em; line-height: 1.2;
   color: var(--text-secondary, #a8b3c7); background: color-mix(in srgb, var(--text-primary, #e6edf7) 7%, transparent); border: 1px solid var(--border, rgba(255,255,255,.1)); }
 .ovk-label--adult { color: var(--warning-text, #fbbf24); border-color: color-mix(in srgb, var(--warning-text, #fbbf24) 45%, transparent); background: color-mix(in srgb, var(--warning-text, #fbbf24) 9%, transparent); }
 
-/* ── Home picture: the drive in miniature (MOTION-1, 2026-11-02): theme tokens only; the share card overlaps the files card like the share sheet over the list. */
+/* ── Home picture: the drive in miniature (MOTION-1, 2026-11-02): theme tokens only. */
 .dl-scene { position: relative; width: min(100%, 360px); margin: 0 auto; padding-bottom: 8px; }
 .dl-scene svg { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .dl-files, .dl-share { border-radius: 16px; border: 1px solid var(--border, rgba(255, 255, 255, .1)); background: var(--bg-card, #141c2a); box-shadow: 0 12px 30px rgba(0, 0, 0, .22); }
@@ -116,4 +116,7 @@ button.sc-btn.sc-primary { border: 0; }
 
 /* Task 109 (12-16): a bare video element gets a visible focus ring (#1232). */
 video:focus-visible { outline: 2px solid var(--ovv-accent, var(--accent, #2dd4bf)); outline-offset: -2px; }
+
+/* #762: rows reserve the rail width so Clip clears the pinned track (body padding moves both). */
+.ovv-watch .ovv-tp-body.ovs-overlay:not(.ovs-fits) .ovv-line-row { padding-right: 12px; }
 
