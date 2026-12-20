@@ -430,6 +430,16 @@
         });
     }
 
+    // Shared scrollbars (chat-overhaul §4): the companion lists are this page's scrollers — overlay
+    // thumb plus jump-to-end on the long ones (R1220-0803-1). Guarded: ov-scroll.js arrives with the
+    // kit's default loader (openvibe-shared #918 in flight); until then the lists keep native bars.
+    function companionScroll() {
+        document.querySelectorAll('.ovv-watch .ovv-tp-body').forEach(function (el) {
+            if (!el.hasAttribute('data-ov-scroll')) el.setAttribute('data-ov-scroll', 'overlay end');
+        });
+        if (window.OpenVibeScroll) window.OpenVibeScroll.scan(document.querySelector('.ovv-watch') || document);
+    }
+
     // Links that open a folded panel on this page (More → Manage), and the same for an address that names one.
     function openers() {
         const open = function (id) {
@@ -513,6 +523,7 @@
         copyButtons();
         moreTab();
         tabs();
+        companionScroll();
         openers();
 
         const video = document.querySelector('video[data-ovv-video]');
