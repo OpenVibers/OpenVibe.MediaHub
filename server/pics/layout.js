@@ -20,6 +20,7 @@ const { markAttr } = require('../render/name-mark');
 
 const NETWORK_URL = 'https://openvibe.network';
 const SITE_NAME = 'OpenVibe.Pics';
+const { DESCRIPTION } = require('./summary');
 const TAGLINE = 'Share pictures. Fast, open, yours.';
 const PUBLIC_DIR = path.join(__dirname, '..', '..', 'public');
 
@@ -78,7 +79,7 @@ ${render(o.body)}
         title,
         titleSuffix: o.title ? ` · ${SITE_NAME}` : '',
         siteName: SITE_NAME,
-        description: o.description || 'Upload a picture and get a link to share or embed anywhere: albums, any size or format, and location and camera details removed from every picture.',
+        description: o.description || DESCRIPTION,
         canonical,
         ...(hasTwin(o) ? { agentLayer: true, llms: '/llms.txt' } : {}),
         robots: o.noindex ? 'noindex' : (o.index ? 'index, follow' : 'noindex, nofollow'),
