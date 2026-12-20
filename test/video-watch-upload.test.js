@@ -131,6 +131,29 @@ const VERSE = 'Got some ashwagandha. Got me some magnesium. Got me some daba. Go
         assert.ok(page.text.includes('“Got some ashwagandha.'), 'with no description, the box quotes its opening words');
     });
 
+    await check('the shared timeline bar (plan-dvr §4): chapters and the Media object timeline drive it like a recording', async () => {
+        const page = await vreq(t.base, path, { cookie: samCookie });
+        assert.strictEqual(page.status, 200);
+        assert.ok(page.text.includes('class="ovv-timelinebar" data-ovv-timeline'), 'the bar sits under the upload player');
+        assert.ok(/class="ovv-timelinebar"[^>]*data-ovv-chapters="\[/.test(page.text), 'the upload chapters ride the bar as markers');
+        assert.ok(/\/js\/video-timeline\.js/.test(page.text), 'video-timeline.js binds the shared control');
+        assert.ok(/\/shared\/ov-timeline\.js/.test(page.text), 'the shared ov-timeline script loads');
+        const orig = t.ctx.videoUploads.playback;
+        const oid = 'med_01JAB2C3D4E5F6G7H8J9K0MNA1';
+        t.ctx.videoUploads.playback = async (row) => ({ ...(await orig(row)), hls_url: `https://openvibe.media/o/${oid}/master.m3u8` });
+        try {
+            const withId = await vreq(t.base, path, { cookie: samCookie });
+            assert.ok(withId.text.includes(`data-ovv-frames-url="https://openvibe.media/v1/timelines/${oid}"`), 'the canonical Media object id comes from the HLS address and asks its verified timeline snapshot');
+        } finally { t.ctx.videoUploads.playback = orig; }
+        const uploads = require('../server/video/upload-routes');
+        const mediaUrl = 'https://openvibe.media';
+        assert.strictEqual(uploads.uploadTimelineObjectId({ object_id: oid }, mediaUrl), oid);
+        assert.strictEqual(uploads.uploadTimelineObjectId({ hls_url: `https://openvibe.media/o/${oid}/master.m3u8?exp=1&sig=x` }, mediaUrl), oid);
+        assert.strictEqual(uploads.uploadTimelineObjectId({ hls_url: `https://evil.example/o/${oid}/master.m3u8` }, mediaUrl), '', 'only Media\'s own playlist origin supplies the object id');
+        assert.strictEqual(uploads.uploadTimelineObjectId({ hls_url: 'https://openvibe.media/o/not-an-id/master.m3u8' }, mediaUrl), '', 'a non-canonical id leaves the bar on its duration and chapters');
+        assert.strictEqual(uploads.uploadTimelineObjectId(null, mediaUrl), '');
+    });
+
     await check('down the side: More from the channel (public only) and related videos (shared words, someone else\'s)', async () => {
         const page = await vreq(t.base, path, { cookie: samCookie });
         const more = /<section class="ovv-panel ovv-also" aria-labelledby="h-more">([\s\S]*?)<\/section>/.exec(page.text);

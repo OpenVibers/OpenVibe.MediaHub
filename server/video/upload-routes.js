@@ -33,6 +33,23 @@ const { finiteScalar, chapterRows, normaliseStoredChapters, effectiveUploadChapt
  *  never shown as the video's summary (the owner's phone, 11-18). ai-edit.js asks for a model's summary again. */
 const isFactsOverview = (t) => /^Length analysed:/.test(String(t || '').trim());
 
+/** The upload's canonical Media object id, so its watch page draws the shared timeline bar over Media's frames and
+ * markers. Media's VOD read keeps the object id on the HLS playlist address (`/o/<med_…>/master.m3u8`); a read that
+ * carries `object_id` directly works too. The playlist id is read only from Media's own public origin. Anything else
+ * leaves the bar to the video's own duration and chapters. */
+function uploadTimelineObjectId(vod, mediaPublicUrl = '') {
+    if (!vod || typeof vod !== 'object') return '';
+    const direct = String(vod.object_id || '');
+    if (/^med_[0-9A-HJKMNP-TV-Z]{26}$/.test(direct)) return direct;
+    try {
+        const u = new URL(String(vod.hls_url || ''));
+        const allowed = mediaPublicUrl ? new URL(String(mediaPublicUrl)).origin : '';
+        if (!/^https?:$/.test(u.protocol) || (allowed && u.origin !== allowed)) return '';
+        const m = /^\/o\/(med_[0-9A-HJKMNP-TV-Z]{26})\/master\.m3u8$/.exec(u.pathname);
+        return m ? m[1] : '';
+    } catch { return ''; }
+}
+
 /** A cue time only as a finite scalar (23:51): a boolean or array decoy-coerces through
  *  Number() (true -> 1s, [5] -> 5s), so anything but a finite number or a numeric string
  *  is not a time at all -- null, never a guessed second. Shared in ./upload-chapters.js. */
@@ -223,7 +240,8 @@ function createUploadApi({ ctx, config }) {
 /** The pages; `h` carries the video site's helpers (page, notFound, signedIn, ownerOf, mustSignIn, sameSite, isStaff, cards). */
 function mountUploadPages(r, h) {
     const { ctx, page, notFound, signedIn, ownerOf, mustSignIn, sameSite, isStaff, visibilityOptions, visibilityLabel, durationLabel, dateLabel, httpsUrl, fileOf, hlsAttrs, grid, card, renderCaptionsVtt, renderChaptersVtt, vttTime, sendVtt, notFoundVtt, playlistForm, upNext, whatItIs, shareButton, renderVod, renderClip, parseClock,
-        titleLine, watchFacts, watchAbout, watchMore, visibilityChoices, visibilityBadge, editButton, partyLink, likeButton, likesOf, videoLd, parseChaptersText, fmtChapterTime } = h;
+        titleLine, watchFacts, watchAbout, watchMore, visibilityChoices, visibilityBadge, editButton, partyLink, likeButton, likesOf, videoLd, parseChaptersText, fmtChapterTime,
+        timelineBarAttrs, timelineShared = [] } = h;
     const up = ctx.videoUploads;
     /** The creator-saved chapters of an upload, re-checked against its current duration, or null. */
     async function storedUploadChapters(row) {
@@ -766,8 +784,8 @@ ${cutsOn && ownNow ? cutPanel(row, cuts, cutBusy, reel) : ''}
             canonical: moment ? `${ctx.config.video.url}${watchPath}${watchPath.includes('?') ? '&' : '?'}t=${moment.start}` : `${ctx.config.video.url}${watchPath}`,
             ...(listedNow && thumb ? { image: thumb, ogType: 'video.other' } : {}),
             ...(listedNow ? { jsonLd: [videoLd({ base: ctx.config.video.url, path: watchPath, item: { ...row, ...(vod || {}), username: row.owner_username, display_name: channel, view_count: row.views }, title: row.title, description: about, chapterList })] } : {}),
-            sharedScripts: ready ? ['ov-thread.js'] : [],
-            scripts: ready ? ['js/video.js', 'js/comments.js'] : [],
+            sharedScripts: ready ? ['ov-thread.js', ...timelineShared] : [],
+            scripts: ready ? ['js/video.js', 'js/video-timeline.js', 'js/comments.js'] : [],
             player: !!(ready && vod),
             body: html`<div class="ovv-watch ovv-watch--vod ovv-watch--upload">
 <div class="ovv-col ovv-col--main">
@@ -776,7 +794,7 @@ ${req.query.saved === '1' ? notice('Saved.', 'ok') : ''}${req.query.aud === 'sta
 ${row.state === 'hidden' ? notice('Hidden after reports: only you and OpenVibe staff can see it until staff decide.', 'warn') : ''}
 ${row.visibility === 'private' && ready ? notice('Private: only you (and OpenVibe staff) can see this video.', 'info') : ''}
 ${original && original.state !== 'removed' ? html`<p class="ovv-fine ovv-edited-from">An edited copy of <a href="${original.watch_id ? `/watch?v=${original.watch_id}` : `/u/${original.id}`}">${original.title}</a>, made by the AI cut.</p>` : ''}
-${ready && vod ? html`<div class="ovv-player-wrap"><video class="ovv-player" data-ov-player controls preload="metadata" playsinline${thumb ? html` poster="${`${thumb}?w=1280&fmt=webp`}" data-ov-thumb="${`${thumb}?w=32&fmt=webp`}" data-ov-ambient` : ''} src="${fileOf(vod) || ''}" data-ovv-video${nextAttr}${hlsAttrs(vod)}>${tracks}</video></div>`
+${ready && vod ? html`<div class="ovv-player-wrap"><video class="ovv-player" data-ov-player controls preload="metadata" playsinline${thumb ? html` poster="${`${thumb}?w=1280&fmt=webp`}" data-ov-thumb="${`${thumb}?w=32&fmt=webp`}" data-ov-ambient` : ''} src="${fileOf(vod) || ''}" data-ovv-video${nextAttr}${hlsAttrs(vod)}>${tracks}</video><div class="ovv-timelinebar"${timelineBarAttrs({ object_id: uploadTimelineObjectId(vod, ctx.config.media.publicUrl) }, ctx.config.media.publicUrl, chapterList)}></div></div>`
         : html`<div class="ovv-player-wrap ovv-processing" role="status">${row.status === 'processing' ? html`<p><span class="ov-mark" data-state="busy" data-size="18" data-tone="ink" aria-hidden="true"></span> Processing: OpenVibe.Media is making it playable. This page reloads by itself.</p>`
             : row.status === 'failed' ? html`<p>This upload could not be processed. ${row.error || ''}</p>`
                 : html`<p>The upload stopped before the end (${row.parts_received} of ${row.parts_expected} parts). Upload the file again from <a href="/upload">Upload</a>.</p>`}</div>`}
@@ -1225,4 +1243,4 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
     }
 }
 
-module.exports = { createUploadApi, mountUploadPages, REASON_TEXT };
+module.exports = { createUploadApi, mountUploadPages, uploadTimelineObjectId, REASON_TEXT };
