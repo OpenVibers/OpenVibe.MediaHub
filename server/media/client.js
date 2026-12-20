@@ -16,7 +16,7 @@
  *   downloadUrl(objectId)                                       GET   …/objects/:id/download
  *   bytes(objectId, { range })                                  GET   <signed URL on the Media host>
  *   remove(objectId)                                            DELETE …/objects/:id   (a soft delete in Media)
- *   timeline(objectId, { authorization? })                      GET   /v1/timelines/:objectId (verified snapshot; item 165)
+ *   timeline(objectId, { authorization | anonymous })           GET   /v1/timelines/:objectId (verified snapshot; item 165)
  *
  * OpenVibe.Video uploads use Media's VOD API in the same tenant (/api/v1/media-hub/vods, the media.object.upload grant),
  * which gives an uploaded video what Live's recordings get: probe, thumbnail, seekable file and the HLS timeline.
@@ -32,7 +32,7 @@
  * one address MEDIAHUB_MEDIA_URL names and never from a URL a caller supplied. And a Media call never throws for
  * a refusal: it answers { ok: false, status, code, detail } so the caller can show the problem as it came.
  */
-const { ids } = require('openvibe-contracts');
+const { ids, validate: validateContract } = require('openvibe-contracts');
 const { createServiceTokenClient } = require('openvibe-sdk/auth');
 const { headerSafeName } = require('../drive/rules');
 
@@ -66,10 +66,11 @@ function createMediaClient({ config, fetchImpl = globalThis.fetch, log = console
     }
 
     /** One JSON call. Never throws for a Media refusal; throws only when Media cannot be reached at all. */
-    async function call(path, { method = 'GET', body, json, headers = {}, raw = false, root = null, timeoutMs = null, redirect = null } = {}) {
-        if (!enabled && !headers.Authorization) return { ok: false, status: 503, code: 'media.not_configured', detail: 'OV_OAUTH_CLIENT_SECRET is not set' };
+    async function call(path, { method = 'GET', body, json, headers = {}, raw = false, root = null, timeoutMs = null, redirect = null, serviceAuth = true } = {}) {
+        const hasAuthorization = Boolean(headers && headers.Authorization);
+        if (serviceAuth && !enabled && !hasAuthorization) return { ok: false, status: 503, code: 'media.not_configured', detail: 'OV_OAUTH_CLIENT_SECRET is not set' };
         let token = null;
-        if (!headers.Authorization) {
+        if (serviceAuth && !hasAuthorization) {
             try {
                 token = await tokenClient().getToken();
             } catch {
@@ -77,7 +78,7 @@ function createMediaClient({ config, fetchImpl = globalThis.fetch, log = console
                 return { ok: false, status: 502, code: 'media.unreachable', detail: 'OpenVibe.Network could not issue a Media token' };
             }
         }
-        // A caller-supplied Authorization (a viewer's token) rides as-is; service token is fallback only.
+        // A caller-supplied Authorization (a viewer's token) rides as-is; a call with serviceAuth: false never borrows it.
         const h = { Accept: 'application/json', ...headers, ...(token ? { Authorization: `Bearer ${token}` } : {}) };
         let payload = body;
         if (json !== undefined) { payload = JSON.stringify(json); h['Content-Type'] = 'application/json'; }
@@ -266,26 +267,60 @@ function createMediaClient({ config, fetchImpl = globalThis.fetch, log = console
 
         /**
          * One canonical Media object's verified timeline snapshot (GET /v1/timelines/:objectId):
-         * ranges, gaps, markers, live edge, optional HLS and thumbnails. A viewer's `authorization`
-         * bearer rides as-is; otherwise MediaHub's service token is used (it needs Media's
-         * media.timeline.read grant). The snapshot is checked for the requested object id and the
-         * three array sections; anything else answers media.bad_timeline.
+         * ranges, gaps, markers, live edge, optional HLS and thumbnails. Callers choose exactly one mode:
+         * a supported Network person token in `authorization` (as `Bearer …`), or explicit anonymous
+         * public mode (`{ anonymous: true }` / `{ public: true }`) which sends no Authorization at all.
+         * MediaHub's own service token is never used here: it lacks media.timeline.read and cannot
+         * authorize private reads without a forwarded owner anyway. A Connect delegated token is not
+         * supported by Media's timeline route (it does not enable delegation). Blank or malformed viewer
+         * auth is rejected locally instead of falling back to service credentials. The snapshot must be
+         * a 200 JSON response for this exact canonical object id that passes media.timeline@1 (including
+         * nested ranges and timing); anything else answers media.bad_timeline. Redirects are refused.
          */
-        async timeline(objectId, { authorization = null } = {}) {
-            const id = String(objectId || '');
-            if (!/^med_[0-9A-HJKMNP-TV-Z]{26}$/.test(id)) {
+        async timeline(objectId, options = {}) {
+            if (typeof objectId !== 'string' || !/^med_[0-9A-HJKMNP-TV-Z]{26}$/.test(objectId)) {
                 return { ok: false, status: 400, code: 'media.invalid_object', detail: 'a canonical Media object id (med_…) is required' };
             }
+            if (!options || typeof options !== 'object' || Array.isArray(options)) {
+                return { ok: false, status: 400, code: 'media.invalid_auth', detail: 'timeline expects a person token or { anonymous: true }' };
+            }
+            const { authorization = null, anonymous, public: publicMode, mode } = options;
+            if ((anonymous !== undefined && typeof anonymous !== 'boolean')
+                || (publicMode !== undefined && typeof publicMode !== 'boolean')
+                || (mode !== undefined && mode !== 'public' && mode !== 'anonymous')) {
+                return { ok: false, status: 400, code: 'media.invalid_auth', detail: 'timeline mode must be { anonymous: true }, { public: true } or a person token' };
+            }
+            const wantsAnonymous = anonymous === true || publicMode === true || mode === 'public' || mode === 'anonymous';
+            const hasAuthorization = authorization !== null && authorization !== undefined;
+            let bearer = null;
+            if (hasAuthorization) {
+                if (typeof authorization !== 'string') {
+                    return { ok: false, status: 400, code: 'media.invalid_auth', detail: 'timeline authorization must be a Bearer person token' };
+                }
+                const trimmed = authorization.trim();
+                if (!/^Bearer [^ ,]+$/i.test(trimmed)) {
+                    return { ok: false, status: 400, code: 'media.invalid_auth', detail: 'timeline authorization must be a non-blank Bearer person token' };
+                }
+                bearer = trimmed;
+            }
+            if (hasAuthorization && wantsAnonymous) {
+                return { ok: false, status: 400, code: 'media.invalid_auth', detail: 'timeline takes a person token or anonymous public mode, not both' };
+            }
+            if (!hasAuthorization && !wantsAnonymous) {
+                return { ok: false, status: 400, code: 'media.auth_required', detail: 'timeline requires a person token (Bearer …) or explicit { anonymous: true } public mode' };
+            }
+            const id = objectId;
             const root = String(media.url || '').replace(/\/+$/, '');
             if (!root) return { ok: false, status: 503, code: 'media.not_configured', detail: 'MEDIAHUB_MEDIA_URL is not set' };
             const out = await call(`/v1/timelines/${encodeURIComponent(id)}`, {
-                root, ...(authorization ? { headers: { Authorization: String(authorization) } } : {}),
+                root, headers: bearer ? { Authorization: bearer } : {}, serviceAuth: false, redirect: 'error',
             });
             if (!out.ok) return out;
+            const bad = { ok: false, status: 502, code: 'media.bad_timeline', detail: 'OpenVibe.Media gave an invalid timeline snapshot' };
+            if (out.status !== 200) return bad;
             const d = out.data;
-            if (!d || typeof d !== 'object' || d.object_id !== id || !Array.isArray(d.ranges) || !Array.isArray(d.gaps) || !Array.isArray(d.markers)) {
-                return { ok: false, status: 502, code: 'media.bad_timeline', detail: 'OpenVibe.Media gave an invalid timeline snapshot' };
-            }
+            if (!d || typeof d !== 'object' || Array.isArray(d) || d.object_id !== id) return bad;
+            if (!validateContract('media.timeline@1', d).valid) return bad;
             return out;
         },
 
