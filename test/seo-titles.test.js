@@ -56,6 +56,9 @@ function hostGet(t, p) {
             const site = nodes.find((b) => b['@type'] === 'WebSite');
             const pageNode = nodes.find((b) => b['@type'] === 'WebPage');
             assert.ok(site && pageNode, 'WebSite and WebPage nodes present');
+            assert.strictEqual(nodes.length, 5, 'home JSON-LD node count');
+            assert.deepStrictEqual(nodes.map((n) => n['@type']), ['WebSite', 'Organization', 'WebApplication', 'WebPage', 'FAQPage'], 'home JSON-LD node types in order');
+            assert.strictEqual(nodes.filter((n) => n['@type'] === 'WebSite').length, 1, 'exactly one WebSite node');
             assert.strictEqual(site.description, SHARED, 'WebSite description is the shared summary');
             assert.ok(String(site['@id']).endsWith('#site'), `WebSite id: ${site['@id']}`);
             assert.strictEqual(pageNode.description, SHARED, 'WebPage description is the shared summary');
@@ -68,6 +71,15 @@ function hostGet(t, p) {
             assert.strictEqual(DESCRIPTION, SHARED, 'the summary module is the shared text');
             const descriptor = require('../server/pics/agent-descriptor');
             assert.strictEqual(descriptor.purpose, SHARED, 'agent manifest purpose is the shared summary');
+        });
+
+        await check('served agent manifest carries the shared summary with the expected shape', async () => {
+            const res = await hostGet(t, '/.well-known/agent.json');
+            assert.strictEqual(res.status, 200);
+            const manifest = JSON.parse(res.text);
+            assert.strictEqual(manifest.purpose, SHARED, 'served manifest purpose is the shared summary');
+            assert.strictEqual(Object.keys(manifest).length, 11, 'served manifest key count');
+            assert.strictEqual(manifest.policy.auth.length, 2, 'served manifest auth entry count');
         });
 
         await check('served llms.txt summary is the shared summary', async () => {
