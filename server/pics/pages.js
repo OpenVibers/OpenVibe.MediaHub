@@ -74,6 +74,10 @@ const FILE_CACHE = 'public, max-age=600, s-maxage=60';
 const cacheFor = (row) => (row.state === 'active' && (row.audience === 'public' || row.audience === 'link' || row.audience === undefined) ? FILE_CACHE : 'private, no-store');
 const KIND = { jpg: 'JPEG', png: 'PNG', gif: 'GIF', webp: 'WebP', avif: 'AVIF' };
 
+// The one home summary: the home route's meta/JSON-LD, the llms.txt summary and
+// the layout fallback (identical literal in layout.js, pinned by test) serve this.
+const DESCRIPTION = 'Upload a picture and get a link to share or embed anywhere: albums, any size or format, and location and camera details removed from every picture.';
+
 function createPicsRoutes(ctx) {
     const { config, s, media, log } = ctx;
     const pics = ctx.pics;
@@ -294,7 +298,7 @@ ${signedIn(req) ? html`<label>Who can open what you upload now <select name="aud
         const mine = signedIn(req) ? (await store.imagesOf(s, whoOf(req).requester, { limit: 12 })).rows : [];
         const canUpload = signedIn(req) || cfg.anonymous;
         const pictureDefault = signedIn(req) ? await sharing.defaultAudience(whoOf(req).requester, 'picture') : 'link';
-        const description = 'Upload a picture and get a link to share or embed anywhere: a gallery of what people chose to publish, albums, any size or format, and location and camera details removed from every picture.';
+        const description = DESCRIPTION;
         const faq = homeFaq();
         // The curl sample keeps its line breaks: a backslash and a newline, so it can be copied and run as it is.
         const curl = ['curl -X POST ' + base + '/api/v1/images \\', '  -H "Authorization: Bearer $OPENVIBE_TOKEN" \\', '  -H "Content-Type: image/jpeg" \\', '  --data-binary @photo.jpg'].join('\n');
@@ -314,7 +318,7 @@ ${signedIn(req) ? html`<label>Who can open what you upload now <select name="aud
         }
         return page(req, res, {
             index: true,
-            title: `${SITE_NAME}: share and embed pictures with a link`,
+            title: 'Share and embed pictures with a link',
             description,
             jsonLd: [
                 seo.jsonLd.website({ name: SITE_NAME, url: base, description }),
@@ -949,7 +953,7 @@ ${row.state === 'hidden' ? html`<button class="ovp-btn" name="action" value="res
         name: SITE_NAME,
         markdown: true,
         base,
-        summary: 'Picture hosting on the OpenVibe network: upload a picture, get a link to share or embed, albums, any size or format.',
+        summary: DESCRIPTION,
         details: 'Uploads use the person\'s audience choice, Everyone by default. Only explicitly published pictures appear in the public gallery. Each one is re-encoded with its metadata removed, and can be had resized and converted at /i/<slug>/w/<320|640|1280|1920|2560>.<webp|avif|jpg|png>. Alt text: the uploader writes it or asks OpenVibe.AI for a draft (POST /api/v1/images/<slug>/describe). API: POST /api/v1/images with the picture as the body (an OpenVibe sign-in token as a Bearer).',
         sections: [
             { title: 'Start here', links: [{ title: SITE_NAME, url: `${base}/` }] },
