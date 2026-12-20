@@ -122,19 +122,3 @@ button.sc-btn.sc-primary { border: 0; }
 /* Task 109 (12-16): bare video element gets a visible keyboard focus ring (#1232). */
 video:focus-visible { outline: 2px solid var(--ovv-accent, var(--accent, #2dd4bf)); outline-offset: -2px; }
 
-/* M7-2 audit (owner, 12-20): watch-page words and targets the GUI audit measured under 12 px / 44 px.
-   They belong in video.css, which dot's #743 owns until it merges — so they ride here (app.css loads
-   first, hence the body prefix to outrank video.css) and move home on that rebase. */
-body .ovv-vis-badge { font-size: .78rem; }
-body .ovv-ai-chip { font-size: .75rem; }
-body .ovv-mini-ext { font-size: .75rem; }
-body .ovv-dl-hint { font-size: .78rem; }
-body .ovv-dl-format small { font-size: .75rem; }
-body .ovv-mini-btn { width: 44px; height: 44px; }
-body .ovv-dl-close { width: 44px; height: 44px; }
-@media (max-width: 760px) {
-  body .ovv-watch .ovv-actions > .ovv-btn, body .ovv-watch .ovv-actions > details > summary.ovv-btn { font-size: .78rem; }
-}
-@media (max-width: 600px), (min-width: 1001px) {
-  body .ovv-grid--side :is(.ovv-dur, .ovv-tag) { font-size: .75rem; }
-}
