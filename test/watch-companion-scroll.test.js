@@ -143,14 +143,38 @@ async function flowOn(p, width) {
     // the overlay, 390→1280 regains it), and keyboard activation parks focus on the scroller when
     // the Jump hides under it.
     if (width === 1280) {
+        const list = "document.querySelector('.ovv-chapter-list')";
+        const link = `${list}.querySelector('a')`;
+        const jump = `${list}.querySelector('.ovs-end')`;
+        await ev(p, `${link}.focus({ preventScroll: true })`);
         await p.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
-        await settle(p, 800);
-        const phone = await ev(p, `(() => { const el = document.querySelector('.ovv-chapter-list');
-            return { end: !!el.querySelector('.ovs-end'), attr: el.getAttribute('data-ov-scroll'), handle: !!(window.OpenVibeScroll && window.OpenVibeScroll.handleOf(el)) }; })()`);
-        assert.deepStrictEqual(phone, { end: false, attr: null, handle: false }, `resizing to 390 drops the chapter overlay (${JSON.stringify(phone)})`);
+        await h.eventually(async () => {
+            const phone = await ev(p, `(() => { const el = ${list};
+                return { end: !!el.querySelector('.ovs-end'), attr: el.getAttribute('data-ov-scroll'), handle: !!window.OpenVibeScroll.handleOf(el) }; })()`);
+            assert.deepStrictEqual(phone, { end: false, attr: null, handle: false }, 'resizing to 390 drops the chapter overlay');
+        });
+        assert.strictEqual(await ev(p, `document.activeElement === ${link}`), true, 'resizing to 390 keeps the focused chapter link');
         await p.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
-        await settle(p, 800);
-        assert.ok(await ev(p, `!!document.querySelector('.ovv-chapter-list .ovs-end')`), 'resizing back to 1280 regains the chapter Jump');
+        await h.eventually(async () => assert.ok(await ev(p, `!!${jump}`), 'resizing back to 1280 regains the chapter Jump'));
+        assert.strictEqual(await ev(p, `document.activeElement === ${link}`), true, 'resizing back keeps the focused chapter link');
+
+        // Changing pointer type at the same width is the same enhancement boundary.
+        const pointer = async (coarse) => {
+            await p.send('Emulation.setTouchEmulationEnabled', { enabled: coarse, maxTouchPoints: 1 });
+            await h.eventually(async () => {
+                assert.strictEqual(await ev(p, "matchMedia('(pointer: coarse)').matches"), coarse);
+                assert.strictEqual(await ev(p, `!!${jump}`), !coarse);
+            });
+        };
+        await pointer(true);
+        assert.strictEqual(await ev(p, `document.activeElement === ${link}`), true, 'coarse pointer keeps a surviving chapter link focused');
+        await pointer(false);
+        assert.strictEqual(await ev(p, `document.activeElement === ${link}`), true, 'fine pointer keeps the focused chapter link');
+        await ev(p, `${jump}.focus({ preventScroll: true })`);
+        assert.strictEqual(await ev(p, `document.activeElement === ${jump}`), true, 'chapter Jump starts focused');
+        await pointer(true);
+        assert.strictEqual(await ev(p, `document.activeElement === ${list}`), true, 'only the removed Jump hands focus to the chapter list');
+        await pointer(false);
         await ev(p, `document.querySelector('[data-ovv-tab="transcript"]').click()`);
         await settle(p, 400);
         await ev(p, `(() => { const j = document.querySelector('.ovv-transcript-body .ovs-end'); j.focus(); j.click(); })()`);

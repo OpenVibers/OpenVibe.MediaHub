@@ -453,10 +453,15 @@
                 if (!el.hasAttribute('data-ov-scroll')) el.setAttribute('data-ov-scroll', 'overlay end');
                 if (window.OpenVibeScroll) window.OpenVibeScroll.scan(el.closest('.ovv-watch') || el);
             } else {
-                const hadFocus = el.contains(document.activeElement);
+                const jump = el.querySelector(':scope > .ovs-end');
+                const jumpHadFocus = jump && document.activeElement === jump;
                 if (window.OpenVibeScroll) window.OpenVibeScroll.detach(el);
                 el.removeAttribute('data-ov-scroll');
-                if (hadFocus) { if (el.tabIndex < 0) el.tabIndex = -1; el.focus({ preventScroll: true }); }
+                // Chapter links survive the change; only replace focus lost with a removed Jump.
+                if (jumpHadFocus && !jump.isConnected && document.activeElement === document.body) {
+                    if (el.tabIndex < 0) el.tabIndex = -1;
+                    el.focus({ preventScroll: true });
+                }
             }
         };
         if (mq && typeof mq.addEventListener === 'function') mq.addEventListener('change', applyChapters);
