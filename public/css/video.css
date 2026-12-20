@@ -147,6 +147,11 @@ body:has(> main.ovv-page) .openvibe-navbar.ovnav-top { background-color: var(--b
 .ovv-byline-text { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 8px; min-width: 0; flex: 1 1 200px; }
 .ovv-channel-name { font-weight: 700; color: var(--text-primary, #e6edf7) !important; text-decoration: none; overflow-wrap: anywhere; }
 a.ovv-channel-name:hover { text-decoration: underline; }
+/* Shared Items inserts its badge/hat before the name. Treat the pair as one flex item:
+   the count can wrap, but the badge never ends up alone above a long handle. */
+.ovv-channel-identity { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; }
+.ovv-channel-identity > :is(.ov-badge, .ov-hat) { flex: none; }
+.ovv-channel-identity > .ovv-channel-name { display: block; align-content: center; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ovv-meta { font-size: .88rem; color: var(--ovv-dim); }
 .ovv-byline-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .ovv-recording { display: flex; gap: 8px; align-items: baseline; margin: 16px 0 0; padding: 10px 14px; border-radius: 10px; border: 1px solid color-mix(in srgb, var(--live-red, #ef4444) 50%, transparent); background: color-mix(in srgb, var(--live-red, #ef4444) 10%, transparent); }
