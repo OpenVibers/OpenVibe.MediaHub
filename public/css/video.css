@@ -1055,11 +1055,18 @@ html[data-ov-motion=off] .ovv-stat:hover{transform: none}
 .ovv-watch .ovv-ownerbar-tools > .ovv-btn:active, .ovv-watch .ovv-ownerbar-tools > details > summary.ovv-btn:active { transform: scale(.97); }
 @keyframes ovv-ownerbar-in { from { opacity: 0; transform: translateY(calc(6px * var(--ov-move, 1))); } }
 html[data-ov-motion=off] .ovv-watch .ovv-ownerbar { animation: none; }
+/* V3 (owner phone notes, 12-20): on a phone the owner actions are one small compact control tucked at the
+   end of the title row — the visibility badge and two icon buttons — not a full-width block whose buttons
+   stretch edge to edge. "Your recording" leaves the screen (it stays for screen readers); a staff bar keeps
+   whose it is on screen. Targets stay 44 px tall; the words stay in the DOM, only their size goes to zero,
+   so each button still announces its name and keeps its title. */
 @media (max-width: 600px) {
-  .ovv-watch .ovv-ownerbar { padding: 10px; }
-  .ovv-watch .ovv-ownerbar-tools { flex: 1 1 100%; margin-left: 0; }
-  .ovv-watch .ovv-ownerbar-tools > * { flex: 1 1 0; min-width: 0; }
-  .ovv-watch .ovv-ownerbar-tools > .ovv-btn, .ovv-watch .ovv-ownerbar-tools > details > summary.ovv-btn { width: 100%; }
+  .ovv-watch .ovv-ownerbar { position: relative; width: fit-content; max-width: 100%; margin: 10px 0 12px auto; padding: 6px; gap: 6px; }
+  .ovv-watch .ovv-ownerbar-who:not(.is-staff) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .ovv-watch .ovv-ownerbar-who.is-staff { font-size: .8rem; }
+  .ovv-watch .ovv-ownerbar-tools { margin-left: 0; gap: 6px; }
+  .ovv-watch .ovv-ownerbar-tools > * { flex: none; }
+  .ovv-watch .ovv-ownerbar-tools > .ovv-btn, .ovv-watch .ovv-ownerbar-tools > details > summary.ovv-btn { width: auto; min-height: 44px; padding: 0 13px; gap: 0; font-size: 0; }
 }
 
 /* A stream recorded in parts: the parts under the title, each with its length. */
