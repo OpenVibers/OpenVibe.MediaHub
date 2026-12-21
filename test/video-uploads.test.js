@@ -212,6 +212,34 @@ function vreq(base, path, { method = 'GET', cookie, form, json, body, same = tru
         await vreq(t.base, `/u/${id}/manage`, { method: 'POST', cookie: kimCookie, form: { title: 'Coast trip', visibility: 'public', aud_rev: await formToken() } });
     });
 
+    await check('staff may submit metadata with a fresh unchanged audience without widening or dropping validation', async () => {
+        const staff = t.network.addUser('video_moderator', { role: 'admin' });
+        const staffCookie = t.signIn(staff);
+        const token = async () => /name="aud_rev" value="([^"]+)"/.exec((await vreq(t.base, `/u/${id}`, { cookie: kimCookie })).text)[1];
+        const manage = (cookie, form) => vreq(t.base, `/u/${id}/manage`, { method: 'POST', cookie, form });
+        const initial = await token();
+        const unchanged = await manage(staffCookie, { title: 'Coast trip', visibility: 'public', aud_rev: initial });
+        assert.strictEqual(unchanged.status, 303);
+        assert.strictEqual(await token(), initial, 'same visibility radio made no audience write');
+        const invalid = await manage(staffCookie, { audience: 'public', visibility: 'unsupported', aud_rev: initial });
+        assert.strictEqual(invalid.status, 422, 'a second invalid field still takes the normal validation path');
+        const narrow = await manage(staffCookie, { visibility: 'private', aud_rev: initial });
+        assert.strictEqual(narrow.status, 303, 'the authorized staff transition remains usable');
+        const narrowed = await token();
+        assert.notStrictEqual(narrowed, initial);
+        const refused = await manage(staffCookie, { visibility: 'public', aud_rev: narrowed });
+        assert.ok([403, 404].includes(refused.status), 'staff still cannot widen access');
+        assert.strictEqual(await token(), narrowed);
+        const specific = await manage(kimCookie, { audience: 'people', aud_rev: narrowed });
+        assert.strictEqual(specific.status, 303);
+        const people = await token();
+        const sameSpecific = await manage(staffCookie, { title: 'Coast trip', audience: 'people', aud_rev: people });
+        assert.strictEqual(sameSpecific.status, 303);
+        assert.strictEqual(await token(), people, 'the explicit same-audience select remains a metadata-only save');
+        const restore = await manage(kimCookie, { visibility: 'public', aud_rev: people });
+        assert.strictEqual(restore.status, 303);
+    });
+
     await check('a short description is kept, and the meta description says what the video is (SEO audit 11-03)', async () => {
         const page = (await vreq(t.base, `/u/${id}`)).text;
         const m = page.match(/<meta name="description" content="([^"]*)"/);

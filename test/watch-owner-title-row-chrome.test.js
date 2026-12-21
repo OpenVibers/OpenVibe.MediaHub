@@ -632,7 +632,7 @@ function renderStatic(raw, username) {
 
                     // A refresh that moves the page from /u/<id> to /watch?v=<id> keeps the same draft by video and editor:
                     // focus and caret move without typing, the editor stays open, newer untouched metadata stays as the
-                    // server sent it, and the draft keeps its original sharing revision.
+                    // server sent it, and an unrelated draft uses the freshly rendered sharing revision.
                     await page.goto(`${origin}/${key}`, { waitUntil: 'domcontentloaded', timeout: 15000 });
                     await page.evaluate(() => { try { const panel = document.getElementById('manage'); if (panel) panel.open = false; sessionStorage.clear(); } catch { /* storage */ } });
                     const source = await page.evaluate(() => {
@@ -677,12 +677,12 @@ function renderStatic(raw, username) {
                     assert.strictEqual(moved.open, true, `${label}: the /u->/watch refresh reopens the editor`);
                     assert.strictEqual(moved.title, source.title, `${label}: untouched title stays with the newer server metadata`);
                     assert.strictEqual(moved.description, newerDescription, `${label}: untouched description is not overwritten by an older draft`);
-                    assert.strictEqual(moved.revision, source.revision, `${label}: the draft keeps its original sharing revision across the move`);
+                    assert.strictEqual(moved.revision, 'newer-revision-token', `${label}: no audience draft uses the fresh sharing revision across the move`);
                     assert.strictEqual(moved.focusedDescription, true, `${label}: focus moved without typing survives the move`);
                     assert.deepStrictEqual([moved.start, moved.end], [2, 4], `${label}: caret moved without typing survives the move`);
 
                     // Edit the title on the moved page, refresh again after newer server metadata and revision: only the
-                    // edited title is restored, the untouched description stays newer, and the original draft revision stays.
+                    // edited title is restored and the untouched description and sharing revision stay newer.
                     const movedDraft = `Moved draft ${label}`;
                     await page.evaluate((title) => {
                         const input = document.querySelector('#manage input[name="title"]');
@@ -716,9 +716,32 @@ function renderStatic(raw, username) {
                     });
                     assert.strictEqual(movedEdited.title, movedDraft, `${label}: the edited title draft survives the moved-address refresh`);
                     assert.strictEqual(movedEdited.description, newestDescription, `${label}: a newer untouched description stays as the server sent it`);
-                    assert.strictEqual(movedEdited.revision, source.revision, `${label}: the edited draft keeps the original sharing revision`);
+                    assert.strictEqual(movedEdited.revision, 'newest-revision-token', `${label}: a title draft does not restore an old sharing revision`);
                     assert.strictEqual(movedEdited.focusedTitle, true, `${label}: the edited field keeps focus after the moved-address refresh`);
                     assert.deepStrictEqual([movedEdited.start, movedEdited.end], [3, 6], `${label}: the edited field keeps its caret after the moved-address refresh`);
+                    const visibility = '#manage input[name="visibility"]';
+                    const published = await page.locator(visibility + ':checked').inputValue();
+                    const next = published === 'private' ? 'unlisted' : 'private';
+                    const pickAudience = (v) => page.locator(visibility + '[value="' + v + '"]').check();
+                    const revInput = page.locator('#manage input[name="aud_rev"]');
+                    await pickAudience(next);
+                    watchHtml = watchHtml.replace('newest-revision-token', 'later-server-revision');
+                    await page.goto(`${origin}/watch?v=moved3`, { waitUntil: 'domcontentloaded', timeout: 15000 });
+                    await page.waitForFunction(() => document.getElementById('manage')?.open, null, { timeout: 5000 });
+                    assert.strictEqual(await page.locator(visibility + ':checked').inputValue(), next);
+                    assert.strictEqual(await revInput.inputValue(), 'newest-revision-token', `${label}: only an unconfirmed audience draft keeps its original revision`);
+                    await pickAudience(published);
+                    assert.strictEqual(await revInput.inputValue(), 'later-server-revision', `${label}: reverting the audience immediately adopts the server revision`);
+                    await pickAudience(next);
+                    assert.strictEqual(await revInput.inputValue(), 'later-server-revision', `${label}: a new audience edit starts from the current revision`);
+                    watchHtml = watchHtml.replace('later-server-revision', 'confirmed-server-revision')
+                        .replace(/(<input type="radio" name="visibility" value="([^"]+)"[^>]*?)\s*(?:checked)?\s*>/g,
+                            (_, tag, value) => tag.replace(/\s+checked\b/, '') + (value === next ? ' checked>' : '>'));
+                    await page.goto(`${origin}/watch?v=moved4`, { waitUntil: 'domcontentloaded', timeout: 15000 });
+                    await page.waitForFunction(() => document.getElementById('manage')?.open, null, { timeout: 5000 });
+                    assert.strictEqual(await page.locator(visibility + ':checked').inputValue(), next);
+                    assert.strictEqual(await revInput.inputValue(), 'confirmed-server-revision', `${label}: an audience already reflected in the current resource is no longer dirty`);
+                    assert.strictEqual(await page.locator('#manage input[name="title"]').inputValue(), movedDraft);
                     await page.evaluate(() => { try { const panel = document.getElementById('manage'); if (panel) panel.open = false; sessionStorage.clear(); } catch { /* storage */ } });
                 };
 
@@ -748,6 +771,11 @@ function renderStatic(raw, username) {
                     const words = `Unsaved description ${label}`;
                     await title.fill(phrase);
                     await description.fill(words);
+                    await editor.focus();
+                    assert.ok(await editor.evaluate((el) => document.activeElement === el), `${label}: real Edit owns focus before refresh`);
+                    await page.reload({ waitUntil: 'domcontentloaded' });
+                    assert.strictEqual(await title.inputValue(), phrase, `${label}: focusing Edit does not discard drafts`);
+                    assert.ok(await editor.evaluate((el) => document.activeElement === el), `${label}: processing refresh preserves focus on the real Edit control`);
                     await remove.focus();
                     await page.reload({ waitUntil: 'domcontentloaded' });
                     assert.strictEqual(await title.inputValue(), phrase, `${label}: reload keeps unsaved title`);
@@ -846,15 +874,63 @@ function renderStatic(raw, username) {
                         assert.deepStrictEqual(await stored(), ['chapters_text'], `${label}: successful metadata leaves only the other draft`);
                         assert.strictEqual(await chapters.inputValue(), '0:00 A newer chapter draft');
 
+                        // A separate unsaved Chapters form must not replay a stale revision after a real
+                        // successful audience write: change the audience twice without touching that draft.
+                        const readRevision = async () => {
+                            const row = await t.ctx.videoUploads.byId(upload.id);
+                            const cur = t.ctx.sharing && await t.ctx.sharing.shareOf('video', row.id).catch(() => null);
+                            return cur ? `${cur.audience}:${cur.revision}` : `legacy:${row.visibility}`;
+                        };
+                        const originalAudience = await manage.locator('input[name="visibility"]:checked').inputValue();
+                        const otherAudience = originalAudience === 'unlisted' ? 'public' : 'unlisted';
+                        let currentRevision = await readRevision();
+                        // Staff can make the upload private but cannot switch it to link or public.
+                        if (role === 'staff') assert.strictEqual(originalAudience, 'public');
+                        const transitions = role === 'staff' ? ['private'] : [otherAudience, originalAudience];
+                        for (const audience of transitions) {
+                            await manage.locator('input[name="visibility"][value="' + audience + '"]').check();
+                            await clickSubmit(manage);
+                            assert.strictEqual(result, 303, `${label}: real audience save redirects`);
+                            assert.strictEqual(receiptUrl.searchParams.get('aud'), null, `${label}: successful Manage must not leave a stale revision behind the chapter draft`);
+                            assert.ok(receiptUrl.searchParams.get('ovv_fields').split(',').includes('visibility'));
+                            await title.waitFor({ timeout: 5000 });
+                            const confirmed = await readRevision();
+                            assert.notStrictEqual(confirmed, currentRevision, `${label}: the server performed the audience change`);
+                            assert.strictEqual(await manage.locator('input[name="aud_rev"]').inputValue(), confirmed,
+                                `${label}: the fresh revision accompanies the saved audience`);
+                            assert.strictEqual(await chapters.inputValue(), '0:00 A newer chapter draft');
+                            assert.deepStrictEqual(await stored(), ['chapters_text']);
+                            currentRevision = confirmed;
+                        }
+
+                        if (role === 'staff') {
+                            await title.fill('Staff metadata after narrowing');
+                            await clickSubmit(manage);
+                            assert.strictEqual(result, 303, `${label}: staff can still save metadata with the current audience selected`);
+                            assert.strictEqual(receiptUrl.searchParams.get('aud'), null);
+                            await title.waitFor({ timeout: 5000 });
+                            assert.strictEqual(await readRevision(), currentRevision, `${label}: metadata save did not write the audience`);
+                            assert.deepStrictEqual(await stored(), ['chapters_text']);
+                        }
+
                         await title.fill('Title saved despite concurrent audience');
-                        await manage.locator('input[name="visibility"][value="private"]').check();
+                        const staleAudience = transitions.at(-1) === 'private' ? 'unlisted' : 'private';
+                        await manage.locator('input[name="visibility"][value="' + staleAudience + '"]').check();
                         await manage.locator('input[name="aud_rev"]').evaluate((el) => { el.value = 'older-revision'; });
                         await clickSubmit(manage);
                         assert.strictEqual(receiptUrl.searchParams.get('aud'), 'stale', `${label}: real stale audience did not save`);
                         assert.strictEqual(receiptUrl.searchParams.get('ovv_fields'), 'title,description', `${label}: only confirmed metadata is acknowledged`);
                         await title.waitFor({ timeout: 5000 });
                         assert.deepStrictEqual(await stored(), ['chapters_text', 'visibility', 'visibility']);
-                        assert.ok(await manage.locator('input[name="visibility"][value="private"]').isChecked());
+                        assert.ok(await manage.locator('input[name="visibility"][value="' + staleAudience + '"]').isChecked());
+                        assert.strictEqual(await manage.locator('input[name="aud_rev"]').inputValue(), 'older-revision',
+                            `${label}: an actually stale audience save keeps the unsaved old audience revision`);
+                        if (role === 'staff') {
+                            const reset = await t.get(`/u/${upload.id}/manage`, { as: longUser,
+                                headers: { Host: 'openvibe.video', Origin: 'https://openvibe.video' },
+                                form: { visibility: originalAudience, aud_rev: await readRevision() } });
+                            assert.strictEqual(reset.status, 303, `${label}: the fixture owner restores the audience after the staff-narrowing case`);
+                        }
                     } finally {
                         mountedDraft = null;
                         await page.evaluate(() => { const panel = document.getElementById('manage'); if (panel) panel.open = false; sessionStorage.clear(); });

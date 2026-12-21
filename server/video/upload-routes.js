@@ -78,7 +78,7 @@ function transcriptLines(segments) {
     return out.slice(0, 5000);
 }
 const RELATED_STOP = new Set(['this', 'that', 'with', 'from', 'your', 'have', 'what', 'when', 'into', 'about', 'video', 'videos', 'just', 'like', 'more', 'some']);
-const { UploadError } = require('./uploads');
+const { UploadError, VISIBILITY, audienceOf } = require('./uploads');
 const { ShareError } = require('openvibe-sdk/share');
 const { createCommentsClient, CommentError } = require('./comments-client');
 const { renderThread } = require('openvibe-shared/thread');
@@ -1129,11 +1129,12 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
                     const cur = ctx.sharing ? await ctx.sharing.shareOf('video', row.id).catch(() => null) : null;
                     const curToken = cur ? `${cur.audience}:${cur.revision}` : `legacy:${row.visibility}`;
                     audStale = String(b.aud_rev) !== curToken;
-                    // The existing audience by default (06:06): a form that submits the
-                    // audience it was built with changes nothing -- skip the write
-                    // entirely (a staff same-audience write is refused by Sharing's
-                    // editor policy, and the metadata save must not fail with it).
-                    audienceUnchanged = !audStale && cur && b.visibility === undefined && String(b.audience) === cur.audience;
+                    // Both the modern select and the legacy radios submit their selected audience
+                    // on a metadata-only edit. An unchanged valid value does not need permission
+                    // to change sharing; a different or invalid value still takes the normal path.
+                    const validVisibility = b.visibility === undefined || VISIBILITY.includes(b.visibility);
+                    const desired = b.audience !== undefined ? b.audience : validVisibility ? audienceOf(b.visibility) : null;
+                    audienceUnchanged = !audStale && validVisibility && desired === (cur ? cur.audience : audienceOf(row.visibility));
                 }
             }
             // Separate saves (02:37): metadata first, then the audience under its

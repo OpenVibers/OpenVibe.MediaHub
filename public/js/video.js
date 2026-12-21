@@ -528,6 +528,7 @@
     // A processing upload refresh keeps only its signed-in editor's unsaved work. A form submission
     // is not a save: wait for the matching response and clear just the fields that response confirms.
     function manageDrafts() {
+        if (typeof document.getElementById !== 'function') return false;
         const d = document.getElementById('manage');
         const scope = d && d.getAttribute('data-ovv-draft-scope');
         if (!scope) return false;
@@ -545,7 +546,9 @@
         const value = (el) => checked(el) ? el.checked : el.value;
         const baseline = new Map(Array.from(fields, ([k, el]) => [k, value(el)]));
         const revision = controls.find((el) => el.type === 'hidden' && el.name === 'aud_rev');
+        const serverRevision = revision && revision.value;
         const summary = d.querySelector(':scope > summary');
+        const editor = document.querySelector('.ovv-ownerbar .ovv-btn--edit[data-ovv-open="manage"]');
         const remove = document.querySelector('.ovv-deleter > summary');
         const buttons = Array.from(d.querySelectorAll('form button[type="submit"]'));
         const sameButton = (el, f) => action(el.form) === f.action && el.textContent.trim() === f.label;
@@ -557,16 +560,22 @@
             }
             if (el === remove || (remove && remove.parentElement.contains(el))) return { remove: true };
             if (el === summary) return { summary: true };
+            if (el === editor) return { editor: true };
             if (buttons.includes(el)) return { action: action(el.form), label: el.textContent.trim() };
             return el.id ? { id: el.id } : null;
         };
         const changes = () => Array.from(fields, ([k, el]) => ({ key: k, name: el.name, value: value(el) }))
             .filter((f) => baseline.get(f.key) !== f.value);
+        const hasAudienceDraft = (draft) => draft.some((f) => f.name === 'audience' || f.name === 'visibility');
         let pending = [];
         const save = function () {
             if (!d.open) return;
+            const draft = changes();
+            // Metadata and chapter edits never own the audience revision. Reverting an audience edit
+            // also lets the next edit start from the current server revision without another reload.
+            if (revision && !hasAudienceDraft(draft)) revision.value = serverRevision;
             try {
-                store.setItem(key, JSON.stringify({ open: true, fields: changes(), focus: focusState(),
+                store.setItem(key, JSON.stringify({ open: true, fields: draft, focus: focusState(),
                     revision: revision && revision.value, pending }));
             } catch (e) { /* storage unavailable */ }
         };
@@ -599,13 +608,14 @@
                 if (checked(el)) el.checked = f.value === true;
                 else el.value = String(f.value);
             }
-            // A partial or refused share write keeps the old revision; a completed save uses the freshly rendered one.
-            if (revision && typeof data.revision === 'string' && (!sent || draft.length)) revision.value = data.revision;
+            // Compare against this response's baseline after applying the draft. An unrelated edit or
+            // an audience already confirmed by the server must not bring back an old revision.
+            if (revision && typeof data.revision === 'string' && hasAudienceDraft(changes())) revision.value = data.revision;
             d.open = true;
             const f = data.focus;
             const unrelatedAnchor = window.location.hash && window.location.hash !== '#manage';
             if (f && !unrelatedAnchor && (document.activeElement === document.body || document.activeElement === document.documentElement)) {
-                const el = f.field ? fields.get(f.field) : f.remove ? remove : f.summary ? summary
+                const el = f.field ? fields.get(f.field) : f.remove ? remove : f.summary ? summary : f.editor ? editor
                     : f.id ? document.getElementById(f.id) : buttons.find((b) => sameButton(b, f));
                 if (el && !el.disabled && el.getClientRects().length) {
                     el.focus({ preventScroll: true });
