@@ -491,8 +491,8 @@
     }
 
     // Links that open a folded panel on this page (More → Manage), and the same for an address that names one.
-    function openers() {
-        const open = function (id) {
+    function openers(restored) {
+        const open = function (id, skipFocus) {
             const d = document.getElementById(id);
             if (!d || d.tagName !== 'DETAILS') return false;
             d.open = true;
@@ -500,7 +500,7 @@
             const first = Array.prototype.find.call(d.querySelectorAll('input, textarea, select'), function (el) {
                 return el.type !== 'hidden' && !el.disabled && !el.hidden;
             });
-            if (first) {
+            if (first && !skipFocus) {
                 // The keyboard or pointer may move focus before the panel's delayed focus (Tab into Delete, Escape
                 // restoring its summary, moving focus away, or a direct-link #manage load where the body owned
                 // focus): only move focus when nothing has taken it since this open.
@@ -519,157 +519,136 @@
         document.querySelectorAll('[data-ovv-open]').forEach(function (a) {
             a.addEventListener('click', function (e) { if (open(a.getAttribute('data-ovv-open'))) e.preventDefault(); });
         });
-        if (window.location.hash.length > 1) open(window.location.hash.slice(1));
+        if (window.location.hash.length > 1) {
+            const id = window.location.hash.slice(1);
+            open(id, restored && id === 'manage');
+        }
     }
 
-    // The processing Upload page reloads itself every 15 s (the server's Refresh header) until Media finishes.
-    // Keep a draft being typed in #manage across that refresh: remember the panel's unsaved fields in sessionStorage
-    // and put them (with the panel and its focus) back when the page comes back. The draft clears when the panel
-    // closes or a form is sent; idle status reloads keep happening.
+    // A processing upload refresh keeps only its signed-in editor's unsaved work. A form submission
+    // is not a save: wait for the matching response and clear just the fields that response confirms.
     function manageDrafts() {
-        if (!document || typeof document.getElementById !== 'function') return;
         const d = document.getElementById('manage');
-        if (!d || typeof d.addEventListener !== 'function' || typeof d.querySelectorAll !== 'function') return;
-        let store = null;
-        try { store = window.sessionStorage; } catch (e) { /* private mode */ }
-        if (!store) return;
-        const controls = function () { return Array.prototype.slice.call(d.querySelectorAll('input, textarea, select')); };
+        const scope = d && d.getAttribute('data-ovv-draft-scope');
+        if (!scope) return false;
+        let store;
+        try { store = window.sessionStorage; } catch (e) { return false; }
+        const key = 'ovv-manage-draft:v3:' + scope;
+        const controls = Array.from(d.querySelectorAll('input, textarea, select'));
         const editable = function (el) {
-            return Boolean(el.name) && ['hidden', 'submit', 'button', 'reset', 'file', 'image'].indexOf(el.type) === -1 && !el.disabled;
+            return el.name && !el.disabled && !['hidden', 'submit', 'button', 'reset', 'file', 'image'].includes(el.type);
         };
-        const actionOf = function (el) {
-            const form = el.form || (el.closest && el.closest('form'));
-            return form ? (form.getAttribute('action') || '') : '';
-        };
-        const fieldKey = function (el) {
-            return actionOf(el) + '|' + el.name + '|' + el.type + (/^(?:radio|checkbox)$/.test(el.type) ? '|' + el.value : '');
-        };
-        const findEditable = function (wanted) {
-            const all = controls();
-            for (let i = 0; i < all.length; i++) {
-                if (editable(all[i]) && fieldKey(all[i]) === wanted) return all[i];
+        const action = (form) => form ? form.getAttribute('action') || '' : '';
+        const checked = (el) => el.type === 'radio' || el.type === 'checkbox';
+        const fieldKey = (el) => JSON.stringify([action(el.form), el.name, el.type, checked(el) ? el.value : '']);
+        const fields = new Map(controls.filter(editable).map((el) => [fieldKey(el), el]));
+        const value = (el) => checked(el) ? el.checked : el.value;
+        const baseline = new Map(Array.from(fields, ([k, el]) => [k, value(el)]));
+        const revision = controls.find((el) => el.type === 'hidden' && el.name === 'aud_rev');
+        const summary = d.querySelector(':scope > summary');
+        const remove = document.querySelector('.ovv-deleter > summary');
+        const buttons = Array.from(d.querySelectorAll('form button[type="submit"]'));
+        const sameButton = (el, f) => action(el.form) === f.action && el.textContent.trim() === f.label;
+        const focusState = function () {
+            const el = document.activeElement;
+            if (!el || el === document.body) return null;
+            if (fields.get(fieldKey(el)) === el) {
+                return { field: fieldKey(el), start: el.selectionStart, end: el.selectionEnd, direction: el.selectionDirection };
             }
-            return null;
+            if (el === remove || (remove && remove.parentElement.contains(el))) return { remove: true };
+            if (el === summary) return { summary: true };
+            if (buttons.includes(el)) return { action: action(el.form), label: el.textContent.trim() };
+            return el.id ? { id: el.id } : null;
         };
-        const revisionInput = function () {
-            const all = controls();
-            for (let i = 0; i < all.length; i++) {
-                if (all[i].type === 'hidden' && all[i].name === 'aud_rev') return all[i];
+        const changes = () => Array.from(fields, ([k, el]) => ({ key: k, name: el.name, value: value(el) }))
+            .filter((f) => baseline.get(f.key) !== f.value);
+        let pending = [];
+        const save = function () {
+            if (!d.open) return;
+            try {
+                store.setItem(key, JSON.stringify({ open: true, fields: changes(), focus: focusState(),
+                    revision: revision && revision.value, pending }));
+            } catch (e) { /* storage unavailable */ }
+        };
+        let data;
+        try { data = JSON.parse(store.getItem(key) || 'null'); } catch (e) { /* unavailable or malformed */ }
+        // A fresh explicit #manage link still gets its normal focus if there is no unsaved work.
+        // A reload, address change without that explicit opener, or return from a save keeps the working focus.
+        const navigation = window.performance.getEntriesByType('navigation')[0];
+        const explicitOpen = window.location.hash === '#manage' && navigation && navigation.type === 'navigate';
+        const restored = data && data.open === true && (!explicitOpen || (Array.isArray(data.fields) && data.fields.length));
+        if (restored) {
+            let draft = Array.isArray(data.fields) ? data.fields : [];
+            pending = Array.isArray(data.pending) ? data.pending.slice(-4) : [];
+            const url = new URL(window.location.href);
+            const id = url.searchParams.get('ovv_saved');
+            const names = (url.searchParams.get('ovv_fields') || '').split(',');
+            const sent = id && pending.find((s) => s.id === id);
+            if (sent) {
+                draft = draft.filter((f) => !names.includes(f.name) || !sent.fields.some((s) => s.key === f.key && s.value === f.value));
+                pending = pending.filter((s) => s !== sent);
             }
-            return null;
-        };
-        // Key the draft by the video's form and the editor: a refresh that moves /u/<id> to /watch?v=<id> (or any
-        // later watch address) still finds the same draft, while another video or editor keeps its own.
-        const mainForm = d.querySelector('form[action]');
-        const editor = (mainForm && mainForm.getAttribute('action')) || (window.location.pathname + window.location.search);
-        const key = 'ovv-manage-draft:v2:' + editor + '|' + (d.id || 'manage');
-        // What the server rendered now: only fields that differ from this are draft edits to restore later, so
-        // newer untouched metadata from the refresh stays as the server sent it.
-        const baseline = new Map();
-        controls().forEach(function (el) {
-            if (!editable(el)) return;
-            baseline.set(fieldKey(el), { value: el.value, checked: Boolean(el.checked) });
-        });
-        let activeKey = '';
-        let activeStart = null;
-        let activeEnd = null;
-        const rememberFocus = function (el) {
-            if (!el || !editable(el)) return false;
-            const next = fieldKey(el);
-            let start = null, end = null;
-            try {
-                if (typeof el.selectionStart === 'number') { start = el.selectionStart; end = el.selectionEnd; }
-            } catch (e) { start = null; end = null; }
-            const changed = next !== activeKey || start !== activeStart || end !== activeEnd;
-            activeKey = next; activeStart = start; activeEnd = end;
-            return changed;
-        };
-        const save = function (event) {
-            if (event && event.target && editable(event.target)) rememberFocus(event.target);
-            const fields = [];
-            controls().forEach(function (el) {
-                if (!editable(el)) return;
-                const k = fieldKey(el);
-                const base = baseline.get(k);
-                if (!base) return;
-                if (el.type === 'radio' || el.type === 'checkbox') {
-                    if (Boolean(el.checked) !== base.checked) fields.push({ key: k, checked: Boolean(el.checked) });
-                } else if (el.value !== base.value) {
-                    fields.push({ key: k, value: el.value });
-                }
-            });
-            const rev = revisionInput();
-            const revision = rev ? { key: fieldKey(rev), value: rev.value } : null;
-            try {
-                store.setItem(key, JSON.stringify({
-                    open: d.open,
-                    fields: fields,
-                    active: activeKey,
-                    start: activeStart,
-                    end: activeEnd,
-                    revision: revision,
-                }));
-            } catch (e) { /* storage full */ }
-        };
-        let data = null;
-        try { data = JSON.parse(store.getItem(key) || 'null'); } catch (e) { data = null; }
-        if (data && typeof data === 'object') {
-            if (Array.isArray(data.fields)) {
-                data.fields.forEach(function (f) {
-                    const el = findEditable(String(f.key || ''));
-                    if (!el) return;
-                    if (el.type === 'radio' || el.type === 'checkbox') {
-                        if (f.checked !== undefined) el.checked = Boolean(f.checked);
-                    } else if (f.value !== undefined) {
-                        el.value = String(f.value);
+            if (id) {
+                url.searchParams.delete('ovv_saved');
+                url.searchParams.delete('ovv_fields');
+                window.history.replaceState(window.history.state, '', url);
+            }
+            for (const f of draft) {
+                const el = fields.get(f.key);
+                if (!el) continue;
+                if (checked(el)) el.checked = f.value === true;
+                else el.value = String(f.value);
+            }
+            // A partial or refused share write keeps the old revision; a completed save uses the freshly rendered one.
+            if (revision && typeof data.revision === 'string' && (!sent || draft.length)) revision.value = data.revision;
+            d.open = true;
+            const f = data.focus;
+            const unrelatedAnchor = window.location.hash && window.location.hash !== '#manage';
+            if (f && !unrelatedAnchor && (document.activeElement === document.body || document.activeElement === document.documentElement)) {
+                const el = f.field ? fields.get(f.field) : f.remove ? remove : f.summary ? summary
+                    : f.id ? document.getElementById(f.id) : buttons.find((b) => sameButton(b, f));
+                if (el && !el.disabled && el.getClientRects().length) {
+                    el.focus({ preventScroll: true });
+                    if (typeof el.setSelectionRange === 'function' && typeof f.start === 'number' && typeof f.end === 'number') {
+                        el.setSelectionRange(f.start, f.end, f.direction || 'none');
                     }
-                });
-            }
-            // Keep the sharing revision the draft was made against so a later metadata refresh cannot turn an old
-            // audience choice into a new one.
-            if (data.revision && data.revision.key && data.revision.value !== undefined) {
-                const rev = revisionInput();
-                if (rev && fieldKey(rev) === String(data.revision.key)) rev.value = String(data.revision.value);
-            }
-            if (data.open === true) {
-                if (!d.open) d.open = true;
-                const active = data.active ? findEditable(String(data.active)) : null;
-                if (active) {
-                    active.focus({ preventScroll: true });
-                    try {
-                        if (typeof active.setSelectionRange === 'function' && typeof data.start === 'number' && typeof data.end === 'number') {
-                            active.setSelectionRange(data.start, data.end);
-                        }
-                    } catch (e) { /* not a text control */ }
                 }
             }
-            if (data.active) { activeKey = String(data.active); activeStart = data.start; activeEnd = data.end; }
-        }
-        d.addEventListener('focusin', function (e) {
-            if (editable(e.target)) rememberFocus(e.target);
-            else { activeKey = ''; activeStart = null; activeEnd = null; }
-            save();
-        });
-        d.addEventListener('input', save);
-        d.addEventListener('change', save);
-        d.addEventListener('keyup', save);
-        d.addEventListener('mouseup', save);
-        d.addEventListener('select', save, true);
-        if (typeof document.addEventListener === 'function') {
-            document.addEventListener('selectionchange', function () {
-                const a = document.activeElement;
-                if (!a || typeof d.contains !== 'function' || !d.contains(a) || !editable(a)) return;
-                if (rememberFocus(a)) save();
-            });
         }
         d.addEventListener('toggle', function () {
-            if (d.open) { save(); return; }
-            try { store.removeItem(key); } catch (e) { /* private mode */ }
-            activeKey = '';
+            if (d.open) save();
+            else {
+                pending = [];
+                try { store.removeItem(key); } catch (e) { /* storage unavailable */ }
+            }
         });
-        d.addEventListener('submit', function () {
-            try { store.removeItem(key); } catch (e) { /* private mode */ }
+        document.addEventListener('focusin', save);
+        for (const event of ['input', 'change', 'keyup', 'mouseup', 'select']) d.addEventListener(event, save);
+        document.addEventListener('selectionchange', function () {
+            const el = document.activeElement;
+            if (el && fields.get(fieldKey(el)) === el) save();
         });
+        window.addEventListener('pagehide', save);
+        d.addEventListener('submit', function (event) {
+            const form = event.target;
+            const sent = changes().filter((f) => fields.get(f.key).form === form);
+            if (sent.length && window.crypto && window.crypto.getRandomValues) {
+                const id = Array.from(window.crypto.getRandomValues(new Uint8Array(16)),
+                    (n) => n.toString(16).padStart(2, '0')).join('');
+                let receipt = form.querySelector('input[name="ovv_draft_id"]');
+                if (!receipt) {
+                    receipt = document.createElement('input');
+                    receipt.type = 'hidden';
+                    receipt.name = 'ovv_draft_id';
+                    form.appendChild(receipt);
+                }
+                receipt.value = id;
+                pending = pending.slice(-3).concat({ id, fields: sent });
+            }
+            save();
+        });
+        if (restored) save();
+        return Boolean(restored);
     }
 
     // The transcript follows the video (the line being said is marked and kept in view inside its panel, unless the
@@ -743,8 +722,7 @@
         moreTab();
         tabs();
         companionScroll();
-        openers();
-        manageDrafts();
+        openers(manageDrafts());
 
         const video = document.querySelector('video[data-ovv-video]');
         transcript(video);

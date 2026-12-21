@@ -26,6 +26,7 @@ const { sameOrigin } = require('../http/principal');
 const { html, raw, notice, askAgent } = require('../render/html');
 const { markAttr } = require('../render/name-mark');
 const { companion, momentAt, momentStrip, deleteAction, actionMenu } = require('./watch-ui');
+const { draftScope, draftSavedPath } = require('./manage-draft');
 const { downloadMenu, sendText, transcriptFormats, chapterFormats, infoJson, fileBase, disposition, zip } = require('./downloads');
 const { finiteScalar, chapterRows, normaliseStoredChapters, effectiveUploadChapters } = require('./upload-chapters');
 
@@ -742,7 +743,7 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
             ? html`<span class="ovv-ownerbar-who is-staff"><i class="ovg-fill" data-ov-icon="key" aria-hidden="true"></i> As staff${channel ? html` · <span${markAttr({ username: channel })}>@${channel}</span>'s video` : ''}</span>`
             : html`<span class="ovv-ownerbar-who"><i class="ovg-fill" data-ov-icon="user" aria-hidden="true"></i> Your video</span>`}<a class="ovv-vis-link" href="#manage" data-ovv-open="manage" title="Change who can see it">${visibilityBadge(visNow)}</a><span class="ovv-ownerbar-tools">${editButton('video')}${deleteAction({ action: `/u/${row.id}`, what: 'video' })}</span></div>` : '';
         const studio = ownNow && ready && row.state === 'active' && studioVideoEdit ? html`<a class="ovv-btn" href="${studioEditUrl(row)}"><i class="ovg-fill" data-ov-icon="scissors" aria-hidden="true"></i> Trim and cover in Studio</a>` : '';
-        const ownerPanel = manageNow ? html`<details class="ovv-panel ovv-owner" id="manage"${req.query.edit === '1' ? raw(' open') : ''}><summary><h2 id="h-owner"><i class="ovg-fill" data-ov-icon="pencil" aria-hidden="true"></i> Edit this video</h2><span class="ovv-fine">Title, description, who can see it</span></summary>
+        const ownerPanel = manageNow ? html`<details class="ovv-panel ovv-owner" id="manage" data-ovv-draft-scope="${draftScope(req, 'upload', row.id)}"${req.query.edit === '1' ? raw(' open') : ''}><summary><h2 id="h-owner"><i class="ovg-fill" data-ov-icon="pencil" aria-hidden="true"></i> Edit this video</h2><span class="ovv-fine">Title, description, who can see it</span></summary>
 <form class="ovv-owner-form" method="post" action="/u/${row.id}/manage"><input type="hidden" name="aud_rev" value="${audRevNow}">
 <label class="ovv-field"><span>Title</span><input name="title" type="text" maxlength="120" value="${row.title}" required></label>
 <label class="ovv-field"><span>Description</span><textarea name="description" rows="4" maxlength="5000" placeholder="What is it about? Words people search for help them find it.">${row.description}</textarea></label>
@@ -913,7 +914,7 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
             if (formPost) return page(req, res, { title: 'Not queued', body: html`<h1>Not queued</h1><p>Translation is unavailable right now, so nothing was queued.</p><p><a href="/u/${x.row.id}">Back to the video</a></p>` }, 503);
             return res.status(503).json({ error: 'translation unavailable' });
         }
-        if (formPost) return res.redirect(303, `/u/${x.row.id}`);
+        if (formPost) return res.redirect(303, draftSavedPath(`/u/${x.row.id}`, req.body, ['lang']));
         return segs.length ? res.json({ ready: true, lang }) : res.status(202).json({ queued: true, lang });
     });
     r.get('/u/:id/chapters.vtt', async (req, res) => {
@@ -952,7 +953,7 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
         } catch {
             return page(req, res, { title: 'Chapters not saved', body: html`<h1>Those chapters were not saved</h1>${notice('Unable to save your chapter changes. Please try again.', 'bad')}<p><a class="ovv-btn" href="/u/${row.id}">Go back</a></p>` }, 503);
         }
-        return res.redirect(303, `/u/${row.id}?chapters=${clear ? 'cleared' : 'saved'}`);
+        return res.redirect(303, draftSavedPath(`/u/${row.id}?chapters=${clear ? 'cleared' : 'saved'}`, req.body, ['chapters_text']));
     });
 
     const commentFailure = (req, res, row, err) => page(req, res, { title: 'Comment not sent',
@@ -1115,8 +1116,9 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
         const who = whoOf(req);
         if (!row || row.state === 'removed' || !(row.owner === who.requester || who.staff)) return notFound(req, res);
         if (!sameSite(req, res, `/u/${row.id}`)) return undefined;
+        const b = req.body || {};
+        const saved = [];
         try {
-            const b = req.body || {};
             // Audience revision guard (02:29): a form built before a concurrent privacy
             // change must not undo it. Stale token -> metadata saves, audience does not.
             let audStale = false;
@@ -1137,7 +1139,9 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
             // Separate saves (02:37): metadata first, then the audience under its
             // revision -- a ShareError from the atomic audience write means the
             // audience moved since the form was built; the metadata already saved.
-            await up.update(row, { title: b.title === undefined ? undefined : b.title, description: b.description });
+            await up.update(row, { title: b.title, description: b.description });
+            if (b.title !== undefined) saved.push('title');
+            if (b.description !== undefined) saved.push('description');
             if (!audStale && !audienceUnchanged && (b.visibility !== undefined || b.audience !== undefined)) {
                 try {
                     await up.update(row, { visibility: b.visibility, audience: b.audience, audienceRev: b.aud_rev, actor: { subject: String(who.requester || '').replace(/^user:/, ''), staff: who.staff } });
@@ -1146,13 +1150,16 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
                     else throw aerr;
                 }
             }
-            if (audStale) return res.redirect(303, `/u/${row.id}?saved=1&aud=stale`);
+            if (audStale) return res.redirect(303, draftSavedPath(`/u/${row.id}?saved=1&aud=stale`, b, saved));
+            if (b.audience !== undefined) saved.push('audience');
+            else if (b.visibility !== undefined) saved.push('visibility');
         } catch (err) {
             if (!(err instanceof UploadError || err instanceof ShareError)) throw err;
-            return page(req, res, { title: 'Not saved', body: html`<h1>Not saved</h1><p>${err.detail}</p><p><a href="${row.watch_id ? `/watch?v=${row.watch_id}` : `/u/${row.id}`}">Back</a></p>` }, err.status);
+            const back = draftSavedPath(row.watch_id ? `/watch?v=${row.watch_id}` : `/u/${row.id}`, b, saved);
+            return page(req, res, { title: 'Not saved', body: html`<h1>Not saved</h1><p>${err.detail}</p><p><a href="${back}#manage">Back</a></p>` }, err.status);
         }
         if (ctx.videoSearch) ctx.videoSearch.kick();
-        return res.redirect(303, `/u/${row.id}?saved=1`);
+        return res.redirect(303, draftSavedPath(`/u/${row.id}?saved=1`, b, saved));
     });
 
     r.post('/u/:id/cut', mustSignIn('here'), async (req, res) => {

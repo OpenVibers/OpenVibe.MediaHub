@@ -196,9 +196,12 @@ function vreq(base, path, { method = 'GET', cookie, form, json, body, same = tru
         // Every audience change carries a FRESH revision off the current form (03:10):
         // a missing/stale aud_rev is a stale save and the audience must not move.
         const formToken = async () => /name="aud_rev" value="([^"]+)"/.exec((await vreq(t.base, `/u/${id}`, { cookie: kimCookie })).text)?.[1];
-        const r = await vreq(t.base, `/u/${id}/manage`, { method: 'POST', cookie: kimCookie, form: { title: 'Coast trip', description: 'x', visibility: 'private', aud_rev: await formToken() } });
+        const r = await vreq(t.base, `/u/${id}/manage`, { method: 'POST', cookie: kimCookie, form: { title: 'Coast trip', description: 'x', visibility: 'private', aud_rev: await formToken(), ovv_draft_id: 'ab'.repeat(16) } });
         assert.strictEqual(r.status, 303);
         assert.ok(!String(r.headers.location).includes('aud=stale'), 'a fresh revision saves the audience change');
+        const receipt = new URL(r.headers.location, 'https://test.invalid');
+        assert.strictEqual(receipt.searchParams.get('ovv_saved'), 'ab'.repeat(16));
+        assert.strictEqual(receipt.searchParams.get('ovv_fields'), 'title,description,visibility');
         assert.strictEqual([...t.media.vods.values()][0].title, 'Coast trip');
         assert.strictEqual((await vreq(t.base, `/u/${id}`)).status, 404);
         assert.strictEqual((await vreq(t.base, `/u/${id}`, { cookie: samCookie })).status, 404);

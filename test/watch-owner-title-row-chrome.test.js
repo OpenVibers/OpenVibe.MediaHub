@@ -191,8 +191,12 @@ function renderStatic(raw, username) {
     for (const [key, page] of processingPages) pages.set(key, page);
 
     let watchHtml = null;
+    let mountedDraft = null;
     const server = http.createServer((req, res) => {
         const u = new URL(req.url, 'http://127.0.0.1');
+        if (mountedDraft && (u.pathname.startsWith('/u/' + upload.id) || u.pathname === '/watch')) {
+            return mountedDraft(req, res, u);
+        }
         const key = u.pathname.replace(/^\//, '').split('/')[0];
         if (u.pathname === '/watch' && watchHtml) {
             res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
@@ -238,7 +242,7 @@ function renderStatic(raw, username) {
                 });
                 const page = await ctx.newPage();
                 await page.addInitScript(({ subjects, theme, badgeMedia }) => {
-                    try { localStorage.setItem('ov_theme', JSON.stringify({ id: theme === 'light' ? 'daylight' : 'vibe' })); } catch { /* storage */ }
+                    try { localStorage.setItem('ov_theme', JSON.stringify({ id: theme === 'light' ? 'paper' : 'vibe' })); } catch { /* storage */ }
                     window.fetch = async (input) => {
                         const url = String(input && input.url || input);
                         const json = (body) => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
@@ -581,7 +585,7 @@ function renderStatic(raw, username) {
 
                 const checkProcessingDraft = async (label, key) => {
                     await page.goto(`${origin}/${key}`, { waitUntil: 'domcontentloaded', timeout: 15000 });
-                    await page.evaluate(() => { try { sessionStorage.clear(); } catch { /* storage */ } });
+                    await page.evaluate(() => { try { const panel = document.getElementById('manage'); if (panel) panel.open = false; sessionStorage.clear(); } catch { /* storage */ } });
                     await page.evaluate(() => document.querySelector('.ovv-ownerbar .ovv-btn--edit').focus());
                     await page.keyboard.press('Enter');
                     await waitTitleFocus();
@@ -624,13 +628,13 @@ function renderStatic(raw, username) {
                     assert.strictEqual(restored.description, draftDescription, `${label}: the description draft survives the processing refresh`);
                     assert.strictEqual(restored.focusedTitle, true, `${label}: the draft field keeps focus after the processing refresh`);
                     assert.deepStrictEqual([restored.start, restored.end], [2, 5], `${label}: the caret stays in its draft field across the processing refresh`);
-                    await page.evaluate(() => { try { sessionStorage.clear(); } catch { /* storage */ } });
+                    await page.evaluate(() => { try { const panel = document.getElementById('manage'); if (panel) panel.open = false; sessionStorage.clear(); } catch { /* storage */ } });
 
                     // A refresh that moves the page from /u/<id> to /watch?v=<id> keeps the same draft by video and editor:
                     // focus and caret move without typing, the editor stays open, newer untouched metadata stays as the
                     // server sent it, and the draft keeps its original sharing revision.
                     await page.goto(`${origin}/${key}`, { waitUntil: 'domcontentloaded', timeout: 15000 });
-                    await page.evaluate(() => { try { sessionStorage.clear(); } catch { /* storage */ } });
+                    await page.evaluate(() => { try { const panel = document.getElementById('manage'); if (panel) panel.open = false; sessionStorage.clear(); } catch { /* storage */ } });
                     const source = await page.evaluate(() => {
                         const d = document.getElementById('manage');
                         return {
@@ -715,7 +719,146 @@ function renderStatic(raw, username) {
                     assert.strictEqual(movedEdited.revision, source.revision, `${label}: the edited draft keeps the original sharing revision`);
                     assert.strictEqual(movedEdited.focusedTitle, true, `${label}: the edited field keeps focus after the moved-address refresh`);
                     assert.deepStrictEqual([movedEdited.start, movedEdited.end], [3, 6], `${label}: the edited field keeps its caret after the moved-address refresh`);
-                    await page.evaluate(() => { try { sessionStorage.clear(); } catch { /* storage */ } });
+                    await page.evaluate(() => { try { const panel = document.getElementById('manage'); if (panel) panel.open = false; sessionStorage.clear(); } catch { /* storage */ } });
+                };
+
+                const checkDraftSaves = async (role) => {
+                    const label = `${theme} ${width} ${role}`;
+                    const key = `upload-processing-${role}`;
+                    const identity = role === 'owner' ? longUser : staff;
+                    const cookie = t.signIn(identity);
+                    const editor = page.locator('.ovv-ownerbar .ovv-btn--edit');
+                    const remove = page.locator('.ovv-ownerbar .ovv-deleter > summary');
+                    const title = page.locator('#manage input[name="title"]');
+                    const description = page.locator('#manage textarea[name="description"]');
+                    const chapters = page.locator('#manage textarea[name="chapters_text"]');
+                    const manage = page.locator('#manage form[action$="/manage"]').first();
+                    const chapterForm = page.locator('#manage form[action$="/chapters"]');
+                    const enter = async () => {
+                        if (await page.locator('#manage').evaluate((el) => el.open)) return;
+                        await editor.focus();
+                        await page.keyboard.press('Enter');
+                        await page.waitForFunction(() => document.activeElement === document.querySelector('#manage input[name="title"]'));
+                    };
+                    await load(key);
+                    await page.evaluate(() => { const panel = document.getElementById('manage'); if (panel) panel.open = false; sessionStorage.clear(); });
+                    await page.reload({ waitUntil: 'domcontentloaded' });
+                    await enter();
+                    const phrase = `Draft ${label}`;
+                    const words = `Unsaved description ${label}`;
+                    await title.fill(phrase);
+                    await description.fill(words);
+                    await remove.focus();
+                    await page.reload({ waitUntil: 'domcontentloaded' });
+                    assert.strictEqual(await title.inputValue(), phrase, `${label}: reload keeps unsaved title`);
+                    assert.ok(await remove.evaluate((el) => document.activeElement === el), `${label}: reload leaves the focus on Delete, not old Description`);
+                    assert.strictEqual(await remove.evaluate(el => el.parentElement.open), false, `${label}: does not open a destructive confirmation`);
+
+                    const actorScope = () => page.locator('#manage').getAttribute('data-ovv-draft-scope');
+                    const firstScope = await actorScope();
+                    assert.ok(firstScope, `${label}: server supplied the authorized editor scope`);
+                    await load(`upload-processing-${role === 'owner' ? 'staff' : 'owner'}`);
+                    assert.notStrictEqual(await actorScope(), firstScope, `${label}: two authorized editors have distinct scopes`);
+                    const otherOwnTitle = `Different editor's own draft ${label}`;
+                    await enter();
+                    await title.fill(otherOwnTitle);
+                    await load(key);
+                    assert.strictEqual(await title.inputValue(), phrase, `${label}: this editor keeps their own draft`);
+                    await load(`upload-processing-${role === 'owner' ? 'staff' : 'owner'}`);
+                    assert.strictEqual(await title.inputValue(), otherOwnTitle, `${label}: the other editor keeps their own draft`);
+                    await load(key);
+
+                    // Route only the mounted fixture's navigation/POST to the loopback MediaHub test app;
+                    // for GETs keep the same real watch markup and assets that this Chrome matrix measures.
+                    let result;
+                    let receiptUrl;
+                    mountedDraft = (req, res, url) => {
+                        const chunks = [];
+                        req.on('data', (c) => chunks.push(c));
+                        req.on('end', () => {
+                            const body = Buffer.concat(chunks);
+                            const real = new URL(t.base);
+                            const headers = { Host: 'openvibe.video', Origin: 'https://openvibe.video', Cookie: cookie };
+                            if (req.method === 'POST') Object.assign(headers, {
+                                'Content-Type': 'application/x-www-form-urlencoded', 'Content-Length': body.length,
+                            });
+                            const upstream = http.request({ hostname: real.hostname, port: real.port,
+                                path: url.pathname + url.search, method: req.method, headers }, (answer) => {
+                                const reply = [];
+                                answer.on('data', (c) => reply.push(c));
+                                answer.on('end', () => {
+                                    const location = answer.headers.location;
+                                    if (req.method === 'POST') {
+                                        result = answer.statusCode;
+                                        if (location) receiptUrl = new URL(location, origin);
+                                    }
+                                    if (location) { res.writeHead(answer.statusCode, { location }); res.end(); return; }
+                                    const text = Buffer.concat(reply).toString('utf8');
+                                    res.writeHead(answer.statusCode, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+                                    res.end(answer.statusCode === 200 ? renderStatic(text, identity.username).html : text);
+                                });
+                            });
+                            upstream.on('error', () => { res.writeHead(502); res.end('Local fixture unavailable'); });
+                            upstream.end(body);
+                        });
+                    };
+                    const clickSubmit = async (form) => {
+                        result = 0;
+                        receiptUrl = null;
+                        await Promise.all([page.waitForEvent('domcontentloaded'), form.locator('button[type="submit"]').click()]);
+                    };
+                    try {
+                        await title.fill('   ');
+                        await clickSubmit(manage);
+                        assert.strictEqual(result, 422, `${label}: real Manage refused whitespace-only title`);
+                        await page.getByRole('link', { name: 'Back', exact: true }).click();
+                        await description.waitFor();
+                        assert.strictEqual(await description.inputValue(), words, `${label}: 422 keeps the pending description`);
+                        assert.strictEqual(await title.inputValue(), '   ', `${label}: 422 keeps editable title for correction`);
+
+                        await load('upload-' + role);
+                        await title.fill(phrase);
+                        await chapters.fill('0:00 Opening', { timeout: 5000 });
+                        await clickSubmit(chapterForm);
+                        assert.strictEqual(result, 303, `${label}: real Chapters form saved`);
+                        assert.strictEqual(receiptUrl.searchParams.get('ovv_fields'), 'chapters_text');
+                        await title.waitFor({ timeout: 5000 });
+                        assert.strictEqual(await title.inputValue(), phrase, `${label}: Chapters did not clear title`);
+                        assert.strictEqual(await description.inputValue(), words, `${label}: Chapters did not clear description`);
+                        const stored = () => page.evaluate(() => {
+                            const d = document.getElementById('manage');
+                            const data = JSON.parse(sessionStorage.getItem('ovv-manage-draft:v3:' + d.dataset.ovvDraftScope));
+                            return (data && data.fields || []).map(f => f.name).sort();
+                        });
+                        assert.deepStrictEqual(await stored(), ['description', 'title'], `${label}: only chapters field confirmed`);
+                        const oldChapterAck = receiptUrl;
+                        await chapters.fill('0:00 A newer chapter draft');
+                        // Reload the old acknowledgement address: it cannot consume a newer draft.
+                        await page.goto(oldChapterAck.href, { waitUntil: 'domcontentloaded' });
+                        await chapters.waitFor({ timeout: 5000 });
+                        assert.strictEqual(await chapters.inputValue(), '0:00 A newer chapter draft', `${label}: old receipt is single-use`);
+
+                        await title.fill('  A confirmed title  ');
+                        await clickSubmit(manage);
+                        assert.strictEqual(result, 303, `${label}: real Manage success`);
+                        await title.waitFor({ timeout: 5000 });
+                        assert.strictEqual(await title.inputValue(), 'A confirmed title', `${label}: receipt clears the old edit and shows the server's normalized value`);
+                        assert.deepStrictEqual(await stored(), ['chapters_text'], `${label}: successful metadata leaves only the other draft`);
+                        assert.strictEqual(await chapters.inputValue(), '0:00 A newer chapter draft');
+
+                        await title.fill('Title saved despite concurrent audience');
+                        await manage.locator('input[name="visibility"][value="private"]').check();
+                        await manage.locator('input[name="aud_rev"]').evaluate((el) => { el.value = 'older-revision'; });
+                        await clickSubmit(manage);
+                        assert.strictEqual(receiptUrl.searchParams.get('aud'), 'stale', `${label}: real stale audience did not save`);
+                        assert.strictEqual(receiptUrl.searchParams.get('ovv_fields'), 'title,description', `${label}: only confirmed metadata is acknowledged`);
+                        await title.waitFor({ timeout: 5000 });
+                        assert.deepStrictEqual(await stored(), ['chapters_text', 'visibility', 'visibility']);
+                        assert.ok(await manage.locator('input[name="visibility"][value="private"]').isChecked());
+                    } finally {
+                        mountedDraft = null;
+                        await page.evaluate(() => { const panel = document.getElementById('manage'); if (panel) panel.open = false; sessionStorage.clear(); });
+                    }
                 };
 
                 for (const kind of KINDS) {
@@ -752,6 +895,7 @@ function renderStatic(raw, username) {
                 for (const role of ['owner', 'staff']) {
                     const key = `upload-processing-${role}`;
                     await checkProcessingDraft(`${theme} ${width} ${key}`, key);
+                    await checkDraftSaves(role);
                     draftCases++;
                 }
                 await ctx.close();
@@ -760,7 +904,7 @@ function renderStatic(raw, username) {
         assert.strictEqual(cases, 48, 'all 48 mounted Chromium cases ran (3 kinds x 4 roles x 2 widths x 2 themes)');
         assert.strictEqual(interactionCases, 24, 'all 24 owner/staff keyboard interaction cases ran');
         assert.strictEqual(draftCases, 8, 'all 8 processing-draft refresh cases ran (owner/staff x 2 widths x 2 themes)');
-        process.stdout.write('watch-owner-title-row-chrome: 48 cases measured in Chrome — recordings, clips and uploads x owner/staff/member/guest x 390/1280 px x dark/light; controls, hat+badge inline without overlap; 24 keyboard cases (click and direct-link #manage: settled focus, rapid Tab, Escape, moving focus away); 8 processing-draft refresh cases (owner/staff x 390/1280 x dark/light)\n');
+        process.stdout.write('watch-owner-title-row-chrome: 48 cases measured in Chrome — recordings, clips and uploads x owner/staff/member/guest x 390/1280 px x dark/light; controls, hat+badge inline without overlap; 24 keyboard cases (click and direct-link #manage: settled focus, rapid Tab, Escape, moving focus away); 8 processing and mounted draft-save cases (owner/staff x 390/1280 x Paper/Vibe)\n');
     } finally {
         if (browser) await browser.close().catch(() => {});
         server.close();
