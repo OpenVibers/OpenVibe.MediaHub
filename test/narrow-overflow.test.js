@@ -11,13 +11,21 @@ const fs = require('fs');
 const { boot } = require('./helpers/boot');
 
 let playwright = null;
-try { playwright = require('playwright'); } catch {
-    try { playwright = require(process.env.PLAYWRIGHT_MODULE || '/home/workstation/openvibe/work/OpenVibe.Games/node_modules/playwright'); } catch { playwright = null; }
+for (const name of ['playwright', 'playwright-core']) {
+    try { playwright = require(name); break; } catch { /* try the next driver */ }
+}
+if (!playwright && process.env.PLAYWRIGHT_MODULE) {
+    try { playwright = require(process.env.PLAYWRIGHT_MODULE); } catch { playwright = null; }
 }
 const CHROME = process.env.CHROME_BIN || '/usr/bin/google-chrome';
-if (process.env.OV_SKIP_BROWSER === '1' || !playwright || !fs.existsSync(CHROME)) {
-    if (process.env.OV_REQUIRE_BROWSER === '1' || process.env.OV_REQUIRE_CHROME === '1') { console.error('narrow-overflow: Chrome required but unavailable — failing instead of skipping'); process.exit(1); }
-    console.log('narrow-overflow: skipped (no Chrome; set CHROME_BIN)');
+if (process.env.OV_SKIP_BROWSER === '1') {
+    console.log('narrow-overflow: skipped (OV_SKIP_BROWSER=1)');
+    process.exit(0);
+}
+if (!playwright || !fs.existsSync(CHROME)) {
+    const why = !playwright ? 'no playwright/playwright-core driver' : `no Chrome at ${CHROME} (set CHROME_BIN)`;
+    if (process.env.OV_REQUIRE_BROWSER === '1' || process.env.OV_REQUIRE_CHROME === '1') { console.error(`narrow-overflow: FAIL (not skipped): ${why} (the ci chrome lane installs playwright-core)`); process.exit(1); }
+    console.log(`narrow-overflow: skipped (${why})`);
     process.exit(0);
 }
 
@@ -30,20 +38,30 @@ if (process.env.OV_SKIP_BROWSER === '1' || !playwright || !fs.existsSync(CHROME)
         for (const width of [280, 320, 360, 390]) {
             const ctx = await browser.newContext({ viewport: { width, height: 844 } });
             const page = await ctx.newPage();
-            await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: 'commit', timeout: 20000 }).catch(() => {});
-            await page.waitForTimeout(1500);
+            await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: 'commit', timeout: 20000 });
+            const rendered = await page.evaluate(() => new Promise((resolve) => {
+                const deadline = Date.now() + 20000;
+                const poll = () => {
+                    const n = document.querySelectorAll('.sc-steps > li').length;
+                    if (n === 4 || Date.now() > deadline) return resolve(n);
+                    setTimeout(poll, 100);
+                };
+                poll();
+            }));
+            assert.strictEqual(rendered, 4, `${width}px: the steps grid rendered all four rows (got ${rendered})`);
             const info = await page.evaluate(() => {
                 const cw = document.documentElement.clientWidth;
-                const steps = document.querySelector('.sc-steps');
-                const li = steps ? steps.querySelector('li') : null;
+                const rows = Array.from(document.querySelectorAll('.sc-steps > li'));
                 return {
                     overflow: document.documentElement.scrollWidth - cw,
-                    liRight: li ? Math.round(li.getBoundingClientRect().right) : null,
+                    rows: rows.length,
+                    maxRight: rows.length ? Math.round(Math.max(...rows.map((li) => li.getBoundingClientRect().right))) : null,
                     cw,
                 };
             });
+            assert.strictEqual(info.rows, 4, `${width}px: the steps grid rendered all four rows (got ${info.rows})`);
             assert.ok(info.overflow <= 1, `${width}px: no document horizontal overflow (${info.overflow}px)`);
-            if (info.liRight != null) assert.ok(info.liRight <= info.cw + 1, `${width}px: steps row inside the viewport (right=${info.liRight}, client=${info.cw})`);
+            assert.ok(info.maxRight <= info.cw + 1, `${width}px: every steps row inside the viewport (right=${info.maxRight}, client=${info.cw})`);
             await ctx.close();
         }
         console.log('narrow-overflow: home page has no horizontal overflow at 280/320/360/390 (steps grid track capped at container): passed');
