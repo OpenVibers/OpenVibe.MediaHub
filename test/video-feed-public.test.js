@@ -35,22 +35,36 @@ const WATCH = ['wVideo00001', 'wVideo00002', 'wVideo00003', 'wVideo00004', 'wVid
     const reset = async () => {
         await db.query('DELETE FROM video_uploads');
         await db.query('DELETE FROM video_feed_publications');
+        await db.query("DELETE FROM shares WHERE service = 'mediahub' AND kind = 'video'");
     };
     const insert = async (n, o = {}) => {
         const id = o.id || idOf(n);
         const at = o.at || `2026-12-${String(10 + n).padStart(2, '0')}T10:00:00.000Z`;
+        const visibility = o.visibility || 'public';
+        const status = o.status || 'ready';
+        const state = o.state || 'active';
+        // Real rows get published_at only when first public, ready and active; a test may override it explicitly.
+        const validAt = Number.isFinite(Date.parse(at)) ? at : null;
+        const publishedAt = o.publishedAt !== undefined ? o.publishedAt : (validAt && visibility === 'public' && status === 'ready' && state === 'active' ? validAt : null);
         await db.query(`INSERT INTO video_uploads (id, watch_id, owner, owner_username, title, description, visibility,
                 media_vod_id, content_type, size_bytes, part_size, parts_expected, parts_received, status, state,
                 created_at, updated_at, ready_at, published_at, thumbnail_url, views)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, NULL, 'video/mp4', 10, 10, 1, 1, $8, $9, $10, $10, $10, $10, $11, $12)`, [
+            VALUES ($1, $2, $3, $4, $5, $6, $7, NULL, 'video/mp4', 10, 10, 1, 1, $8, $9, $10, $10, $10, $13, $11, $12)`, [
             id, o.watchId === undefined ? (n <= WATCH.length ? WATCH[n - 1] : null) : o.watchId,
             `user:${ownerOf(n)}`, o.ownerUsername || `maker${n}`, o.title || `Video ${n}`, o.description || '',
-            o.visibility || 'public', o.status || 'ready', o.state || 'active', at,
+            visibility, status, state, at,
             o.thumbnail === undefined ? `https://openvibe.media/t/vod-${n}.jpg` : o.thumbnail, o.views === undefined ? 0 : o.views,
+            publishedAt,
         ]);
         return id;
     };
-    const feed = async (query = '', headers = {}) => get(t.base, `/api/v1/feed/public${query}`, { headers });
+    const setShare = async (id, audience) => {
+        await db.query(`INSERT INTO shares (service, kind, resource_id, owner_subject, audience)
+            VALUES ('mediahub', 'video', $1, $2::jsonb, $3)
+            ON CONFLICT (service, kind, resource_id) DO UPDATE SET audience = EXCLUDED.audience, revision = shares.revision + 1`,
+        [id, JSON.stringify({ type: 'user', id: ownerOf(99) }), audience]);
+    };
+    const feed = async (query = '', headers = {}, method = 'GET') => get(t.base, `/api/v1/feed/public${query}`, { headers, method });
 
     await check('publishes public ready active uploads in reverse chronological order with a stable 304 validator', async () => {
         await reset();
@@ -189,6 +203,75 @@ const WATCH = ['wVideo00001', 'wVideo00002', 'wVideo00003', 'wVideo00004', 'wVid
         } finally {
             db.many = origMany;
         }
+    });
+
+    await check('authoritative Shares audience drives cards, withdrawals, restores and cache revalidation', async () => {
+        await reset();
+        const sharedPublic = await insert(10, { at: '2026-12-20T10:00:00.000Z', visibility: 'private', title: 'Shared Public' });
+        const link = await insert(11, { at: '2026-12-20T11:00:00.000Z', visibility: 'public', title: 'LINK SECRET' });
+        const people = await insert(12, { at: '2026-12-20T12:00:00.000Z', visibility: 'public', title: 'PEOPLE SECRET' });
+        const priv = await insert(13, { at: '2026-12-20T13:00:00.000Z', visibility: 'public', title: 'PRIVATE SECRET' });
+        const legacy = await insert(14, { at: '2026-12-20T14:00:00.000Z', visibility: 'public', title: 'Legacy Public' });
+        await setShare(sharedPublic, 'public');
+        await setShare(link, 'link');
+        await setShare(people, 'people');
+        await setShare(priv, 'private');
+        // legacy has no share row: the legacy visibility column is the fallback.
+        let r = await feed('?limit=50');
+        assert.strictEqual(r.status, 200, r.text);
+        assert.deepStrictEqual(r.json().items.map((x) => x.id), [legacy, sharedPublic], 'only effective Everyone-public uploads');
+        for (const secret of ['LINK SECRET', 'PEOPLE SECRET', 'PRIVATE SECRET']) assert.ok(!r.text.includes(secret), secret + ' stays out');
+        // Audience changes invalidate the cached public response and are reconciled as withdrawals/restores.
+        const publicEtag = r.headers.etag;
+        await setShare(sharedPublic, 'link');
+        r = await feed('?limit=50', { 'If-None-Match': publicEtag });
+        assert.strictEqual(r.status, 200, 'audience narrowing invalidates the old ETag');
+        assert.notStrictEqual(r.headers.etag, publicEtag);
+        assert.deepStrictEqual(r.json().items.map((x) => x.id), [legacy]);
+        assert.ok(r.json().withdrawn.some((w) => w.id === sharedPublic), 'a narrowed shared upload is withdrawn');
+        const narrowedEtag = r.headers.etag;
+        await setShare(sharedPublic, 'public');
+        r = await feed('?limit=50', { 'If-None-Match': narrowedEtag });
+        assert.strictEqual(r.status, 200, 'widening invalidates the narrowed ETag');
+        assert.ok(r.json().items.some((x) => x.id === sharedPublic), 'public again returns to items');
+        await setShare(link, 'public');
+        r = await feed('?limit=50');
+        assert.ok(r.json().items.some((x) => x.id === link), 'link to public returns');
+        // A failed Shares lookup fails closed with 503 and no-store.
+        const origMany = db.many;
+        db.many = async function failingShares(sql, params) {
+            if (typeof sql === 'string' && /JOIN shares/.test(sql)) throw new Error('shares lookup failed');
+            return await origMany.call(db, sql, params);
+        };
+        try {
+            const down = await feed('?limit=50');
+            assert.strictEqual(down.status, 503);
+            assert.strictEqual(down.headers['cache-control'], 'no-store');
+            assert.deepStrictEqual(down.json(), { error: 'The list is not available right now', code: 'feed.unavailable' });
+        } finally { db.many = origMany; }
+    });
+
+    await check('event-only uploads reconcile into the ledger before the first GET; HEAD creates no receipt', async () => {
+        await reset();
+        const eventOnly = await insert(20, { at: '2026-12-20T10:00:00.000Z', title: 'Event Only' });
+        await db.query('DELETE FROM video_feed_publications');
+        await db.query("UPDATE video_uploads SET state = 'removed' WHERE id = $1", [eventOnly]);
+        const first = await feed('?limit=50');
+        assert.strictEqual(first.status, 200, first.text);
+        assert.deepStrictEqual(first.json().items, []);
+        assert.deepStrictEqual(first.json().withdrawn, [{ id: eventOnly, type: 'video' }], 'removal before the first GET still withdraws a previously published upload');
+        assert.strictEqual((await feed('?limit=50', { 'If-None-Match': first.headers.etag })).status, 304);
+
+        await reset();
+        const pub = await insert(21, { at: '2026-12-20T12:00:00.000Z', title: 'Head Receipt' });
+        await db.query('DELETE FROM video_feed_publications');
+        const head = await feed('?limit=50', {}, 'HEAD');
+        assert.strictEqual(head.status, 200);
+        assert.strictEqual(head.text, '');
+        assert.strictEqual(Number(await db.value('SELECT count(*) FROM video_feed_publications')), 0, 'HEAD never creates a publication receipt');
+        const get = await feed('?limit=50');
+        assert.deepStrictEqual(get.json().items.map((x) => x.id), [pub]);
+        assert.strictEqual(Number(await db.value('SELECT count(*) FROM video_feed_publications')), 1, 'GET records the delivery');
     });
 
     await t.close();

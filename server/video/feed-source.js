@@ -32,23 +32,31 @@ const USERNAME_RE = /^[A-Za-z0-9_]{1,32}$/;
 const OWNER_RE = /^user:(usr_[0-9A-HJKMNP-TV-Z]{26})$/;
 const CONTROL = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]+/g;
 
-const PUBLIC_WHERE = "visibility = 'public' AND status = 'ready' AND state = 'active'";
-const SELECT_PAGE = `SELECT id, owner, owner_username, title, description, thumbnail_url, views, watch_id,
-           published_at, ready_at, created_at
-    FROM video_uploads
+// The Shares row is authoritative for a video's audience; the legacy visibility column is only a fallback
+// when no share row exists (matches the video page's effective audience rule).
+const PUBLIC_WHERE = "v.status = 'ready' AND v.state = 'active' AND COALESCE(sh.audience, CASE WHEN v.visibility = 'public' THEN 'public' ELSE v.visibility END) = 'public'";
+const SHARE_JOIN = "LEFT JOIN shares sh ON sh.service = 'mediahub' AND sh.kind = 'video' AND sh.resource_id = v.id";
+const SELECT_PAGE = `SELECT v.id, v.owner, v.owner_username, v.title, v.description, v.thumbnail_url, v.views, v.watch_id,
+           v.published_at, v.ready_at, v.created_at
+    FROM video_uploads v ${SHARE_JOIN}
     WHERE ${PUBLIC_WHERE}
-    ORDER BY COALESCE(published_at, ready_at, created_at) DESC, id DESC LIMIT $1`;
+    ORDER BY COALESCE(v.published_at, v.ready_at, v.created_at) DESC, v.id DESC LIMIT $1`;
 const TRACKED_SELECT = 'SELECT source_id, withdrawn FROM video_feed_publications ORDER BY source_id ASC';
 // One authoritative read of every candidate id (this page's snapshot plus tracked rows) decides eligibility
 // for new, tracked and restored uploads together before anything is emitted or recorded.
-const ELIGIBLE_ROWS = `SELECT id, owner, owner_username, title, description, thumbnail_url, views, watch_id,
-           published_at, ready_at, created_at
-    FROM video_uploads
-    WHERE id = ANY($1::text[]) AND ${PUBLIC_WHERE}`;
+const ELIGIBLE_ROWS = `SELECT v.id, v.owner, v.owner_username, v.title, v.description, v.thumbnail_url, v.views, v.watch_id,
+           v.published_at, v.ready_at, v.created_at
+    FROM video_uploads v ${SHARE_JOIN}
+    WHERE v.id = ANY($1::text[]) AND ${PUBLIC_WHERE}`;
 const MARK_WITHDRAWN_SQL = `UPDATE video_feed_publications SET withdrawn = true
     WHERE source_id = ANY($1::text[]) AND withdrawn = false`;
 const INSERT_PUBLICATIONS_SQL = `INSERT INTO video_feed_publications (source_id)
     SELECT unnest($1::text[]) ON CONFLICT (source_id) DO NOTHING`;
+// Uploads that were ever published (published_at is set only on the first public ready active publication, the
+// same transaction as the public mediahub.video.published event) enter the ledger even before their first HTTP GET,
+// so an event-only card removed before the first GET is still withdrawn.
+const RECONCILE_PUBLISHED_SQL = `INSERT INTO video_feed_publications (source_id)
+    SELECT id FROM video_uploads WHERE published_at IS NOT NULL ON CONFLICT (source_id) DO NOTHING`;
 
 /** Plain one-line text: HTML blocks and tags, control and bidi characters out, whitespace collapsed, length bounded. */
 function cleanText(value, max) {
@@ -131,12 +139,15 @@ async function list(s, { origin, mediaUrl, limit = DEFAULT_LIMIT } = {}) {
 }
 
 /** Read the current public page, track served uploads, and reconcile withdrawals and restorations in one transaction. */
-async function serve(s, { origin = FALLBACK_ORIGIN, mediaUrl = FALLBACK_ORIGIN, limit = DEFAULT_LIMIT } = {}) {
+async function serve(s, { origin = FALLBACK_ORIGIN, mediaUrl = FALLBACK_ORIGIN, limit = DEFAULT_LIMIT, witness = true } = {}) {
     if (!s || !s.db || typeof s.tx !== 'function' || typeof s.db.many !== 'function' || typeof s.db.query !== 'function') {
         throw new TypeError('serve: store s.tx, s.db.many and s.db.query are required');
     }
     const n = clampLimit(limit);
     return await s.tx(async () => {
+        // HEAD and other non-delivery reads do not create publication receipts. A GET reconciles every upload
+        // that was ever published into the ledger before computing withdrawals/restores.
+        if (witness) await s.db.query(RECONCILE_PUBLISHED_SQL);
         const pageRows = await s.db.many(SELECT_PAGE, [Math.min(SCAN_CAP, n * 4)]);
         const found = [];
         for (const row of Array.isArray(pageRows) ? pageRows : []) {
@@ -202,10 +213,10 @@ async function serve(s, { origin = FALLBACK_ORIGIN, mediaUrl = FALLBACK_ORIGIN, 
 
         // Durable state is committed before the handler can answer 304: a hidden/removed upload below the page
         // limit changes the response body and its ETag, and the next unchanged conditional poll is the only 304.
-        if (withdrawn.length) {
+        if (witness && withdrawn.length) {
             await s.db.query(MARK_WITHDRAWN_SQL, [withdrawn.map((w) => w.id)]);
         }
-        if (items.length) {
+        if (witness && items.length) {
             await s.db.query(INSERT_PUBLICATIONS_SQL, [items.map((item) => item.id)]);
         }
         return { items, withdrawn, restored: restoredItems };
@@ -222,9 +233,10 @@ function createVideoFeedHandler({ s, config = {}, log = console, now } = {}) {
     return async function videoFeedHandler(req, res) {
         res.set({ 'Access-Control-Allow-Origin': '*', 'Content-Type': 'application/json; charset=utf-8', 'X-Content-Type-Options': 'nosniff' });
         const limit = clampLimit(req.query && req.query.limit);
+        const witness = String(req.method || 'GET').toUpperCase() !== 'HEAD';
         let out;
         try {
-            out = await serve(s, { origin, mediaUrl, limit });
+            out = await serve(s, { origin, mediaUrl, limit, witness });
         } catch (err) {
             if (log && log.warn) log.warn(`[feed-source] ${SITE}: ${err && err.message}`);
             res.set('Cache-Control', 'no-store');

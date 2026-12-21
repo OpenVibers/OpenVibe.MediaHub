@@ -91,7 +91,12 @@ function createUploads({ s, media, config, log = console, events = null, sharing
         const at = s.iso();
         return await s.tx(async () => {
             const r = await s.db.maybe('UPDATE video_uploads SET published_at = $2 WHERE id = $1 AND published_at IS NULL RETURNING *', [row.id, at]);
-            if (r) await events.videoPublished(r, at);
+            if (r) {
+                // The public event card and the HTTP feed's publication ledger commit together, so a video
+                // that was only ever seen through Events is still withdrawn if it leaves before the first GET.
+                await s.db.query('INSERT INTO video_feed_publications (source_id) VALUES ($1) ON CONFLICT (source_id) DO NOTHING', [r.id]);
+                await events.videoPublished(r, at);
+            }
             return r || row;
         });
     }

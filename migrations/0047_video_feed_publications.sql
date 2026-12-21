@@ -9,3 +9,7 @@ CREATE TABLE IF NOT EXISTS video_feed_publications (
     withdrawn  boolean NOT NULL DEFAULT false,
     created_at timestamptz NOT NULL DEFAULT now()
 );
+-- Reconcile uploads published through the public mediahub.video.published event before this ledger existed.
+INSERT INTO video_feed_publications (source_id)
+    SELECT id FROM video_uploads WHERE published_at IS NOT NULL
+    ON CONFLICT (source_id) DO NOTHING;
