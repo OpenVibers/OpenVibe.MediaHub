@@ -46,6 +46,7 @@ const page0 = `<!doctype html><meta charset="utf-8"><title>VOD PiP test</title>
 #main{width:100%;height:100%;display:block;object-fit:contain}</style>
 <div id="frame" class="ov-player"><video id="main" src="/main.webm" playsinline preload="metadata"></video></div>
 <script src="/ov-float.js"></script>
+<script src="/ov-float-ui.js"></script>
 <script src="/vod-pip.js"></script>
 <script>
 window.attachCalls = 0;
@@ -75,9 +76,14 @@ const server = http.createServer((req, res) => {
         res.end(data);
         return;
     }
-    if (url.pathname === '/ov-float.js') {
+    if (url.pathname === '/ov-float.js' || url.pathname === '/ov-float-ui.js') {
         res.writeHead(200, { 'content-type': 'application/javascript' });
-        res.end(fs.readFileSync(path.join(sharedRoot, 'ov-float.js')));
+        res.end(fs.readFileSync(path.join(sharedRoot, url.pathname.slice(1))));
+        return;
+    }
+    if (url.pathname === '/ov-float.css' || url.pathname === '/ov-float-ui.css') {
+        res.writeHead(200, { 'content-type': 'text/css' });
+        res.end(fs.readFileSync(path.join(sharedRoot, url.pathname.slice(1))));
         return;
     }
     if (url.pathname === '/vod-pip.js') {
@@ -134,6 +140,29 @@ const mapped = (main) => PIP.offset + (main - PIP.from);
         assert.ok(!s.boxHidden, 'the PIP shows inside its span');
         assert.ok(Math.abs(s.pip - mapped(s.main)) < 0.35, `at the mapped second (main ${s.main.toFixed(2)}, PIP ${s.pip.toFixed(2)}, want ${mapped(s.main).toFixed(2)})`);
         assert.ok(s.pipRate >= 0.95 && s.pipRate <= 1.05, `at the main's speed (${s.pipRate})`);
+        // The overlaid chrome is the shared one (OVFloatUI): REPLAY chip, title, sound, open and close.
+        // Pause the main while checking the chrome so the short fixture span does not end under the checks.
+        await page.evaluate(() => document.getElementById('main').pause());
+        await page.waitForFunction(() => !!document.querySelector('.ovv-pip .ovfu .ovfu-chip'), null, { timeout: 4000 });
+        const chrome = await page.evaluate(() => {
+            const box = document.querySelector('.ovv-pip');
+            const chip = box.querySelector('.ovfu-chip');
+            const btns = [...box.querySelectorAll('.ovfu-btn')].map((b) => { const r = b.getBoundingClientRect(); return [b.dataset.ovfu, b.getAttribute('aria-label'), Math.round(r.width), Math.round(r.height)]; });
+            return { title: box.querySelector('.ovfu-title').textContent, chip: chip.textContent, state: chip.dataset.state, open: box.querySelector('[data-ovfu="open"]') ? 'present' : 'missing', btns };
+        });
+        assert.equal(chrome.title, 'Robot camera', 'the chrome names the PiP');
+        assert.equal(chrome.chip, 'REPLAY', 'a recorded PiP never says LIVE');
+        assert.equal(chrome.state, 'replay');
+        assert.ok(chrome.btns.every(([key, label, w, h]) => w === 44 && h === 44 && label), 'the shared controls are named 44 px targets: ' + JSON.stringify(chrome.btns));
+        assert.deepEqual(chrome.btns.map((b) => b[0]), ['close', 'sound', 'open'], 'close, sound and back to the page');
+        // Show the controls with a move over the box, then toggle the sound through the shared button.
+        const firstRect = await page.evaluate(() => { const r = document.querySelector('.ovv-pip').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
+        await page.mouse.move(firstRect.x, firstRect.y);
+        await page.waitForFunction(() => getComputedStyle(document.querySelector('.ovv-pip .ovfu')).opacity === '1', null, { timeout: 4000 });
+        await wait(260);   // past the shared chrome's fade: a press during the fade only shows it
+        await page.evaluate(() => { document.getElementById('main').muted = false; });
+        await page.click('.ovv-pip [data-ovfu="sound"]');
+        await page.waitForFunction(() => document.querySelector('.ovv-pip video').muted === false && document.querySelector('.ovv-pip [data-ovfu="sound"]').getAttribute('aria-label') === 'Mute', null, { timeout: 4000 });
 
         // A seek on the main seeks the PIP.
         for (const at of [3.5, 2.25, 4.2]) {
@@ -213,6 +242,14 @@ const mapped = (main) => PIP.offset + (main - PIP.from);
         s = await sample(page);
         assert.equal(s.mainSrc, '/main.webm', 'the second tap brings the main recording back');
         assert.match(s.pipSrc, /pip\.webm$/, 'and the PIP returns to the box');
+
+        // Close (shared chrome) dismisses the PiP until the page is reloaded.
+        const boxAt = await page.evaluate(() => { const r = document.querySelector('.ovv-pip').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
+        await page.mouse.move(boxAt.x, boxAt.y);
+        await page.waitForFunction(() => getComputedStyle(document.querySelector('.ovv-pip .ovfu')).opacity === '1', null, { timeout: 4000 });
+        await wait(260);
+        await page.click('.ovv-pip [data-ovfu="close"]');
+        await page.waitForFunction(() => document.querySelector('.ovv-pip').hidden && document.querySelector('.ovv-pip video').paused, null, { timeout: 4000 });
 
         assert.deepEqual(errors, [], 'no page errors');
         process.stdout.write('  ✓ the PIP follows seeks, pause, rate, drift and the span; a tap swaps it; a missing one says so\n');

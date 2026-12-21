@@ -11,8 +11,10 @@
  * - outside its span it hides (no last-frame freeze); several spans may cover the recording, and overlapping
  *   ones are all drawn;
  * - a span whose PIP VOD Live no longer has says so once, quietly, and hides;
- * - the box is openvibe-shared/ov-float.js (OVFloat.attach): drag, tuck, size, its place kept per device; a tap
- *   (or Enter) swaps it with the main view, and the box shows the main recording until the next tap.
+ * - the box is openvibe-shared/ov-float.js (OVFloat.attach): drag, tuck, size, its place kept per device; its
+ *   overlaid controls are openvibe-shared/ov-float-ui.js (OVFloatUI) with the REPLAY chip, the same chrome as every
+ *   floating player (sound, back to its page, close). A tap (or Enter) swaps it with the main view, and the box
+ *   shows the main recording until the next tap.
  *
  * The two pure functions the player's correctness rests on are exported (window.VodPip / module.exports):
  * activeSpan/ pipTimeAt/ hostTimeAt map either direction, and driftCorrection picks none/nudge/seek.
@@ -103,10 +105,6 @@
         } catch { return location.pathname || ''; }
     }
 
-    function glyph(name) {
-        return '<i class="ovg-fill" data-ov-icon="' + name + '" aria-hidden="true"></i>';
-    }
-
     /**
      * Put the PIPs over `main` (the page's video[data-ovv-video]).
      *   options.data        the PIP list (default: the [data-ovv-pips] JSON beside the player)
@@ -137,34 +135,35 @@
         const tick = () => { if (!state.destroyed) sync(false); };
 
         function makeIt(p) {
-            const it = { p: p, box: null, video: null, name: null, mute: null, swapBtn: null, float: null,
+            const it = { p: p, box: null, video: null, chrome: null, open: { href: p.href }, float: null,
                 aspect: 16 / 9, loaded: false, waiting: false, waitTimer: 0, primed: false, needsAlign: false, started: false,
-                g: { muted: p.muted !== false } };
+                dismissed: false, g: { muted: p.muted !== false } };
             return it;
         }
 
         function paintMute(it) {
-            if (!it.mute || !it.video) return;
+            if (!it.video) return;
             const muted = !!(it.g && it.g.muted) || main.muted;
             it.video.muted = muted;
-            it.mute.innerHTML = glyph(muted ? 'mute' : 'volume');
-            const what = state.swapped === it ? 'the main recording' : it.p.title;
-            it.mute.title = (muted ? 'Turn on ' : 'Mute ') + what;
-            it.mute.setAttribute('aria-label', it.mute.title);
-            it.mute.hidden = state.swapped === it;
+            if (it.chrome) it.chrome.update({ muted: muted });
         }
 
         function paintLabel(it) {
-            if (!it.name) return;
+            if (!it.box) return;
             const swapped = state.swapped === it;
+            const title = swapped ? (document.querySelector('.ovv-head h1') || {}).textContent || 'The main recording' : it.p.title;
             it.box.classList.toggle('is-swapped', swapped);
-            it.name.textContent = swapped ? (document.querySelector('.ovv-head h1') || {}).textContent || 'The main recording' : it.p.title;
-            it.name.href = swapped ? location.pathname + location.search : it.p.href;
-            it.box.setAttribute('aria-label', swapped
-                ? 'Showing the main recording. Tap to swap back.'
-                : 'Picture-in-picture: ' + it.p.title + '. Tap to swap it with the main video.');
-            if (it.swapBtn) it.swapBtn.title = swapped ? 'Swap back with the main video' : 'Swap with the main video';
+            it.box.title = swapped ? 'Showing the main recording. Tap to swap back.' : 'Tap to swap with the main video.';
+            it.open.href = swapped ? location.pathname + location.search : it.p.href;
+            if (it.chrome) it.chrome.update({ title: title });
             paintMute(it);
+        }
+
+        function closePip(it) {
+            it.dismissed = true;
+            if (it.box) it.box.hidden = true;
+            if (it.video && !it.video.paused) it.video.pause();
+            if (it.float) it.float.save();
         }
 
         function setSource(video, file, hls, hlsLib) {
@@ -213,34 +212,29 @@
             video.preload = 'none';
             video.muted = true;
             video.setAttribute('aria-hidden', 'true');
-            const bar = document.createElement('div');
-            bar.className = 'ovv-pip-bar';
-            const name = document.createElement('a');
-            name.className = 'ovv-pip-name';
-            name.href = p.href;
-            name.textContent = p.title;
-            const swapBtn = document.createElement('button');
-            swapBtn.type = 'button';
-            swapBtn.innerHTML = glyph('arrows-h');
-            swapBtn.title = 'Swap with the main video';
-            swapBtn.setAttribute('aria-label', 'Swap ' + p.title + ' with the main video');
-            const mute = document.createElement('button');
-            mute.type = 'button';
-            mute.innerHTML = glyph('mute');
-            bar.append(name, swapBtn, mute);
-            box.append(video, bar);
+            box.append(video);
             root.appendChild(box);
-            it.box = box; it.video = video; it.name = name; it.mute = mute; it.swapBtn = swapBtn;
+            it.box = box; it.video = video;
+            if (typeof window !== 'undefined' && typeof window.OVFloatUI === 'function') {
+                it.chrome = window.OVFloatUI(box, {
+                    title: p.title,
+                    state: 'replay',
+                    sound: {
+                        muted: it.g.muted !== false,
+                        onToggle: () => {
+                            if (!it.g) return;
+                            it.g.muted = !it.g.muted;
+                            if (it.float) it.float.set({ muted: it.g.muted }, { save: true });
+                            paintMute(it);
+                        },
+                    },
+                    open: it.open,
+                    close: { onClose: () => closePip(it) },
+                });
+            }
+            paintLabel(it);
 
             box.addEventListener('click', (e) => { e.stopPropagation(); });
-            swapBtn.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); swap(it); });
-            mute.addEventListener('click', (e) => {
-                e.preventDefault(); e.stopPropagation();
-                if (!it.g) return;
-                it.g.muted = !it.g.muted;
-                if (it.float) it.float.set({ muted: it.g.muted }, { save: true });
-                paintMute(it);
-            });
             video.addEventListener('loadedmetadata', () => { readShape(it, video); it.primed = false; });
             video.addEventListener('resize', () => readShape(it, video));
             video.addEventListener('waiting', () => waiting(it));
@@ -397,7 +391,7 @@
             }
             for (const it of state.items) {
                 if (!it.box) continue;
-                const on = wanted.has(it);
+                const on = wanted.has(it) && !it.dismissed;
                 if (on) {
                     if (it.box.hidden) {
                         it.box.hidden = false;
@@ -562,6 +556,7 @@
                 clearInterval(state.timer);
                 for (const it of state.items) {
                     clearTimeout(it.waitTimer);
+                    if (it.chrome) it.chrome.destroy();
                     if (it.float) it.float.destroy();
                     if (it.box) it.box.remove();
                 }
