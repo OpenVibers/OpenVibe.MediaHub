@@ -402,4 +402,4 @@ function createUploads({ s, media, config, log = console, events = null, sharing
     };
 }
 
-module.exports = { createUploads, kindOf, UploadError, KINDS, REASONS, VISIBILITY };
+module.exports = { createUploads, kindOf, UploadError, KINDS, REASONS, VISIBILITY, audienceOf };

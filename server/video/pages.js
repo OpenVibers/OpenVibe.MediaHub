@@ -39,6 +39,7 @@ const { asyncRouter } = require('../http/router');
 const { sameOrigin } = require('../http/principal');
 const { html, raw, notice, askAgent } = require('../render/html');
 const { markAttr } = require('../render/name-mark');
+const { draftScope, draftSavedPath } = require('./manage-draft');
 
 /**
  * The comments under a video or a clip are an OpenVibe.Community thread (plan AD.43 D, the owner 12-05: "interconnected
@@ -1261,10 +1262,10 @@ ${whole ? html`<input type="hidden" name="recording_time" value="1">` : ''}
 </form>` });
     }
 
-    function ownerPanel(kind, id, item, chaptersText = '', showChapters = false, fullManage = true) {
+    function ownerPanel(req, kind, id, item, chaptersText = '', showChapters = false, fullManage = true) {
         const what = kind === 'vod' ? 'recording' : 'clip';
         const action = `/${kind === 'vod' ? 'v' : 'c'}/${id}`;
-        return html`<details class="ovv-panel ovv-owner" id="manage"><summary><h2 id="h-owner"><i class="ovg-fill" data-ov-icon="pencil" aria-hidden="true"></i> Edit this ${what}</h2><span class="ovv-fine">${fullManage ? `Title, ${kind === 'vod' ? 'description, ' : ''}who can see it, labels` : 'Your chapters'}</span></summary>
+        return html`<details class="ovv-panel ovv-owner" id="manage" data-ovv-draft-scope="${draftScope(req, kind, id)}"><summary><h2 id="h-owner"><i class="ovg-fill" data-ov-icon="pencil" aria-hidden="true"></i> Edit this ${what}</h2><span class="ovv-fine">${fullManage ? `Title, ${kind === 'vod' ? 'description, ' : ''}who can see it, labels` : 'Your chapters'}</span></summary>
 ${fullManage ? html`<form class="ovv-owner-form" method="post" action="${action}/manage">
 <label class="ovv-field"><span>Title</span><input name="title" type="text" maxlength="200" value="${item.title || ''}" required></label>
 ${kind === 'vod' ? html`<label class="ovv-field"><span>Description</span><textarea name="description" rows="3" maxlength="2000">${item.description || ''}</textarea></label>` : ''}
@@ -2251,7 +2252,7 @@ ${channelRow(vod.username, channelName, vod.follower_count)}
 ${vod.is_recording ? html`<p class="ovv-recording" role="status"><i class="ovg-fill" data-ov-icon="circle" aria-hidden="true"></i> This recording is still in progress. <a href="${liveChannel}">Watch the live channel</a>.</p>` : ''}
 </div>
 </div>
-${manageable || chapterEditor ? ownerPanel('vod', id, vod, ownChaptersText, chapterEditor, manageable) : ''}
+${manageable || chapterEditor ? ownerPanel(req, 'vod', id, vod, ownChaptersText, chapterEditor, manageable) : ''}
 ${watchAbout({ related: vod.title, facts, description: vod.description || about, ai: vod.ai_overview, parts: partsList, chapters: side && mems && mems.length ? [] : mems, path: watchPath, tags: Array.isArray(vod.tags) ? vod.tags : [], from: channelName ? html`<p class="ovv-about-from">Streamed live on <a href="${liveChannel}"><span${markAttr({ username: vod.username })}>${channelName}</span>'s OpenVibe.Live channel</a>${vod.stream_category ? html`, in ${String(vod.stream_category).charAt(0).toUpperCase()}${String(vod.stream_category).slice(1)}` : ''}.</p>` : '' })}
 <section class="ovv-panel ovv-comments">${commentsHtml}</section>
 </div>
@@ -2514,7 +2515,7 @@ ${channelRow(clip.source_streamer_username || clip.username, clip.source_streame
 </div>
 </div>
 </div>
-${manageable ? ownerPanel('clip', id, clip) : ''}
+${manageable ? ownerPanel(req, 'clip', id, clip) : ''}
 ${watchAbout({ related: clip.title, facts, description: clip.description || clip.ai_overview || attribution, source: clipCredit, madeBy, madeByUser: clip.username, ai: clip.ai_overview, parts: sourcePartsList, tags: Array.isArray(clip.tags) ? clip.tags : [] })}
 <section class="ovv-panel ovv-comments">${commentsHtml}</section>
 </div>
@@ -2563,7 +2564,7 @@ ${more || ''}
         const text = String((req.body && req.body.chapters_text) || '');
         if (!text.trim()) {
             await ctx.s.db.exec('DELETE FROM video_chapters WHERE vod_id = $1', [Number(id)]);
-            return res.redirect(`${back}?chapters=cleared`);
+            return res.redirect(draftSavedPath(`${back}?chapters=cleared`, req.body, ['chapters_text']));
         }
         const parsed = parseChaptersText(text, data.vod.duration_seconds);
         if (parsed.error) {
@@ -2571,7 +2572,7 @@ ${more || ''}
         }
         await ctx.s.db.exec('INSERT INTO video_chapters (vod_id, chapters, updated_by, updated_at) VALUES ($1, $2, $3, $4) ON CONFLICT (vod_id) DO UPDATE SET chapters = EXCLUDED.chapters, updated_by = EXCLUDED.updated_by, updated_at = EXCLUDED.updated_at',
             [Number(id), JSON.stringify(parsed.chapters), ownerOf(req), ctx.s.iso()]);
-        return res.redirect(`${back}?chapters=saved`);
+        return res.redirect(draftSavedPath(`${back}?chapters=saved`, req.body, ['chapters_text']));
     });
 
     r.post('/v/:id/clip', mustSignIn('here', 'Sign in to make a clip.'), async (req, res) => {
@@ -2632,7 +2633,8 @@ ${more || ''}
             await asPerson(req, res, (token) => live.updateVod(token, id, { title: f.title, description: f.description, visibility: f.visibility, ...(f.labels !== undefined ? { labels: f.labels } : {}) }));
         } catch (err) { return ownerRefused(req, res, err, back); }
         live.forget('vod', id);
-        return res.redirect(303, `${back}?saved=1`);
+        return res.redirect(303, draftSavedPath(`${back}?saved=1`, req.body,
+            ['title', 'description', 'visibility', ...(f.labels !== undefined ? ['labels'] : [])]));
     });
 
     r.post('/v/:id/delete', mustSignIn('here', 'Sign in to manage your recording.'), async (req, res) => {
@@ -2663,14 +2665,21 @@ ${more || ''}
             current = d && d.clip;
         } catch (err) { return ownerRefused(req, res, err, back); }
         if (!current) return notFound(req, res);
+        const saved = [];
         try {
             if (f.title !== String(current.title || '')) await asPerson(req, res, (token) => live.setClipTitle(token, id, f.title));
+            saved.push('title');
             if (f.visibility !== String(current.visibility || '')) await asPerson(req, res, (token) => live.setClipVisibility(token, id, f.visibility));
+            saved.push('visibility');
             const sameLabels = (x, y) => x.length === y.length && x.every((l) => y.includes(l));
             if (f.labels !== undefined && !sameLabels(f.labels, labelsUi.inForce(current))) await asPerson(req, res, (token) => live.setClipLabels(token, id, f.labels));
-        } catch (err) { live.forget('clip', id); return ownerRefused(req, res, err, back); }
+            if (f.labels !== undefined) saved.push('labels');
+        } catch (err) {
+            live.forget('clip', id);
+            return ownerRefused(req, res, err, draftSavedPath(back, req.body, saved));
+        }
         live.forget('clip', id);
-        return res.redirect(303, `${back}?saved=1`);
+        return res.redirect(303, draftSavedPath(`${back}?saved=1`, req.body, saved));
     });
 
     r.post('/c/:id/delete', mustSignIn('here', 'Sign in to manage your clip.'), async (req, res) => {
