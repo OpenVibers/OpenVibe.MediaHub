@@ -992,6 +992,13 @@ html[data-ov-motion=off] .ovv-stat:hover{transform: none}
   .ovv-watch:has(.ovv-player-wrap:not(.is-upright)) :is(.ovv-companion--tabs, .ovv-companion--one) { height: auto; min-height: 320px; }
 }
 
+/* Tall phones only (the sticky zone above): tabbing to the fold toggle or a seek control parks it
+   below the pinned player instead of focusing it behind/under the player. The panel itself still
+   scrolls away with the page — this pins nothing. */
+@media (max-width: 600px) and (min-height: 641px) {
+  .ovv-timeline-fold, .ovv-timeline-fold :is(button, input, [role="slider"]) { scroll-margin-top: calc(var(--ovnav-real-h, 52px) + 56.25vw + 16px); }
+}
+
 /* 11-14: the More tab (video.js moreTab) on a phone: the channel's videos and the stream's clips, as rows. */
 .ovv-tp--more .ovv-more-body { display: grid; gap: 14px; padding: 10px 12px 14px; overflow-y: auto; }
 .ovv-tp--more .ovv-also, .ovv-tp--more .ovv-clips { padding: 0; border: 0; border-radius: 0; background: none; }
@@ -1201,3 +1208,11 @@ html[data-ov-motion=off] .ovv-follow--pop { animation: none; }
 .ovv-timeline-fold:not(.is-folded) .ovv-timeline-toggle-t { transform: rotate(135deg); }
 .ovv-timeline-fold.is-folded .ovtl-controls, .ovv-timeline-fold.is-folded .ovtl-times { display: none; }
 .ovv-timeline-fold.is-folded .ovtl-trackwrap { padding-top: 10px; }
+/* The hover/touch preview floats above the track — and, with the fold right under the sticky player,
+   above the player too. The fold is a flex container, so its contents paint at the fold's own level:
+   only a stacking context ON THE FOLD (z-index 31, above the wrap's 30) lifts the preview clear —
+   a z-index on the preview alone is trapped inside the flex items and still loses to the player.
+   The fold box is transparent and sits below the player at rest; it only overlaps the player's
+   bottom edge while scrolling past, which is exactly when the preview must stay readable. */
+.ovv-timeline-fold { position: relative; z-index: 31; }
+.ovv-timelinebar .ovtl-preview { z-index: 31; }
