@@ -49,16 +49,32 @@ if (!playwright || !fs.existsSync(CHROME)) {
                 poll();
             }));
             assert.strictEqual(rendered, 4, `${width}px: the steps grid rendered all four rows (got ${rendered})`);
-            const info = await page.evaluate(() => {
-                const cw = document.documentElement.clientWidth;
-                const rows = Array.from(document.querySelectorAll('.sc-steps > li'));
-                return {
-                    overflow: document.documentElement.scrollWidth - cw,
-                    rows: rows.length,
-                    maxRight: rows.length ? Math.round(Math.max(...rows.map((li) => li.getBoundingClientRect().right))) : null,
-                    cw,
+            // 12-21 (red on main and on pin PRs: one sample read 28 px of overflow before the layout settled): measure once the
+            // page has loaded and its fonts are in, and again each pair of frames until two readings agree. A real overflow
+            // stays, so it is still caught when the 5 s settle ends.
+            const info = await page.evaluate(() => new Promise((resolve) => {
+                const measure = () => {
+                    const cw = document.documentElement.clientWidth;
+                    const rows = Array.from(document.querySelectorAll('.sc-steps > li'));
+                    return {
+                        overflow: document.documentElement.scrollWidth - cw,
+                        rows: rows.length,
+                        maxRight: rows.length ? Math.round(Math.max(...rows.map((li) => li.getBoundingClientRect().right))) : null,
+                        cw,
+                    };
                 };
-            });
+                const deadline = Date.now() + 5000;
+                let last = null;
+                const tick = () => requestAnimationFrame(() => requestAnimationFrame(() => {
+                    const m = measure();
+                    const same = last && last.overflow === m.overflow && last.maxRight === m.maxRight && last.cw === m.cw;
+                    if (same || Date.now() > deadline) return resolve(m);
+                    last = m;
+                    setTimeout(tick, 100);
+                }));
+                const settle = () => Promise.resolve(document.fonts && document.fonts.ready).catch(() => {}).then(tick);
+                if (document.readyState === 'complete') settle(); else addEventListener('load', settle, { once: true });
+            }));
             assert.strictEqual(info.rows, 4, `${width}px: the steps grid rendered all four rows (got ${info.rows})`);
             assert.ok(info.overflow <= 1, `${width}px: no document horizontal overflow (${info.overflow}px)`);
             assert.ok(info.maxRight <= info.cw + 1, `${width}px: every steps row inside the viewport (right=${info.maxRight}, client=${info.cw})`);
