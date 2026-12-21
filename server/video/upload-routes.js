@@ -26,6 +26,7 @@ const { sameOrigin } = require('../http/principal');
 const { html, raw, notice, askAgent } = require('../render/html');
 const { markAttr } = require('../render/name-mark');
 const { companion, momentAt, momentStrip, deleteAction, actionMenu } = require('./watch-ui');
+const { draftScope, draftSavedPath } = require('./manage-draft');
 const { downloadMenu, sendText, transcriptFormats, chapterFormats, infoJson, fileBase, disposition, zip } = require('./downloads');
 const { finiteScalar, chapterRows, normaliseStoredChapters, effectiveUploadChapters } = require('./upload-chapters');
 
@@ -77,7 +78,7 @@ function transcriptLines(segments) {
     return out.slice(0, 5000);
 }
 const RELATED_STOP = new Set(['this', 'that', 'with', 'from', 'your', 'have', 'what', 'when', 'into', 'about', 'video', 'videos', 'just', 'like', 'more', 'some']);
-const { UploadError } = require('./uploads');
+const { UploadError, VISIBILITY, audienceOf } = require('./uploads');
 const { ShareError } = require('openvibe-sdk/share');
 const { createCommentsClient, CommentError } = require('./comments-client');
 const { renderThread } = require('openvibe-shared/thread');
@@ -742,7 +743,7 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
             ? html`<span class="ovv-ownerbar-who is-staff"><i class="ovg-fill" data-ov-icon="key" aria-hidden="true"></i> As staff${channel ? html` · <span${markAttr({ username: channel })}>@${channel}</span>'s video` : ''}</span>`
             : html`<span class="ovv-ownerbar-who"><i class="ovg-fill" data-ov-icon="user" aria-hidden="true"></i> Your video</span>`}<a class="ovv-vis-link" href="#manage" data-ovv-open="manage" title="Change who can see it">${visibilityBadge(visNow)}</a><span class="ovv-ownerbar-tools">${editButton('video')}${deleteAction({ action: `/u/${row.id}`, what: 'video' })}</span></div>` : '';
         const studio = ownNow && ready && row.state === 'active' && studioVideoEdit ? html`<a class="ovv-btn" href="${studioEditUrl(row)}"><i class="ovg-fill" data-ov-icon="scissors" aria-hidden="true"></i> Trim and cover in Studio</a>` : '';
-        const ownerPanel = manageNow ? html`<details class="ovv-panel ovv-owner" id="manage"${req.query.edit === '1' ? raw(' open') : ''}><summary><h2 id="h-owner"><i class="ovg-fill" data-ov-icon="pencil" aria-hidden="true"></i> Edit this video</h2><span class="ovv-fine">Title, description, who can see it</span></summary>
+        const ownerPanel = manageNow ? html`<details class="ovv-panel ovv-owner" id="manage" data-ovv-draft-scope="${draftScope(req, 'upload', row.id)}"${req.query.edit === '1' ? raw(' open') : ''}><summary><h2 id="h-owner"><i class="ovg-fill" data-ov-icon="pencil" aria-hidden="true"></i> Edit this video</h2><span class="ovv-fine">Title, description, who can see it</span></summary>
 <form class="ovv-owner-form" method="post" action="/u/${row.id}/manage"><input type="hidden" name="aud_rev" value="${audRevNow}">
 <label class="ovv-field"><span>Title</span><input name="title" type="text" maxlength="120" value="${row.title}" required></label>
 <label class="ovv-field"><span>Description</span><textarea name="description" rows="4" maxlength="5000" placeholder="What is it about? Words people search for help them find it.">${row.description}</textarea></label>
@@ -767,7 +768,9 @@ ${cutsOn && ownNow ? cutPanel(row, cuts, cutBusy, reel) : ''}
             ...(listedNow && thumb ? { image: thumb, ogType: 'video.other' } : {}),
             ...(listedNow ? { jsonLd: [videoLd({ base: ctx.config.video.url, path: watchPath, item: { ...row, ...(vod || {}), username: row.owner_username, display_name: channel, view_count: row.views }, title: row.title, description: about, chapterList })] } : {}),
             sharedScripts: ready ? ['ov-thread.js'] : [],
-            scripts: ready ? ['js/video.js', 'js/comments.js'] : [],
+            // The owner/staff Edit (and Delete) controls render before processing finishes, so their script must
+            // load then too; comments only exist once the video is ready.
+            scripts: ready ? ['js/video.js', 'js/comments.js'] : manageNow ? ['js/video.js'] : [],
             player: !!(ready && vod),
             body: html`<div class="ovv-watch ovv-watch--vod ovv-watch--upload">
 <div class="ovv-col ovv-col--main">
@@ -781,9 +784,8 @@ ${ready && vod ? html`<div class="ovv-player-wrap"><video class="ovv-player" dat
             : row.status === 'failed' ? html`<p>This upload could not be processed. ${row.error || ''}</p>`
                 : html`<p>The upload stopped before the end (${row.parts_received} of ${row.parts_expected} parts). Upload the file again from <a href="/upload">Upload</a>.</p>`}</div>`}
 <div class="ovv-head">
-${titleLine('Upload', row.title)}
+${titleLine('Upload', row.title, ownerBar)}
 ${momentStrip(moment)}
-${ownerBar}
 <div class="ovv-head-row">
 ${channel ? html`<div class="ovv-byline"><a class="ovv-avatar" href="/@${channel}" aria-hidden="true" tabindex="-1">${channel.slice(0, 1).toUpperCase()}${/^[A-Za-z0-9_]{1,32}$/.test(channel) ? html`<img src="${ctx.config.networkUrl}/avatar/${channel}" alt="" loading="lazy">` : ''}</a><div class="ovv-byline-text"><span class="ovv-channel-identity" title="@${channel}"><a class="ovv-channel-name" href="/@${channel}"${markAttr({ username: channel })}>@${channel}</a></span><span class="ovv-meta">${channelCount > 48 ? '48+ videos' : `${channelCount} ${channelCount === 1 ? 'video' : 'videos'}`}<span data-ovv-followers="${channel}" hidden></span></span></div>${own ? '' : html`<a class="ovv-btn ovv-follow" href="${livePublic}/@${channel}" data-ovv-follow="${channel}" title="Follow @${channel}"><i class="ovg-fill" data-ov-icon="plus" aria-hidden="true"></i> <span class="ovv-follow-w">Follow</span></a>`}</div>` : ''}
 ${ready ? html`<div class="ovv-actions-shell"><div class="ovv-actions">${likes ? likeButton(likes, 'upload', row.seq) : ''}${saveForm}${raw(shareButton({ cls: 'ovv-btn', url: `${ctx.config.video.url}${watchPath}`, title: row.title, text: about, image: thumb || '', timeFrom: vod ? '.ovv-player' : null, kind: 'video', id: row.id }))}${dlMenu}${clipForm}${bestClipForm}${watchMore({ path: watchPath, kind: 'video', items: [], extras: html`${vod ? partyLink(watchPath, row.title, vod) : ''}${raw(askAgent({ text: `About the video “${row.title}” on OpenVibe.Video (${ctx.config.video.url}${watchPath}): ` }))}` })}</div></div>` : ''}
@@ -912,7 +914,7 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
             if (formPost) return page(req, res, { title: 'Not queued', body: html`<h1>Not queued</h1><p>Translation is unavailable right now, so nothing was queued.</p><p><a href="/u/${x.row.id}">Back to the video</a></p>` }, 503);
             return res.status(503).json({ error: 'translation unavailable' });
         }
-        if (formPost) return res.redirect(303, `/u/${x.row.id}`);
+        if (formPost) return res.redirect(303, draftSavedPath(`/u/${x.row.id}`, req.body, ['lang']));
         return segs.length ? res.json({ ready: true, lang }) : res.status(202).json({ queued: true, lang });
     });
     r.get('/u/:id/chapters.vtt', async (req, res) => {
@@ -951,7 +953,7 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
         } catch {
             return page(req, res, { title: 'Chapters not saved', body: html`<h1>Those chapters were not saved</h1>${notice('Unable to save your chapter changes. Please try again.', 'bad')}<p><a class="ovv-btn" href="/u/${row.id}">Go back</a></p>` }, 503);
         }
-        return res.redirect(303, `/u/${row.id}?chapters=${clear ? 'cleared' : 'saved'}`);
+        return res.redirect(303, draftSavedPath(`/u/${row.id}?chapters=${clear ? 'cleared' : 'saved'}`, req.body, ['chapters_text']));
     });
 
     const commentFailure = (req, res, row, err) => page(req, res, { title: 'Comment not sent',
@@ -1114,8 +1116,9 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
         const who = whoOf(req);
         if (!row || row.state === 'removed' || !(row.owner === who.requester || who.staff)) return notFound(req, res);
         if (!sameSite(req, res, `/u/${row.id}`)) return undefined;
+        const b = req.body || {};
+        const saved = [];
         try {
-            const b = req.body || {};
             // Audience revision guard (02:29): a form built before a concurrent privacy
             // change must not undo it. Stale token -> metadata saves, audience does not.
             let audStale = false;
@@ -1126,17 +1129,20 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
                     const cur = ctx.sharing ? await ctx.sharing.shareOf('video', row.id).catch(() => null) : null;
                     const curToken = cur ? `${cur.audience}:${cur.revision}` : `legacy:${row.visibility}`;
                     audStale = String(b.aud_rev) !== curToken;
-                    // The existing audience by default (06:06): a form that submits the
-                    // audience it was built with changes nothing -- skip the write
-                    // entirely (a staff same-audience write is refused by Sharing's
-                    // editor policy, and the metadata save must not fail with it).
-                    audienceUnchanged = !audStale && cur && b.visibility === undefined && String(b.audience) === cur.audience;
+                    // Both the modern select and the legacy radios submit their selected audience
+                    // on a metadata-only edit. An unchanged valid value does not need permission
+                    // to change sharing; a different or invalid value still takes the normal path.
+                    const validVisibility = b.visibility === undefined || VISIBILITY.includes(b.visibility);
+                    const desired = b.audience !== undefined ? b.audience : validVisibility ? audienceOf(b.visibility) : null;
+                    audienceUnchanged = !audStale && validVisibility && desired === (cur ? cur.audience : audienceOf(row.visibility));
                 }
             }
             // Separate saves (02:37): metadata first, then the audience under its
             // revision -- a ShareError from the atomic audience write means the
             // audience moved since the form was built; the metadata already saved.
-            await up.update(row, { title: b.title === undefined ? undefined : b.title, description: b.description });
+            await up.update(row, { title: b.title, description: b.description });
+            if (b.title !== undefined) saved.push('title');
+            if (b.description !== undefined) saved.push('description');
             if (!audStale && !audienceUnchanged && (b.visibility !== undefined || b.audience !== undefined)) {
                 try {
                     await up.update(row, { visibility: b.visibility, audience: b.audience, audienceRev: b.aud_rev, actor: { subject: String(who.requester || '').replace(/^user:/, ''), staff: who.staff } });
@@ -1145,13 +1151,16 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
                     else throw aerr;
                 }
             }
-            if (audStale) return res.redirect(303, `/u/${row.id}?saved=1&aud=stale`);
+            if (audStale) return res.redirect(303, draftSavedPath(`/u/${row.id}?saved=1&aud=stale`, b, saved));
+            if (b.audience !== undefined) saved.push('audience');
+            else if (b.visibility !== undefined) saved.push('visibility');
         } catch (err) {
             if (!(err instanceof UploadError || err instanceof ShareError)) throw err;
-            return page(req, res, { title: 'Not saved', body: html`<h1>Not saved</h1><p>${err.detail}</p><p><a href="${row.watch_id ? `/watch?v=${row.watch_id}` : `/u/${row.id}`}">Back</a></p>` }, err.status);
+            const back = draftSavedPath(row.watch_id ? `/watch?v=${row.watch_id}` : `/u/${row.id}`, b, saved);
+            return page(req, res, { title: 'Not saved', body: html`<h1>Not saved</h1><p>${err.detail}</p><p><a href="${back}#manage">Back</a></p>` }, err.status);
         }
         if (ctx.videoSearch) ctx.videoSearch.kick();
-        return res.redirect(303, `/u/${row.id}?saved=1`);
+        return res.redirect(303, draftSavedPath(`/u/${row.id}?saved=1`, b, saved));
     });
 
     r.post('/u/:id/cut', mustSignIn('here'), async (req, res) => {
