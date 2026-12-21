@@ -497,7 +497,9 @@
             if (!d || d.tagName !== 'DETAILS') return false;
             d.open = true;
             d.scrollIntoView({ block: 'start', behavior: 'smooth' });
-            const first = d.querySelector('input, textarea, select');
+            const first = Array.prototype.find.call(d.querySelectorAll('input, textarea, select'), function (el) {
+                return el.type !== 'hidden' && !el.disabled && !el.hidden;
+            });
             if (first) setTimeout(function () { first.focus({ preventScroll: true }); }, 300);
             return true;
         };

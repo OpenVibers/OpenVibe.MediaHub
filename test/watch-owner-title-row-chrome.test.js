@@ -73,7 +73,7 @@ const MIME = { '.css': 'text/css', '.js': 'application/javascript', '.html': 'te
 function renderStatic(raw, username) {
     let html = raw.replace(/<script[\s\S]*?<\/script>/g, '');
     html = html.replace(/<nav class="openvibe-navbar[\s\S]*?<\/nav>/g, '').replace(/<div id="navbar-mount"><\/div>/g, '').replace(/<footer[\s\S]*?<\/footer>/g, '');
-    html = html.replace('</head>', `<link rel="stylesheet" href="/shared/items.css"><script src="/shared/theme-loader.js"></script><script src="/shared/items.js" defer></script><script src="/shared/ov-glyphs.js" defer></script></head>`);
+    html = html.replace('</head>', `<link rel="stylesheet" href="/shared/items.css"><script src="/shared/theme-loader.js"></script><script src="/shared/items.js" defer></script><script src="/shared/ov-glyphs.js" defer></script><script src="/js/video.js" defer></script></head>`);
     return { html, username };
 }
 
@@ -180,6 +180,7 @@ function renderStatic(raw, username) {
         let file = null;
         if (u.pathname.startsWith('/shared/')) file = path.join(root, 'node_modules/openvibe-shared', u.pathname.slice('/shared/'.length));
         else if (u.pathname.startsWith('/css/')) file = path.join(root, 'public', 'css', u.pathname.slice('/css/'.length));
+        else if (u.pathname.startsWith('/js/')) file = path.join(root, 'public', 'js', u.pathname.slice('/js/'.length));
         if (file && file.startsWith(path.join(root, 'public')) || file && file.startsWith(path.join(root, 'node_modules/openvibe-shared'))) {
             if (fs.existsSync(file) && fs.statSync(file).isFile()) {
                 res.writeHead(200, { 'content-type': MIME[path.extname(file)] || 'application/octet-stream', 'cache-control': 'no-store' });
@@ -193,6 +194,7 @@ function renderStatic(raw, username) {
     const origin = `http://127.0.0.1:${server.address().port}`;
     let browser;
     let cases = 0;
+    let interactionCases = 0;
     try {
         browser = await playwright.chromium.launch({ executablePath: CHROME, headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
         for (const theme of ['dark', 'light']) {
@@ -381,6 +383,41 @@ function renderStatic(raw, username) {
                     }
                 };
 
+                const checkKeyboard = async (label) => {
+                    // Edit opens the owner panel and moves keyboard focus to the first usable field, never the hidden
+                    // revocation input (Upload's form starts with <input type="hidden" name="aud_rev">).
+                    await page.evaluate(() => document.querySelector('.ovv-ownerbar .ovv-btn--edit').focus());
+                    assert.strictEqual(await page.evaluate(() => document.activeElement === document.querySelector('.ovv-ownerbar .ovv-btn--edit')), true, `${label}: Edit takes focus`);
+                    await page.keyboard.press('Enter');
+                    await page.waitForFunction(() => {
+                        const d = document.getElementById('manage');
+                        return Boolean(d && d.open && document.activeElement && document.activeElement.matches('#manage input[name="title"]'));
+                    }, null, { timeout: 2500 });
+                    const opened = await page.evaluate(() => {
+                        const a = document.activeElement;
+                        return { name: a && a.name, type: a && a.type, hidden: Boolean(a && a.type === 'hidden') };
+                    });
+                    assert.deepStrictEqual([opened.name, opened.type, opened.hidden], ['title', 'text', false], `${label}: Edit skips the hidden input and focuses the title field`);
+                    await page.evaluate(() => { document.getElementById('manage').open = false; });
+
+                    // Delete opens with Enter, Tab reaches the Delete confirmation, and Escape closes it and restores focus.
+                    await page.evaluate(() => document.querySelector('.ovv-deleter > summary').focus());
+                    assert.strictEqual(await page.evaluate(() => document.activeElement === document.querySelector('.ovv-deleter > summary')), true, `${label}: Delete summary takes focus`);
+                    await page.keyboard.press('Enter');
+                    await page.waitForFunction(() => document.querySelector('.ovv-deleter').open === true, null, { timeout: 2000 });
+                    await page.keyboard.press('Tab');
+                    const tabbed = await page.evaluate(() => {
+                        const a = document.activeElement;
+                        return { inDelete: Boolean(a && a.closest('.ovv-deleter')), text: a ? a.textContent.trim() : '' };
+                    });
+                    assert.ok(tabbed.inDelete && /Delete for good/.test(tabbed.text), `${label}: Tab reaches the Delete confirmation (${tabbed.text})`);
+                    await page.keyboard.press('Escape');
+                    await page.waitForFunction(() => {
+                        const d = document.querySelector('.ovv-deleter');
+                        return Boolean(d && !d.open && document.activeElement === d.querySelector('summary'));
+                    }, null, { timeout: 2000 });
+                };
+
                 for (const kind of KINDS) {
                     for (const role of ROLES) {
                         const key = `${kind}-${role}`;
@@ -404,6 +441,8 @@ function renderStatic(raw, username) {
                                 assert.ok(m.owner.top < m.title.bottom && m.owner.bottom > m.title.top, `${label}: short title and controls share the title line`);
                                 assert.ok(m.owner.top < m.titleLine.top + 8, `${label}: controls sit on the title line (top ${m.owner.top}, line top ${m.titleLine.top})`);
                             }
+                            await checkKeyboard(label);
+                            interactionCases++;
                         } else {
                             assertNoControls(m, label);
                         }
@@ -414,7 +453,8 @@ function renderStatic(raw, username) {
             }
         }
         assert.strictEqual(cases, 48, 'all 48 mounted Chromium cases ran (3 kinds x 4 roles x 2 widths x 2 themes)');
-        process.stdout.write('watch-owner-title-row-chrome: 48 cases measured in Chrome — recordings, clips and uploads x owner/staff/member/guest x 390/1280 px x dark/light; controls, hat+badge inline without overlap\n');
+        assert.strictEqual(interactionCases, 24, 'all 24 owner/staff keyboard interaction cases ran');
+        process.stdout.write('watch-owner-title-row-chrome: 48 cases measured in Chrome — recordings, clips and uploads x owner/staff/member/guest x 390/1280 px x dark/light; controls, hat+badge inline without overlap; 24 keyboard cases: Edit focuses title (skips hidden input), Tab reaches Delete confirmation and Escape restores focus\n');
     } finally {
         if (browser) await browser.close().catch(() => {});
         server.close();
