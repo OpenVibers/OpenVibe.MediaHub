@@ -1,248 +1,226 @@
 'use strict';
-/**
- * #767 FIX round 2 (12-20 review): the fold geometry proven on the REAL interaction paths, over
- * the real video.css + ov-timeline.css cascade with the real ov-timeline.js bar built by the real
- * video-timeline.js into the page-shaped fold markup:
- *   - hover (mouse) / touch drag on the seek track SHOWS the preview (ov-timeline's own
- *     pointermove path — nothing pre-shown in the fixture), folded and expanded, and the preview
- *     paints above the player wherever the two overlap;
- *   - real Tab key presses from the player walk to the fold toggle then the seek controls, each
- *     stop landing visible and not covered by the player (no direct focus() calls);
- *   - the fold itself stays unpinned (scrolls away with the page);
- * across VOD and Clip, tall/short phone, desktop and landscape, in the vibe and paper themes
- * (applied by the real theme-loader from the seeded ov_theme). Runs in the ci chrome lane with
- * OV_REQUIRE_BROWSER=1; skipped (exit 0) without Chrome.
- *
- *   node test/watch-timeline-fold-chrome.test.js
- */
+// Real mounted VOD + Clip, their shipped player/assets, and native input in the mandatory CI lane.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
-const os = require('node:os');
 const path = require('node:path');
-const h = require('openvibe-shared/browser-harness');
-const localChromeArgs = ['--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'];
-async function gotoReady(p, url) {
-    await p.goto(url, { quietMs: 50, maxMs: 8000, minMs: 50 });
-    await h.eventually(async () => {
-        assert.strictEqual(p.state.doc?.url, url, 'fixture document responded');
-        assert.strictEqual(await p.evaluate(`document.readyState === 'complete'`), true, 'document complete');
-    }, { timeout: 15000, every: 25 });
+const { boot } = require('./helpers/boot');
+const required = process.env.OV_REQUIRE_BROWSER === '1';
+const mountOnly = process.env.OV_FOLD_MOUNT_ONLY === '1' && !required;
+const chrome = process.env.CHROME_BIN || '/usr/bin/google-chrome';
+let driver;
+try { driver = require(process.env.PLAYWRIGHT_MODULE || 'playwright-core'); } catch { /* report below */ }
+if (!mountOnly && (process.env.OV_SKIP_BROWSER === '1' || !driver || !fs.existsSync(chrome))) {
+    process.stdout.write(`watch-timeline-fold-chrome: ${required ? 'FAIL' : 'skipped'} (Chrome or driver unavailable)\n`);
+    process.exit(required ? 1 : 0);
 }
-
-if (process.env.OV_SKIP_BROWSER === '1' || !h.findChrome()) {
-    if (process.env.OV_REQUIRE_BROWSER === '1') { console.error('watch-timeline-fold-chrome: OV_REQUIRE_BROWSER=1 but browser proof unavailable'); process.exit(1); }
-    console.log('watch-timeline-fold-chrome: skipped (no Chrome)');
-    process.exit(0);
-}
-
-const root = path.join(__dirname, '..');
-const read = (p) => fs.readFileSync(path.join(root, p), 'utf8');
-const fixture = (route, theme) => `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>timeline fold fixture</title>
-<script>try { localStorage.setItem('ov_theme', JSON.stringify({ id: '${theme}' })); } catch (e) { /* no storage */ }</script>
-<script src="/shared/theme-loader.js"></script>
-<link rel="stylesheet" href="/css/app.css">
-<link rel="stylesheet" href="/css/video.css">
-<link rel="stylesheet" href="/shared/ov-timeline.css">
-<style>body{margin:0;background:#0a0f1c;color:#fff;font:14px system-ui}.ovv-page{padding:16px}.below{height:1400px}.ovv-navsim{height:64px}</style>
-<div class="ovv-page"><!-- in-flow nav sim: the real page's sticky nav occupies flow height above the player --><div class="ovv-navsim"></div><div class="ovv-watch ovv-watch--${route}">
-<div class="ovv-col ovv-col--main"><div class="ovv-stage">
-<div class="ovv-player-wrap"><video class="ovv-player" data-ov-player src="/media.webm" controls muted playsinline preload="metadata"></video></div>
-<div class="ovv-timeline-fold is-folded"><button type="button" class="ovv-timeline-toggle" data-ovv-timeline-toggle aria-expanded="false" aria-label="Seek controls"><span class="ovv-timeline-toggle-t" aria-hidden="true">Seek</span></button><div class="ovv-timelinebar" data-ovv-timeline></div></div>
-<div class="below"></div>
-</div></div>
-</div></div>
-<script src="/shared/ov-timeline.js"></script>
-<script src="/js/video-timeline.js"></script>`;
-
-const server = http.createServer((req, res) => {
-    const url = new URL(req.url, 'http://127.0.0.1');
-    const serve = (type, body) => { res.writeHead(200, { 'Content-Type': type }); res.end(body); };
-    if (url.pathname === '/css/video.css') return serve('text/css', read('public/css/video.css'));
-    if (url.pathname === '/css/app.css') return serve('text/css', read('public/css/app.css'));
-    if (url.pathname === '/shared/ov-timeline.css') return serve('text/css', read('node_modules/openvibe-shared/ov-timeline.css'));
-    if (url.pathname === '/shared/ov-timeline.js') return serve('text/javascript', read('node_modules/openvibe-shared/ov-timeline.js'));
-    if (url.pathname === '/shared/theme-loader.js') return serve('text/javascript', read('node_modules/openvibe-shared/theme-loader.js'));
-    if (url.pathname === '/js/video-timeline.js') return serve('text/javascript', read('public/js/video-timeline.js'));
-    if (url.pathname === '/media.webm') return serve('video/webm', fs.readFileSync(path.join(root, 'test/fixtures/vod-main.webm')));
-    const route = url.pathname === '/clip' ? 'clip' : 'vod';
-    const theme = url.searchParams.get('theme') === 'paper' ? 'paper' : 'vibe';
-    return serve('text/html', fixture(route, theme));
-});
-const ev = (p, expr) => p.evaluate(expr);
-const settle = (p, ms = 500) => ev(p, `new Promise((r) => setTimeout(r, ${ms}))`);
-
-// Real input over CDP (the harness page exposes raw send): hover, touch drag, click, Tab.
-const mouseMove = (p, x, y) => p.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
-const mouseClick = async (p, x, y) => {
-    await p.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
-    await p.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 });
-};
-const touchDrag = async (p, x1, y1, x2, y2) => {
-    await p.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: x1, y: y1, id: 1 }] });
-    await p.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: (x1 + x2) / 2, y: y1, id: 1 }] });
-    await p.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x2, y: y1, id: 1 }] });
-    await settle(p, 350); // preview shows mid-drag; hold before releasing
-};
-const pressTab = async (p) => {
-    await p.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
-    await p.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
-};
-const centerOf = async (p, selector) => ev(p, `(() => { const r = document.querySelector('${selector}').getBoundingClientRect();
-    return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2), top: Math.round(r.top) }; })()`);
-
-const GEOMETRY = `(() => {
-    const pv = document.querySelector('.ovtl-preview'), pl = document.querySelector('.ovv-player-wrap');
-    if (!pv || !pl) return { present: false };
-    const pr = pv.getBoundingClientRect(), wr = pl.getBoundingClientRect();
-    const overlap = !(pr.bottom <= wr.top || pr.top >= wr.bottom || pr.right <= wr.left || pr.left >= wr.right);
-    // .ovtl-preview is pointer-events:none by design (scrub-through), so paint order is measured
-    // with hit-testing temporarily enabled for this probe only (then restored).
-    const prevPE = pv.style.pointerEvents; pv.style.pointerEvents = 'auto';
-    const hit = overlap ? document.elementFromPoint(pr.left + pr.width / 2, pr.top + pr.height / 2) : null;
-    const stack = overlap ? document.elementsFromPoint(pr.left + pr.width / 2, pr.top + pr.height / 2).slice(0, 6).map((el) => String(el.className || el.tagName).split(' ')[0]).join(',') : null;
-    pv.style.pointerEvents = prevPE;
-    return { present: true, overlap, hitPreview: !!hit && (hit === pv || pv.contains(hit)), previewTop: Math.round(pr.top), playerBottom: Math.round(wr.bottom),
-        playerTop: Math.round(wr.top), sticky: getComputedStyle(pl).position === 'sticky',
-        previewZ: getComputedStyle(pv).zIndex, wrapZ: getComputedStyle(pl).zIndex,
-        hitWhat: hit ? String(hit.className || hit.tagName).slice(0, 60) : null, stack,
-        previewShown: pv.classList.contains('is-show'), previewOpacity: getComputedStyle(pv).opacity };
-})()`;
-
-// Show the preview the way a user does: hover the track (mouse widths) or drag on it (touch
-// widths). ov-timeline's own pointermove handler shows it; the fixture never pre-shows it.
-async function showPreview(p, touch) {
-    const c = await centerOf(p, '.ovtl-track');
-    assert.ok(c.y > 0 && c.y < 2000, `track is laid out before hovering: ${JSON.stringify(c)}`);
-    if (touch) await touchDrag(p, c.x - 60, c.y, c.x + 40, c.y);
-    else await mouseMove(p, c.x, c.y);
-    let shown = null;
-    for (let attempt = 0; attempt < 24 && !shown; attempt++) {
-        await settle(p, 150);
-        shown = await ev(p, `document.querySelector('.ovtl-preview')?.classList.contains('is-show')`);
+const media = 'https://openvibe.media';
+const cases = [
+    { kind: 'vod', route: '/v/101', title: 'Fold recording fixture' },
+    { kind: 'clip', route: '/c/201', title: 'Fold clip fixture' },
+];
+const viewports = [[390, 844], [390, 600], [1280, 800], [844, 390]];
+const palettes = { paper: '#faf8f5', vibe: '#0a0f1c' };
+const bytes = fs.readFileSync(path.join(__dirname, 'fixtures/vod-main.webm'));
+const objects = Object.fromEntries(cases.map(({ kind, route, title }) => [kind, {
+    id: kind === 'vod' ? 101 : 201, title, description: 'Public timeline fold fixture', username: 'kim', display_name: 'Kim',
+    duration_seconds: 12, start_time: 0, end_time: 12, created_at: '2026-12-20T10:00:00.000Z', is_recording: false,
+    visibility: 'public', file_url: media + route, playback_url: media + route, thumbnail_url: null,
+}]));
+const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+async function fixtureFetch(url, opts) {
+    const u = new URL(String(url));
+    if (u.hostname === '127.0.0.1') return fetch(url, opts);
+    if (u.hostname === 'live.test' || u.hostname === 'chat.test') {
+        if (u.pathname === '/api/vods/101') return json({ vod: objects.vod, clips: [objects.clip] });
+        if (u.pathname === '/api/clips/201') return json({ clip: objects.clip });
+        if (u.pathname === '/api/vods') return json({ vods: [objects.vod], hasMore: false });
+        if (u.pathname === '/api/clips') return json({ clips: [objects.clip], hasMore: false });
+        if (u.pathname.endsWith('/memories')) return json({ memories: [] });
     }
-    assert.ok(shown, 'hover/touch on the track shows the seek preview (ov-timeline is-show)');
-    await settle(p, 300); // opacity transition
-    const g = await ev(p, GEOMETRY);
-    assert.equal(g.previewOpacity, '1', `preview fully visible after hover/touch: ${JSON.stringify(g)}`);
-    assert.ok(!g.overlap || g.hitPreview, `seek preview not covered by the player: ${JSON.stringify(g)}`);
+    return json({ error: 'not in fixture' }, 404);
+}
+async function loopbackVideo(base) {
+    const upstream = new URL(base);
+    const server = http.createServer((req, res) => {
+        // Forward to the actual app's OpenVibe.Video virtual host. Do not synthesize or strip HTML.
+        const live = http.request({ hostname: upstream.hostname, port: upstream.port, path: req.url, method: req.method,
+            headers: { ...req.headers, host: 'openvibe.video', connection: 'close' } }, (reply) => {
+            res.writeHead(reply.statusCode, reply.headers);
+            reply.pipe(res);
+        });
+        live.on('error', () => { if (!res.headersSent) res.writeHead(502); res.end(); });
+        res.on('close', () => { if (!res.writableFinished) live.destroy(); });
+        req.pipe(live);
+    });
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    return { base: `http://127.0.0.1:${server.address().port}`, close: () => new Promise((r) => { server.close(r); server.closeAllConnections(); }) };
+}
+async function preflight(base) {
+    for (const { kind, route, title } of cases) {
+        const res = await fetch(base + route, { redirect: 'manual' });
+        const html = await res.text();
+        assert.equal(res.status, 200, `${route} real app response: ${html.slice(0, 120)}`);
+        assert.ok(html.includes(`ovv-watch--${kind}`) && html.includes(title) && html.includes(media + route), route);
+        assert.match(html, /<\/div><div class="ovv-timeline-fold is-folded"><button[^>]*data-ovv-timeline-toggle[^>]*aria-expanded="false"/,
+            `${route} serves the real collapsed fold after its player`);
+    }
+    for (const asset of ['/shared/player.js', '/shared/theme-loader.js', '/shared/ov-timeline.js', '/js/video-timeline.js', '/css/video.css']) {
+        const res = await fetch(base + asset);
+        assert.equal(res.status, 200, asset);
+        assert.ok((await res.text()).length > 100, `${asset} is served`);
+    }
+}
+function fakeMedia(intercept) {
+    const req = intercept.request(), h = req.headers();
+    const range = /^bytes=(\d+)-(\d*)$/.exec(h.range || '');
+    const first = range ? Number(range[1]) : 0;
+    const last = range && range[2] ? Math.min(Number(range[2]), bytes.length - 1) : bytes.length - 1;
+    const headers = { 'content-type': 'video/webm', 'accept-ranges': 'bytes', 'access-control-allow-origin': h.origin || '*' };
+    if (last < first) return intercept.fulfill({ status: 416, headers: { ...headers, 'content-range': `bytes */${bytes.length}` }, body: '' });
+    headers['content-length'] = String(last - first + 1);
+    if (range) headers['content-range'] = `bytes ${first}-${last}/${bytes.length}`;
+    return intercept.fulfill({ status: range ? 206 : 200, headers,
+        body: req.method() === 'HEAD' ? '' : bytes.subarray(first, last + 1) });
+}
+const foldSel = '.ovv-timeline-fold';
+const toggleSel = '.ovv-timeline-toggle';
+const trackSel = '.ovv-timelinebar .ovtl-track[role="slider"]';
+const previewSel = '.ovv-timelinebar .ovtl-preview';
+async function usable(locator, label) {
+    const g = await locator.evaluate((el) => {
+        const r = el.getBoundingClientRect(), hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return { focus: document.activeElement === el, visible: r.top >= 0 && r.bottom <= innerHeight && (hit === el || el.contains(hit)),
+            width: r.width, height: r.height, top: r.top, bottom: r.bottom };
+    });
+    assert.ok(g.focus && g.visible, `${label}: focused and uncovered ${JSON.stringify(g)}`);
     return g;
 }
-
-// The focused stop must be on screen and on top: its center hits itself (or a descendant), never
-// the player painted over it. Poll until the focus-scroll rect is stable before judging.
-// isMatchSrc is a JS expression over `a` (document.activeElement) identifying the stop — the
-// seek stop may be the slider or any controls button, whichever Tab actually landed on.
-async function assertParked(p, label, isMatchSrc) {
-    let g = null;
-    for (let attempt = 0; attempt < 24; attempt++) {
-        await settle(p, 150);
-        const cur = await ev(p, `(() => { const t = document.activeElement;
-            if (!t || !(${isMatchSrc})) return { focused: false };
-            const r = t.getBoundingClientRect();
-            const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
-            return { focused: true, top: Math.round(r.top), bottom: Math.round(r.bottom),
-                inView: r.bottom > 0 && r.top < innerHeight,
-                covered: !hit || (hit !== t && !t.contains(hit) && !hit.contains(t)),
-                hitWhat: hit ? String(hit.className || hit.tagName).split(' ')[0] : null }; })()`);
-        if (cur.focused && g && cur.top === g.top && cur.bottom === g.bottom) { g = cur; break; }
-        g = cur;
-    }
-    assert.ok(g && g.focused, `${label} received Tab focus`);
-    assert.ok(g.inView, `${label} is in the viewport after Tab: ${JSON.stringify(g)}`);
-    assert.ok(!g.covered, `${label} is not covered by the player after Tab: ${JSON.stringify(g)}`);
+async function keyboard(page, folded, label) {
+    const start = page.locator('.ovv-player-wrap .ov-player-full');
+    const toggle = page.locator(toggleSel);
+    await start.focus(); // Only the start is selected; the destinations must receive real Tab input.
+    assert.ok(await start.evaluate((el) => document.activeElement === el), `${label}: actual Shared Fullscreen is the starting control`);
+    await page.keyboard.press('Tab');
+    await page.waitForFunction((s) => document.activeElement?.matches(s), toggleSel);
+    const size = await usable(toggle, label + ' toggle');
+    assert.ok(size.width >= 44 && size.height >= 44, `${label}: 44px Seek toggle`);
+    assert.equal(await toggle.getAttribute('aria-expanded'), String(!folded), label);
+    await page.keyboard.press('Tab');
+    await page.waitForFunction((s) => document.activeElement?.matches(s), trackSel);
+    await usable(page.locator(trackSel), label + ' seek');
+    assert.equal(await page.locator('.ovv-timelinebar .ovtl-controls').isVisible(), !folded, label);
 }
-
-(async () => {
-    await new Promise((r) => server.listen(0, '127.0.0.1', r));
-    const base = `http://127.0.0.1:${server.address().port}`;
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-fold-'));
-    let browser = null;
+async function preview(page, cdp, touch, label) {
+    const track = page.locator(trackSel);
+    await track.scrollIntoViewIfNeeded();
+    const box = await track.boundingBox();
+    assert.ok(box && box.width > 70 && box.height > 0, label);
+    const x = (f) => Math.round(box.x + f * box.width), y = Math.round(box.y + box.height / 2);
+    const send = (type, point) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: point == null ? [] : [{ x: point, y, id: 1 }] });
     try {
-        browser = await h.launch({ tmpDir: tmp, args: localChromeArgs });
-        for (const route of ['vod', 'clip']) {
-            for (const [name, width, height] of [['tall phone', 390, 844], ['short phone', 390, 600], ['desktop', 1280, 800], ['landscape', 844, 390]]) {
-                for (const theme of ['vibe', 'paper']) {
-                    const context = await browser.newContext();
-                    const p = await h.openPage(browser, context, { width, height });
-                    const touch = width < 700;
-                    await gotoReady(p, `${base}/${route}?theme=${theme}`);
-                    await settle(p, 400);
-                    // theme-loader paints (a seasonal theme may override the seeded id — frost in
-                    // December), so assert it painted a theme with variables, not the exact id.
-                    const paintedTheme = await ev(p, `document.documentElement.getAttribute('data-theme')`);
-                    assert.ok(paintedTheme, `${route} ${name} ${theme}: theme-loader applied a theme`);
-                    assert.ok(await ev(p, `getComputedStyle(document.documentElement).getPropertyValue('--bg-primary').trim() !== ''`), `${route} ${name} ${theme}: theme variables painted`);
-                    // The real bar builds from the video metadata (fold starts collapsed, as served).
-                    let built = false;
-                    for (let attempt = 0; attempt < 40 && !built; attempt++) {
-                        built = await ev(p, `!!document.querySelector('.ovtl-track')`);
-                        if (!built) await settle(p, 250);
+        if (touch) {
+            await send('touchStart', x(0.40));
+            await send('touchMove', x(0.55));
+            await send('touchMove', x(0.70));
+        } else await page.mouse.move(x(0.65), y);
+        await page.waitForFunction((s) => {
+            const el = document.querySelector(s + '.is-show');
+            return el && Number(getComputedStyle(el).opacity) >= 0.99;
+        }, previewSel);
+        assert.ok(await page.locator(previewSel).evaluate((el) => {
+            const r = el.getBoundingClientRect(), p = document.querySelector('.ovv-player-wrap').getBoundingClientRect();
+            const left = Math.max(r.left, p.left, 0), right = Math.min(r.right, p.right, innerWidth);
+            const top = Math.max(r.top, p.top, 0), bottom = Math.min(r.bottom, p.bottom, innerHeight);
+            const overlap = left < right && top < bottom;
+            const before = el.style.pointerEvents;
+            try {
+                // Probe the paint order within the visible intersection, without opening the preview artificially.
+                el.style.pointerEvents = 'auto';
+                const hit = document.elementFromPoint(overlap ? (left + right) / 2 : r.left + r.width / 2,
+                    overlap ? (top + bottom) / 2 : r.top + r.height / 2);
+                return r.width > 0 && r.height > 0 && (hit === el || el.contains(hit));
+            } finally { el.style.pointerEvents = before; }
+        }), `${label}: ${touch ? 'touch' : 'hover'} preview is visible and not under the player`);
+    } finally {
+        if (touch) await send('touchEnd').catch(() => {});
+        else await page.mouse.move(1, 1);
+    }
+    await page.waitForFunction((s) => !document.querySelector(s + '.is-show'), previewSel);
+}
+async function inFlow(fold, label) {
+    const g = await fold.evaluate(async (el) => {
+        const scroller = document.scrollingElement, start = scroller.scrollTop, top = el.getBoundingClientRect().top;
+        const range = scroller.scrollHeight - scroller.clientHeight;
+        const down = Math.min(range, start + 120);
+        window.scrollTo({ top: down - start >= 32 ? down : Math.max(0, start - 120), behavior: 'instant' });
+        await new Promise(requestAnimationFrame);
+        const result = { range, scroll: scroller.scrollTop - start, moved: el.getBoundingClientRect().top - top,
+            sibling: el.previousElementSibling?.matches('.ovv-player-wrap'), position: getComputedStyle(el).position };
+        window.scrollTo({ top: start, behavior: 'instant' });
+        return result;
+    });
+    assert.ok(g.sibling && !['sticky', 'fixed'].includes(g.position), label);
+    if (g.range >= 32) assert.ok(Math.abs(g.scroll) >= 32 && Math.abs(g.scroll + g.moved) <= 2,
+        `${label}: fold scrolls with the actual page: ${JSON.stringify(g)}`);
+}
+(async () => {
+    const app = await boot({ env: {
+        MEDIAHUB_VIDEO_URL: 'https://openvibe.video', MEDIAHUB_LIVE_URL: 'http://live.test',
+        MEDIAHUB_CHAT_URL: 'http://chat.test', MEDIAHUB_SEARCH_URL: 'http://live.test', MEDIAHUB_VIDEO_SEARCH: 'off',
+    }, fetchImpl: fixtureFetch });
+    let front, browser;
+    try {
+        front = await loopbackVideo(app.base);
+        await preflight(front.base);
+        process.stdout.write('watch-timeline-fold-chrome: mounted actual VOD and Clip and verified served assets\n');
+        if (mountOnly) return;
+        browser = await driver.chromium.launch({ executablePath: chrome, headless: true, args: [
+            '--no-sandbox', '--disable-dev-shm-usage', '--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
+        ] });
+        for (const { kind, route } of cases) for (const [width, height] of viewports) {
+            for (const [theme, color] of Object.entries(palettes)) {
+                const label = `${kind} ${width}×${height} ${theme}`;
+                const ctx = await browser.newContext({ viewport: { width, height }, hasTouch: true, serviceWorkers: 'block' });
+                try {
+                    await ctx.addCookies([{ name: 'ov_theme_id', value: theme, url: front.base }]);
+                    await ctx.addInitScript((id) => {
+                        localStorage.setItem('ov_theme', JSON.stringify({ id }));
+                        localStorage.setItem('ov_display', JSON.stringify({ seasonal: 'off', scheme: 'manual', at: Date.now() }));
+                    }, theme);
+                    await ctx.route('**/*', (i) => {
+                        const u = new URL(i.request().url());
+                        if (u.origin === front.base) return i.continue();
+                        if (u.origin === media && cases.some((item) => item.route === u.pathname)) return fakeMedia(i);
+                        return i.abort('blockedbyclient');
+                    });
+                    const page = await ctx.newPage();
+                    page.setDefaultTimeout(8000);
+                    const cdp = await ctx.newCDPSession(page);
+                    const response = await page.goto(front.base + route, { waitUntil: 'domcontentloaded' });
+                    assert.equal(response.status(), 200, label);
+                    await page.waitForFunction(([id, bg]) => {
+                        const el = document.documentElement;
+                        return el.getAttribute('data-theme') === id && !el.hasAttribute('data-ov-season')
+                            && getComputedStyle(el).getPropertyValue('--bg-primary').trim().toLowerCase() === bg;
+                    }, [theme, color]);
+                    await page.waitForFunction((s) => document.querySelector('video[data-ov-player]')?.readyState >= 1 && document.querySelector(s), trackSel);
+                    const fold = page.locator(foldSel);
+                    await inFlow(fold, label);
+                    for (const folded of [true, false]) {
+                        const state = `${label} ${folded ? 'folded' : 'expanded'}`;
+                        assert.equal(await fold.evaluate((el) => el.classList.contains('is-folded')), folded, state);
+                        await keyboard(page, folded, state);
+                        for (const touch of [false, true]) await preview(page, cdp, touch, state);
+                        if (folded) await page.locator(toggleSel).press('Enter');
                     }
-                    assert.ok(built, `${route} ${name} ${theme}: ov-timeline built the seek bar from the real video`);
-                    await showPreview(p, touch);
-                    // Expand with a real click on the toggle, then preview again in the open fold.
-                    const tc = await centerOf(p, '.ovv-timeline-toggle');
-                    await mouseClick(p, tc.x, tc.y);
-                    await settle(p, 400);
-                    assert.strictEqual(await ev(p, `document.querySelector('.ovv-timeline-fold').classList.contains('is-folded')`), false, `${route} ${name}: toggle expands`);
-                    await showPreview(p, touch);
-                    // Real Tab path: click the player (focus lands in its controls), then Tab
-                    // through to the fold toggle and on to a seek control — each stop parked
-                    // visible and uncovered. (Folded-state Tab reaches only the toggle; the
-                    // seek stops exist in the open fold exercised here.)
-                    const vc = await centerOf(p, '.ovv-player-wrap video');
-                    await mouseClick(p, vc.x, vc.y);
-                    await settle(p, 300);
-                    const stops = [];
-                    for (let i = 0; i < 12; i++) {
-                        await pressTab(p);
-                        await settle(p, 250);
-                        stops.push(await ev(p, `(() => { const a = document.activeElement;
-                            return a ? String(a.className || a.tagName).split(' ')[0] + '|' + (a.getAttribute && (a.getAttribute('role') || a.getAttribute('aria-label') || '')) : ''; })()`));
-                        if (stops.some((s) => s.startsWith('ovtl-controls')) || stops.some((s) => s.includes('slider'))) break;
-                    }
-                    assert.ok(stops.some((s) => s.startsWith('ovv-timeline-toggle')), `${route} ${name} ${theme}: Tab path reaches the fold toggle: ${stops.join(' > ')}`);
-                    assert.ok(stops.some((s) => s.startsWith('ovtl-controls') || s.includes('slider')), `${route} ${name} ${theme}: Tab path reaches a seek control: ${stops.join(' > ')}`);
-                    // Re-walk to each stop and judge its parking at that moment.
-                    await ev(p, `document.activeElement.blur()`);
-                    await mouseClick(p, vc.x, vc.y);
-                    await settle(p, 300);
-                    let onToggle = false;
-                    for (let i = 0; i < 12 && !onToggle; i++) {
-                        await pressTab(p);
-                        await settle(p, 250);
-                        onToggle = await ev(p, `document.activeElement?.classList?.contains('ovv-timeline-toggle')`);
-                    }
-                    assert.ok(onToggle, `${route} ${name} ${theme}: Tab lands on the fold toggle`);
-                    await assertParked(p, 'fold toggle', `t.classList.contains('ovv-timeline-toggle')`);
-                    const seekMatch = `t.closest('.ovtl-controls') !== null || t.getAttribute('role') === 'slider'`;
-                    let onSeek = false;
-                    for (let i = 0; i < 12 && !onSeek; i++) {
-                        await pressTab(p);
-                        await settle(p, 250);
-                        onSeek = await ev(p, `(() => { const t = document.activeElement;
-                            return !!t && (${seekMatch}); })()`);
-                    }
-                    assert.ok(onSeek, `${route} ${name} ${theme}: Tab lands on a seek control`);
-                    await assertParked(p, 'seek control', seekMatch);
-                    // The panel is not pinned: scrolling away takes it off screen.
-                    await ev(p, `window.scrollTo(0, 900)`);
-                    await settle(p, 450);
-                    const away = await ev(p, `document.querySelector('.ovv-timeline-fold').getBoundingClientRect().bottom < 0`);
-                    assert.strictEqual(away, true, `${route} ${name} ${theme}: the fold scrolls away with the page (not pinned)`);
-                    await p.close();
-                    await context.dispose();
-                    console.log(`ok ${route} ${name} ${theme} (${width}x${height})`);
-                }
+                    process.stdout.write(`ok ${label}: actual hover/touch and Fullscreen→Seek in both states\n`);
+                } finally { await ctx.close(); }
             }
         }
-        console.log('watch-timeline-fold-chrome: hover/touch previews paint above the player and Tab parks on seek controls across routes, viewports and themes; fold never pinned — passed');
     } finally {
-        if (browser) await browser.close().catch(() => {});
-        server.close();
-        try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* */ }
+        if (browser) await browser.close();
+        if (front) await front.close();
+        await app.close();
     }
-    process.exit(0);
-})().catch((e) => { console.error(e); process.exit(1); });
+})().catch((error) => { process.stderr.write(`${error.stack || error}\n`); process.exitCode = 1; });
