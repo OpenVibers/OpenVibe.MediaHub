@@ -160,6 +160,7 @@ function vreq(base, path, { method = 'GET', cookie, form, json, body, same = tru
             assert.strictEqual(page.status, 200, page.text.slice(0, 200));
             assert.ok(page.text.includes('ovv-player-wrap ovv-processing') && page.text.includes('Processing: OpenVibe.Media'), 'the processing status is shown');
             assert.ok(/class="ovv-ownerbar"[\s\S]*?data-ovv-open="manage"/.test(page.text), 'the owner Edit control is offered');
+            assert.strictEqual(String(page.headers.refresh || ''), '15', 'the processing page keeps its 15-second idle status refresh');
             assert.ok(page.text.includes('/js/video.js?v='), 'the script that opens Edit loads on the processing page');
             assert.ok(!page.text.includes('/js/comments.js?v='), 'comments wait until the video is ready');
         } finally {

@@ -492,7 +492,7 @@
 
     // Links that open a folded panel on this page (More → Manage), and the same for an address that names one.
     function openers() {
-        const open = function (id, opener) {
+        const open = function (id) {
             const d = document.getElementById(id);
             if (!d || d.tagName !== 'DETAILS') return false;
             d.open = true;
@@ -500,18 +500,116 @@
             const first = Array.prototype.find.call(d.querySelectorAll('input, textarea, select'), function (el) {
                 return el.type !== 'hidden' && !el.disabled && !el.hidden;
             });
-            if (first) setTimeout(function () {
-                // The keyboard may already have moved on (Tab into Delete, Escape back to its summary):
-                // only move focus while the opener still owns it, so the delayed move never steals focus.
-                if (!d.open || (opener && document.activeElement !== opener)) return;
-                first.focus({ preventScroll: true });
-            }, 300);
+            if (first) {
+                // The keyboard or pointer may move focus before the panel's delayed focus (Tab into Delete, Escape
+                // restoring its summary, moving focus away, or a direct-link #manage load where the body owned
+                // focus): only move focus when nothing has taken it since this open.
+                const owner = document.activeElement;
+                let moved = false;
+                const track = function () { if (document.activeElement !== owner) moved = true; };
+                document.addEventListener('focusin', track, true);
+                setTimeout(function () {
+                    document.removeEventListener('focusin', track, true);
+                    if (!d.open || moved || document.activeElement !== owner) return;
+                    first.focus({ preventScroll: true });
+                }, 300);
+            }
             return true;
         };
         document.querySelectorAll('[data-ovv-open]').forEach(function (a) {
-            a.addEventListener('click', function (e) { if (open(a.getAttribute('data-ovv-open'), a)) e.preventDefault(); });
+            a.addEventListener('click', function (e) { if (open(a.getAttribute('data-ovv-open'))) e.preventDefault(); });
         });
         if (window.location.hash.length > 1) open(window.location.hash.slice(1));
+    }
+
+    // The processing Upload page reloads itself every 15 s (the server's Refresh header) until Media finishes.
+    // Keep a draft being typed in #manage across that refresh: remember the panel's unsaved fields in sessionStorage
+    // and put them (with the panel and its focus) back when the page comes back. The draft clears when the panel
+    // closes or a form is sent; idle status reloads keep happening.
+    function manageDrafts() {
+        const d = document.getElementById('manage');
+        if (!d) return;
+        let store = null;
+        try { store = window.sessionStorage; } catch (e) { /* private mode */ }
+        if (!store) return;
+        const key = 'ovv-manage-draft:' + window.location.pathname + window.location.search;
+        const controls = function () { return Array.prototype.slice.call(d.querySelectorAll('input, textarea, select')); };
+        const editable = function (el) {
+            return Boolean(el.name) && ['hidden', 'submit', 'button', 'reset', 'file', 'image'].indexOf(el.type) === -1 && !el.disabled;
+        };
+        const actionOf = function (el) {
+            const form = el.form || (el.closest && el.closest('form'));
+            return form ? (form.getAttribute('action') || '') : '';
+        };
+        const fieldKey = function (el) {
+            return actionOf(el) + '|' + el.name + '|' + el.type + (/^(?:radio|checkbox)$/.test(el.type) ? '|' + el.value : '');
+        };
+        const find = function (wanted) {
+            const all = controls();
+            for (let i = 0; i < all.length; i++) {
+                if (editable(all[i]) && fieldKey(all[i]) === wanted) return all[i];
+            }
+            return null;
+        };
+        let activeKey = '';
+        let activeStart = null;
+        let activeEnd = null;
+        const rememberFocus = function (el) {
+            if (!el || !editable(el)) return;
+            activeKey = fieldKey(el);
+            try {
+                if (typeof el.selectionStart === 'number') { activeStart = el.selectionStart; activeEnd = el.selectionEnd; }
+                else { activeStart = null; activeEnd = null; }
+            } catch (e) { activeStart = null; activeEnd = null; }
+        };
+        const save = function (event) {
+            if (event && event.target && editable(event.target)) rememberFocus(event.target);
+            const fields = [];
+            controls().forEach(function (el) {
+                if (!editable(el)) return;
+                fields.push({ key: fieldKey(el), value: el.value, checked: Boolean(el.checked) });
+            });
+            try { store.setItem(key, JSON.stringify({ open: d.open, fields: fields, active: activeKey, start: activeStart, end: activeEnd })); } catch (e) { /* storage full */ }
+        };
+        let data = null;
+        try { data = JSON.parse(store.getItem(key) || 'null'); } catch (e) { data = null; }
+        if (data && Array.isArray(data.fields)) {
+            let restored = false;
+            data.fields.forEach(function (f) {
+                const el = find(String(f.key || ''));
+                if (!el) return;
+                if (el.type === 'radio' || el.type === 'checkbox') {
+                    if (el.checked !== Boolean(f.checked)) { el.checked = Boolean(f.checked); restored = true; }
+                } else if (el.value !== String(f.value == null ? '' : f.value)) {
+                    el.value = String(f.value == null ? '' : f.value);
+                    restored = true;
+                }
+            });
+            if (restored || data.open) {
+                if (!d.open) d.open = true;
+                const active = data.active ? find(String(data.active)) : null;
+                if (active) {
+                    active.focus({ preventScroll: true });
+                    try {
+                        if (typeof active.setSelectionRange === 'function' && typeof data.start === 'number' && typeof data.end === 'number') {
+                            active.setSelectionRange(data.start, data.end);
+                        }
+                    } catch (e) { /* not a text control */ }
+                }
+            }
+            if (data.active) { activeKey = String(data.active); activeStart = data.start; activeEnd = data.end; }
+        }
+        d.addEventListener('focusin', function (e) { rememberFocus(e.target); });
+        d.addEventListener('input', save);
+        d.addEventListener('change', save);
+        d.addEventListener('toggle', function () {
+            if (d.open) return;
+            try { store.removeItem(key); } catch (e) { /* private mode */ }
+            activeKey = '';
+        });
+        d.addEventListener('submit', function () {
+            try { store.removeItem(key); } catch (e) { /* private mode */ }
+        });
     }
 
     // The transcript follows the video (the line being said is marked and kept in view inside its panel, unless the
@@ -586,6 +684,7 @@
         tabs();
         companionScroll();
         openers();
+        manageDrafts();
 
         const video = document.querySelector('video[data-ovv-video]');
         transcript(video);

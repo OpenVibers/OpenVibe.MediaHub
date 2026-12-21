@@ -58,7 +58,7 @@ function vreq(base, p, { cookie } = {}) {
         const req = http.request({ hostname: u.hostname, port: u.port, path: u.pathname + u.search, headers: h }, (res) => {
             const chunks = [];
             res.on('data', (c) => chunks.push(c));
-            res.on('end', () => resolve({ status: res.statusCode, text: Buffer.concat(chunks).toString('utf8') }));
+            res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, text: Buffer.concat(chunks).toString('utf8') }));
         });
         req.on('error', reject);
         req.end();
@@ -152,6 +152,25 @@ function renderStatic(raw, username) {
     assert.ok(upload && upload.status === 'ready' && upload.watch_id, 'the upload fixture is ready and has a watch id');
     const uploadPath = `/watch?v=${upload.watch_id}`;
 
+    // The processing Upload page (Media still working): it keeps its 15-second self-refresh so the status updates
+    // by itself, and the owner/staff still get Edit and Delete (and now video.js, whose draft survives that refresh).
+    const processingPages = new Map();
+    {
+        const db = t.ctx.s.db;
+        await db.query("UPDATE video_uploads SET status = 'processing' WHERE id = $1", [upload.id]);
+        try {
+            for (const [role, user] of [['owner', longUser], ['staff', staff]]) {
+                const r = await vreq(t.base, uploadPath, { cookie: t.signIn(user) });
+                assert.strictEqual(r.status, 200, `server-rendered processing upload page for ${role}`);
+                assert.strictEqual(String(r.headers.refresh || ''), '15', `processing ${role} page keeps the 15-second status refresh header`);
+                assert.ok(/class="ovv-ownerbar[^"]*"[\s\S]*?data-ovv-open="manage"/.test(r.text), `processing ${role} page offers Edit`);
+                processingPages.set(`upload-processing-${role}`, renderStatic(r.text, user.username));
+            }
+        } finally {
+            await db.query("UPDATE video_uploads SET status = 'ready' WHERE id = $1", [upload.id]);
+        }
+    }
+
     const subjects = {
         alex: alex.subject,
         [LONG_USER]: longUser.subject,
@@ -169,13 +188,19 @@ function renderStatic(raw, username) {
             pages.set(`${kind}-${role}`, renderStatic(r.text, user && user.username));
         }
     }
+    for (const [key, page] of processingPages) pages.set(key, page);
 
     const server = http.createServer((req, res) => {
         const u = new URL(req.url, 'http://127.0.0.1');
         const key = u.pathname.replace(/^\//, '').split('/')[0];
         if (pages.has(key)) {
+            let html = pages.get(key).html;
+            if (u.searchParams.has('hold')) {
+                // Hold the 300 ms delayed-focus callback until the test fires it, even for a direct-link #manage load.
+                html = html.replace('</head>', `<script>window.__ovPendingTimers=[];window.__ovRealSetTimeout=window.setTimeout;window.setTimeout=function(fn,ms){if(ms===300){window.__ovPendingTimers.push(fn);return 0;}return window.__ovRealSetTimeout.apply(this,arguments);};</script></head>`);
+            }
             res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
-            return res.end(pages.get(key).html);
+            return res.end(html);
         }
         let file = null;
         if (u.pathname.startsWith('/shared/')) file = path.join(root, 'node_modules/openvibe-shared', u.pathname.slice('/shared/'.length));
@@ -195,6 +220,7 @@ function renderStatic(raw, username) {
     let browser;
     let cases = 0;
     let interactionCases = 0;
+    let draftCases = 0;
     try {
         browser = await playwright.chromium.launch({ executablePath: CHROME, headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
         for (const theme of ['dark', 'light']) {
@@ -383,7 +409,28 @@ function renderStatic(raw, username) {
                     }
                 };
 
-                const checkKeyboard = async (label) => {
+                const waitTitleFocus = () => page.waitForFunction(() => {
+                    const d = document.getElementById('manage');
+                    return Boolean(d && d.open && document.activeElement && document.activeElement.matches('#manage input[name="title"]'));
+                }, null, { timeout: 2500 });
+                const firePending = () => page.evaluate(() => {
+                    const before = document.activeElement;
+                    const pending = window.__ovPendingTimers.splice(0);
+                    pending.forEach((fn) => fn());
+                    const a = document.activeElement;
+                    return {
+                        pending: pending.length,
+                        same: a === before,
+                        deleteSummary: a === document.querySelector('.ovv-deleter > summary'),
+                        visibility: a === document.querySelector('.ovv-vis-link'),
+                        edit: a === document.querySelector('.ovv-ownerbar .ovv-btn--edit'),
+                        onTitle: Boolean(a && a.matches('#manage input[name="title"]')),
+                        body: a === document.body,
+                        tag: a && a.tagName,
+                    };
+                });
+
+                const checkKeyboard = async (label, key) => {
                     const focusEdit = async () => {
                         await page.evaluate(() => document.querySelector('.ovv-ownerbar .ovv-btn--edit').focus());
                         assert.strictEqual(await page.evaluate(() => document.activeElement === document.querySelector('.ovv-ownerbar .ovv-btn--edit')), true, `${label}: Edit takes focus`);
@@ -397,17 +444,14 @@ function renderStatic(raw, username) {
                     // revocation input (Upload's form starts with <input type="hidden" name="aud_rev">).
                     await focusEdit();
                     await page.keyboard.press('Enter');
-                    await page.waitForFunction(() => {
-                        const d = document.getElementById('manage');
-                        return Boolean(d && d.open && document.activeElement && document.activeElement.matches('#manage input[name="title"]'));
-                    }, null, { timeout: 2500 });
+                    await waitTitleFocus();
                     const opened = await focusedName();
                     assert.deepStrictEqual([opened.name, opened.type, opened.hidden], ['title', 'text', false], `${label}: Edit skips the hidden input and focuses the title field`);
                     await page.evaluate(() => { document.getElementById('manage').open = false; });
 
                     // Hold Edit's 300 ms delayed focus callback so the rapid keyboard moves below happen before it.
                     // Running the pending callback after the focus moves is the regression: the callback must only
-                    // move focus while Edit still owns it.
+                    // move focus while nothing has taken focus since Edit opened.
                     await page.evaluate(() => {
                         window.__ovPendingTimers = [];
                         window.__ovRealSetTimeout = window.setTimeout;
@@ -423,15 +467,22 @@ function renderStatic(raw, username) {
                     await page.keyboard.press('Enter');
                     await page.keyboard.press('Tab');
                     assert.strictEqual((await focusedName()).deleteSummary, true, `${label}: rapid Tab reaches the Delete summary`);
-                    const rapid = await page.evaluate(() => {
-                        const pending = window.__ovPendingTimers.splice(0);
-                        pending.forEach((fn) => fn());
-                        const a = document.activeElement;
-                        return { pending: pending.length, deleteSummary: a === document.querySelector('.ovv-deleter > summary'), onTitle: Boolean(a && a.matches('#manage input[name="title"]')) };
-                    });
+                    const rapid = await firePending();
                     assert.ok(rapid.pending > 0, `${label}: Edit scheduled its delayed focus`);
                     assert.strictEqual(rapid.deleteSummary, true, `${label}: delayed Edit focus leaves the Delete summary focused`);
+                    assert.strictEqual(rapid.same, true, `${label}: delayed Edit focus left focus untouched`);
                     assert.strictEqual(rapid.onTitle, false, `${label}: delayed Edit focus did not steal focus to the title field`);
+                    await page.evaluate(() => { document.getElementById('manage').open = false; });
+
+                    // Moving focus away before the delay (the visibility chip): the pending focus stays where it went.
+                    await focusEdit();
+                    await page.keyboard.press('Enter');
+                    await page.evaluate(() => document.querySelector('.ovv-vis-link').focus());
+                    const moved = await firePending();
+                    assert.ok(moved.pending > 0, `${label}: Edit scheduled its delayed focus before moving focus away`);
+                    assert.strictEqual(moved.visibility, true, `${label}: moving focus away keeps focus on the visibility chip`);
+                    assert.strictEqual(moved.same, true, `${label}: delayed Edit focus left the moved focus in place`);
+                    assert.strictEqual(moved.onTitle, false, `${label}: delayed Edit focus did not steal moved focus`);
                     await page.evaluate(() => { document.getElementById('manage').open = false; });
 
                     // Escape inside Delete before the delay: Enter opens Delete, Tab reaches the confirmation, and
@@ -452,16 +503,123 @@ function renderStatic(raw, username) {
                         const d = document.querySelector('.ovv-deleter');
                         return Boolean(d && !d.open && document.activeElement === d.querySelector('summary'));
                     }, null, { timeout: 2000 });
-                    const escaped = await page.evaluate(() => {
-                        const pending = window.__ovPendingTimers.splice(0);
-                        pending.forEach((fn) => fn());
-                        window.setTimeout = window.__ovRealSetTimeout;
-                        const a = document.activeElement;
-                        return { pending: pending.length, deleteSummary: a === document.querySelector('.ovv-deleter > summary'), onTitle: Boolean(a && a.matches('#manage input[name="title"]')) };
-                    });
+                    const escaped = await firePending();
                     assert.ok(escaped.pending > 0, `${label}: Edit scheduled its delayed focus before Escape`);
                     assert.strictEqual(escaped.deleteSummary, true, `${label}: Escape restores the Delete summary and keeps it focused past the Edit delay`);
+                    assert.strictEqual(escaped.same, true, `${label}: delayed Edit focus left the restored Delete summary in place`);
                     assert.strictEqual(escaped.onTitle, false, `${label}: delayed Edit focus did not steal the restored Delete summary`);
+                    await page.evaluate(() => { if (window.__ovRealSetTimeout) window.setTimeout = window.__ovRealSetTimeout; });
+
+                    // A direct-link #manage load (no Edit click): the panel opens and, if nothing takes focus, the title
+                    // settles focused after the delay.
+                    await page.goto(`${origin}/${key}?direct=1#manage`, { waitUntil: 'domcontentloaded', timeout: 15000 });
+                    await waitTitleFocus();
+                    const directSettled = await focusedName();
+                    assert.deepStrictEqual([directSettled.name, directSettled.type, directSettled.hidden], ['title', 'text', false], `${label}: direct-link #manage settles focus on the title field`);
+
+                    // Direct-link #manage with a pending callback, then rapid Tab: the Tab target keeps focus.
+                    await page.goto(`${origin}/${key}?hold=1#manage`, { waitUntil: 'domcontentloaded', timeout: 15000 });
+                    await page.waitForFunction(() => {
+                        const d = document.getElementById('manage');
+                        return Boolean(d && d.open && window.__ovPendingTimers && window.__ovPendingTimers.length);
+                    }, null, { timeout: 2500 });
+                    await page.keyboard.press('Tab');
+                    const directTab = await page.evaluate(() => {
+                        const a = document.activeElement;
+                        return { notBody: Boolean(a && a !== document.body), title: Boolean(a && a.matches('#manage input[name="title"]')) };
+                    });
+                    assert.ok(directTab.notBody && !directTab.title, `${label}: direct-link rapid Tab lands on a control (${JSON.stringify(directTab)})`);
+                    const directRapid = await firePending();
+                    assert.ok(directRapid.pending > 0, `${label}: direct-link #manage scheduled its delayed focus`);
+                    assert.strictEqual(directRapid.same, true, `${label}: direct-link delayed focus leaves the Tab target focused`);
+                    assert.strictEqual(directRapid.onTitle, false, `${label}: direct-link delayed focus did not steal focus to the title field`);
+
+                    // Direct-link #manage, moving focus away before the delay: the moved-to control keeps focus.
+                    await page.goto(`${origin}/${key}?hold=2#manage`, { waitUntil: 'domcontentloaded', timeout: 15000 });
+                    await page.waitForFunction(() => {
+                        const d = document.getElementById('manage');
+                        return Boolean(d && d.open && window.__ovPendingTimers && window.__ovPendingTimers.length);
+                    }, null, { timeout: 2500 });
+                    await page.evaluate(() => document.querySelector('.ovv-vis-link').focus());
+                    const directMoved = await firePending();
+                    assert.ok(directMoved.pending > 0, `${label}: direct-link #manage scheduled its delayed focus before moving focus away`);
+                    assert.strictEqual(directMoved.visibility, true, `${label}: direct-link moving focus away keeps the visibility chip focused`);
+                    assert.strictEqual(directMoved.same, true, `${label}: direct-link delayed focus left moved focus in place`);
+                    assert.strictEqual(directMoved.onTitle, false, `${label}: direct-link delayed focus did not steal moved focus`);
+
+                    // Direct-link #manage, Escape inside Delete before the delay: the restored Delete summary keeps focus.
+                    await page.goto(`${origin}/${key}?hold=3#manage`, { waitUntil: 'domcontentloaded', timeout: 15000 });
+                    await page.waitForFunction(() => {
+                        const d = document.getElementById('manage');
+                        return Boolean(d && d.open && window.__ovPendingTimers && window.__ovPendingTimers.length);
+                    }, null, { timeout: 2500 });
+                    await page.evaluate(() => document.querySelector('.ovv-deleter > summary').focus());
+                    await page.keyboard.press('Enter');
+                    await page.waitForFunction(() => document.querySelector('.ovv-deleter').open === true, null, { timeout: 2000 });
+                    await page.keyboard.press('Tab');
+                    const directDeleteTab = await page.evaluate(() => {
+                        const a = document.activeElement;
+                        return { inDelete: Boolean(a && a.closest('.ovv-deleter')), text: a ? a.textContent.trim() : '' };
+                    });
+                    assert.ok(directDeleteTab.inDelete && /Delete for good/.test(directDeleteTab.text), `${label}: direct-link Delete confirmation is reachable (${directDeleteTab.text})`);
+                    await page.keyboard.press('Escape');
+                    await page.waitForFunction(() => {
+                        const d = document.querySelector('.ovv-deleter');
+                        return Boolean(d && !d.open && document.activeElement === d.querySelector('summary'));
+                    }, null, { timeout: 2000 });
+                    const directEscape = await firePending();
+                    assert.ok(directEscape.pending > 0, `${label}: direct-link #manage scheduled its delayed focus before Escape`);
+                    assert.strictEqual(directEscape.deleteSummary, true, `${label}: direct-link Escape restores the Delete summary and keeps it focused`);
+                    assert.strictEqual(directEscape.same, true, `${label}: direct-link delayed focus left the restored Delete summary in place`);
+                    assert.strictEqual(directEscape.onTitle, false, `${label}: direct-link delayed focus did not steal the restored Delete summary`);
+                };
+
+                const checkProcessingDraft = async (label, key) => {
+                    await page.goto(`${origin}/${key}`, { waitUntil: 'domcontentloaded', timeout: 15000 });
+                    await page.evaluate(() => { try { sessionStorage.clear(); } catch { /* storage */ } });
+                    await page.evaluate(() => document.querySelector('.ovv-ownerbar .ovv-btn--edit').focus());
+                    await page.keyboard.press('Enter');
+                    await waitTitleFocus();
+                    const draftTitle = `Draft ${label}`;
+                    const draftDescription = `Unsaved description for ${label}`;
+                    await page.evaluate(({ title, description }) => {
+                        const titleInput = document.querySelector('#manage input[name="title"]');
+                        const descriptionInput = document.querySelector('#manage textarea[name="description"]');
+                        titleInput.focus();
+                        titleInput.value = title;
+                        titleInput.dispatchEvent(new Event('input', { bubbles: true }));
+                        descriptionInput.value = description;
+                        descriptionInput.dispatchEvent(new Event('input', { bubbles: true }));
+                        titleInput.focus();
+                        titleInput.setSelectionRange(2, 5);
+                        titleInput.dispatchEvent(new Event('input', { bubbles: true }));
+                    }, { title: draftTitle, description: draftDescription });
+                    // The server still reloads this page every 15 s; a reload must keep the open editor and its drafts.
+                    await page.reload({ waitUntil: 'domcontentloaded', timeout: 15000 });
+                    await page.waitForFunction((title) => {
+                        const d = document.getElementById('manage');
+                        return Boolean(d && d.open && d.querySelector('input[name="title"]').value === title);
+                    }, draftTitle, { timeout: 3000 });
+                    const restored = await page.evaluate(() => {
+                        const d = document.getElementById('manage');
+                        const titleInput = d.querySelector('input[name="title"]');
+                        const descriptionInput = d.querySelector('textarea[name="description"]');
+                        const a = document.activeElement;
+                        return {
+                            open: d.open,
+                            title: titleInput.value,
+                            description: descriptionInput.value,
+                            focusedTitle: a === titleInput,
+                            start: a === titleInput ? a.selectionStart : null,
+                            end: a === titleInput ? a.selectionEnd : null,
+                        };
+                    });
+                    assert.strictEqual(restored.open, true, `${label}: the processing refresh reopens the working editor`);
+                    assert.strictEqual(restored.title, draftTitle, `${label}: the title draft survives the processing refresh`);
+                    assert.strictEqual(restored.description, draftDescription, `${label}: the description draft survives the processing refresh`);
+                    assert.strictEqual(restored.focusedTitle, true, `${label}: the draft field keeps focus after the processing refresh`);
+                    assert.deepStrictEqual([restored.start, restored.end], [2, 5], `${label}: the caret stays in its draft field across the processing refresh`);
+                    await page.evaluate(() => { try { sessionStorage.clear(); } catch { /* storage */ } });
                 };
 
                 for (const kind of KINDS) {
@@ -487,7 +645,7 @@ function renderStatic(raw, username) {
                                 assert.ok(m.owner.top < m.title.bottom && m.owner.bottom > m.title.top, `${label}: short title and controls share the title line`);
                                 assert.ok(m.owner.top < m.titleLine.top + 8, `${label}: controls sit on the title line (top ${m.owner.top}, line top ${m.titleLine.top})`);
                             }
-                            await checkKeyboard(label);
+                            await checkKeyboard(label, key);
                             interactionCases++;
                         } else {
                             assertNoControls(m, label);
@@ -495,12 +653,18 @@ function renderStatic(raw, username) {
                         assertBadgeAndByline(m, label, { kind, role, longName: kind === 'upload' });
                     }
                 }
+                for (const role of ['owner', 'staff']) {
+                    const key = `upload-processing-${role}`;
+                    await checkProcessingDraft(`${theme} ${width} ${key}`, key);
+                    draftCases++;
+                }
                 await ctx.close();
             }
         }
         assert.strictEqual(cases, 48, 'all 48 mounted Chromium cases ran (3 kinds x 4 roles x 2 widths x 2 themes)');
         assert.strictEqual(interactionCases, 24, 'all 24 owner/staff keyboard interaction cases ran');
-        process.stdout.write('watch-owner-title-row-chrome: 48 cases measured in Chrome — recordings, clips and uploads x owner/staff/member/guest x 390/1280 px x dark/light; controls, hat+badge inline without overlap; 24 keyboard cases: Edit focuses title (skips hidden input), Tab reaches Delete confirmation and Escape restores focus\n');
+        assert.strictEqual(draftCases, 8, 'all 8 processing-draft refresh cases ran (owner/staff x 2 widths x 2 themes)');
+        process.stdout.write('watch-owner-title-row-chrome: 48 cases measured in Chrome — recordings, clips and uploads x owner/staff/member/guest x 390/1280 px x dark/light; controls, hat+badge inline without overlap; 24 keyboard cases (click and direct-link #manage: settled focus, rapid Tab, Escape, moving focus away); 8 processing-draft refresh cases (owner/staff x 390/1280 x dark/light)\n');
     } finally {
         if (browser) await browser.close().catch(() => {});
         server.close();
