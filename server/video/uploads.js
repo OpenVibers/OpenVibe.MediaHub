@@ -84,20 +84,30 @@ function createUploads({ s, media, config, log = console, events = null, sharing
 
     /**
      * The first time an upload is public, ready and active, published_at is set and mediahub.video.published written in
-     * the same transaction (once: private and public again does not repeat it).
+     * the same transaction (once: private and public again does not repeat it). The decision is re-read under the row
+     * locks at the write: the Shares audience (shares row first, matching Sharing's update lock order) is authoritative
+     * over the legacy visibility column, and a concurrent narrowing, hiding or removal before this transaction commits
+     * prevents the publication receipt and event.
      */
     async function maybePublished(row) {
-        if (!events || !row || row.published_at || row.status !== 'ready' || row.state !== 'active' || row.visibility !== 'public') return row;
+        if (!events || !row || row.published_at) return row;
         const at = s.iso();
         return await s.tx(async () => {
-            const r = await s.db.maybe('UPDATE video_uploads SET published_at = $2 WHERE id = $1 AND published_at IS NULL RETURNING *', [row.id, at]);
+            // Lock the share row first, then the upload row: SDK Sharing's audience change holds the share row and
+            // its hook updates video_uploads next, so the same order serializes without a deadlock.
+            const share = await s.db.maybe("SELECT audience FROM shares WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1 FOR UPDATE", [String(row.id)]);
+            const current = await s.db.maybe('SELECT * FROM video_uploads WHERE id = $1 FOR UPDATE', [row.id]);
+            if (!current) return row;
+            const audience = share ? share.audience : current.visibility;
+            if (current.status !== 'ready' || current.state !== 'active' || audience !== 'public') return current;
+            const r = await s.db.maybe('UPDATE video_uploads SET published_at = $2 WHERE id = $1 AND published_at IS NULL RETURNING *', [current.id, at]);
             if (r) {
                 // The public event card and the HTTP feed's publication ledger commit together, so a video
                 // that was only ever seen through Events is still withdrawn if it leaves before the first GET.
                 await s.db.query('INSERT INTO video_feed_publications (source_id) VALUES ($1) ON CONFLICT (source_id) DO NOTHING', [r.id]);
                 await events.videoPublished(r, at);
             }
-            return r || row;
+            return r || current;
         });
     }
 

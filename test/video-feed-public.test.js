@@ -82,7 +82,7 @@ const WATCH = ['wVideo00001', 'wVideo00002', 'wVideo00003', 'wVideo00004', 'wVid
         assert.strictEqual(r.status, 200, r.text);
         assert.strictEqual(r.headers['content-type'], 'application/json; charset=utf-8');
         assert.strictEqual(r.headers['access-control-allow-origin'], '*');
-        assert.strictEqual(r.headers['cache-control'], 'public, max-age=60');
+        assert.strictEqual(r.headers['cache-control'], 'public, no-cache', 'GET 200 requires revalidation before reuse');
         assert.strictEqual(r.headers['x-content-type-options'], 'nosniff');
         assert.ok(r.headers.etag, 'response has an ETag');
         const body = r.json();
@@ -110,8 +110,17 @@ const WATCH = ['wVideo00001', 'wVideo00002', 'wVideo00003', 'wVideo00004', 'wVid
         const cached = await feed('?limit=50', { 'If-None-Match': r.headers.etag });
         assert.strictEqual(cached.status, 304, 'matching If-None-Match revalidates with 304');
         assert.strictEqual(cached.text, '');
+        assert.strictEqual(cached.headers['cache-control'], 'public, no-cache', 'GET 304 requires revalidation before reuse');
         const weak = await feed('?limit=50', { 'If-None-Match': `W/${r.headers.etag}` });
         assert.strictEqual(weak.status, 304, 'weak validator matches too');
+        const head = await feed('?limit=50', {}, 'HEAD');
+        assert.strictEqual(head.status, 200);
+        assert.strictEqual(head.text, '');
+        assert.strictEqual(head.headers['cache-control'], 'public, no-cache', 'HEAD 200 requires revalidation before reuse');
+        const headCached = await feed('?limit=50', { 'If-None-Match': head.headers.etag }, 'HEAD');
+        assert.strictEqual(headCached.status, 304);
+        assert.strictEqual(headCached.text, '');
+        assert.strictEqual(headCached.headers['cache-control'], 'public, no-cache', 'HEAD 304 requires revalidation before reuse');
 
         const one = await feed('?limit=1');
         assert.deepStrictEqual(one.json().items.map((x) => x.id), [newer], 'limit bounds the page');
@@ -134,6 +143,16 @@ const WATCH = ['wVideo00001', 'wVideo00002', 'wVideo00003', 'wVideo00004', 'wVid
         assert.strictEqual(cached.status, 200, 'withdrawal changes the ETag, so the old validator never answers 304');
         assert.deepStrictEqual(cached.json().items.map((x) => x.id), [c, a]);
         assert.deepStrictEqual(cached.json().withdrawn, [{ id: b, type: 'video' }]);
+        assert.strictEqual(cached.headers['cache-control'], 'public, no-cache', 'GET withdrawal (200) cannot be reused for 60 seconds');
+        const withdrawnHead = await feed('?limit=3', {}, 'HEAD');
+        assert.strictEqual(withdrawnHead.status, 200);
+        assert.strictEqual(withdrawnHead.headers['cache-control'], 'public, no-cache', 'HEAD withdrawal (200) cannot be reused for 60 seconds');
+        const withdrawn304 = await feed('?limit=3', { 'If-None-Match': cached.headers.etag });
+        assert.strictEqual(withdrawn304.status, 304);
+        assert.strictEqual(withdrawn304.headers['cache-control'], 'public, no-cache', 'GET 304 after withdrawal requires revalidation');
+        const withdrawnHead304 = await feed('?limit=3', { 'If-None-Match': cached.headers.etag }, 'HEAD');
+        assert.strictEqual(withdrawnHead304.status, 304);
+        assert.strictEqual(withdrawnHead304.headers['cache-control'], 'public, no-cache', 'HEAD 304 after withdrawal requires revalidation');
         const afterHide = cached.headers.etag;
         const narrow = await feed('?limit=1');
         assert.deepStrictEqual(narrow.json().items.map((x) => x.id), [c]);

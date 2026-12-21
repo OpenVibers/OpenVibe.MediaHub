@@ -278,7 +278,9 @@ function createVideoFeedHandler({ s, config = {}, log = console, now } = {}) {
         sortItems(restored);
         const body = JSON.stringify({ site: SITE, site_name: cleanText(SITE_NAME, 40) || SITE, items, withdrawn, restored });
         const tag = `"${crypto.createHash('sha1').update(body).digest('base64url').slice(0, 27)}"`;
-        res.set({ 'Cache-Control': 'public, max-age=60', ETag: tag });
+        // Withdrawals must reach readers as soon as they happen: a cached GET/HEAD or 304 may only be reused after
+        // revalidation (no-cache keeps the ETag validator and 304 responses while never allowing stale reuse).
+        res.set({ 'Cache-Control': 'public, no-cache', ETag: tag });
         const inm = String((req.get && req.get('if-none-match')) || '').replace(/^W\//, '');
         if (inm && inm === tag) return res.status(304).end();
         const generated = typeof now === 'function' ? new Date(Number(now()) || Date.now()).toISOString()
