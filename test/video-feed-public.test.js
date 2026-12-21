@@ -175,14 +175,19 @@ const WATCH = ['wVideo00001', 'wVideo00002', 'wVideo00003', 'wVideo00004', 'wVid
         assert.deepStrictEqual(aged.json().restored, []);
         assert.ok(!aged.text.includes(a));
 
-        await db.query('ALTER TABLE video_feed_publications RENAME TO video_feed_publications_gone');
+        // Simulate a database failure without DDL: the app role cannot rename tables on hosted PostgreSQL.
+        const origMany = db.many;
+        db.many = async function failingRead(sql, params) {
+            if (typeof sql === 'string' && sql.includes('FROM video_uploads')) throw new Error('database down');
+            return await origMany.call(db, sql, params);
+        };
         try {
             const down = await feed('?limit=50');
             assert.strictEqual(down.status, 503);
             assert.strictEqual(down.headers['cache-control'], 'no-store');
             assert.deepStrictEqual(down.json(), { error: 'The list is not available right now', code: 'feed.unavailable' });
         } finally {
-            await db.query('ALTER TABLE video_feed_publications_gone RENAME TO video_feed_publications');
+            db.many = origMany;
         }
     });
 
