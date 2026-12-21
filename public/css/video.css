@@ -848,7 +848,13 @@ html[data-ov-motion=off] .ovv-stat:hover{transform: none}
 }
 
 /* The owner's Delete in More: a quiet button, a red one inside its question. */
+/* V5 (owner phone notes, 12-20): that question is a destructive sheet — a red edge and a red glow, so it
+   never reads as just another pop-up and nobody taps through it by habit. Scoped to the deleter; every other
+   pop-up keeps the neutral panel. Theme tokens only, so the glow follows dark and light. */
 .ovv-deleter > summary { color: var(--danger-text, var(--danger, #f87171)); }
+.ovv-deleter .ovv-pop-panel { border-color: color-mix(in srgb, var(--danger, #ef4444) 60%, transparent); box-shadow: 0 0 0 1px color-mix(in srgb, var(--danger, #ef4444) 45%, transparent), 0 0 28px color-mix(in srgb, var(--danger, #ef4444) 35%, transparent), 0 18px 48px rgba(0, 0, 0, .45); }
+.ovv-deleter .ovv-pop-title { display: flex; align-items: center; gap: 8px; color: var(--danger-text, var(--danger, #f87171)); }
+.ovv-deleter .ovv-pop-title i { display: grid; place-items: center; flex: none; width: 20px; height: 20px; font-size: 20px; }
 .ovv-deleter .ovv-pop-panel form { margin-top: 10px; }
 .ovv-deleter .ovv-pop-panel .ovv-btn--danger { width: 100%; justify-content: center; }
 
