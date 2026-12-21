@@ -57,8 +57,8 @@ function vreq(base, p, { cookie } = {}) {
         assert.ok(css.includes('.ovv-timeline-fold.is-folded .ovtl-controls'), 'folded hides the round-button row');
         assert.ok(css.includes('.ovv-timeline-fold.is-folded .ovtl-trackwrap { padding-top: 10px; }'), 'folded is the slim height');
         assert.ok(css.includes('.ovv-timeline-toggle'), 'the fold button is styled');
-        assert.ok(css.includes('.ovv-timeline-fold { position: relative; z-index: 31; }'), 'the fold carries the stacking context (z-index 31 > player 30) that lifts its preview clear — a preview-only z-index is trapped by the flex items');
-        assert.ok(css.includes('.ovv-timelinebar .ovtl-preview { z-index: 31; }'), 'the seek preview paints above the sticky player, so it is never covered at 390px');
+        assert.doesNotMatch(css, /\.ovv-timeline-fold\s*\{[^}]*z-index/, 'the fold row never stacks over the player');
+        assert.ok(css.includes('.ovv-timelinebar .ovtl-preview { z-index: 31; pointer-events: none; }'), 'only the non-interactive preview floats above the player');
         assert.ok(css.includes('scroll-margin-top: calc(var(--ovnav-real-h, 52px) + 56.25vw + 16px)'), 'focused fold controls park below the pinned player on tall phones');
         const page = await vreq(t.base, '/v/101', { cookie: t.signIn(kim) });
         assert.strictEqual(page.status, 200, page.text.slice(0, 200));

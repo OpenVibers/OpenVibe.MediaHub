@@ -19,6 +19,7 @@ const cases = [
     { kind: 'vod', route: '/v/101', title: 'Fold recording fixture' },
     { kind: 'clip', route: '/c/201', title: 'Fold clip fixture' },
 ];
+const labelCases = [{ kind: 'vod', route: '/v/102' }, { kind: 'clip', route: '/c/202' }];
 const viewports = [[390, 844], [390, 600], [1280, 800], [844, 390]];
 const palettes = { paper: '#faf8f5', vibe: '#0a0f1c' };
 const bytes = fs.readFileSync(path.join(__dirname, 'fixtures/vod-main.webm'));
@@ -27,6 +28,12 @@ const objects = Object.fromEntries(cases.map(({ kind, route, title }) => [kind, 
     duration_seconds: 12, start_time: 0, end_time: 12, created_at: '2026-12-20T10:00:00.000Z', is_recording: false,
     visibility: 'public', file_url: media + route, playback_url: media + route, thumbnail_url: null,
 }]));
+const timelineId = 'med_01JAB2C3D4E5F6G7H8J9K0MNP7';
+const storyboardPath = '/v1/timelines/' + timelineId;
+const labelledObjects = Object.fromEntries(labelCases.map(({ kind, route }) => [kind, {
+    ...objects[kind], id: Number(route.slice(3)), file_url: media + route, playback_url: media + route,
+    content_labels: { labels: ['18+', 'spoilers'] }, object_id: timelineId,
+}]));
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 async function fixtureFetch(url, opts) {
     const u = new URL(String(url));
@@ -34,6 +41,8 @@ async function fixtureFetch(url, opts) {
     if (u.hostname === 'live.test' || u.hostname === 'chat.test') {
         if (u.pathname === '/api/vods/101') return json({ vod: objects.vod, clips: [objects.clip] });
         if (u.pathname === '/api/clips/201') return json({ clip: objects.clip });
+        if (u.pathname === '/api/vods/102') return json({ vod: labelledObjects.vod, clips: [] });
+        if (u.pathname === '/api/clips/202') return json({ clip: labelledObjects.clip });
         if (u.pathname === '/api/vods') return json({ vods: [objects.vod], hasMore: false });
         if (u.pathname === '/api/clips') return json({ clips: [objects.clip], hasMore: false });
         if (u.pathname.endsWith('/memories')) return json({ memories: [] });
@@ -65,7 +74,16 @@ async function preflight(base) {
         assert.match(html, /<\/div><div class="ovv-timeline-fold is-folded"><button[^>]*data-ovv-timeline-toggle[^>]*aria-expanded="false"/,
             `${route} serves the real collapsed fold after its player`);
     }
-    for (const asset of ['/shared/player.js', '/shared/theme-loader.js', '/shared/ov-timeline.js', '/js/video-timeline.js', '/css/video.css']) {
+    for (const { route } of labelCases) {
+        const res = await fetch(base + route, { redirect: 'manual' });
+        const html = await res.text();
+        assert.equal(res.status, 200, route + ': mounted labelled watch');
+        const mark = html.match(/class="ovv-player-wrap" data-ov-labels="([^"]+)"[^>]*data-ov-labels-opened>/);
+        assert.deepEqual(mark?.[1].split(',').sort(), ['18+', 'spoilers'], route + ': actual player labels');
+        assert.ok(html.includes('data-ovv-frames-url="' + media + storyboardPath + '"'), route + ': the sibling is wired to the synthetic storyboard');
+    }
+    for (const asset of ['/shared/player.js', '/shared/theme-loader.js', '/shared/ov-labels.js', '/shared/ov-gate.js',
+        '/shared/ov-timeline.js', '/js/video-timeline.js', '/css/video.css']) {
         const res = await fetch(base + asset);
         assert.equal(res.status, 200, asset);
         assert.ok((await res.text()).length > 100, `${asset} is served`);
@@ -87,6 +105,9 @@ const foldSel = '.ovv-timeline-fold';
 const toggleSel = '.ovv-timeline-toggle';
 const trackSel = '.ovv-timelinebar .ovtl-track[role="slider"]';
 const previewSel = '.ovv-timelinebar .ovtl-preview';
+const thumbSel = previewSel + ' .ovtl-thumb';
+const playerSel = '.ovv-player-wrap';
+const harmlessFrame = '<svg xmlns="http://www.w3.org/2000/svg" width="160" height="90"><rect width="160" height="90" fill="#123456"/></svg>';
 async function usable(locator, label) {
     const g = await locator.evaluate((el) => {
         const r = el.getBoundingClientRect(), hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
@@ -111,7 +132,7 @@ async function keyboard(page, folded, label) {
     await usable(page.locator(trackSel), label + ' seek');
     assert.equal(await page.locator('.ovv-timelinebar .ovtl-controls').isVisible(), !folded, label);
 }
-async function preview(page, cdp, touch, label) {
+async function preview(page, cdp, touch, label, frame = null) {
     const track = page.locator(trackSel);
     await track.scrollIntoViewIfNeeded();
     const box = await track.boundingBox();
@@ -128,6 +149,11 @@ async function preview(page, cdp, touch, label) {
             const el = document.querySelector(s + '.is-show');
             return el && Number(getComputedStyle(el).opacity) >= 0.99;
         }, previewSel);
+        if (frame !== null) {
+            const painted = await page.locator(thumbSel).evaluate((el) => getComputedStyle(el).backgroundImage);
+            if (frame) assert.match(painted, /solid-fixture[.]svg/, label + ': allowed inert frame is painted');
+            else assert.equal(painted, 'none', label + ': the preview only shows the timestamp');
+        }
         assert.ok(await page.locator(previewSel).evaluate((el) => {
             const r = el.getBoundingClientRect(), p = document.querySelector('.ovv-player-wrap').getBoundingClientRect();
             const left = Math.max(r.left, p.left, 0), right = Math.min(r.right, p.right, innerWidth);
@@ -147,6 +173,90 @@ async function preview(page, cdp, touch, label) {
         else await page.mouse.move(1, 1);
     }
     await page.waitForFunction((s) => !document.querySelector(s + '.is-show'), previewSel);
+}
+// The previous 31-layer row could sit right on top of the native hit targets as the
+// fold scrolled under the pinned player. Verify actual overlap and hit routing, not z-index strings.
+async function playerHits(page, label) {
+    const play = playerSel + ' .ov-player-play', full = playerSel + ' .ov-player-full';
+    const original = await page.evaluate(() => scrollY);
+    try {
+        for (const sel of [play, full]) {
+            const point = await page.locator(sel).evaluate(async (button, foldSel) => {
+                const fold = document.querySelector(foldSel);
+                const player = button.closest('.ovv-player-wrap');
+                const settle = () => new Promise((r) => setTimeout(r, 380));
+                for (let i = 0; i < 4; i++) {
+                    const bounds = button.getBoundingClientRect(), f = fold.getBoundingClientRect();
+                    const y = bounds.top + bounds.height / 2;
+                    const lo = Math.max(bounds.left, f.left), hi = Math.min(bounds.right, f.right);
+                    const crosses = hi - lo > 2;
+                    const x = crosses ? (lo + hi) / 2 : bounds.left + bounds.width / 2;
+                    if (y > f.top + 1 && y < f.bottom - 1 && y > 0 && y < innerHeight) {
+                        return { x, y, aligned: true, overlap: crosses };
+                    }
+                    const margin = Math.min(f.height / 2, 10 + i * 7);
+                    window.scrollBy({ top: f.top - y + margin, behavior: 'instant' });
+                    await settle();
+                }
+                return { overlap: false, sticky: getComputedStyle(player).position };
+            }, foldSel);
+            assert.equal(point.aligned, true, label + ' scrolls the fold past ' + sel + ': ' + JSON.stringify(point));
+            if (sel === play) assert.equal(point.overlap, true, label + ': Play must be exercised through actual overlap');
+            await page.mouse.move(point.x, point.y);
+            assert.ok(await page.locator(sel).evaluate((button, p) => {
+                const hit = document.elementFromPoint(p.x, p.y);
+                return button === hit || button.contains(hit);
+            }, point), label + ' pinned control receives the pointer: ' + sel);
+        }
+    } finally {
+        await page.evaluate((y) => window.scrollTo({ top: y, behavior: 'instant' }), original);
+    }
+}
+
+async function labelMatrix(page, cdp, label, hits) {
+    const fold = page.locator(foldSel);
+    const wrap = page.locator(playerSel);
+    const locked = () => page.waitForFunction((s) => document.querySelector(s)?.getAttribute('data-ov-gate-state') === 'locked', playerSel);
+    const bothFolds = async (phase, frame) => {
+        for (const folded of [true, false]) {
+            await page.locator(toggleSel).evaluate((btn, want) => {
+                if ((btn.getAttribute('aria-expanded') === 'false') !== want) { btn.focus(); btn.click(); }
+            }, folded);
+            assert.equal(await fold.evaluate((el) => el.classList.contains('is-folded')), folded);
+            await page.locator(trackSel).focus();
+            await page.evaluate((s) => document.querySelector(s).scrollIntoView({ block: 'center', behavior: 'instant' }), trackSel);
+            for (const touch of [false, true]) await preview(page, cdp, touch, label + ' ' + phase + ' ' + folded, frame);
+        }
+    };
+    await locked();
+    // The real Shared scripts consume this inert session event and read an intercepted fixture.
+    await page.evaluate(() => document.dispatchEvent(new CustomEvent('openvibe-navbar-auth', {
+        detail: { token: 'fixture-label-session', user: { username: 'guestfixture', subject_id: 'usr_fixture_guest' } },
+    })));
+    await page.waitForFunction(() => window.OVLabels?.prefs()?.spoilers === 'blur');
+    await bothFolds('age not confirmed', false);
+    assert.equal(hits.storyboard, 0);
+    assert.equal(hits.sprite, 0);
+    await wrap.locator('.ov-gate-cover').click();
+    await page.getByRole('button', { name: 'Not now', exact: true }).click();
+    await locked();
+    assert.equal(hits.storyboard, 0);
+    await wrap.locator('.ov-gate-cover').click();
+    await page.getByRole('button', { name: /Yes, I.m 18 or older/ }).click();
+    await page.waitForFunction((s) => document.querySelector(s)?.getAttribute('data-ov-labels-state') === 'blur', playerSel);
+    await bothFolds('age confirmed but label not shown', false);
+    assert.equal(hits.storyboard, 0);
+    assert.equal(hits.sprite, 0);
+    await wrap.locator('.ov-labels-gate').click();
+    await page.waitForFunction((s) => document.querySelector(s)?.getAttribute('data-ov-labels-state') === 'shown', playerSel);
+    await page.waitForFunction((url) => performance.getEntriesByType('resource').some((e) => e.name.endsWith(url)), '/solid-fixture.svg');
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    assert.ok(hits.storyboard >= 1 && hits.sprite >= 1, label + ': synthetic storyboard fetched after consent');
+    await bothFolds('age confirmed and label shown', true);
+    await page.evaluate(() => window.OVGate.forget('adult'));
+    await locked();
+    await bothFolds('age confirmation cleared', false);
+    process.stdout.write('ok ' + label + ': both input modes in both fold states match the existing age and label gate\n');
 }
 async function inFlow(fold, label) {
     const g = await fold.evaluate(async (el) => {
@@ -211,10 +321,63 @@ async function inFlow(fold, label) {
                         const state = `${label} ${folded ? 'folded' : 'expanded'}`;
                         assert.equal(await fold.evaluate((el) => el.classList.contains('is-folded')), folded, state);
                         await keyboard(page, folded, state);
+                        if (width === 390 && height > 640) await playerHits(page, state);
                         for (const touch of [false, true]) await preview(page, cdp, touch, state);
                         if (folded) await page.locator(toggleSel).press('Enter');
                     }
                     process.stdout.write(`ok ${label}: actual hover/touch and Fullscreen→Seek in both states\n`);
+                } finally { await ctx.close(); }
+            }
+        }
+        // Separate synthetic IDs keep the real Live detail cache from sharing labelled and plain fixtures.
+        for (const { kind, route } of labelCases) for (const width of [390, 1280]) {
+            for (const [theme, color] of Object.entries(palettes)) {
+                const label = kind + ' labelled ' + width + ' ' + theme;
+                const hits = { storyboard: 0, sprite: 0 };
+                const ctx = await browser.newContext({ viewport: { width, height: 844 }, hasTouch: true, serviceWorkers: 'block' });
+                try {
+                    await ctx.addCookies([{ name: 'ov_theme_id', value: theme, url: front.base }]);
+                    await ctx.addInitScript((id) => {
+                        localStorage.setItem('ov_theme', JSON.stringify({ id }));
+                        localStorage.setItem('ov_display', JSON.stringify({ seasonal: 'off', scheme: 'manual', motion: 'off', at: Date.now() }));
+                        // Keep these account responses in the fixture, even before a synthetic session has a base URL.
+                        const real = window.fetch.bind(window);
+                        window.fetch = (input, options) => {
+                            const path = new URL(input instanceof Request ? input.url : String(input), location.href).pathname;
+                            if (path === '/api/v1/me/label-prefs' || path.startsWith('/api/v1/me/confirmations')) {
+                                return Promise.resolve(new Response(JSON.stringify({ prefs: { spoilers: 'blur' }, confirmations: {} })));
+                            }
+                            return real(input, options);
+                        };
+                    }, theme);
+                    await ctx.route('**/*', (i) => {
+                        const req = i.request(), u = new URL(req.url());
+                        const cors = { 'access-control-allow-origin': req.headers().origin || '*',
+                            'access-control-allow-headers': 'Authorization, Content-Type', 'access-control-allow-methods': 'GET, PUT, DELETE, OPTIONS' };
+                        if (u.origin === front.base) return i.continue();
+                        if (u.origin === media && labelCases.some((item) => item.route === u.pathname)) return fakeMedia(i);
+                        if (u.origin === media && u.pathname === storyboardPath) return i.fulfill({
+                            status: 200, headers: cors, json: { ranges: [{ from_ms: 0, to_ms: 12000 }], thumbnails: { vtt_url: storyboardPath + '/fixture.vtt' } },
+                        });
+                        if (u.origin === media && u.pathname === storyboardPath + '/fixture.vtt') {
+                            hits.storyboard++;
+                            return i.fulfill({ status: 200, headers: cors, contentType: 'text/vtt',
+                                body: 'WEBVTT\n\n00:00:00.000 --> 00:00:12.000\n' + storyboardPath + '/solid-fixture.svg#xywh=0,0,160,90\n' });
+                        }
+                        if (u.origin === media && u.pathname === storyboardPath + '/solid-fixture.svg') {
+                            hits.sprite++;
+                            return i.fulfill({ status: 200, headers: cors, contentType: 'image/svg+xml', body: harmlessFrame });
+                        }
+                        return i.abort('blockedbyclient');
+                    });
+                    const page = await ctx.newPage();
+                    page.setDefaultTimeout(8000);
+                    const cdp = await ctx.newCDPSession(page);
+                    assert.equal((await page.goto(front.base + route, { waitUntil: 'domcontentloaded' })).status(), 200, label);
+                    await page.waitForFunction(([id, bg]) => document.documentElement.getAttribute('data-theme') === id
+                        && getComputedStyle(document.documentElement).getPropertyValue('--bg-primary').trim().toLowerCase() === bg, [theme, color]);
+                    await page.waitForSelector(trackSel);
+                    await labelMatrix(page, cdp, label, hits);
                 } finally { await ctx.close(); }
             }
         }

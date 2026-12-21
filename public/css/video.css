@@ -1232,11 +1232,7 @@ html[data-ov-motion=off] .ovv-follow--pop { animation: none; }
 .ovv-timeline-fold:not(.is-folded) .ovv-timeline-toggle-t { transform: rotate(135deg); }
 .ovv-timeline-fold.is-folded .ovtl-controls, .ovv-timeline-fold.is-folded .ovtl-times { display: none; }
 .ovv-timeline-fold.is-folded .ovtl-trackwrap { padding-top: 10px; }
-/* The hover/touch preview floats above the track — and, with the fold right under the sticky player,
-   above the player too. The fold is a flex container, so its contents paint at the fold's own level:
-   only a stacking context ON THE FOLD (z-index 31, above the wrap's 30) lifts the preview clear —
-   a z-index on the preview alone is trapped inside the flex items and still loses to the player.
-   The fold box is transparent and sits below the player at rest; it only overlaps the player's
-   bottom edge while scrolling past, which is exactly when the preview must stay readable. */
-.ovv-timeline-fold { position: relative; z-index: 31; }
-.ovv-timelinebar .ovtl-preview { z-index: 31; }
+/* Keep the row in the flow and below the pinned player. Only the non-interactive
+   preview paints above it, without catching taps meant for the playback controls. */
+.ovv-timelinebar .ovtl-preview { z-index: 31; pointer-events: none; }
+.ovv-timelinebar.is-storyboard-covered .ovtl-thumb { background-image: none !important; }
