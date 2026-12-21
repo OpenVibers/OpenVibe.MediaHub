@@ -25,6 +25,7 @@ const FALLBACK_ORIGIN = 'https://openvibe.video';
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 100;
 const SCAN_CAP = 400;
+const SEND_BUDGET_MS = 5000;
 const TYPE = 'video';
 const ID_RE = /^vup_[0-9A-HJKMNP-TV-Z]{26}$/;
 const WATCH_ID_RE = /^[A-Za-z0-9_-]{11}$/;
@@ -41,22 +42,28 @@ const SELECT_PAGE = `SELECT v.id, v.owner, v.owner_username, v.title, v.descript
     FROM video_uploads v ${SHARE_JOIN}
     WHERE ${PUBLIC_WHERE}
     ORDER BY COALESCE(v.published_at, v.ready_at, v.created_at) DESC, v.id DESC LIMIT $1`;
-const TRACKED_SELECT = 'SELECT source_id, withdrawn FROM video_feed_publications ORDER BY source_id ASC';
+// Prior event publication is durable proof even if its HTTP bookkeeping row is missing.
+const TRACKED_SELECT = `SELECT source_id, withdrawn, true AS recorded FROM video_feed_publications
+    UNION ALL
+    SELECT v.id, false, false FROM video_uploads v WHERE v.published_at IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM video_feed_publications p WHERE p.source_id = v.id)
+    ORDER BY source_id ASC`;
 // One authoritative read of every candidate id (this page's snapshot plus tracked rows) decides eligibility
 // for new, tracked and restored uploads together before anything is emitted or recorded.
 const ELIGIBLE_ROWS = `SELECT v.id, v.owner, v.owner_username, v.title, v.description, v.thumbnail_url, v.views, v.watch_id,
            v.published_at, v.ready_at, v.created_at
     FROM video_uploads v ${SHARE_JOIN}
     WHERE v.id = ANY($1::text[]) AND ${PUBLIC_WHERE}`;
-const MARK_WITHDRAWN_SQL = `UPDATE video_feed_publications SET withdrawn = true
-    WHERE source_id = ANY($1::text[]) AND withdrawn = false`;
-const INSERT_PUBLICATIONS_SQL = `INSERT INTO video_feed_publications (source_id)
-    SELECT unnest($1::text[]) ON CONFLICT (source_id) DO NOTHING`;
-// Uploads that were ever published (published_at is set only on the first public ready active publication, the
-// same transaction as the public mediahub.video.published event) enter the ledger even before their first HTTP GET,
-// so an event-only card removed before the first GET is still withdrawn.
-const RECONCILE_PUBLISHED_SQL = `INSERT INTO video_feed_publications (source_id)
-    SELECT id FROM video_uploads WHERE published_at IS NOT NULL ON CONFLICT (source_id) DO NOTHING`;
+// Match the event writer and Shares: lock Shared audience before the upload. Audience changes also
+// update the upload in the same transaction, including a legacy upload acquiring its first Shares row.
+const LOCK_SHARES = `SELECT resource_id FROM shares WHERE service = 'mediahub' AND kind = 'video'
+    AND resource_id = ANY($1::text[]) ORDER BY resource_id FOR SHARE`;
+const LOCK_UPLOADS = 'SELECT id FROM video_uploads WHERE id = ANY($1::text[]) ORDER BY id FOR SHARE';
+const WRITE_RECEIPTS_SQL = `INSERT INTO video_feed_publications (source_id, withdrawn)
+    SELECT source_id, withdrawn FROM unnest($1::text[], $2::boolean[]) AS sent(source_id, withdrawn)
+    ORDER BY source_id ON CONFLICT (source_id) DO UPDATE SET withdrawn = true
+    WHERE EXCLUDED.withdrawn AND NOT video_feed_publications.withdrawn`;
+const RESPONSE_GONE = Symbol('feed response closed before delivery');
 
 /** Plain one-line text: HTML blocks and tags, control and bidi characters out, whitespace collapsed, length bounded. */
 function cleanText(value, max) {
@@ -138,16 +145,13 @@ async function list(s, { origin, mediaUrl, limit = DEFAULT_LIMIT } = {}) {
     return sortItems(items).slice(0, n);
 }
 
-/** Read the current public page, track served uploads, and reconcile withdrawals and restorations in one transaction. */
-async function serve(s, { origin = FALLBACK_ORIGIN, mediaUrl = FALLBACK_ORIGIN, limit = DEFAULT_LIMIT, witness = true } = {}) {
+/** Snapshot the public page and reconcile previously published uploads; only the HTTP body path may record it. */
+async function serve(s, { origin = FALLBACK_ORIGIN, mediaUrl = FALLBACK_ORIGIN, limit = DEFAULT_LIMIT, reply, witness = false } = {}) {
     if (!s || !s.db || typeof s.tx !== 'function' || typeof s.db.many !== 'function' || typeof s.db.query !== 'function') {
         throw new TypeError('serve: store s.tx, s.db.many and s.db.query are required');
     }
     const n = clampLimit(limit);
     return await s.tx(async () => {
-        // HEAD and other non-delivery reads do not create publication receipts. A GET reconciles every upload
-        // that was ever published into the ledger before computing withdrawals/restores.
-        if (witness) await s.db.query(RECONCILE_PUBLISHED_SQL);
         const pageRows = await s.db.many(SELECT_PAGE, [Math.min(SCAN_CAP, n * 4)]);
         const found = [];
         for (const row of Array.isArray(pageRows) ? pageRows : []) {
@@ -166,6 +170,13 @@ async function serve(s, { origin = FALLBACK_ORIGIN, mediaUrl = FALLBACK_ORIGIN, 
         // A page-snapshot row that became private/removed is not kept by the earlier snapshot, while eligible tied
         // and aged history is still ordered consistently.
         const candidateIds = [...new Set([...snapshotIds, ...trackedIds])];
+        const recorded = new Set(tracked.filter(row => row.recorded).map(row => row.source_id));
+        const first = new Set(witness ? snapshotIds.filter(id => !recorded.has(id)) : []);
+        if (first.size) {
+            // Only this bounded set can acquire a first HTTP receipt. Do not lock the entire feed history.
+            await s.db.many(LOCK_SHARES, [[...first]]);
+            await s.db.many(LOCK_UPLOADS, [[...first]]);
+        }
         let eligibleRows = [];
         if (candidateIds.length) eligibleRows = await s.db.many(ELIGIBLE_ROWS, [candidateIds]);
         const eligible = [];
@@ -211,16 +222,85 @@ async function serve(s, { origin = FALLBACK_ORIGIN, mediaUrl = FALLBACK_ORIGIN, 
         }
         sortItems(restoredItems);
 
-        // Durable state is committed before the handler can answer 304: a hidden/removed upload below the page
-        // limit changes the response body and its ETag, and the next unchanged conditional poll is the only 304.
-        if (witness && withdrawn.length) {
-            await s.db.query(MARK_WITHDRAWN_SQL, [withdrawn.map((w) => w.id)]);
-        }
-        if (witness && items.length) {
-            await s.db.query(INSERT_PUBLICATIONS_SQL, [items.map((item) => item.id)]);
-        }
-        return { items, withdrawn, restored: restoredItems };
+        const out = { items, withdrawn, restored: restoredItems };
+        if (reply) await reply(out, async (body) => {
+            const wasWithdrawn = new Set(tracked.filter(row => row.withdrawn === true).map(row => row.source_id));
+            const active = body.items.filter(item => first.has(item.id)).map(item => item.id);
+            const removed = body.withdrawn.filter(item => !wasWithdrawn.has(item.id)).map(item => item.id);
+            if (active.length || removed.length) {
+                await s.db.query(WRITE_RECEIPTS_SQL, [[...active, ...removed], [
+                    ...active.map(() => false), ...removed.map(() => true),
+                ]]);
+            }
+        });
+        return out;
     });
+}
+
+function canReply(res) {
+    return !res.headersSent && !res.writableEnded && !res.destroyed;
+}
+
+// Stage the receipts first so database errors can still return 503; keep the transaction open
+// until Node has finished sending the 200 body. A disconnect before finish rolls back.
+function sendBody(res, body) {
+    return new Promise((resolve, reject) => {
+        const settle = (error) => {
+            clearTimeout(timer);
+            res.off('finish', finish);
+            res.off('close', close);
+            res.off('error', settle);
+            if (error) reject(error); else resolve();
+        };
+        const finish = () => settle();
+        const close = () => settle(RESPONSE_GONE);
+        // A stalled socket must not hold upload/Sharing locks indefinitely.
+        const timer = setTimeout(() => { close(); res.destroy(); }, SEND_BUDGET_MS);
+        timer.unref();
+        res.once('finish', finish);
+        res.once('close', close);
+        res.once('error', settle);
+        try { res.status(200).send(body); }
+        catch (err) { settle(err); }
+    });
+}
+
+function representation(out, origin, limit) {
+    const wseen = new Set();
+    const withdrawn = [];
+    for (const w of Array.isArray(out && out.withdrawn) ? out.withdrawn : []) {
+        if (!w || w.type !== TYPE || !ID_RE.test(String(w.id || ''))) continue;
+        const key = `${w.type}:${w.id}`;
+        if (wseen.has(key)) continue;
+        wseen.add(key);
+        withdrawn.push({ id: String(w.id), type: TYPE });
+    }
+    withdrawn.sort((a, b) => a.type.localeCompare(b.type) || a.id.localeCompare(b.id));
+    const withdrawnKeys = new Set(withdrawn.map((w) => `${w.type}:${w.id}`));
+    const seen = new Set();
+    const items = [];
+    for (const x of Array.isArray(out && out.items) ? out.items : []) {
+        const it = normaliseItem(x, { origin });
+        if (!it) continue;
+        const key = `${it.type}:${it.id}`;
+        if (withdrawnKeys.has(key) || seen.has(key)) continue;
+        seen.add(key);
+        items.push(it);
+        if (items.length >= limit) break;
+    }
+    sortItems(items);
+    const restored = [];
+    const rseen = new Set();
+    for (const x of Array.isArray(out && out.restored) ? out.restored : []) {
+        const it = normaliseItem(x, { origin });
+        if (!it) continue;
+        const key = `${it.type}:${it.id}`;
+        if (withdrawnKeys.has(key) || seen.has(key) || rseen.has(key)) continue;
+        rseen.add(key);
+        restored.push(it);
+    }
+    sortItems(restored);
+    return { site: SITE, site_name: cleanText(SITE_NAME, 40) || SITE, items, withdrawn, restored };
 }
 
 /** HTTP handler for GET /api/v1/feed/public: public items + explicit withdrawals/restored, ETag/304, CORS and 503. */
@@ -233,59 +313,36 @@ function createVideoFeedHandler({ s, config = {}, log = console, now } = {}) {
     return async function videoFeedHandler(req, res) {
         res.set({ 'Access-Control-Allow-Origin': '*', 'Content-Type': 'application/json; charset=utf-8', 'X-Content-Type-Options': 'nosniff' });
         const limit = clampLimit(req.query && req.query.limit);
-        const witness = String(req.method || 'GET').toUpperCase() !== 'HEAD';
-        let out;
+        const witness = req.method === 'GET';
         try {
-            out = await serve(s, { origin, mediaUrl, limit, witness });
+            await serve(s, { origin, mediaUrl, limit, witness, reply: async (out, record) => {
+                if (!canReply(res)) throw RESPONSE_GONE;
+                const body = representation(out, origin, limit);
+                const json = JSON.stringify(body);
+                const tag = `"${crypto.createHash('sha1').update(json).digest('base64url').slice(0, 27)}"`;
+                // Express's GET/HEAD freshness check handles lists, wildcard and weak validators,
+                // and is the same check res.send would use to emit a bodyless 304 on its own.
+                res.set('ETag', tag);
+                const notModified = req.fresh;
+                res.removeHeader('ETag');
+                const sendHeaders = () => res.set({ 'Cache-Control': 'public, no-cache', ETag: tag });
+                if (notModified) return sendHeaders().status(304).end();
+                const generated = typeof now === 'function' ? new Date(Number(now()) || Date.now()).toISOString()
+                    : (typeof s.iso === 'function' ? s.iso() : new Date().toISOString());
+                const wire = `${json.slice(0, -1)},"generated_at":"${generated}"}`;
+                if (!witness) return sendHeaders().status(200).send(wire);
+                await record(body);
+                if (!canReply(res)) throw RESPONSE_GONE;
+                sendHeaders();
+                await sendBody(res, wire);
+            } });
         } catch (err) {
+            if (err === RESPONSE_GONE) return;
             if (log && log.warn) log.warn(`[feed-source] ${SITE}: ${err && err.message}`);
+            if (!canReply(res)) return;
             res.set('Cache-Control', 'no-store');
             return res.status(503).send(JSON.stringify({ error: 'The list is not available right now', code: 'feed.unavailable' }));
         }
-        const wseen = new Set();
-        const withdrawn = [];
-        for (const w of Array.isArray(out && out.withdrawn) ? out.withdrawn : []) {
-            if (!w || w.type !== TYPE || !ID_RE.test(String(w.id || ''))) continue;
-            const key = `${w.type}:${w.id}`;
-            if (wseen.has(key)) continue;
-            wseen.add(key);
-            withdrawn.push({ id: String(w.id), type: TYPE });
-        }
-        withdrawn.sort((a, b) => a.type.localeCompare(b.type) || a.id.localeCompare(b.id));
-        const withdrawnKeys = new Set(withdrawn.map((w) => `${w.type}:${w.id}`));
-        const seen = new Set();
-        const items = [];
-        for (const x of Array.isArray(out && out.items) ? out.items : []) {
-            const it = normaliseItem(x, { origin });
-            if (!it) continue;
-            const key = `${it.type}:${it.id}`;
-            if (withdrawnKeys.has(key) || seen.has(key)) continue;
-            seen.add(key);
-            items.push(it);
-            if (items.length >= limit) break;
-        }
-        sortItems(items);
-        const restored = [];
-        const rseen = new Set();
-        for (const x of Array.isArray(out && out.restored) ? out.restored : []) {
-            const it = normaliseItem(x, { origin });
-            if (!it) continue;
-            const key = `${it.type}:${it.id}`;
-            if (withdrawnKeys.has(key) || seen.has(key) || rseen.has(key)) continue;
-            rseen.add(key);
-            restored.push(it);
-        }
-        sortItems(restored);
-        const body = JSON.stringify({ site: SITE, site_name: cleanText(SITE_NAME, 40) || SITE, items, withdrawn, restored });
-        const tag = `"${crypto.createHash('sha1').update(body).digest('base64url').slice(0, 27)}"`;
-        // Withdrawals must reach readers as soon as they happen: a cached GET/HEAD or 304 may only be reused after
-        // revalidation (no-cache keeps the ETag validator and 304 responses while never allowing stale reuse).
-        res.set({ 'Cache-Control': 'public, no-cache', ETag: tag });
-        const inm = String((req.get && req.get('if-none-match')) || '').replace(/^W\//, '');
-        if (inm && inm === tag) return res.status(304).end();
-        const generated = typeof now === 'function' ? new Date(Number(now()) || Date.now()).toISOString()
-            : (typeof s.iso === 'function' ? s.iso() : new Date().toISOString());
-        return res.status(200).send(`${body.slice(0, -1)},"generated_at":"${generated}"}`);
     };
 }
 

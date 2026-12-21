@@ -11,10 +11,11 @@ function get(base, path, opts = {}) {
         const u = new URL(base + path);
         const req = http.request({
             hostname: u.hostname, port: u.port, path: u.pathname + u.search,
-            method: opts.method || 'GET', headers: { Host: 'openvibe.video', ...(opts.headers || {}) },
+            method: opts.method || 'GET', signal: opts.signal, headers: { Host: 'openvibe.video', ...(opts.headers || {}) },
         }, (res) => {
             const chunks = [];
-            res.on('data', (c) => chunks.push(c));
+            res.on('data', (c) => { chunks.push(c); opts.onData?.(); });
+            res.on('error', reject);
             res.on('end', () => {
                 const text = Buffer.concat(chunks).toString('utf8');
                 resolve({ status: res.statusCode, headers: res.headers, text, json() { return JSON.parse(text); } });
@@ -32,6 +33,26 @@ const WATCH = ['wVideo00001', 'wVideo00002', 'wVideo00003', 'wVideo00004', 'wVid
 (async () => {
     const t = await boot({ media: false });
     const db = t.ctx.s.db;
+    const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
+    let activeResponse, lastTransaction, stallBody;
+    const respond = t.app.handle;
+    t.app.handle = function (req, res, next) {
+        activeResponse = res;
+        if (stallBody) {
+            const end = res.end;
+            res.end = function (body, encoding) {
+                res.end = end;
+                if (res.statusCode !== 200 || !body?.length) return end.apply(this, arguments);
+                // A real socket receives headers and part of the response, but Node cannot finish it.
+                res.write(body.slice(0, Math.max(1, Math.floor(body.length / 2))), encoding);
+                return res;
+            };
+        }
+        return respond.call(this, req, res, next);
+    };
+    const runTransaction = t.ctx.s.tx;
+    t.ctx.s.tx = (fn) => (lastTransaction = runTransaction(fn));
+    const awaitFeedTransactions = () => lastTransaction?.catch(() => {});
     const reset = async () => {
         await db.query('DELETE FROM video_uploads');
         await db.query('DELETE FROM video_feed_publications');
@@ -290,8 +311,170 @@ const WATCH = ['wVideo00001', 'wVideo00002', 'wVideo00003', 'wVideo00004', 'wVid
         assert.strictEqual(Number(await db.value('SELECT count(*) FROM video_feed_publications')), 0, 'HEAD never creates a publication receipt');
         const get = await feed('?limit=50');
         assert.deepStrictEqual(get.json().items.map((x) => x.id), [pub]);
+        await awaitFeedTransactions();
         assert.strictEqual(Number(await db.value('SELECT count(*) FROM video_feed_publications')), 1, 'GET records the delivery');
     });
+
+
+    await check('only a completed GET 200 witnesses the exact body, not HEAD or any matching validator', async () => {
+        await reset();
+        const row = await insert(40, { at: '2026-12-20T12:00:00.000Z', publishedAt: null });
+        const previous = await insert(41, { at: '2026-12-20T13:00:00.000Z', status: 'processing' });
+        await db.query('INSERT INTO video_feed_publications (source_id) VALUES ($1)', [previous]);
+        const stored = async () => (await db.many('SELECT source_id, withdrawn FROM video_feed_publications ORDER BY source_id'))
+            .map(v => [v.source_id, v.withdrawn]);
+        const initial = [[previous, false]];
+        const head = await feed('', {}, 'HEAD');
+        assert.strictEqual(head.status, 200);
+        assert.strictEqual(head.text, '');
+        assert.deepStrictEqual(await stored(), initial);
+        for (const tag of [head.headers.etag, 'W/' + head.headers.etag, '"other", W/' + head.headers.etag, '*']) {
+            for (const method of ['GET', 'HEAD']) {
+                const reply = await feed('', { 'If-None-Match': tag }, method);
+                assert.strictEqual(reply.status, 304, method + ' ' + tag);
+                assert.strictEqual(reply.text, '');
+                assert.strictEqual(reply.headers.etag, head.headers.etag);
+                assert.deepStrictEqual(await stored(), initial, method + ' ' + tag + ' cannot witness a body');
+            }
+        }
+        const event = await insert(42, { at: '2026-12-20T14:00:00.000Z', state: 'removed', publishedAt: '2026-12-20T14:00:00.000Z' });
+        const result = await feed('', { 'If-None-Match': '"other", W/"different"' });
+        assert.strictEqual(result.status, 200);
+        assert.deepStrictEqual(result.json().items.map(x => x.id), [row]);
+        assert.deepStrictEqual(result.json().withdrawn.map(x => x.id), [previous, event]);
+        // The server commits after the HTTP response finishes. Observe the transaction boundary, not client socket timing.
+        await awaitFeedTransactions();
+        assert.deepStrictEqual(await stored(), [[row, false], [previous, true], [event, true]]);
+        assert.strictEqual((await feed('', { 'If-None-Match': result.headers.etag })).status, 304);
+    });
+
+    await check('an aborted GET or failed receipt write rolls back; the next delivered GET witnesses it once', async () => {
+        for (const phase of ['read', 'write', 'body', 'failure']) {
+            await reset();
+            const row = await insert(43, { at: '2026-12-20T12:00:00.000Z', publishedAt: null });
+            const hit = deferred(), release = deferred();
+            const key = phase === 'read' ? 'many' : 'query', original = db[key];
+            db[key] = async function (sql, params) {
+                const target = phase === 'read' ? /FROM video_uploads v .*ORDER BY/is.test(sql)
+                    : /INSERT INTO video_feed_publications/i.test(sql) && params?.flat().includes(row);
+                if (target && phase !== 'body') {
+                    const result = await original.call(this, sql, params);
+                    if (phase === 'failure') throw new Error('fixture receipt transaction failed');
+                    hit.resolve(); await release.promise;
+                    return result;
+                }
+                return original.call(this, sql, params);
+            };
+            try {
+                if (phase === 'failure') {
+                    const reply = await feed();
+                    assert.strictEqual(reply.status, 503);
+                    assert.strictEqual(reply.headers['cache-control'], 'no-store');
+                    assert.strictEqual(reply.json().code, 'feed.unavailable');
+                } else {
+                    const abort = new AbortController();
+                    stallBody = phase === 'body';
+                    const request = get(t.base, '/api/v1/feed/public', { signal: abort.signal, onData: hit.resolve });
+                    const refused = assert.rejects(request, err => err.name === 'AbortError' || err.code === 'ECONNRESET');
+                    await hit.promise;
+                    const closed = activeResponse;
+                    assert.ok(closed, 'real response object');
+                    const closedEvent = new Promise(resolve => closed.once('close', resolve));
+                    if (phase === 'body') assert.ok(closed.headersSent && !closed.writableFinished);
+                    abort.abort();
+                    await Promise.all([refused, closedEvent]);
+                    release.resolve();
+                }
+                await awaitFeedTransactions();
+                assert.strictEqual(Number(await db.value('SELECT count(*) FROM video_feed_publications')), 0, phase + ' never created a receipt');
+            } finally {
+                stallBody = false;
+                release.resolve();
+                db[key] = original;
+            }
+            const retry = await feed();
+            assert.strictEqual(retry.status, 200);
+            assert.deepStrictEqual(retry.json().items.map(x => x.id), [row]);
+            await awaitFeedTransactions();
+            assert.strictEqual(Number(await db.value('SELECT count(*) FROM video_feed_publications')), 1);
+            assert.strictEqual((await feed('', { 'If-None-Match': retry.headers.etag })).status, 304);
+        }
+    });
+
+    if (process.env.MEDIAHUB_TEST_STORE === 'pg') {
+        const mutations = [
+            ['Link', async (tx, id) => {
+                await tx.exec("UPDATE shares SET audience = 'link' WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [id]);
+                await tx.exec("UPDATE video_uploads SET visibility = 'unlisted' WHERE id = $1", [id]);
+            }],
+            ['People', async (tx, id) => {
+                await tx.exec("UPDATE shares SET audience = 'people' WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [id]);
+                await tx.exec("UPDATE video_uploads SET visibility = 'private' WHERE id = $1", [id]);
+            }],
+            ['Private', async (tx, id) => {
+                await tx.exec("UPDATE shares SET audience = 'private' WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [id]);
+                await tx.exec("UPDATE video_uploads SET visibility = 'private' WHERE id = $1", [id]);
+            }],
+            ['reprocessing', (tx, id) => tx.exec("UPDATE video_uploads SET status = 'processing' WHERE id = $1", [id])],
+            ['hidden', (tx, id) => tx.exec("UPDATE video_uploads SET state = 'hidden' WHERE id = $1", [id])],
+            ['removed', (tx, id) => tx.exec("UPDATE video_uploads SET state = 'removed' WHERE id = $1", [id])],
+        ];
+        const waitForWriter = async (hasFinished) => {
+            const until = Date.now() + 3000;
+            while (!hasFinished() && Date.now() < until) {
+                const waiting = await db.value("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE 'UPDATE %'");
+                if (Number(waiting)) return true;
+                await new Promise(r => setTimeout(r, 15));
+            }
+            return false;
+        };
+        for (const [name, mutate] of mutations) {
+            await check('native publication serializes with ' + name + ' in both commit orders', async () => {
+                for (const feedFirst of [false, true]) {
+                    await reset();
+                    const row = await insert(44, { at: '2026-12-20T12:00:00.000Z', publishedAt: null });
+                    await setShare(row, 'public');
+                    const entered = deferred(), release = deferred(), key = feedFirst ? 'query' : 'many', original = db[key];
+                    db[key] = async function (sql, params) {
+                        const target = feedFirst ? /INSERT INTO video_feed_publications/i.test(sql) && params?.flat().includes(row)
+                            : /FROM video_uploads v .*ORDER BY/is.test(sql);
+                        if (!feedFirst) {
+                            const result = await original.call(this, sql, params);
+                            if (target) { entered.resolve(); await release.promise; }
+                            return result;
+                        }
+                        if (target) { entered.resolve(); await release.promise; }
+                        return original.call(this, sql, params);
+                    };
+                    const pending = feed();
+                    let write, finished = false, waited;
+                    try {
+                        await entered.promise;
+                        write = db.tx(tx => mutate(tx, row));
+                        write.then(() => { finished = true; }, () => { finished = true; });
+                        if (feedFirst) waited = await waitForWriter(() => finished);
+                        else await write;
+                    } finally {
+                        release.resolve();
+                        await Promise.allSettled([pending, write]);
+                        await awaitFeedTransactions();
+                        db[key] = original;
+                    }
+                    if (feedFirst) {
+                        await write;
+                        assert.strictEqual(waited, true, name + ' must wait while the publication commits');
+                    }
+                    const reply = await pending;
+                    assert.strictEqual(reply.status, 200, reply.text);
+                    assert.deepStrictEqual(reply.json().items.map(x => x.id), feedFirst ? [row] : []);
+                    assert.strictEqual(Number(await db.value('SELECT count(*) FROM video_feed_publications WHERE source_id = $1', [row])), feedFirst ? 1 : 0);
+                    const updated = await feed();
+                    assert.deepStrictEqual(updated.json().items, []);
+                    assert.deepStrictEqual(updated.json().withdrawn.map(x => x.id), feedFirst ? [row] : []);
+                }
+            });
+        }
+    }
 
     await t.close();
     done();
