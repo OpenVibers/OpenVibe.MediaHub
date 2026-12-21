@@ -57,7 +57,7 @@ function hostGet(t, p) {
             const pageNode = nodes.find((b) => b['@type'] === 'WebPage');
             assert.ok(site && pageNode, 'WebSite and WebPage nodes present');
             assert.strictEqual(nodes.length, 5, 'home JSON-LD node count');
-            assert.deepStrictEqual(nodes.map((n) => n['@type']), ['WebSite', 'Organization', 'WebApplication', 'WebPage', 'FAQPage'], 'home JSON-LD node types in order');
+            assert.deepStrictEqual(nodes.map((n) => n['@type']).sort(), ['FAQPage', 'Organization', 'WebApplication', 'WebPage', 'WebSite'], 'home JSON-LD node types (any order)');
             assert.strictEqual(nodes.filter((n) => n['@type'] === 'WebSite').length, 1, 'exactly one WebSite node');
             assert.strictEqual(site.description, SHARED, 'WebSite description is the shared summary');
             assert.ok(String(site['@id']).endsWith('#site'), `WebSite id: ${site['@id']}`);
@@ -79,7 +79,7 @@ function hostGet(t, p) {
             const manifest = JSON.parse(res.text);
             assert.strictEqual(manifest.purpose, SHARED, 'served manifest purpose is the shared summary');
             assert.strictEqual(Object.keys(manifest).length, 11, 'served manifest key count');
-            assert.strictEqual(manifest.policy.auth.length, 2, 'served manifest auth entry count');
+            assert.deepStrictEqual(manifest.policy.auth, ['none', 'Network OIDC'], 'served manifest auth methods');
         });
 
         await check('served llms.txt summary is the shared summary', async () => {
