@@ -1,17 +1,17 @@
 'use strict';
 /**
- * 12-20 owner phone screenshot review, in real headless Chrome at 390 and 1280 px, dark and light themes,
- * with the owner viewing their own recording (and a crown/hat badge on the channel name, as openvibe-shared
- * items.js inserts it):
- *   - the owner controls (Public chip, Edit, Delete) sit inside the title row, top within the title row's box;
+ * 12-20 owner phone screenshot review, in real headless Chrome at 390 and 1280 px, dark and light themes, across
+ * recordings, clips and uploads and four viewer roles (owner, staff, a signed-in member, a guest), with an equipped
+ * crown/hat AND a Workshop badge on the channel name (as openvibe-shared items.js inserts both):
+ *   - the owner controls (visibility chip, Edit, Delete) sit inside the title row, top within the title row's box;
  *   - no panel background or border behind them; each control is a 44 px target;
- *   - the badge/hat and @alex share one line box, the badge right after the name;
- *   - the avatar, name+badge and Follow stay one row at 390 px (name truncates for a long handle), no sideways scroll;
- *   - a long title wraps the controls under it, right-aligned, still inside the title row (never a separate
- *     boxed row).
+ *   - the equipped hat and the Workshop badge both stay visible and never overlap; the name+badge+hat share one line
+ *     box, badged inline after the name;
+ *   - the avatar, name+badges and Follow stay one row at 390 px (name truncates for a long handle), no sideways scroll;
+ *   - a long title wraps the controls under it, right-aligned, still inside the title row (never a separate boxed row).
  *
- * Runs the real server-rendered watch page HTML and the real public/css/video.css in Chrome; skips (exit 0)
- * when Playwright or Chrome is unavailable, unless OV_REQUIRE_BROWSER=1 (the CI chrome lane sets it).
+ * Runs the real server-rendered watch pages and the real public/css/video.css in Chrome; skips (exit 0) when
+ * Playwright or Chrome is unavailable, unless OV_REQUIRE_BROWSER=1 (the CI chrome lane sets it).
  *
  *   node test/watch-owner-title-row-chrome.test.js
  */
@@ -40,8 +40,13 @@ if (process.env.OV_SKIP_BROWSER === '1' || !playwright || !fs.existsSync(CHROME)
 }
 
 const root = path.join(__dirname, '..');
+const SHORT_TITLE = 'EYE TOKEY 40';
 const LONG_TITLE = 'This is a very long stream recording title that will not fit beside the owner controls on a phone screen at all';
 const LONG_USER = 'alex_with_a_very_long_handle_xy';   // 32 chars: a valid Live username that must truncate on a phone
+const BADGE_MEDIA = `med_${'0'.repeat(26)}`;
+const BADGE_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><rect width="16" height="16" rx="3" fill="#f59e0b"/></svg>';
+const ROLES = ['owner', 'staff', 'member', 'guest'];
+const KINDS = ['vod', 'clip', 'upload'];
 
 const jsonResponse = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 
@@ -73,7 +78,6 @@ function renderStatic(raw, username) {
 }
 
 (async () => {
-    const shortTitle = 'EYE TOKEY 40';
     const vods = new Map();
     const makeVod = (id, title, username) => {
         const vod = {
@@ -87,9 +91,16 @@ function renderStatic(raw, username) {
         vods.set(id, vod);
         return vod;
     };
-    makeVod(101, shortTitle, 'alex');
-    makeVod(102, LONG_TITLE, 'alex');
-    makeVod(103, shortTitle, LONG_USER);
+    makeVod(101, SHORT_TITLE, 'alex');
+
+    const clip = {
+        id: 201, title: LONG_TITLE, description: 'A clip of a stream', duration_seconds: 30,
+        start_time: 0, end_time: 30, created_at: '2026-12-20T10:00:00.000Z', thumbnail_url: null,
+        playback_url: 'https://openvibe.media/v/201', file_url: 'https://openvibe.media/v/201',
+        visibility: 'public', username: 'alex', display_name: 'Alex',
+        source_streamer_username: 'alex', source_streamer_display_name: 'Alex',
+        follower_count: 1234, view_count: 3, ai_overview: '', ai_transcript_json: null,
+    };
 
     const realFetch = globalThis.fetch;
     const fetchImpl = async (url, opts) => {
@@ -101,11 +112,12 @@ function renderStatic(raw, username) {
                 const vod = vods.get(Number(m[1]));
                 return vod ? jsonResponse({ vod, clips: [] }) : jsonResponse({ error: 'not found' }, 404);
             }
+            if (p === '/api/clips/201') return jsonResponse({ clip });
+            if (p === '/api/clips/201/download-url') return jsonResponse({ error: 'not found' }, 404);
             if (/^\/api\/vods\/\d+\/memories$/.test(p)) return jsonResponse({ memories: [] });
             if (p === '/api/chat/2001/replay') return jsonResponse({ messages: [] });
             if (p === '/api/chat/2001/events') return jsonResponse({ stream_id: 2001, events: [] });
             if (p === '/api/vods' || p === '/api/clips') return jsonResponse({ vods: [], clips: [], total: 0, hasMore: false });
-            if (p === '/api/clips') return jsonResponse({ clips: [] });
             return jsonResponse({ error: 'not found' }, 404);
         }
         return realFetch(url, opts);
@@ -120,16 +132,42 @@ function renderStatic(raw, username) {
     });
     const alex = t.network.addUser('alex');
     const longUser = t.network.addUser(LONG_USER);
+    const staff = t.network.addUser('ada_staff', { role: 'admin' });
+    const member = t.network.addUser('sam_viewer');
     vods.get(101).creator_subject_id = alex.subject;
-    vods.get(102).creator_subject_id = alex.subject;
-    vods.get(103).creator_subject_id = longUser.subject;
-    const subjects = { alex: alex.subject, [LONG_USER]: longUser.subject };
+    clip.creator_subject_id = alex.subject;
 
+    const uploadStarted = await t.ctx.videoUploads.start(
+        { requester: `user:${longUser.subject}`, username: LONG_USER },
+        { title: 'My upload', description: 'An upload for the channel row', visibility: 'public', size: 64, contentType: 'video/mp4', name: 'upload.mp4' },
+    );
+    await t.ctx.videoUploads.part(uploadStarted, 1, Buffer.alloc(64, 1));
+    await t.ctx.videoUploads.complete(await t.ctx.videoUploads.byId(uploadStarted.id));
+    let upload = null;
+    for (let i = 0; i < 100; i++) {
+        upload = await t.ctx.videoUploads.byId(uploadStarted.id);
+        if (upload.status === 'ready') break;
+        await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.ok(upload && upload.status === 'ready' && upload.watch_id, 'the upload fixture is ready and has a watch id');
+    const uploadPath = `/watch?v=${upload.watch_id}`;
+
+    const subjects = {
+        alex: alex.subject,
+        [LONG_USER]: longUser.subject,
+        ada_staff: staff.subject,
+        sam_viewer: member.subject,
+    };
     const pages = new Map();
-    for (const [key, id, user] of [['short', 101, alex], ['long', 102, alex], ['longname', 103, longUser]]) {
-        const r = await vreq(t.base, `/v/${id}`, { cookie: t.signIn(user) });
-        assert.strictEqual(r.status, 200, `server-rendered page for ${key}`);
-        pages.set(key, renderStatic(r.text, user.username));
+    const paths = { vod: '/v/101', clip: '/c/201', upload: uploadPath };
+    for (const kind of KINDS) {
+        const ownerUser = kind === 'upload' ? longUser : alex;
+        for (const role of ROLES) {
+            const user = role === 'owner' ? ownerUser : role === 'staff' ? staff : role === 'member' ? member : null;
+            const r = await vreq(t.base, paths[kind], { cookie: user ? t.signIn(user) : undefined });
+            assert.strictEqual(r.status, 200, `server-rendered ${kind} page for ${role} (${r.text.slice(0, 120)})`);
+            pages.set(`${kind}-${role}`, renderStatic(r.text, user && user.username));
+        }
     }
 
     const server = http.createServer((req, res) => {
@@ -154,6 +192,7 @@ function renderStatic(raw, username) {
     await new Promise((r) => server.listen(0, '127.0.0.1', r));
     const origin = `http://127.0.0.1:${server.address().port}`;
     let browser;
+    let cases = 0;
     try {
         browser = await playwright.chromium.launch({ executablePath: CHROME, headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
         for (const theme of ['dark', 'light']) {
@@ -165,25 +204,35 @@ function renderStatic(raw, username) {
                     isMobile: width === 390,
                 });
                 const page = await ctx.newPage();
-                await page.addInitScript(({ subjects, theme }) => {
+                await page.addInitScript(({ subjects, theme, badgeMedia }) => {
                     try { localStorage.setItem('ov_theme', JSON.stringify({ id: theme === 'light' ? 'daylight' : 'vibe' })); } catch { /* storage */ }
                     window.fetch = async (input) => {
                         const url = String(input && input.url || input);
                         const json = (body) => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
                         if (url.includes('/api/frame/people/subjects')) return json({ subjects });
-                        if (url.includes('/api/frame/items/equipped')) return json({ equipped: Object.entries(subjects).map(([username, subject]) => ({ subject, slots: { 'live.hat:head': { definition_id: 'def_hat', token: 'crown' } } })) });
+                        if (url.includes('/api/frame/items/equipped')) return json({ equipped: Object.entries(subjects).map(([username, subject]) => ({ subject, slots: { 'live.hat:head': { definition_id: 'def_hat', token: 'crown' }, 'network.badge:image': { definition_id: 'def_badge', media_id: badgeMedia } } })) });
                         if (url.includes('/api/frame/items/definitions')) return json({ definitions: [{ id: 'def_hat', art: { emoji: '👑' }, attributes: {} }] });
                         return new Response('{}', { status: 404, headers: { 'content-type': 'application/json' } });
                     };
-                }, { subjects, theme });
+                }, { subjects, theme, badgeMedia: BADGE_MEDIA });
                 const port = new URL(origin).port;
-                await page.route(new RegExp(`^https?://(?!127\\.0\\.0\\.1:${port}/)`), (route) => route.fulfill({ status: 404, body: '' }));
+                await page.route(new RegExp(`^https?://(?!127\\.0\\.0\\.1:${port}/)`), (route) => {
+                    const url = route.request().url();
+                    if (url.startsWith('https://openvibe.media/o/')) return route.fulfill({ status: 200, contentType: 'image/svg+xml', body: BADGE_SVG });
+                    return route.fulfill({ status: 404, body: '' });
+                });
 
                 const load = async (key) => {
                     await page.goto(`${origin}/${key}`, { waitUntil: 'domcontentloaded', timeout: 15000 });
                     await page.waitForFunction((mode) => document.documentElement.getAttribute('data-theme-mode') === mode, theme, { timeout: 5000 });
                     await page.evaluate(() => window.OpenVibeItems && window.OpenVibeItems.decorate(document));
-                    await page.waitForSelector('.ov-hat, .ov-badge', { timeout: 5000 });
+                    await page.waitForFunction(() => {
+                        const byline = document.querySelector('.ovv-byline');
+                        if (!byline) return false;
+                        const hat = byline.querySelector('.ov-hat');
+                        const badge = byline.querySelector('.ov-badge');
+                        return Boolean(hat && badge && badge.complete && badge.naturalWidth > 0);
+                    }, null, { timeout: 5000 });
                     await page.evaluate(async () => {
                         if (document.fonts && document.fonts.ready) await document.fonts.ready;
                         for (const a of document.getAnimations()) { try { a.finish(); } catch { /* a non-finishing animation */ } }
@@ -200,7 +249,6 @@ function renderStatic(raw, username) {
                     };
                     const cs = (el) => el ? getComputedStyle(el) : null;
                     const titleLine = document.querySelector('.ovv-title-line');
-                    const titleMain = document.querySelector('.ovv-title-main');
                     const title = document.querySelector('.ovv-title');
                     const owner = document.querySelector('.ovv-ownerbar');
                     const vis = owner && owner.querySelector('.ovv-vis-link');
@@ -208,12 +256,14 @@ function renderStatic(raw, username) {
                     const edit = owner && owner.querySelector('.ovv-btn--edit');
                     const del = owner && owner.querySelector('.ovv-deleter > summary');
                     const who = owner && owner.querySelector('.ovv-ownerbar-who');
-                    const hat = document.querySelector('.ov-hat, .ov-badge');
-                    const name = document.querySelector('.ovv-channel-name');
-                    const avatar = document.querySelector('.ovv-avatar');
-                    const follow = document.querySelector('.ovv-follow');
                     const byline = document.querySelector('.ovv-byline');
-                    const meta = document.querySelector('.ovv-byline-text .ovv-meta');
+                    const bylineText = byline && byline.querySelector('.ovv-byline-text');
+                    const hat = byline && byline.querySelector('.ov-hat');
+                    const badge = byline && byline.querySelector('.ov-badge');
+                    const name = byline && byline.querySelector('.ovv-channel-name');
+                    const avatar = byline && byline.querySelector('.ovv-avatar');
+                    const follow = byline && byline.querySelector('.ovv-follow');
+                    const meta = bylineText && bylineText.querySelector('.ovv-meta');
                     const chain = [];
                     for (let el = owner; el && el !== document.body; el = el.parentElement) {
                         const s = getComputedStyle(el);
@@ -233,13 +283,17 @@ function renderStatic(raw, username) {
                     return {
                         theme: document.documentElement.getAttribute('data-theme-mode'),
                         viewport: innerWidth, scrollWidth, bodyScrollWidth, scrollX,
-                        titleLine: r(titleLine), titleMain: r(titleMain), title: r(title), owner: r(owner),
-                        vis: r(vis), visBadge: r(visBadge), edit: r(edit), del: r(del), who: r(who),
+                        titleLine: r(titleLine), title: r(title), owner: r(owner), ownerIsStaff: Boolean(owner && owner.classList.contains('is-staff')),
+                        ownerAria: owner ? owner.getAttribute('aria-label') : null,
+                        vis: r(vis), visBadge: r(visBadge), edit: r(edit), del: r(del), who: r(who), whoText: who ? who.textContent.trim() : '',
                         ownerParentIsTitleLine: !!owner && owner.parentElement === titleLine,
                         ownerCount: document.querySelectorAll('.ovv-ownerbar').length,
                         ownerPanelAncestor: !!(owner && owner.closest('.ovv-panel, .ovv-owner')),
+                        hasEdit: !!document.querySelector('.ovv-btn--edit'),
+                        hasDelete: !!document.querySelector('.ovv-deleter'),
                         whoClip: who ? cs(who).clipPath : '',
-                        hat: r(hat), hatText: hat ? hat.textContent : '', name: r(name), avatar: r(avatar), follow: r(follow), byline: r(byline), meta: r(meta),
+                        hat: r(hat), badge: r(badge), hatText: hat ? hat.textContent : '', badgeLoaded: Boolean(badge && badge.complete && badge.naturalWidth > 0),
+                        name: r(name), avatar: r(avatar), follow: r(follow), byline: r(byline), meta: r(meta),
                         nameScroll: name ? { sw: name.scrollWidth, cw: name.clientWidth, textOverflow: getComputedStyle(name).textOverflow, whiteSpace: getComputedStyle(name).whiteSpace } : null,
                         chain,
                     };
@@ -257,7 +311,7 @@ function renderStatic(raw, username) {
                     const ownerChain = m.chain.find((c) => c.cls.includes('ovv-ownerbar'));
                     assert.ok(ownerChain && ownerChain.padding === '0px' && ownerChain.radius === '0px', `${label}: no ownerbar panel padding/rounding (${ownerChain && ownerChain.padding} / ${ownerChain && ownerChain.radius})`);
                 };
-                const assertControls = (m, label) => {
+                const assertControls = (m, label, role) => {
                     assert.ok(m.owner && m.titleLine, `${label}: owner controls and title row exist`);
                     assert.strictEqual(m.ownerParentIsTitleLine, true, `${label}: owner controls live inside the title row`);
                     assert.strictEqual(m.ownerCount, 1, `${label}: one owner control group`);
@@ -268,64 +322,99 @@ function renderStatic(raw, username) {
                         assert.ok(box.top >= m.titleLine.top - 0.5 && box.bottom <= m.titleLine.bottom + 0.5, `${label}: ${name} sits inside the title row box (${box.top}-${box.bottom} vs ${m.titleLine.top}-${m.titleLine.bottom})`);
                         assert.ok(box.top >= m.owner.top - 0.5 && box.bottom <= m.owner.bottom + 0.5, `${label}: ${name} is inside the controls (${box.top}-${box.bottom})`);
                     }
-                    assert.ok(m.visBadge && m.visBadge.top >= m.titleLine.top - 0.5 && m.visBadge.bottom <= m.titleLine.bottom + 0.5, `${label}: the Public chip top is within the title row`);
+                    assert.ok(m.visBadge && m.visBadge.top >= m.titleLine.top - 0.5 && m.visBadge.bottom <= m.titleLine.bottom + 0.5, `${label}: the visibility chip top is within the title row`);
                     assert.ok(m.owner.top >= m.titleLine.top - 0.5 && m.owner.bottom <= m.titleLine.bottom + 0.5, `${label}: the controls' box is inside the title row (${m.owner.top} < ${m.titleLine.bottom})`);
-                    assert.ok(m.who && m.who.width <= 1.5 && m.who.height <= 1.5 && m.whoClip && m.whoClip !== 'none', `${label}: "Your recording" is screen-reader-only`);
+                    if (role === 'staff') {
+                        assert.strictEqual(m.ownerIsStaff, true, `${label}: staff control group is labelled staff`);
+                        assert.ok(m.who && m.who.width > 1.5 && /As staff/.test(m.whoText), `${label}: staff see whose item they are managing`);
+                        assert.match(String(m.ownerAria || ''), /^Staff tools on this /, `${label}: staff aria label`);
+                    } else {
+                        assert.strictEqual(m.ownerIsStaff, false, `${label}: owner control group is not staff-labelled`);
+                        assert.ok(m.who && m.who.width <= 1.5 && m.who.height <= 1.5 && m.whoClip && m.whoClip !== 'none', `${label}: "Your ..." is screen-reader-only`);
+                        assert.match(String(m.ownerAria || ''), /^Your /, `${label}: owner aria label`);
+                    }
                     assertNoPanelBehind(m, label);
                 };
-                const assertBadgeAndByline = (m, label, { longName = false } = {}) => {
-                    assert.ok(m.hat && m.name, `${label}: badge/hat and channel name exist`);
-                    assert.strictEqual(m.hatText, '👑', `${label}: the crown/hat badge rendered`);
-                    const overlap = Math.min(m.hat.bottom, m.name.bottom) - Math.max(m.hat.top, m.name.top);
-                    assert.ok(overlap >= Math.min(m.hat.height, m.name.height) * 0.75, `${label}: badge and @name share one line box (overlap ${overlap.toFixed(1)} of ${m.hat.height})`);
-                    assert.ok(Math.abs(m.hat.cy - m.name.cy) <= 4, `${label}: badge and @name are vertically aligned (${m.hat.cy} vs ${m.name.cy})`);
-                    assert.ok(m.hat.left >= m.name.right - 0.75, `${label}: badge sits inline after the name (${m.hat.left} >= ${m.name.right})`);
-                    assert.ok(m.hat.left - m.name.right <= 16, `${label}: badge stays close to the name (${(m.hat.left - m.name.right).toFixed(1)} px)`);
+                const assertNoControls = (m, label) => {
+                    assert.strictEqual(m.owner, null, `${label}: no owner controls for this role`);
+                    assert.strictEqual(m.ownerCount, 0, `${label}: no owner control group`);
+                    assert.strictEqual(m.hasEdit, false, `${label}: no Edit`);
+                    assert.strictEqual(m.hasDelete, false, `${label}: no Delete`);
+                };
+                const assertBadgeAndByline = (m, label, { kind, role, longName = false } = {}) => {
+                    assert.ok(m.hat && m.badge && m.name, `${label}: equipped hat, Workshop badge and channel name exist`);
+                    assert.strictEqual(m.hatText, '👑', `${label}: the crown/hat rendered`);
+                    assert.strictEqual(m.badgeLoaded, true, `${label}: the Workshop badge image loaded`);
+                    assert.ok(m.hat.width > 0 && m.hat.height > 0, `${label}: the hat is visible (${m.hat.width}x${m.hat.height})`);
+                    assert.ok(m.badge.width > 0 && m.badge.height > 0, `${label}: the Workshop badge is visible (${m.badge.width}x${m.badge.height})`);
+                    for (const [what, box] of [['hat', m.hat], ['badge', m.badge]]) {
+                        const overlap = Math.min(box.bottom, m.name.bottom) - Math.max(box.top, m.name.top);
+                        assert.ok(overlap >= Math.min(box.height, m.name.height) * 0.75, `${label}: ${what} and @name share one line box (overlap ${overlap.toFixed(1)} of ${box.height})`);
+                        assert.ok(Math.abs(box.cy - m.name.cy) <= 4, `${label}: ${what} and @name are vertically aligned (${box.cy} vs ${m.name.cy})`);
+                    }
+                    assert.ok(m.badge.left >= m.name.right - 0.75, `${label}: badge sits inline after the name (${m.badge.left} >= ${m.name.right})`);
+                    assert.ok(m.badge.left - m.name.right <= 16, `${label}: badge stays close to the name (${(m.badge.left - m.name.right).toFixed(1)} px)`);
+                    assert.ok(m.hat.left >= m.badge.right - 0.75, `${label}: hat sits beside the badge, not overlapping it (${m.hat.left} >= ${m.badge.right})`);
+                    assert.ok(m.hat.left - m.badge.right <= 16, `${label}: hat stays close to the badge (${(m.hat.left - m.badge.right).toFixed(1)} px)`);
                     assert.ok(m.name.height <= 46, `${label}: the channel name is one line (${m.name.height})`);
-                    // The avatar, name+badge and Follow stay one row at 390 px.
-                    assert.ok(m.avatar && m.follow, `${label}: avatar and Follow exist`);
+                    // The avatar, name+badges and Follow stay one row at 390 px.
+                    assert.ok(m.avatar, `${label}: avatar exists`);
                     const sameRow = (a, b) => a.top < b.bottom - 0.5 && a.bottom > b.top + 0.5;
                     assert.ok(sameRow(m.avatar, m.name), `${label}: avatar and name share a row (avatar ${m.avatar.top}-${m.avatar.bottom}, name ${m.name.top}-${m.name.bottom})`);
-                    assert.ok(sameRow(m.follow, m.name), `${label}: Follow and name share a row (follow ${m.follow.top}-${m.follow.bottom}, name ${m.name.top}-${m.name.bottom})`);
-                    assert.ok(sameRow(m.follow, m.avatar), `${label}: avatar and Follow share a row`);
                     assert.ok(m.avatar.left < m.name.left && m.name.left >= m.avatar.right - 1, `${label}: name is right of the avatar`);
-                    assert.ok(m.follow.left >= m.name.right + m.hat.width - 1, `${label}: Follow is right of the name+badge`);
-                    assert.ok(m.follow.right <= m.byline.right + 1, `${label}: Follow fits inside the channel row`);
+                    const followExpected = !(kind === 'upload' && role === 'owner');
+                    if (followExpected) {
+                        assert.ok(m.follow, `${label}: Follow exists`);
+                        assert.ok(sameRow(m.follow, m.name), `${label}: Follow and name share a row (follow ${m.follow.top}-${m.follow.bottom}, name ${m.name.top}-${m.name.bottom})`);
+                        assert.ok(sameRow(m.follow, m.avatar), `${label}: avatar and Follow share a row`);
+                        assert.ok(m.follow.left >= Math.max(m.hat.right, m.badge.right) - 1, `${label}: Follow is right of the name+badges`);
+                        assert.ok(m.follow.right <= m.byline.right + 1, `${label}: Follow fits inside the channel row`);
+                    } else {
+                        assert.strictEqual(m.follow, null, `${label}: an upload owner has no Follow button`);
+                    }
                     assert.ok(m.byline.height <= 80, `${label}: the channel row does not wrap (height ${m.byline.height})`);
                     if (m.meta) assert.ok(m.meta.left >= m.byline.left - 1 && m.meta.right <= m.byline.right + 1, `${label}: the follower line fits the row`);
                     if (longName) {
-                        assert.ok(m.nameScroll.sw > m.nameScroll.cw + 1, `${label}: a long handle truncates (${m.nameScroll.sw} > ${m.nameScroll.cw})`);
-                        assert.strictEqual(m.nameScroll.textOverflow, 'ellipsis', `${label}: the long handle uses an ellipsis`);
                         assert.strictEqual(m.nameScroll.whiteSpace, 'nowrap', `${label}: the long handle stays on one line`);
+                        assert.strictEqual(m.nameScroll.textOverflow, 'ellipsis', `${label}: the long handle uses an ellipsis when clipped`);
+                        if (m.viewport === 390) assert.ok(m.nameScroll.sw > m.nameScroll.cw + 1, `${label}: a long handle truncates (${m.nameScroll.sw} > ${m.nameScroll.cw})`);
                     }
                 };
 
-                for (const key of ['short', 'long', 'longname']) {
-                    if (width !== 390 && key === 'longname') continue;
-                    await load(key);
-                    const m = await measure();
-                    const label = `${theme} ${width} ${key}`;
-                    assert.strictEqual(m.theme, theme, `${label}: theme applied`);
-                    assert.ok(m.scrollWidth <= width + 1, `${label}: no sideways scroll (scrollWidth ${m.scrollWidth} > ${width})`);
-                    assert.ok(m.bodyScrollWidth <= width + 1, `${label}: body does not scroll sideways (${m.bodyScrollWidth} > ${width})`);
-                    assert.strictEqual(m.scrollX, 0, `${label}: the page cannot be scrolled sideways`);
-                    assertControls(m, label);
-                    assertBadgeAndByline(m, label, { longName: key === 'longname' });
-                    if (key === 'short') {
-                        // The short title leaves room for the controls beside it in the title row.
-                        assert.ok(m.owner.top < m.title.bottom && m.owner.bottom > m.title.top, `${label}: short title and controls share the title line`);
-                        assert.ok(m.owner.top < m.titleLine.top + 8, `${label}: controls sit on the title line (top ${m.owner.top}, line top ${m.titleLine.top})`);
-                    } else if (key === 'long') {
-                        // The long title wraps the controls under it, aligned right, still inside the title row.
-                        assert.ok(m.owner.top >= m.title.bottom - 1, `${label}: controls wrap under the long title (owner top ${m.owner.top}, title bottom ${m.title.bottom})`);
-                        assert.ok(m.titleLine.bottom >= m.owner.bottom - 0.5, `${label}: the wrapped controls are part of the title row`);
-                        assert.ok(Math.abs(m.owner.right - m.titleLine.right) <= 1, `${label}: wrapped controls are right-aligned (${m.owner.right} vs ${m.titleLine.right})`);
+                for (const kind of KINDS) {
+                    for (const role of ROLES) {
+                        const key = `${kind}-${role}`;
+                        await load(key);
+                        const m = await measure();
+                        const label = `${theme} ${width} ${key}`;
+                        cases++;
+                        assert.strictEqual(m.theme, theme, `${label}: theme applied`);
+                        assert.ok(m.scrollWidth <= width + 1, `${label}: no sideways scroll (scrollWidth ${m.scrollWidth} > ${width})`);
+                        assert.ok(m.bodyScrollWidth <= width + 1, `${label}: body does not scroll sideways (${m.bodyScrollWidth} > ${width})`);
+                        assert.strictEqual(m.scrollX, 0, `${label}: the page cannot be scrolled sideways`);
+                        if (role === 'owner' || role === 'staff') {
+                            assertControls(m, label, role);
+                            if (role === 'owner' && kind === 'clip') {
+                                // The long title wraps the controls under it, aligned right, still inside the title row.
+                                assert.ok(m.owner.top >= m.title.bottom - 1, `${label}: controls wrap under the long title (owner top ${m.owner.top}, title bottom ${m.title.bottom})`);
+                                assert.ok(m.titleLine.bottom >= m.owner.bottom - 0.5, `${label}: the wrapped controls are part of the title row`);
+                                assert.ok(Math.abs(m.owner.right - m.titleLine.right) <= 1, `${label}: wrapped controls are right-aligned (${m.owner.right} vs ${m.titleLine.right})`);
+                            } else if (role === 'owner' && kind !== 'clip') {
+                                // A short title leaves room for the controls beside it in the title row.
+                                assert.ok(m.owner.top < m.title.bottom && m.owner.bottom > m.title.top, `${label}: short title and controls share the title line`);
+                                assert.ok(m.owner.top < m.titleLine.top + 8, `${label}: controls sit on the title line (top ${m.owner.top}, line top ${m.titleLine.top})`);
+                            }
+                        } else {
+                            assertNoControls(m, label);
+                        }
+                        assertBadgeAndByline(m, label, { kind, role, longName: kind === 'upload' });
                     }
                 }
                 await ctx.close();
             }
         }
-        process.stdout.write('watch-owner-title-row-chrome: title-row controls and inline channel badge measured at 390 and 1280 px in dark and light\n');
+        assert.strictEqual(cases, 48, 'all 48 mounted Chromium cases ran (3 kinds x 4 roles x 2 widths x 2 themes)');
+        process.stdout.write('watch-owner-title-row-chrome: 48 cases measured in Chrome — recordings, clips and uploads x owner/staff/member/guest x 390/1280 px x dark/light; controls, hat+badge inline without overlap\n');
     } finally {
         if (browser) await browser.close().catch(() => {});
         server.close();

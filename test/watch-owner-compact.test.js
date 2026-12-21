@@ -7,8 +7,8 @@
  * icon buttons and "Your recording" leaves the screen (it stays for screen readers); a staff bar keeps whose
  * it is on screen. Only the owner (or staff, labelled) sees the controls at all.
  *
- * The channel row's badge also rides inline after the name on one line (CSS; measured in real Chrome by
- * test/watch-owner-title-row-chrome.test.js).
+ * The channel row's Workshop badge and equipped hat ride inline after the name on one line (CSS; measured in real
+ * Chrome for recordings, clips and uploads across roles, widths and themes by test/watch-owner-title-row-chrome.test.js).
  *
  *   node test/watch-owner-compact.test.js
  */
@@ -79,11 +79,13 @@ function vreq(base, p, { cookie } = {}) {
         assert.ok(/\.ovv-watch \.ovv-ownerbar-who\.is-staff \{ display: inline-flex; align-items: center; gap: 6px;/.test(css), 'a staff bar keeps whose it is on screen');
         assert.ok(/@media \(max-width: 600px\) \{\n  \.ovv-watch \.ovv-ownerbar \{ position: relative; width: fit-content; max-width: 100%; margin: 0 0 0 auto; padding: 0; gap: 6px; \}/.test(css), 'the phone owner controls stay compact at the title row\'s end');
         assert.ok(css.includes('.ovv-watch .ovv-ownerbar-tools > .ovv-btn, .ovv-watch .ovv-ownerbar-tools > details > summary.ovv-btn { width: 44px; min-width: 44px; min-height: 44px; padding: 0; gap: 0; font-size: 0; }'), 'Edit and Delete are 44 px icon buttons with their words kept for screen readers');
-        // The channel row: the badge/hat (inserted before the name by openvibe-shared items.js) is ordered after the
-        // name on one line; the follower count drops below; the name truncates instead of overflowing.
-        assert.ok(/\.ovv-watch \.ovv-byline-text \{ display: grid; grid-template-columns: minmax\(0, 1fr\) auto; align-items: center; justify-content: start; column-gap: 4px; row-gap: 2px; flex: 0 1 auto; min-width: 0; \}/.test(css), 'the byline text is a two-column grid so the badge shares the name line');
+        // The channel row: the Workshop badge and equipped hat (inserted before the name by openvibe-shared items.js)
+        // ride inline after the name on one line, each in its own grid cell so both stay visible; the follower count
+        // drops below; the name truncates instead of overflowing.
+        assert.ok(/\.ovv-watch \.ovv-byline-text \{ display: grid; grid-template-columns: minmax\(0, 1fr\) max-content max-content; align-items: center; justify-content: start; column-gap: 0; row-gap: 2px; flex: 0 1 auto; min-width: 0; \}/.test(css), 'the byline text is a three-track grid so the badge and hat share the name line without overlapping');
         assert.ok(/\.ovv-watch \.ovv-byline-text > \.ovv-channel-name \{ grid-column: 1; grid-row: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; \}/.test(css), 'the name sits first and truncates');
-        assert.ok(/\.ovv-watch \.ovv-byline-text > :is\(\.ov-hat, \.ov-badge\) \{ grid-column: 2; grid-row: 1; flex: none; margin: 0; \}/.test(css), 'the badge/hat sits inline after the name');
+        assert.ok(/\.ovv-watch \.ovv-byline-text > \.ov-badge \{ grid-column: 2; grid-row: 1; margin: 0 0 0 4px; \}/.test(css), 'the Workshop badge sits inline after the name in its own cell');
+        assert.ok(/\.ovv-watch \.ovv-byline-text > \.ov-hat \{ grid-column: 3; grid-row: 1; margin: 0 0 0 4px; \}/.test(css), 'the equipped hat sits inline after the badge in its own cell');
         assert.ok(/\.ovv-watch \.ovv-byline-text > \.ovv-meta \{ grid-column: 1 \/ -1; grid-row: 2; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; \}/.test(css), 'the follower line drops under the name');
         const mine = await vreq(t.base, '/v/101', { cookie: kimCookie });
         assert.strictEqual(mine.status, 200);
