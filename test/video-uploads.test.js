@@ -151,6 +151,22 @@ function vreq(base, path, { method = 'GET', cookie, form, json, body, same = tru
         assert.ok(!/window\.confirm|onclick="return confirm/.test(mine.text), 'never a browser confirm');
     });
 
+    await check('a processing upload\'s owner page loads video.js so its Edit and Delete controls work', async () => {
+        const wid = [...t.media.vods.values()][0].watch_id;
+        const db = t.ctx.s.db;
+        await db.query("UPDATE video_uploads SET status = 'processing' WHERE id = $1", [id]);
+        try {
+            const page = await vreq(t.base, `/watch?v=${wid}`, { cookie: kimCookie });
+            assert.strictEqual(page.status, 200, page.text.slice(0, 200));
+            assert.ok(page.text.includes('ovv-player-wrap ovv-processing') && page.text.includes('Processing: OpenVibe.Media'), 'the processing status is shown');
+            assert.ok(/class="ovv-ownerbar"[\s\S]*?data-ovv-open="manage"/.test(page.text), 'the owner Edit control is offered');
+            assert.ok(page.text.includes('/js/video.js?v='), 'the script that opens Edit loads on the processing page');
+            assert.ok(!page.text.includes('/js/comments.js?v='), 'comments wait until the video is ready');
+        } finally {
+            await db.query("UPDATE video_uploads SET status = 'ready' WHERE id = $1", [id]);
+        }
+    });
+
     await check('a ready upload goes in a playlist (kind upload, by its number): listed, played, and next in line', async () => {
         const watch = await vreq(t.base, `/u/${id}`, { cookie: samCookie });
         assert.ok(watch.text.includes('title="Add to a playlist"'), 'a signed-in viewer can add it to a playlist');

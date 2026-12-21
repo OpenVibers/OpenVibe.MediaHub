@@ -492,7 +492,7 @@
 
     // Links that open a folded panel on this page (More → Manage), and the same for an address that names one.
     function openers() {
-        const open = function (id) {
+        const open = function (id, opener) {
             const d = document.getElementById(id);
             if (!d || d.tagName !== 'DETAILS') return false;
             d.open = true;
@@ -500,11 +500,16 @@
             const first = Array.prototype.find.call(d.querySelectorAll('input, textarea, select'), function (el) {
                 return el.type !== 'hidden' && !el.disabled && !el.hidden;
             });
-            if (first) setTimeout(function () { first.focus({ preventScroll: true }); }, 300);
+            if (first) setTimeout(function () {
+                // The keyboard may already have moved on (Tab into Delete, Escape back to its summary):
+                // only move focus while the opener still owns it, so the delayed move never steals focus.
+                if (!d.open || (opener && document.activeElement !== opener)) return;
+                first.focus({ preventScroll: true });
+            }, 300);
             return true;
         };
         document.querySelectorAll('[data-ovv-open]').forEach(function (a) {
-            a.addEventListener('click', function (e) { if (open(a.getAttribute('data-ovv-open'))) e.preventDefault(); });
+            a.addEventListener('click', function (e) { if (open(a.getAttribute('data-ovv-open'), a)) e.preventDefault(); });
         });
         if (window.location.hash.length > 1) open(window.location.hash.slice(1));
     }

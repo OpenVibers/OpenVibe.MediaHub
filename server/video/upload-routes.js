@@ -767,7 +767,9 @@ ${cutsOn && ownNow ? cutPanel(row, cuts, cutBusy, reel) : ''}
             ...(listedNow && thumb ? { image: thumb, ogType: 'video.other' } : {}),
             ...(listedNow ? { jsonLd: [videoLd({ base: ctx.config.video.url, path: watchPath, item: { ...row, ...(vod || {}), username: row.owner_username, display_name: channel, view_count: row.views }, title: row.title, description: about, chapterList })] } : {}),
             sharedScripts: ready ? ['ov-thread.js'] : [],
-            scripts: ready ? ['js/video.js', 'js/comments.js'] : [],
+            // The owner/staff Edit (and Delete) controls render before processing finishes, so their script must
+            // load then too; comments only exist once the video is ready.
+            scripts: ready ? ['js/video.js', 'js/comments.js'] : manageNow ? ['js/video.js'] : [],
             player: !!(ready && vod),
             body: html`<div class="ovv-watch ovv-watch--vod ovv-watch--upload">
 <div class="ovv-col ovv-col--main">

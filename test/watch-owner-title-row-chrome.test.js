@@ -384,25 +384,61 @@ function renderStatic(raw, username) {
                 };
 
                 const checkKeyboard = async (label) => {
+                    const focusEdit = async () => {
+                        await page.evaluate(() => document.querySelector('.ovv-ownerbar .ovv-btn--edit').focus());
+                        assert.strictEqual(await page.evaluate(() => document.activeElement === document.querySelector('.ovv-ownerbar .ovv-btn--edit')), true, `${label}: Edit takes focus`);
+                    };
+                    const focusedName = () => page.evaluate(() => {
+                        const a = document.activeElement;
+                        return { name: a && a.name, type: a && a.type, hidden: Boolean(a && a.type === 'hidden'), edit: a === document.querySelector('.ovv-ownerbar .ovv-btn--edit'), deleteSummary: a === document.querySelector('.ovv-deleter > summary') };
+                    });
+
                     // Edit opens the owner panel and moves keyboard focus to the first usable field, never the hidden
                     // revocation input (Upload's form starts with <input type="hidden" name="aud_rev">).
-                    await page.evaluate(() => document.querySelector('.ovv-ownerbar .ovv-btn--edit').focus());
-                    assert.strictEqual(await page.evaluate(() => document.activeElement === document.querySelector('.ovv-ownerbar .ovv-btn--edit')), true, `${label}: Edit takes focus`);
+                    await focusEdit();
                     await page.keyboard.press('Enter');
                     await page.waitForFunction(() => {
                         const d = document.getElementById('manage');
                         return Boolean(d && d.open && document.activeElement && document.activeElement.matches('#manage input[name="title"]'));
                     }, null, { timeout: 2500 });
-                    const opened = await page.evaluate(() => {
-                        const a = document.activeElement;
-                        return { name: a && a.name, type: a && a.type, hidden: Boolean(a && a.type === 'hidden') };
-                    });
+                    const opened = await focusedName();
                     assert.deepStrictEqual([opened.name, opened.type, opened.hidden], ['title', 'text', false], `${label}: Edit skips the hidden input and focuses the title field`);
                     await page.evaluate(() => { document.getElementById('manage').open = false; });
 
-                    // Delete opens with Enter, Tab reaches the Delete confirmation, and Escape closes it and restores focus.
-                    await page.evaluate(() => document.querySelector('.ovv-deleter > summary').focus());
-                    assert.strictEqual(await page.evaluate(() => document.activeElement === document.querySelector('.ovv-deleter > summary')), true, `${label}: Delete summary takes focus`);
+                    // Hold Edit's 300 ms delayed focus callback so the rapid keyboard moves below happen before it.
+                    // Running the pending callback after the focus moves is the regression: the callback must only
+                    // move focus while Edit still owns it.
+                    await page.evaluate(() => {
+                        window.__ovPendingTimers = [];
+                        window.__ovRealSetTimeout = window.setTimeout;
+                        window.setTimeout = function (fn, ms) {
+                            if (ms === 300) { window.__ovPendingTimers.push(fn); return 0; }
+                            return window.__ovRealSetTimeout.apply(this, arguments);
+                        };
+                    });
+
+                    // Rapid Tab into Delete before the delay: the pending Edit focus must not steal focus from the
+                    // Delete summary.
+                    await focusEdit();
+                    await page.keyboard.press('Enter');
+                    await page.keyboard.press('Tab');
+                    assert.strictEqual((await focusedName()).deleteSummary, true, `${label}: rapid Tab reaches the Delete summary`);
+                    const rapid = await page.evaluate(() => {
+                        const pending = window.__ovPendingTimers.splice(0);
+                        pending.forEach((fn) => fn());
+                        const a = document.activeElement;
+                        return { pending: pending.length, deleteSummary: a === document.querySelector('.ovv-deleter > summary'), onTitle: Boolean(a && a.matches('#manage input[name="title"]')) };
+                    });
+                    assert.ok(rapid.pending > 0, `${label}: Edit scheduled its delayed focus`);
+                    assert.strictEqual(rapid.deleteSummary, true, `${label}: delayed Edit focus leaves the Delete summary focused`);
+                    assert.strictEqual(rapid.onTitle, false, `${label}: delayed Edit focus did not steal focus to the title field`);
+                    await page.evaluate(() => { document.getElementById('manage').open = false; });
+
+                    // Escape inside Delete before the delay: Enter opens Delete, Tab reaches the confirmation, and
+                    // Escape closes it and restores the summary; the pending Edit focus must not steal it back.
+                    await focusEdit();
+                    await page.keyboard.press('Enter');
+                    await page.keyboard.press('Tab');
                     await page.keyboard.press('Enter');
                     await page.waitForFunction(() => document.querySelector('.ovv-deleter').open === true, null, { timeout: 2000 });
                     await page.keyboard.press('Tab');
@@ -416,6 +452,16 @@ function renderStatic(raw, username) {
                         const d = document.querySelector('.ovv-deleter');
                         return Boolean(d && !d.open && document.activeElement === d.querySelector('summary'));
                     }, null, { timeout: 2000 });
+                    const escaped = await page.evaluate(() => {
+                        const pending = window.__ovPendingTimers.splice(0);
+                        pending.forEach((fn) => fn());
+                        window.setTimeout = window.__ovRealSetTimeout;
+                        const a = document.activeElement;
+                        return { pending: pending.length, deleteSummary: a === document.querySelector('.ovv-deleter > summary'), onTitle: Boolean(a && a.matches('#manage input[name="title"]')) };
+                    });
+                    assert.ok(escaped.pending > 0, `${label}: Edit scheduled its delayed focus before Escape`);
+                    assert.strictEqual(escaped.deleteSummary, true, `${label}: Escape restores the Delete summary and keeps it focused past the Edit delay`);
+                    assert.strictEqual(escaped.onTitle, false, `${label}: delayed Edit focus did not steal the restored Delete summary`);
                 };
 
                 for (const kind of KINDS) {
