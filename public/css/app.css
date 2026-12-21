@@ -125,4 +125,9 @@ video:focus-visible { outline: 2px solid var(--ovv-accent, var(--accent, #2dd4bf
     .ovv-watch .ovv-companion--tabs, .ovv-watch .ovv-companion--one { max-height: none; }
     .ovv-watch .ovv-companion:has(.ovv-tp:not([hidden]) > .ovv-chapter-list) { height: auto; max-height: none; overflow: visible; }
 }
+/* Polish V2: on phones the player scrolls away with the page (video.css pins it ≤600px). */
+@media (max-width: 600px) {
+    html .ovv-watch .ovv-player-wrap:not(.is-upright) { position: relative; top: auto; box-shadow: none; }
+    html .ovv-watch:has(.ovv-player-wrap:not(.is-upright)) :is(.ovv-companion--tabs, .ovv-companion--one) { height: auto; min-height: 320px; }
+}
 
