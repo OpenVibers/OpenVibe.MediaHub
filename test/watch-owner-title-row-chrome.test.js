@@ -190,9 +190,14 @@ function renderStatic(raw, username) {
     }
     for (const [key, page] of processingPages) pages.set(key, page);
 
+    let watchHtml = null;
     const server = http.createServer((req, res) => {
         const u = new URL(req.url, 'http://127.0.0.1');
         const key = u.pathname.replace(/^\//, '').split('/')[0];
+        if (u.pathname === '/watch' && watchHtml) {
+            res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+            return res.end(watchHtml);
+        }
         if (pages.has(key)) {
             let html = pages.get(key).html;
             if (u.searchParams.has('hold')) {
@@ -619,6 +624,97 @@ function renderStatic(raw, username) {
                     assert.strictEqual(restored.description, draftDescription, `${label}: the description draft survives the processing refresh`);
                     assert.strictEqual(restored.focusedTitle, true, `${label}: the draft field keeps focus after the processing refresh`);
                     assert.deepStrictEqual([restored.start, restored.end], [2, 5], `${label}: the caret stays in its draft field across the processing refresh`);
+                    await page.evaluate(() => { try { sessionStorage.clear(); } catch { /* storage */ } });
+
+                    // A refresh that moves the page from /u/<id> to /watch?v=<id> keeps the same draft by video and editor:
+                    // focus and caret move without typing, the editor stays open, newer untouched metadata stays as the
+                    // server sent it, and the draft keeps its original sharing revision.
+                    await page.goto(`${origin}/${key}`, { waitUntil: 'domcontentloaded', timeout: 15000 });
+                    await page.evaluate(() => { try { sessionStorage.clear(); } catch { /* storage */ } });
+                    const source = await page.evaluate(() => {
+                        const d = document.getElementById('manage');
+                        return {
+                            title: d.querySelector('input[name="title"]').value,
+                            revision: d.querySelector('input[name="aud_rev"]').value,
+                        };
+                    });
+                    await page.evaluate(() => document.querySelector('.ovv-ownerbar .ovv-btn--edit').focus());
+                    await page.keyboard.press('Enter');
+                    await waitTitleFocus();
+                    await page.evaluate(() => {
+                        const t = document.querySelector('#manage textarea[name="description"]');
+                        t.focus();
+                        t.setSelectionRange(2, 4);
+                    });
+                    await new Promise((r) => setTimeout(r, 40));
+                    const newerDescription = `Newer server description after the ${label} refresh`;
+                    watchHtml = pages.get(key).html
+                        .replace(/(<textarea name="description"[^>]*>)[\s\S]*?(<\/textarea>)/, `$1${newerDescription}$2`)
+                        .replace(/(<input type="hidden" name="aud_rev" value=")[^"]*(")/, '$1newer-revision-token$2');
+                    await page.goto(`${origin}/watch?v=moved`, { waitUntil: 'domcontentloaded', timeout: 15000 });
+                    await page.waitForFunction(() => {
+                        const d = document.getElementById('manage');
+                        return Boolean(d && d.open && document.activeElement === d.querySelector('textarea[name="description"]'));
+                    }, null, { timeout: 3000 });
+                    const moved = await page.evaluate(() => {
+                        const d = document.getElementById('manage');
+                        const active = document.activeElement;
+                        const description = d.querySelector('textarea[name="description"]');
+                        return {
+                            open: d.open,
+                            title: d.querySelector('input[name="title"]').value,
+                            description: description.value,
+                            revision: d.querySelector('input[name="aud_rev"]').value,
+                            focusedDescription: active === description,
+                            start: active === description ? active.selectionStart : null,
+                            end: active === description ? active.selectionEnd : null,
+                        };
+                    });
+                    assert.strictEqual(moved.open, true, `${label}: the /u->/watch refresh reopens the editor`);
+                    assert.strictEqual(moved.title, source.title, `${label}: untouched title stays with the newer server metadata`);
+                    assert.strictEqual(moved.description, newerDescription, `${label}: untouched description is not overwritten by an older draft`);
+                    assert.strictEqual(moved.revision, source.revision, `${label}: the draft keeps its original sharing revision across the move`);
+                    assert.strictEqual(moved.focusedDescription, true, `${label}: focus moved without typing survives the move`);
+                    assert.deepStrictEqual([moved.start, moved.end], [2, 4], `${label}: caret moved without typing survives the move`);
+
+                    // Edit the title on the moved page, refresh again after newer server metadata and revision: only the
+                    // edited title is restored, the untouched description stays newer, and the original draft revision stays.
+                    const movedDraft = `Moved draft ${label}`;
+                    await page.evaluate((title) => {
+                        const input = document.querySelector('#manage input[name="title"]');
+                        input.focus();
+                        input.value = title;
+                        input.dispatchEvent(new Event('input', { bubbles: true }));
+                        input.setSelectionRange(3, 6);
+                        input.dispatchEvent(new Event('input', { bubbles: true }));
+                    }, movedDraft);
+                    const newestDescription = `Even newer server description for ${label}`;
+                    watchHtml = watchHtml
+                        .replace(/(<textarea name="description"[^>]*>)[\s\S]*?(<\/textarea>)/, `$1${newestDescription}$2`)
+                        .replace(/(<input type="hidden" name="aud_rev" value=")[^"]*(")/, '$1newest-revision-token$2');
+                    await page.goto(`${origin}/watch?v=moved2`, { waitUntil: 'domcontentloaded', timeout: 15000 });
+                    await page.waitForFunction((title) => {
+                        const d = document.getElementById('manage');
+                        return Boolean(d && d.open && d.querySelector('input[name="title"]').value === title);
+                    }, movedDraft, { timeout: 3000 });
+                    const movedEdited = await page.evaluate(() => {
+                        const d = document.getElementById('manage');
+                        const active = document.activeElement;
+                        const titleInput = d.querySelector('input[name="title"]');
+                        return {
+                            title: titleInput.value,
+                            description: d.querySelector('textarea[name="description"]').value,
+                            revision: d.querySelector('input[name="aud_rev"]').value,
+                            focusedTitle: active === titleInput,
+                            start: active === titleInput ? active.selectionStart : null,
+                            end: active === titleInput ? active.selectionEnd : null,
+                        };
+                    });
+                    assert.strictEqual(movedEdited.title, movedDraft, `${label}: the edited title draft survives the moved-address refresh`);
+                    assert.strictEqual(movedEdited.description, newestDescription, `${label}: a newer untouched description stays as the server sent it`);
+                    assert.strictEqual(movedEdited.revision, source.revision, `${label}: the edited draft keeps the original sharing revision`);
+                    assert.strictEqual(movedEdited.focusedTitle, true, `${label}: the edited field keeps focus after the moved-address refresh`);
+                    assert.deepStrictEqual([movedEdited.start, movedEdited.end], [3, 6], `${label}: the edited field keeps its caret after the moved-address refresh`);
                     await page.evaluate(() => { try { sessionStorage.clear(); } catch { /* storage */ } });
                 };
 

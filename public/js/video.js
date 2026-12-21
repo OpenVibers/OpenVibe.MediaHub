@@ -527,12 +527,12 @@
     // and put them (with the panel and its focus) back when the page comes back. The draft clears when the panel
     // closes or a form is sent; idle status reloads keep happening.
     function manageDrafts() {
+        if (!document || typeof document.getElementById !== 'function') return;
         const d = document.getElementById('manage');
-        if (!d) return;
+        if (!d || typeof d.addEventListener !== 'function' || typeof d.querySelectorAll !== 'function') return;
         let store = null;
         try { store = window.sessionStorage; } catch (e) { /* private mode */ }
         if (!store) return;
-        const key = 'ovv-manage-draft:' + window.location.pathname + window.location.search;
         const controls = function () { return Array.prototype.slice.call(d.querySelectorAll('input, textarea, select')); };
         const editable = function (el) {
             return Boolean(el.name) && ['hidden', 'submit', 'button', 'reset', 'file', 'image'].indexOf(el.type) === -1 && !el.disabled;
@@ -544,50 +544,96 @@
         const fieldKey = function (el) {
             return actionOf(el) + '|' + el.name + '|' + el.type + (/^(?:radio|checkbox)$/.test(el.type) ? '|' + el.value : '');
         };
-        const find = function (wanted) {
+        const findEditable = function (wanted) {
             const all = controls();
             for (let i = 0; i < all.length; i++) {
                 if (editable(all[i]) && fieldKey(all[i]) === wanted) return all[i];
             }
             return null;
         };
+        const revisionInput = function () {
+            const all = controls();
+            for (let i = 0; i < all.length; i++) {
+                if (all[i].type === 'hidden' && all[i].name === 'aud_rev') return all[i];
+            }
+            return null;
+        };
+        // Key the draft by the video's form and the editor: a refresh that moves /u/<id> to /watch?v=<id> (or any
+        // later watch address) still finds the same draft, while another video or editor keeps its own.
+        const mainForm = d.querySelector('form[action]');
+        const editor = (mainForm && mainForm.getAttribute('action')) || (window.location.pathname + window.location.search);
+        const key = 'ovv-manage-draft:v2:' + editor + '|' + (d.id || 'manage');
+        // What the server rendered now: only fields that differ from this are draft edits to restore later, so
+        // newer untouched metadata from the refresh stays as the server sent it.
+        const baseline = new Map();
+        controls().forEach(function (el) {
+            if (!editable(el)) return;
+            baseline.set(fieldKey(el), { value: el.value, checked: Boolean(el.checked) });
+        });
         let activeKey = '';
         let activeStart = null;
         let activeEnd = null;
         const rememberFocus = function (el) {
-            if (!el || !editable(el)) return;
-            activeKey = fieldKey(el);
+            if (!el || !editable(el)) return false;
+            const next = fieldKey(el);
+            let start = null, end = null;
             try {
-                if (typeof el.selectionStart === 'number') { activeStart = el.selectionStart; activeEnd = el.selectionEnd; }
-                else { activeStart = null; activeEnd = null; }
-            } catch (e) { activeStart = null; activeEnd = null; }
+                if (typeof el.selectionStart === 'number') { start = el.selectionStart; end = el.selectionEnd; }
+            } catch (e) { start = null; end = null; }
+            const changed = next !== activeKey || start !== activeStart || end !== activeEnd;
+            activeKey = next; activeStart = start; activeEnd = end;
+            return changed;
         };
         const save = function (event) {
             if (event && event.target && editable(event.target)) rememberFocus(event.target);
             const fields = [];
             controls().forEach(function (el) {
                 if (!editable(el)) return;
-                fields.push({ key: fieldKey(el), value: el.value, checked: Boolean(el.checked) });
+                const k = fieldKey(el);
+                const base = baseline.get(k);
+                if (!base) return;
+                if (el.type === 'radio' || el.type === 'checkbox') {
+                    if (Boolean(el.checked) !== base.checked) fields.push({ key: k, checked: Boolean(el.checked) });
+                } else if (el.value !== base.value) {
+                    fields.push({ key: k, value: el.value });
+                }
             });
-            try { store.setItem(key, JSON.stringify({ open: d.open, fields: fields, active: activeKey, start: activeStart, end: activeEnd })); } catch (e) { /* storage full */ }
+            const rev = revisionInput();
+            const revision = rev ? { key: fieldKey(rev), value: rev.value } : null;
+            try {
+                store.setItem(key, JSON.stringify({
+                    open: d.open,
+                    fields: fields,
+                    active: activeKey,
+                    start: activeStart,
+                    end: activeEnd,
+                    revision: revision,
+                }));
+            } catch (e) { /* storage full */ }
         };
         let data = null;
         try { data = JSON.parse(store.getItem(key) || 'null'); } catch (e) { data = null; }
-        if (data && Array.isArray(data.fields)) {
-            let restored = false;
-            data.fields.forEach(function (f) {
-                const el = find(String(f.key || ''));
-                if (!el) return;
-                if (el.type === 'radio' || el.type === 'checkbox') {
-                    if (el.checked !== Boolean(f.checked)) { el.checked = Boolean(f.checked); restored = true; }
-                } else if (el.value !== String(f.value == null ? '' : f.value)) {
-                    el.value = String(f.value == null ? '' : f.value);
-                    restored = true;
-                }
-            });
-            if (restored || data.open) {
+        if (data && typeof data === 'object') {
+            if (Array.isArray(data.fields)) {
+                data.fields.forEach(function (f) {
+                    const el = findEditable(String(f.key || ''));
+                    if (!el) return;
+                    if (el.type === 'radio' || el.type === 'checkbox') {
+                        if (f.checked !== undefined) el.checked = Boolean(f.checked);
+                    } else if (f.value !== undefined) {
+                        el.value = String(f.value);
+                    }
+                });
+            }
+            // Keep the sharing revision the draft was made against so a later metadata refresh cannot turn an old
+            // audience choice into a new one.
+            if (data.revision && data.revision.key && data.revision.value !== undefined) {
+                const rev = revisionInput();
+                if (rev && fieldKey(rev) === String(data.revision.key)) rev.value = String(data.revision.value);
+            }
+            if (data.open === true) {
                 if (!d.open) d.open = true;
-                const active = data.active ? find(String(data.active)) : null;
+                const active = data.active ? findEditable(String(data.active)) : null;
                 if (active) {
                     active.focus({ preventScroll: true });
                     try {
@@ -599,11 +645,25 @@
             }
             if (data.active) { activeKey = String(data.active); activeStart = data.start; activeEnd = data.end; }
         }
-        d.addEventListener('focusin', function (e) { rememberFocus(e.target); });
+        d.addEventListener('focusin', function (e) {
+            if (editable(e.target)) rememberFocus(e.target);
+            else { activeKey = ''; activeStart = null; activeEnd = null; }
+            save();
+        });
         d.addEventListener('input', save);
         d.addEventListener('change', save);
+        d.addEventListener('keyup', save);
+        d.addEventListener('mouseup', save);
+        d.addEventListener('select', save, true);
+        if (typeof document.addEventListener === 'function') {
+            document.addEventListener('selectionchange', function () {
+                const a = document.activeElement;
+                if (!a || typeof d.contains !== 'function' || !d.contains(a) || !editable(a)) return;
+                if (rememberFocus(a)) save();
+            });
+        }
         d.addEventListener('toggle', function () {
-            if (d.open) return;
+            if (d.open) { save(); return; }
             try { store.removeItem(key); } catch (e) { /* private mode */ }
             activeKey = '';
         });
