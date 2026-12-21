@@ -28,7 +28,7 @@ const rows = (cls, n, label) => Array.from({ length: n }, (_, i) =>
 const chapterItems = Array.from({ length: 60 }, (_, i) =>
     `<li><a href="?t=${i * 10}"><span class="ovv-time">0:${String(i).padStart(2, '0')}</span><span class="ovv-chapter-title">Chapter ${i + 1}</span></a></li>`).join('');
 function pageFor({ upload = false, one = false, tab = 'chapters' } = {}) {
-    const panel = (key, body) => `<section class="ovv-tp" role="tabpanel" data-ovv-tp="${key}"${!one && tab !== key ? ' hidden' : ''}><header class="ovv-tp-head"><div class="ovv-tp-heading"><h2 class="ovv-tp-title">${key}</h2></div></header>${body}</section>`;
+    const panel = (key, body) => `<section class="ovv-tp" role="tabpanel" data-ovv-tp="${key}"${!one && tab !== 'all' && tab !== key ? ' hidden' : ''}><header class="ovv-tp-head"><div class="ovv-tp-heading"><h2 class="ovv-tp-title">${key}</h2></div></header>${body}</section>`;
     const panels = one
         ? panel('chapters', `<ol class="ovv-tp-body ovv-chapter-list">${chapterItems}</ol>`)
         : panel('chat', `<div class="ovv-tp-body ovv-chat-body">${rows('ovv-chat-row', 60, 'chat line')}</div>`)
@@ -39,10 +39,11 @@ function pageFor({ upload = false, one = false, tab = 'chapters' } = {}) {
 <link rel="stylesheet" href="/css/app.css"><link rel="stylesheet" href="/css/video.css">
 <div class="ovv-watch${upload ? ' ovv-watch--upload' : ''}">
 <div class="ovv-player-wrap"><div style="aspect-ratio:16/9;width:100%"></div></div>
-<section class="ovv-companion${one ? ' ovv-companion--one' : ' ovv-companion--tabs'}" data-ovv-tabs>
+<section class="ovv-companion${one ? ' ovv-companion--one' : tab === 'all' ? '' : ' ovv-companion--tabs'}" data-ovv-tabs>
 <div class="ovv-tabs" role="tablist"><button type="button" role="tab" aria-selected="true">Tabs</button></div>
 ${panels}
 </section>
+<div class="ovv-comments" style="padding:16px">Comments</div>
 </div>`;
 }
 
@@ -61,8 +62,8 @@ const settle = (p, ms = 500) => new Promise((r) => setTimeout(r, ms));
     const browser = await h.launch({ tmpDir });
     const base = `http://127.0.0.1:${server.address().port}/`;
     try {
-        async function open(width, height, query) {
-            const p = await h.openPage(browser, await browser.newContext(), { width, height });
+        async function open(width, height, query, js = true) {
+            const p = await h.openPage(browser, await browser.newContext(), { width, height, js });
             await p.goto(base + query, { maxMs: 8000 });
             await settle(p, 600);
             return p;
@@ -137,7 +138,28 @@ const settle = (p, ms = 500) => new Promise((r) => setTimeout(r, ms));
             }
         }
 
-        console.log('watch-chapters-phone: real player/upload/tabs markup — chapters flow and chapter 60 tappable at 390x844 + short phone, chat bounded, 1280 mouse cap unchanged: passed');
+        // No JavaScript (review round on #763): the server renders every panel unhidden and
+        // nothing hides the inactive ones — chapters must stack in flow (no overlap of the
+        // transcript panel or the Comments below), in multi-panel and single-panel shapes.
+        for (const [label, query] of [['no-js tabs', '?tab=all'], ['no-js upload', '?v=upload&tab=all'], ['no-js single', '?one=1']]) {
+            const p = await open(390, 844, query, false);
+            const info = await p.evaluate(`(() => {
+                const comp = document.querySelector('.ovv-companion');
+                const links = document.querySelectorAll('.ovv-chapter-list a');
+                const last = links[links.length - 1];
+                const cr = comp.getBoundingClientRect(), lr = last.getBoundingClientRect();
+                const transcript = document.querySelector('[data-ovv-tp="transcript"]');
+                const comments = document.querySelector('.ovv-comments');
+                return { inside: lr.bottom <= cr.bottom + 1 && lr.top >= cr.top - 1,
+                    transcriptClear: !transcript || transcript.getBoundingClientRect().top >= lr.bottom - 1,
+                    commentsClear: comments.getBoundingClientRect().top >= cr.bottom - 1,
+                    compH: Math.round(cr.height) }; })()`);
+            assert.strictEqual(info.inside, true, `${label}: chapter 60 inside the companion, not escaped (${JSON.stringify(info)})`);
+            assert.strictEqual(info.transcriptClear, true, `${label}: chapters do not overlap the transcript panel`);
+            assert.strictEqual(info.commentsClear, true, `${label}: chapters do not spill past Comments`);
+        }
+
+        console.log('watch-chapters-phone: real player/upload/tabs markup — chapters flow and chapter 60 tappable at 390x844 + short phone, chat bounded, 1280 mouse cap unchanged, no-JS stacked panels flow without overlap: passed');
     } finally {
         await browser.close().catch(() => {});
         server.close();
