@@ -117,6 +117,8 @@ button.sc-btn.sc-primary { border: 0; }
 /* Task 109: a bare video gets a visible focus ring (#1232). */
 video:focus-visible { outline: 2px solid var(--ovv-accent, var(--accent, #2dd4bf)); outline-offset: -2px; }
 
+/* Keep the composer clickable when Shared captions use .ovc. */
+form.ovt-composer.ovc { pointer-events: auto; position: relative; }
 /* #762: rows reserve the rail width so Clip clears the pinned track. */
 .ovv-watch .ovv-tp-body.ovs-overlay:not(.ovs-fits) .ovv-line-row { padding-right: 12px; }
 
