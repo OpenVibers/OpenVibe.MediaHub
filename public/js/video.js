@@ -542,11 +542,37 @@
         const action = (form) => form ? form.getAttribute('action') || '' : '';
         const checked = (el) => el.type === 'radio' || el.type === 'checkbox';
         const fieldKey = (el) => JSON.stringify([action(el.form), el.name, el.type, checked(el) ? el.value : '']);
-        const fields = new Map(controls.filter(editable).map((el) => [fieldKey(el), el]));
-        const value = (el) => checked(el) ? el.checked : el.value;
-        const baseline = new Map(Array.from(fields, ([k, el]) => [k, value(el)]));
         const revision = controls.find((el) => el.type === 'hidden' && el.name === 'aud_rev');
         const serverRevision = revision && revision.value;
+        // Upload renders either visibility radios or the Specific people select. Draft the
+        // audience as one setting, independent of which widget the next response renders.
+        const audienceFields = revision ? controls.filter((el) => editable(el) && el.form === revision.form
+            && (el.name === 'visibility' || el.name === 'audience')) : [];
+        const audienceKey = audienceFields.length ? JSON.stringify([action(revision.form), 'audience']) : null;
+        const audienceValue = (value) => value === 'unlisted' ? 'link' : value;
+        const activeAudience = () => audienceFields.find((el) => !checked(el) || el.checked);
+        const audience = () => activeAudience() ? audienceValue(activeAudience().value) : null;
+        const serverAudience = audience();
+        const audienceDraft = (value) => ({ key: audienceKey, name: 'audience', value });
+        const previousAudience = (key) => {
+            if (!audienceKey || !key || key === audienceKey) return null;
+            try {
+                const [url, name, type, option] = JSON.parse(key);
+                if (url === action(revision.form) && (name === 'visibility' || name === 'audience')) return { type, option };
+            } catch (e) { /* ignore unrecognized draft keys */ }
+            return null;
+        };
+        // v3 drafts already in this tab may have saved an unchecked/checked pair or a raw select value.
+        const normalizeFields = (draft) => (Array.isArray(draft) ? draft : []).flatMap((f) => {
+            if (!f || typeof f.key !== 'string') return [];
+            const old = previousAudience(f.key);
+            if (!old) return [f];
+            if (old.type === 'radio' && f.value !== true) return [];
+            return [audienceDraft(audienceValue(old.type === 'radio' ? old.option : f.value))];
+        });
+        const fields = new Map(controls.filter((el) => editable(el) && !audienceFields.includes(el)).map((el) => [fieldKey(el), el]));
+        const value = (el) => checked(el) ? el.checked : el.value;
+        const baseline = new Map(Array.from(fields, ([k, el]) => [k, value(el)]));
         const summary = d.querySelector(':scope > summary');
         const editor = document.querySelector('.ovv-ownerbar .ovv-btn--edit[data-ovv-open="manage"]');
         const remove = document.querySelector('.ovv-deleter > summary');
@@ -555,6 +581,7 @@
         const focusState = function () {
             const el = document.activeElement;
             if (!el || el === document.body) return null;
+            if (audienceFields.includes(el)) return { field: audienceKey };
             if (fields.get(fieldKey(el)) === el) {
                 return { field: fieldKey(el), start: el.selectionStart, end: el.selectionEnd, direction: el.selectionDirection };
             }
@@ -564,9 +591,14 @@
             if (buttons.includes(el)) return { action: action(el.form), label: el.textContent.trim() };
             return el.id ? { id: el.id } : null;
         };
-        const changes = () => Array.from(fields, ([k, el]) => ({ key: k, name: el.name, value: value(el) }))
-            .filter((f) => baseline.get(f.key) !== f.value);
-        const hasAudienceDraft = (draft) => draft.some((f) => f.name === 'audience' || f.name === 'visibility');
+        const changes = () => {
+            const draft = Array.from(fields, ([k, el]) => ({ key: k, name: el.name, value: value(el) }))
+                .filter((f) => baseline.get(f.key) !== f.value);
+            const selected = audience();
+            if (selected !== null && selected !== serverAudience) draft.push(audienceDraft(selected));
+            return draft;
+        };
+        const hasAudienceDraft = (draft) => draft.some((f) => f.key === audienceKey);
         let pending = [];
         const save = function () {
             if (!d.open) return;
@@ -587,14 +619,16 @@
         const explicitOpen = window.location.hash === '#manage' && navigation && navigation.type === 'navigate';
         const restored = data && data.open === true && (!explicitOpen || (Array.isArray(data.fields) && data.fields.length));
         if (restored) {
-            let draft = Array.isArray(data.fields) ? data.fields : [];
-            pending = Array.isArray(data.pending) ? data.pending.slice(-4) : [];
+            let draft = normalizeFields(data.fields);
+            pending = Array.isArray(data.pending) ? data.pending.slice(-4)
+                .filter((s) => s && typeof s.id === 'string').map((s) => ({ id: s.id, fields: normalizeFields(s.fields) })) : [];
             const url = new URL(window.location.href);
             const id = url.searchParams.get('ovv_saved');
             const names = (url.searchParams.get('ovv_fields') || '').split(',');
             const sent = id && pending.find((s) => s.id === id);
             if (sent) {
-                draft = draft.filter((f) => !names.includes(f.name) || !sent.fields.some((s) => s.key === f.key && s.value === f.value));
+                draft = draft.filter((f) => !(names.includes(f.name) || (f.key === audienceKey && names.includes('visibility')))
+                    || !sent.fields.some((s) => s.key === f.key && s.value === f.value));
                 pending = pending.filter((s) => s !== sent);
             }
             if (id) {
@@ -603,6 +637,16 @@
                 window.history.replaceState(window.history.state, '', url);
             }
             for (const f of draft) {
+                if (f.key === audienceKey) {
+                    for (const el of audienceFields) {
+                        if (el.type === 'radio' && audienceValue(el.value) === f.value) el.checked = true;
+                        else if (el.options) {
+                            const option = Array.from(el.options).find((o) => audienceValue(o.value) === f.value && !o.disabled);
+                            if (option) el.value = option.value;
+                        }
+                    }
+                    continue;
+                }
                 const el = fields.get(f.key);
                 if (!el) continue;
                 if (checked(el)) el.checked = f.value === true;
@@ -615,7 +659,8 @@
             const f = data.focus;
             const unrelatedAnchor = window.location.hash && window.location.hash !== '#manage';
             if (f && !unrelatedAnchor && (document.activeElement === document.body || document.activeElement === document.documentElement)) {
-                const el = f.field ? fields.get(f.field) : f.remove ? remove : f.summary ? summary : f.editor ? editor
+                const el = f.field ? ((f.field === audienceKey || previousAudience(f.field)) ? activeAudience() : fields.get(f.field))
+                    : f.remove ? remove : f.summary ? summary : f.editor ? editor
                     : f.id ? document.getElementById(f.id) : buttons.find((b) => sameButton(b, f));
                 if (el && !el.disabled && el.getClientRects().length) {
                     el.focus({ preventScroll: true });
@@ -641,7 +686,7 @@
         window.addEventListener('pagehide', save);
         d.addEventListener('submit', function (event) {
             const form = event.target;
-            const sent = changes().filter((f) => fields.get(f.key).form === form);
+            const sent = changes().filter((f) => (f.key === audienceKey ? revision : fields.get(f.key)).form === form);
             if (sent.length && window.crypto && window.crypto.getRandomValues) {
                 const id = Array.from(window.crypto.getRandomValues(new Uint8Array(16)),
                     (n) => n.toString(16).padStart(2, '0')).join('');

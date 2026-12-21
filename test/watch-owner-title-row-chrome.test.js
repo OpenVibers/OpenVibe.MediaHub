@@ -50,18 +50,22 @@ const KINDS = ['vod', 'clip', 'upload'];
 
 const jsonResponse = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 
-function vreq(base, p, { cookie } = {}) {
+function vreq(base, p, { cookie, form } = {}) {
     return new Promise((resolve, reject) => {
         const u = new URL(base + p);
         const h = { Host: 'openvibe.video' };
         if (cookie) h.cookie = cookie;
-        const req = http.request({ hostname: u.hostname, port: u.port, path: u.pathname + u.search, headers: h }, (res) => {
+        const body = form && new URLSearchParams(form).toString();
+        if (form) Object.assign(h, { Origin: 'https://openvibe.video', 'Content-Type': 'application/x-www-form-urlencoded',
+            'Content-Length': Buffer.byteLength(body) });
+        const req = http.request({ hostname: u.hostname, port: u.port, path: u.pathname + u.search,
+            method: form ? 'POST' : 'GET', headers: h }, (res) => {
             const chunks = [];
             res.on('data', (c) => chunks.push(c));
             res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, text: Buffer.concat(chunks).toString('utf8') }));
         });
         req.on('error', reject);
-        req.end();
+        req.end(body);
     });
 }
 
@@ -921,16 +925,80 @@ function renderStatic(raw, username) {
                         assert.strictEqual(receiptUrl.searchParams.get('aud'), 'stale', `${label}: real stale audience did not save`);
                         assert.strictEqual(receiptUrl.searchParams.get('ovv_fields'), 'title,description', `${label}: only confirmed metadata is acknowledged`);
                         await title.waitFor({ timeout: 5000 });
-                        assert.deepStrictEqual(await stored(), ['chapters_text', 'visibility', 'visibility']);
+                        const staleFields = new Set((await stored()).map((n) => n === 'visibility' ? 'audience' : n));
+                        assert.deepStrictEqual([...staleFields].sort(), ['audience', 'chapters_text'], `${label}: only the stale audience and chapters are still drafts`);
                         assert.ok(await manage.locator('input[name="visibility"][value="' + staleAudience + '"]').isChecked());
-                        assert.strictEqual(await manage.locator('input[name="aud_rev"]').inputValue(), 'older-revision',
+                        const revInput = manage.locator('input[name="aud_rev"]');
+                        assert.strictEqual(await revInput.inputValue(), 'older-revision',
                             `${label}: an actually stale audience save keeps the unsaved old audience revision`);
                         if (role === 'staff') {
-                            const reset = await t.get(`/u/${upload.id}/manage`, { as: longUser,
-                                headers: { Host: 'openvibe.video', Origin: 'https://openvibe.video' },
+                            const reset = await vreq(t.base, `/u/${upload.id}/manage`, { cookie: t.signIn(longUser),
                                 form: { visibility: originalAudience, aud_rev: await readRevision() } });
                             assert.strictEqual(reset.status, 303, `${label}: the fixture owner restores the audience after the staff-narrowing case`);
+                            assert.strictEqual(new URL(reset.headers.location, origin).searchParams.get('aud'), null);
                         }
+
+                        // Open the real fresh Video form; drive both control changes as another tab's legitimate edit.
+                        const serverAudience = (audience) => t.ctx.sharing.setAudience({ subject: longUser.subject }, 'video', upload.id, audience);
+                        const isFocused = (el) => el.evaluate((node) => document.activeElement === node);
+                        const linkRadio = manage.locator('input[name="visibility"][value="unlisted"]');
+                        const select = manage.locator('select[name="audience"]');
+                        await page.evaluate(() => { document.getElementById('manage').open = false; sessionStorage.clear(); });
+                        await page.goto(new URL(uploadPath, origin).href, { waitUntil: 'domcontentloaded' });
+                        await enter();
+                        await chapters.fill('0:00 Cross-control draft');
+                        const radioRevision = await revInput.inputValue();
+                        await linkRadio.check();
+                        await linkRadio.focus();
+                        await serverAudience('people');
+                        await page.reload({ waitUntil: 'domcontentloaded' });
+                        await select.waitFor({ timeout: 5000 });
+                        assert.strictEqual(await select.inputValue(), 'link', `${label}: a link draft survives radios → select`);
+                        assert.strictEqual(await revInput.inputValue(), radioRevision, `${label}: same original revision across radios → select`);
+                        assert.ok(await isFocused(select), `${label}: the replacement select keeps keyboard focus`);
+                        assert.strictEqual(await chapters.inputValue(), '0:00 Cross-control draft');
+                        // A stale submission made from the other control must still leave the audience alone.
+                        await clickSubmit(manage);
+                        assert.strictEqual(receiptUrl.searchParams.get('aud'), 'stale');
+                        const peopleRevision = await readRevision();
+                        assert.match(peopleRevision, /^people:/);
+                        await select.waitFor({ timeout: 5000 });
+                        assert.strictEqual(await select.inputValue(), 'link');
+                        assert.strictEqual(await revInput.inputValue(), radioRevision);
+                        await select.selectOption('people');
+                        assert.strictEqual(await revInput.inputValue(), peopleRevision, `${label}: reverting the choice adopts the current revision`);
+
+                        await select.selectOption('link');
+                        await select.focus();
+                        await serverAudience('public');
+                        await page.goto(new URL(`/u/${upload.id}`, origin).href, { waitUntil: 'domcontentloaded' });
+                        assert.strictEqual(await page.locator('#manage').evaluate((el) => el.open), true);
+                        assert.ok(await linkRadio.isChecked(), `${label}: a link draft survives select → radios and canonical redirect`);
+                        assert.strictEqual(await revInput.inputValue(), peopleRevision, `${label}: same original revision across select → radios`);
+                        assert.ok(await isFocused(linkRadio), `${label}: the replacement selected radio keeps keyboard focus`);
+                        assert.strictEqual(await chapters.inputValue(), '0:00 Cross-control draft');
+
+                        // Drop only the audience draft by choosing the fresh baseline, then save a real select change.
+                        await manage.locator('input[name="visibility"][value="public"]').check();
+                        assert.strictEqual(await revInput.inputValue(), await readRevision());
+                        await serverAudience('people');
+                        await page.reload({ waitUntil: 'domcontentloaded' });
+                        await select.waitFor({ timeout: 5000 });
+                        assert.strictEqual(await select.inputValue(), 'people');
+                        assert.strictEqual(await revInput.inputValue(), await readRevision(), `${label}: fresh revision when only chapters are pending`);
+                        const changedFrom = await readRevision();
+                        const selected = role === 'owner' ? 'link' : 'private';
+                        await select.selectOption(selected);
+                        await clickSubmit(manage);
+                        assert.strictEqual(result, 303);
+                        assert.strictEqual(receiptUrl.searchParams.get('aud'), null);
+                        assert.ok(receiptUrl.searchParams.get('ovv_fields').split(',').includes('audience'));
+                        assert.strictEqual(await revInput.inputValue(), await readRevision(), `${label}: a confirmed select save uses the new revision`);
+                        assert.match(await readRevision(), new RegExp('^' + selected + ':'));
+                        assert.notStrictEqual(await readRevision(), changedFrom);
+                        assert.deepStrictEqual(await stored(), ['chapters_text']);
+                        assert.strictEqual(await chapters.inputValue(), '0:00 Cross-control draft');
+                        await serverAudience('public');
                     } finally {
                         mountedDraft = null;
                         await page.evaluate(() => { const panel = document.getElementById('manage'); if (panel) panel.open = false; sessionStorage.clear(); });
@@ -980,7 +1048,7 @@ function renderStatic(raw, username) {
         assert.strictEqual(cases, 48, 'all 48 mounted Chromium cases ran (3 kinds x 4 roles x 2 widths x 2 themes)');
         assert.strictEqual(interactionCases, 24, 'all 24 owner/staff keyboard interaction cases ran');
         assert.strictEqual(draftCases, 8, 'all 8 processing-draft refresh cases ran (owner/staff x 2 widths x 2 themes)');
-        process.stdout.write('watch-owner-title-row-chrome: 48 cases measured in Chrome — recordings, clips and uploads x owner/staff/member/guest x 390/1280 px x dark/light; controls, hat+badge inline without overlap; 24 keyboard cases (click and direct-link #manage: settled focus, rapid Tab, Escape, moving focus away); 8 processing and mounted draft-save cases (owner/staff x 390/1280 x Paper/Vibe)\n');
+        process.stdout.write('watch-owner-title-row-chrome: 48 cases measured in Chrome — recordings, clips and uploads x owner/staff/member/guest x 390/1280 px x dark/light; controls, hat+badge inline without overlap; 24 keyboard cases (click and direct-link #manage: settled focus, rapid Tab, Escape, moving focus away); 8 processing and mounted draft-save cases including both audience control transitions (owner/staff x 390/1280 x Paper/Vibe)\n');
     } finally {
         if (browser) await browser.close().catch(() => {});
         server.close();
