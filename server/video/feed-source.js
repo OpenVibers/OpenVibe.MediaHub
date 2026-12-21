@@ -1,0 +1,278 @@
+'use strict';
+
+/**
+ * OpenVibe.Video's public site feed (plan 10c, feed coverage v2): the newest public video uploads as feed.item@1
+ * cards, served at GET /api/v1/feed/public for OpenVibe.Network's site-feeds reader. Only uploads that are public,
+ * ready and active at this read are emitted; hidden, removed, unlisted, private, processing, failed and malformed
+ * rows never leave this module, and neither do storage paths, Media ids, reports or internal owner rows.
+ *
+ * Withdrawals and restoration: every item actually served is recorded in the internal `video_feed_publications`
+ * table (upload id only, never content). A later response carries `withdrawn: [{ type: 'video', id }]` for every
+ * tracked upload that is no longer public (hidden, removed, unlisted, private, not ready, malformed or missing),
+ * including the oldest/newest edge, the last item, an empty feed, rows below the page limit and ETag/304 refreshes.
+ * A still-public upload outside the page is active history and is never withdrawn. A republished upload outside the
+ * page is returned in `restored` at its original publication timestamp. A read is not an acknowledgement: Network
+ * can lose the response or roll back its write, and a wider reader must not consume a restoration before Network's
+ * narrower poll sees it, so the withdrawn receipt is kept while the upload is public and `restored` is repeated
+ * whenever the item is outside the current page. Withdrawal wins before serialization and the ETag.
+ */
+const crypto = require('crypto');
+const { normaliseItem, FEED_PATH } = require('openvibe-shared/feed-source');
+
+const SITE = 'media-hub';
+const SITE_NAME = 'Video';
+const FALLBACK_ORIGIN = 'https://openvibe.video';
+const DEFAULT_LIMIT = 50;
+const MAX_LIMIT = 100;
+const SCAN_CAP = 400;
+const TYPE = 'video';
+const ID_RE = /^vup_[0-9A-HJKMNP-TV-Z]{26}$/;
+const WATCH_ID_RE = /^[A-Za-z0-9_-]{11}$/;
+const USERNAME_RE = /^[A-Za-z0-9_]{1,32}$/;
+const OWNER_RE = /^user:(usr_[0-9A-HJKMNP-TV-Z]{26})$/;
+const CONTROL = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]+/g;
+
+const PUBLIC_WHERE = "visibility = 'public' AND status = 'ready' AND state = 'active'";
+const SELECT_PAGE = `SELECT id, owner, owner_username, title, description, thumbnail_url, views, watch_id,
+           published_at, ready_at, created_at
+    FROM video_uploads
+    WHERE ${PUBLIC_WHERE}
+    ORDER BY COALESCE(published_at, ready_at, created_at) DESC, id DESC LIMIT $1`;
+const TRACKED_SELECT = 'SELECT source_id, withdrawn FROM video_feed_publications ORDER BY source_id ASC';
+// One authoritative read of every candidate id (this page's snapshot plus tracked rows) decides eligibility
+// for new, tracked and restored uploads together before anything is emitted or recorded.
+const ELIGIBLE_ROWS = `SELECT id, owner, owner_username, title, description, thumbnail_url, views, watch_id,
+           published_at, ready_at, created_at
+    FROM video_uploads
+    WHERE id = ANY($1::text[]) AND ${PUBLIC_WHERE}`;
+const MARK_WITHDRAWN_SQL = `UPDATE video_feed_publications SET withdrawn = true
+    WHERE source_id = ANY($1::text[]) AND withdrawn = false`;
+const INSERT_PUBLICATIONS_SQL = `INSERT INTO video_feed_publications (source_id)
+    SELECT unnest($1::text[]) ON CONFLICT (source_id) DO NOTHING`;
+
+/** Plain one-line text: HTML blocks and tags, control and bidi characters out, whitespace collapsed, length bounded. */
+function cleanText(value, max) {
+    let s = String(value == null ? '' : value);
+    s = s.replace(/<!--[\s\S]*?-->/g, ' ');
+    s = s.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, ' ');
+    s = s.replace(/<[^>]*>/g, ' ');
+    s = s.replace(/[<>]/g, '');
+    s = s.replace(CONTROL, ' ').replace(/\s+/g, ' ').trim();
+    return s.slice(0, max).trim();
+}
+
+function isoOf(...values) {
+    for (const value of values) {
+        const t = Date.parse(String(value == null ? '' : value));
+        if (Number.isFinite(t)) return new Date(t).toISOString();
+    }
+    return null;
+}
+
+function httpsUrl(value, base) {
+    const raw = String(value == null ? '' : value).trim();
+    if (!raw) return null;
+    try {
+        const u = new URL(raw, base);
+        return u.protocol === 'https:' ? u.href : null;
+    } catch { return null; }
+}
+
+/** One public upload row → one feed card, or null when it is malformed. */
+function feedItemOf(row, { origin = FALLBACK_ORIGIN, mediaUrl = FALLBACK_ORIGIN } = {}) {
+    if (!row || typeof row !== 'object' || !ID_RE.test(String(row.id || ''))) return null;
+    const at = isoOf(row.published_at, row.ready_at, row.created_at);
+    if (!at) return null;
+    const title = cleanText(row.title, 300) || 'Video';
+    const description = cleanText(row.description, 480);
+    const watchId = WATCH_ID_RE.test(String(row.watch_id || '')) ? String(row.watch_id) : null;
+    const path = watchId ? `/watch?v=${watchId}` : `/u/${encodeURIComponent(row.id)}`;
+    const actor = {};
+    const owner = OWNER_RE.exec(String(row.owner || ''));
+    if (owner) actor.subject = owner[1];
+    const username = cleanText(row.owner_username, 80);
+    if (username && USERNAME_RE.test(username)) actor.name = username;
+    const picture = httpsUrl(row.thumbnail_url, mediaUrl);
+    const views = Number(row.views);
+    return {
+        id: String(row.id),
+        type: TYPE,
+        kind: 'video',
+        title,
+        ...(description ? { text: description } : {}),
+        url: `${origin}${path}`,
+        at,
+        ...(picture ? { picture } : {}),
+        ...(actor.subject || actor.name ? { actor } : {}),
+        ...(Number.isSafeInteger(views) && views > 0 ? { counts: { views } } : {}),
+    };
+}
+
+function clampLimit(value) {
+    const asked = Number.parseInt(String(value == null ? DEFAULT_LIMIT : value), 10);
+    return Number.isFinite(asked) ? Math.min(MAX_LIMIT, Math.max(1, asked)) : DEFAULT_LIMIT;
+}
+
+function sortItems(items) {
+    items.sort((a, b) => (Date.parse(b.at) - Date.parse(a.at)) || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
+    return items;
+}
+
+/** The newest public uploads, bounded (the shared source clamps to 1..100 too). */
+async function list(s, { origin, mediaUrl, limit = DEFAULT_LIMIT } = {}) {
+    const n = clampLimit(limit);
+    const rows = await s.db.many(SELECT_PAGE, [Math.min(SCAN_CAP, n * 4)]);
+    const items = [];
+    for (const row of Array.isArray(rows) ? rows : []) {
+        const item = feedItemOf(row, { origin, mediaUrl });
+        if (item) items.push(item);
+    }
+    return sortItems(items).slice(0, n);
+}
+
+/** Read the current public page, track served uploads, and reconcile withdrawals and restorations in one transaction. */
+async function serve(s, { origin = FALLBACK_ORIGIN, mediaUrl = FALLBACK_ORIGIN, limit = DEFAULT_LIMIT } = {}) {
+    if (!s || !s.db || typeof s.tx !== 'function' || typeof s.db.many !== 'function' || typeof s.db.query !== 'function') {
+        throw new TypeError('serve: store s.tx, s.db.many and s.db.query are required');
+    }
+    const n = clampLimit(limit);
+    return await s.tx(async () => {
+        const pageRows = await s.db.many(SELECT_PAGE, [Math.min(SCAN_CAP, n * 4)]);
+        const found = [];
+        for (const row of Array.isArray(pageRows) ? pageRows : []) {
+            const item = feedItemOf(row, { origin, mediaUrl });
+            if (item) found.push(item);
+        }
+        sortItems(found);
+        const snapshotIds = found.map((item) => item.id);
+
+        const tracked = await s.db.many(TRACKED_SELECT);
+        const trackedIds = (Array.isArray(tracked) ? tracked : [])
+            .map((tr) => String(tr && tr.source_id))
+            .filter((id) => ID_RE.test(id));
+
+        // Re-read every candidate id (this page's snapshot and all tracked rows) in one authoritative statement.
+        // A page-snapshot row that became private/removed is not kept by the earlier snapshot, while eligible tied
+        // and aged history is still ordered consistently.
+        const candidateIds = [...new Set([...snapshotIds, ...trackedIds])];
+        let eligibleRows = [];
+        if (candidateIds.length) eligibleRows = await s.db.many(ELIGIBLE_ROWS, [candidateIds]);
+        const eligible = [];
+        for (const row of Array.isArray(eligibleRows) ? eligibleRows : []) {
+            const item = feedItemOf(row, { origin, mediaUrl });
+            if (item) eligible.push(item);
+        }
+        sortItems(eligible);
+        const eligibleById = new Map(eligible.map((item) => [item.id, item]));
+        const page = eligible.slice(0, n);
+        const itemIds = new Set(page.map((item) => item.id));
+
+        const withdrawn = [];
+        const restored = [];
+        for (const tr of Array.isArray(tracked) ? tracked : []) {
+            const id = String(tr && tr.source_id);
+            if (!ID_RE.test(id)) continue;
+            if (!eligibleById.has(id)) {
+                withdrawn.push({ id, type: TYPE });
+            } else if (!itemIds.has(id) && tr.withdrawn === true) {
+                // The upload is public again outside this response's page; replay it at its original publication time.
+                restored.push(eligibleById.get(id));
+            }
+        }
+        withdrawn.sort((a, b) => a.type.localeCompare(b.type) || a.id.localeCompare(b.id));
+        const withdrawnKeys = new Set(withdrawn.map((w) => `${w.type}:${w.id}`));
+        const items = [];
+        const seen = new Set();
+        for (const item of page) {
+            const key = `${item.type}:${item.id}`;
+            if (withdrawnKeys.has(key) || seen.has(key)) continue;
+            seen.add(key);
+            items.push(item);
+        }
+        sortItems(items);
+        const restoredItems = [];
+        const restoredSeen = new Set();
+        for (const item of restored) {
+            const key = `${item.type}:${item.id}`;
+            if (withdrawnKeys.has(key) || seen.has(key) || restoredSeen.has(key)) continue;
+            restoredSeen.add(key);
+            restoredItems.push(item);
+        }
+        sortItems(restoredItems);
+
+        // Durable state is committed before the handler can answer 304: a hidden/removed upload below the page
+        // limit changes the response body and its ETag, and the next unchanged conditional poll is the only 304.
+        if (withdrawn.length) {
+            await s.db.query(MARK_WITHDRAWN_SQL, [withdrawn.map((w) => w.id)]);
+        }
+        if (items.length) {
+            await s.db.query(INSERT_PUBLICATIONS_SQL, [items.map((item) => item.id)]);
+        }
+        return { items, withdrawn, restored: restoredItems };
+    });
+}
+
+/** HTTP handler for GET /api/v1/feed/public: public items + explicit withdrawals/restored, ETag/304, CORS and 503. */
+function createVideoFeedHandler({ s, config = {}, log = console, now } = {}) {
+    if (!s || !s.db) throw new TypeError('createVideoFeedHandler: store is required');
+    const origin = /^https:\/\//.test(String(config.video && config.video.url || ''))
+        ? String(config.video.url).replace(/\/+$/, '') : FALLBACK_ORIGIN;
+    const mediaUrl = /^https:\/\//.test(String(config.media && config.media.publicUrl || ''))
+        ? String(config.media.publicUrl).replace(/\/+$/, '') : origin;
+    return async function videoFeedHandler(req, res) {
+        res.set({ 'Access-Control-Allow-Origin': '*', 'Content-Type': 'application/json; charset=utf-8', 'X-Content-Type-Options': 'nosniff' });
+        const limit = clampLimit(req.query && req.query.limit);
+        let out;
+        try {
+            out = await serve(s, { origin, mediaUrl, limit });
+        } catch (err) {
+            if (log && log.warn) log.warn(`[feed-source] ${SITE}: ${err && err.message}`);
+            res.set('Cache-Control', 'no-store');
+            return res.status(503).send(JSON.stringify({ error: 'The list is not available right now', code: 'feed.unavailable' }));
+        }
+        const wseen = new Set();
+        const withdrawn = [];
+        for (const w of Array.isArray(out && out.withdrawn) ? out.withdrawn : []) {
+            if (!w || w.type !== TYPE || !ID_RE.test(String(w.id || ''))) continue;
+            const key = `${w.type}:${w.id}`;
+            if (wseen.has(key)) continue;
+            wseen.add(key);
+            withdrawn.push({ id: String(w.id), type: TYPE });
+        }
+        withdrawn.sort((a, b) => a.type.localeCompare(b.type) || a.id.localeCompare(b.id));
+        const withdrawnKeys = new Set(withdrawn.map((w) => `${w.type}:${w.id}`));
+        const seen = new Set();
+        const items = [];
+        for (const x of Array.isArray(out && out.items) ? out.items : []) {
+            const it = normaliseItem(x, { origin });
+            if (!it) continue;
+            const key = `${it.type}:${it.id}`;
+            if (withdrawnKeys.has(key) || seen.has(key)) continue;
+            seen.add(key);
+            items.push(it);
+            if (items.length >= limit) break;
+        }
+        sortItems(items);
+        const restored = [];
+        const rseen = new Set();
+        for (const x of Array.isArray(out && out.restored) ? out.restored : []) {
+            const it = normaliseItem(x, { origin });
+            if (!it) continue;
+            const key = `${it.type}:${it.id}`;
+            if (withdrawnKeys.has(key) || seen.has(key) || rseen.has(key)) continue;
+            rseen.add(key);
+            restored.push(it);
+        }
+        sortItems(restored);
+        const body = JSON.stringify({ site: SITE, site_name: cleanText(SITE_NAME, 40) || SITE, items, withdrawn, restored });
+        const tag = `"${crypto.createHash('sha1').update(body).digest('base64url').slice(0, 27)}"`;
+        res.set({ 'Cache-Control': 'public, max-age=60', ETag: tag });
+        const inm = String((req.get && req.get('if-none-match')) || '').replace(/^W\//, '');
+        if (inm && inm === tag) return res.status(304).end();
+        const generated = typeof now === 'function' ? new Date(Number(now()) || Date.now()).toISOString()
+            : (typeof s.iso === 'function' ? s.iso() : new Date().toISOString());
+        return res.status(200).send(`${body.slice(0, -1)},"generated_at":"${generated}"}`);
+    };
+}
+
+module.exports = { createVideoFeedHandler, feedItemOf, serve, list, cleanText, SITE, SITE_NAME, FALLBACK_ORIGIN, FEED_PATH };

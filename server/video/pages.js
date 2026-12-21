@@ -59,6 +59,7 @@ const labelsUi = require('../render/labels-ui');
 /** 2147483648 → "2 GB" (the drive's formatBytes, without a trailing ".0"). */
 const formatBytes = (b) => rules.formatBytes(b).replace(/\.0 /, ' ');
 const { createVideoApiRoutes } = require('./api');
+const { createVideoFeedHandler } = require('./feed-source');
 const { createUploadApi, mountUploadPages } = require('./upload-routes');
 const { effectiveUploadChapters } = require('./upload-chapters');
 const { ACCESS_COOKIE, REFRESH_COOKIE } = require('../auth/sso');
@@ -3456,6 +3457,7 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
     }
     r.get('/feed.xml', (req, res, next) => sendVideoFeed(req, res, 'rss').catch(next));
     r.get('/feed.atom', (req, res, next) => sendVideoFeed(req, res, 'atom').catch(next));
+    r.get('/api/v1/feed/public', createVideoFeedHandler({ s: ctx.s, config, log }));
 
     // The curl + jq recipes and agent links for /llms.txt and /llms-full.txt.
     function commandLineBlock() {
