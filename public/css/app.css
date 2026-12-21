@@ -126,3 +126,7 @@ video:focus-visible { outline: 2px solid var(--ovv-accent, var(--accent, #2dd4bf
     html .ovv-watch:has(.ovv-player-wrap:not(.is-upright)) :is(.ovv-companion--tabs, .ovv-companion--one) { height: auto; min-height: 320px; }
 }
 
+/* Narrow pages (#768 follow-up): the shared steps grid's 280px min track is wider than a
+   280px viewport minus the page's 16px padding, overflowing the page sideways. */
+main .sc-steps { grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr)); }
+
