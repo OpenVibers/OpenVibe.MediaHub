@@ -773,9 +773,12 @@ ${pics.REASONS.map((r) => html`<label class="ovp-radio"><input type="radio" name
         const pictureDefault = await sharing.defaultAudience(owner, 'picture');
         // UI note #115 (12-08): this default sat right under the upload's own choice, both reading Everyone. It is the
         // starting point for later uploads, so it comes after your pictures, under its own heading.
+        // Plan 83: "apply to all my existing pictures" acts on every picture at once, so it shows only when there is one
+        // (as Your videos does); an empty gallery keeps just the default for new uploads.
+        const applyAll = use.images > 0 ? html`<label><input type="checkbox" name="apply" value="1"> Apply to all my existing pictures</label>` : '';
         const defaultsBlock = html`<section class="ovp-defaults" aria-labelledby="ovp-defaults-h"><h2 id="ovp-defaults-h">Sharing for new pictures</h2>
 <p class="muted">Each upload starts with this. Change one picture's sharing on its own page.</p>
-<form class="ovp-form" method="post" action="/mine/share-default"><label>New pictures start as <select name="audience">${audienceOptions(pictureDefault)}</select></label><label><input type="checkbox" name="apply" value="1"> Apply to all my existing pictures</label><button class="ovp-btn" type="submit">Save default</button></form></section>`;
+<form class="ovp-form" method="post" action="/mine/share-default"><label>New pictures start as <select name="audience">${audienceOptions(pictureDefault)}</select></label>${applyAll}<button class="ovp-btn" type="submit">Save default</button></form></section>`;
         return page(req, res, {
             title: 'Your pictures', styles: ['kit.css'], scripts: ['js/pics.js'],
             body: html`<div class="ovp-section-head"><h1>Your pictures</h1><span class="muted">${use.images} picture${use.images === 1 ? '' : 's'} · ${formatBytes(use.bytes)} of ${formatBytes(cfg.quotaBytes)}</span></div>
@@ -808,7 +811,7 @@ ${albums.length ? html`<div class="ovp-albums">${albums.map((a) => html`<a class
         : raw(kit.empty({ icon: 'image', title: 'No albums yet', text: 'Name one above and press Create, or add a picture to a new album from its page.' }))}
 <section class="ovp-defaults" aria-labelledby="ovp-album-defaults-h"><h2 id="ovp-album-defaults-h">Sharing for new albums</h2>
 <p class="muted">Each new album starts with this. Change one album's sharing on its own page.</p>
-<form class="ovp-form" method="post" action="/albums/share-default"><label>New albums start as <select name="audience">${audienceOptions(albumDefault)}</select></label><label><input type="checkbox" name="apply" value="1"> Apply to all my existing albums</label><button class="ovp-btn" type="submit">Save default</button></form></section>`,
+<form class="ovp-form" method="post" action="/albums/share-default"><label>New albums start as <select name="audience">${audienceOptions(albumDefault)}</select></label>${albums.length ? html`<label><input type="checkbox" name="apply" value="1"> Apply to all my existing albums</label>` : ''}<button class="ovp-btn" type="submit">Save default</button></form></section>`,
             styles: ['kit.css'],
         });
     });
