@@ -271,10 +271,19 @@ function createPics({ s, media, config, log = console, events = null, sharing = 
         if (!row || row.state === 'removed') return { ok: false, status: 409, code: 'pics.not_active', detail: 'This picture is not here any more.' };
         const turn = ((Number(degrees) % 360) + 360) % 360;
         if (![90, 180, 270].includes(turn)) return { ok: false, status: 422, code: 'pics.rotate', detail: 'A turn is a quarter or half: 90, 180 or 270 degrees.' };
-        const main = await media.rotate(row.object_id, { subject: row.owner, degrees: turn });
+        // Cross-service receipt identity: derive an explicit operation id from the saved row and click so a
+        // retry of the same click (before Pics records the turn) reuses it and Media answers from its durable
+        // receipt instead of turning twice; a new click after recordRotation has a new row.sha256 and so a new
+        // id. The main picture also names the content_hash the click was made on (If-Match) so a distinct
+        // concurrent older click is refused as stale rather than turning. Thumbnails have no stored hash; their
+        // id is still bound to the main picture's pre-turn row state.
+        const click = `${row.id}:${row.sha256 || 'nohash'}:${turn}`;
+        const mainKey = `pics-rotate:${click}:main`;
+        const thumbKey = `pics-rotate:${click}:thumb`;
+        const main = await media.rotate(row.object_id, { subject: row.owner, degrees: turn, operationId: mainKey, ifMatch: row.sha256 || null });
         if (!main.ok) return main;
         if (row.thumb_object_id) {
-            const thumb = await media.rotate(row.thumb_object_id, { subject: row.owner, degrees: turn });
+            const thumb = await media.rotate(row.thumb_object_id, { subject: row.owner, degrees: turn, operationId: thumbKey });
             if (!thumb.ok) return thumb;
         }
         const turned = main.data || {};
