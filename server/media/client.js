@@ -51,6 +51,10 @@ const TL_ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
 const TL_MARKER_KINDS = new Set(['highlight', 'chapter', 'restart']);
 const TL_CHAPTER_BADGES = new Set(['device', 'scene', 'app', 'topic', 'speaker', 'raid', 'brb', 'restart', 'network', 'away']);
 const TL_RANGE_SOURCES = new Set(['ram', 'disk', 'archive']);
+const TL_MAX_RANGES = 256;
+const TL_MAX_GAPS = 256;
+const TL_MAX_MARKERS = 512;
+const TL_MAX_TIMELINE_ITEMS = 4096;
 const TL_MAX = Number.MAX_SAFE_INTEGER;
 const tlRecord = (value) => !!value && typeof value === 'object' && !Array.isArray(value);
 const tlOffset = (value) => Number.isSafeInteger(value) && value >= 0 && value <= TL_MAX;
@@ -138,15 +142,26 @@ function tlValidChapters(chapters) {
         && tlRevision(chapters.revision) && Array.isArray(chapters.items) && chapters.items.length <= 256
         && chapters.items.every(tlValidChapterItem);
 }
+function tlTimelineItemCount(data) {
+    let items = data.ranges.length + data.gaps.length + data.markers.length;
+    if (Object.hasOwn(data, 'chapters') && data.chapters.status === 'ready') {
+        for (const item of data.chapters.items) items += 1 + item.badges.length + item.event_ids.length;
+    }
+    if (Object.hasOwn(data, 'frames') && data.frames.status === 'ready') {
+        items += data.frames.sheets.length + data.frames.recent.length;
+        for (const sheet of data.frames.sheets) items += sheet.tiles.length;
+    }
+    return items;
+}
 function validTimelineSnapshot(data, object) {
     if (!tlExact(data, ['object_id', 'started_at', 'snapshot_at', 'revision', 'live_edge_at', 'ranges', 'gaps', 'markers', 'hls', 'thumbnails', 'live_edge_ms'], ['frames', 'chapters'])) return false;
     if (data.object_id !== object || !tlRevision(data.revision)) return false;
     if (!(data.started_at === null || tlIso(data.started_at)) || !tlIso(data.snapshot_at)) return false;
     if (!(data.live_edge_at === null || tlIso(data.live_edge_at))) return false;
     if (!(data.live_edge_ms === null || tlOffset(data.live_edge_ms))) return false;
-    if (!Array.isArray(data.ranges) || !data.ranges.every(tlValidRange)) return false;
-    if (!Array.isArray(data.gaps) || !data.gaps.every(tlValidGap)) return false;
-    if (!Array.isArray(data.markers) || !data.markers.every(tlValidMarker)) return false;
+    if (!Array.isArray(data.ranges) || data.ranges.length > TL_MAX_RANGES || !data.ranges.every(tlValidRange)) return false;
+    if (!Array.isArray(data.gaps) || data.gaps.length > TL_MAX_GAPS || !data.gaps.every(tlValidGap)) return false;
+    if (!Array.isArray(data.markers) || data.markers.length > TL_MAX_MARKERS || !data.markers.every(tlValidMarker)) return false;
     if (!(data.hls === null || (tlExact(data.hls, ['url']) && typeof data.hls.url === 'string' && /^https:\/\/\S+$/.test(data.hls.url)))) return false;
     if (!(data.thumbnails === null || (tlExact(data.thumbnails, ['vtt_url', 'interval_seconds'])
         && typeof data.thumbnails.vtt_url === 'string' && /^https:\/\/\S+$/.test(data.thumbnails.vtt_url)
@@ -154,6 +169,7 @@ function validTimelineSnapshot(data, object) {
         && data.thumbnails.interval_seconds >= 5 && data.thumbnails.interval_seconds <= 10))) return false;
     if (Object.hasOwn(data, 'frames') && !tlValidFrames(data.frames, object)) return false;
     if (Object.hasOwn(data, 'chapters') && !tlValidChapters(data.chapters)) return false;
+    if (tlTimelineItemCount(data) > TL_MAX_TIMELINE_ITEMS) return false;
     return true;
 }
 

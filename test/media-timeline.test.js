@@ -53,6 +53,20 @@ async function main() {
     reply = (url) => (url.includes('/oauth/token') ? tokenReply() : { ok: true, status: 200, json: async () => snap() });
     requests.length = 0;
 
+    // List caps: the inclusive boundary is accepted; one item past a cap is refused before validation.
+    const rangeAt = (i) => ({ from_ms: i * 10, to_ms: i * 10 + 5, sources: ['ram'] });
+    const gapAt = (i) => ({ from_ms: i * 10, to_ms: i * 10 + 5, reason: 'restart' });
+    const markerAt = (i) => ({ id: `m${i}`, at_ms: i, kind: 'chapter' });
+    reply = () => ({ ok: true, status: 200, json: async () => snap({
+        ranges: Array.from({ length: 256 }, (_, i) => rangeAt(i)),
+        gaps: Array.from({ length: 256 }, (_, i) => gapAt(i)),
+        markers: Array.from({ length: 512 }, (_, i) => markerAt(i)),
+    }) });
+    const capped = await client.timeline(OBJECT, { authorization: 'Bearer person-token' });
+    assert.strictEqual(capped.ok, true, JSON.stringify(capped));
+    reply = (url) => (url.includes('/oauth/token') ? tokenReply() : { ok: true, status: 200, json: async () => snap() });
+    requests.length = 0;
+
     // A supported person token rides as-is; no MediaHub service token is requested or used.
     const viewer = await client.timeline(OBJECT, { authorization: 'Bearer person-token' });
     assert.strictEqual(viewer.ok, true, JSON.stringify(viewer));
@@ -139,6 +153,13 @@ async function main() {
         snap({ frames: { status: 'ready', max_distance_ms: 1000, sheets: [{ url: `/v1/frames/${OBJECT}/assets/s.jpg`, from_ms: 0, to_ms: 1000, cols: 1, rows: 2, tile_w: 10, tile_h: 10, tiles: [{ index: 0, at_ms: 900 }, { index: 1, at_ms: 100 }] }], recent: [], frame_url_template: `/v1/frames/${OBJECT}/image?at_ms={at_ms}` } }),
         snap({ chapters: { status: 'ready', revision: 1, items: [{ id: 'c1', from_ms: 0, to_ms: 1000, title: 'Chapter', badges: ['topic', 'topic'], event_ids: [], playback: null }] } }),
         snap({ chapters: { status: 'ready', revision: 1, items: [{ id: 'c1', from_ms: 0, to_ms: 1000, title: 'Chapter', badges: ['topic'], event_ids: ['bad'], playback: null }] } }),
+        snap({ ranges: Array.from({ length: 257 }, (_, i) => rangeAt(i)) }),
+        snap({ gaps: Array.from({ length: 257 }, (_, i) => gapAt(i)) }),
+        snap({ markers: Array.from({ length: 513 }, (_, i) => markerAt(i)) }),
+        snap({ chapters: { status: 'ready', revision: 1, items: Array.from({ length: 256 }, (_, i) => ({
+            id: `c${i}`, from_ms: i * 10, to_ms: i * 10 + 5, title: 'Chapter', badges: ['topic'], playback: null,
+            event_ids: Array.from({ length: 64 }, (_, j) => `evt_${String(i * 64 + j).padStart(26, '0')}`),
+        })) } }),
     ];
     for (const bad of malformed) {
         reply = (url) => url.includes('/oauth/token') ? tokenReply() : { ok: true, status: 200, json: async () => bad };
