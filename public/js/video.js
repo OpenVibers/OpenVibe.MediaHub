@@ -108,6 +108,8 @@
     function attachSource(video) {
         // A video can be given a new source (a PIP swapped with the main view): the old hls.js instance must stop.
         if (video._ovvHls) { try { video._ovvHls.destroy(); } catch (_) { /* already gone */ } video._ovvHls = null; }
+        // So must the last source's fallback to its own file: left on, an error of the new source would play the old one.
+        if (video._ovvFallback) { video.removeEventListener('error', video._ovvFallback); video._ovvFallback = null; }
         const hlsUrl = video.getAttribute('data-ovv-hls');
         const fileUrl = video.getAttribute('src');
         if (!hlsUrl || !fileUrl) return Promise.resolve('file');
@@ -119,9 +121,11 @@
             // stays in no-cors mode. If the playlist still fails, the file plays from the same position, without CORS
             // (its edge sends no CORS header), once.
             if (!/[?&]sig=/.test(hlsUrl)) video.crossOrigin = 'anonymous';
+            else video.removeAttribute('crossorigin');
             video.src = hlsUrl;
-            video.addEventListener('error', function fallback() {
+            video.addEventListener('error', video._ovvFallback = function fallback() {
                 video.removeEventListener('error', fallback);
+                video._ovvFallback = null;
                 const at = video.currentTime || 0;
                 video.removeAttribute('crossorigin');
                 video.src = fileUrl;

@@ -79,6 +79,7 @@ const get = (base, p) => new Promise((resolve, reject) => {
     await check('the watch page loads OVFloat and vod-pip.js, and video.js hands the PIPs to it', async () => {
         const r = await get(t.base, '/v/800');
         assert.ok(/\/shared\/ov-float\.js\?v=/.test(r.text), 'the shared float system is on the page');
+        assert.ok(/\/shared\/ov-float-ui\.js\?v=/.test(r.text), 'the shared floating chrome is on the page');
         assert.ok(r.text.indexOf('/js/vod-pip.js?v=') < r.text.indexOf('/js/video.js?v='), 'the PIP engine loads before the page script');
         const js = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'video.js'), 'utf8');
         assert.ok(js.includes('if (window.VodPip) window.VodPip.attach(video, { attachSource: attachSource });'), 'started once the main video has its source');

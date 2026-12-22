@@ -680,19 +680,22 @@ html[data-ov-motion="off"] .ovv-rec-tile { transition: none; }
 }
 
 /* Picture-in-picture over a recording (public/js/vod-pip.js): the box is openvibe-shared/ov-float.js, which
-   places, moves, tucks and sizes it inside the shared player; the bar and the picture are this page's. It sits above
-   the picture and under the player's controls (z-index 3), and goes full screen with it. */
+   places, moves, tucks and sizes it inside the shared player; the picture is this page's and the overlaid chrome is
+   openvibe-shared/ov-float-ui.js (OVFloatUI, REPLAY chip). It sits above the picture and under the player's controls
+   (z-index 3), and goes full screen with it. */
 .ovv-pip { z-index: 2; border-radius: 10px; overflow: hidden; background: #000; box-shadow: 0 8px 24px rgba(0, 0, 0, .55); border: 1px solid rgba(255, 255, 255, .18); }
 .ovv-pip[hidden] { display: none; }
 .ovv-pip:focus-visible { outline: 2px solid var(--ovp-accent, #3b82f6); outline-offset: 2px; }
 /* The box takes the recording's own shape (video.js readShape), so contain shows it whole (2026-11-07). */
 .ovv-pip-video { display: block; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
-.ovv-pip-bar { position: absolute; inset: 0 0 auto 0; display: flex; align-items: center; gap: 4px; padding: 4px 6px; background: linear-gradient(rgba(0, 0, 0, .72), transparent); opacity: 0; transition: opacity .15s; }
-.ovv-pip:hover .ovv-pip-bar, .ovv-pip:focus-within .ovv-pip-bar { opacity: 1; }
-.ovv-pip-name { flex: 1; min-width: 0; overflow: hidden; color: #fff; font-size: .72rem; font-weight: 600; text-decoration: none; text-overflow: ellipsis; white-space: nowrap; }
-.ovv-pip-name:hover, .ovv-pip-name:focus-visible { text-decoration: underline; }
-.ovv-pip-bar button { width: 26px; height: 26px; border: 0; border-radius: 6px; background: rgba(0, 0, 0, .45); color: #fff; cursor: pointer; }
-@media (hover: none) { .ovv-pip-bar { opacity: 1; } }
+/* The named swap control sits in the shared chrome's bottom row, clear of its resize grip; a compact card
+   (the phone default) puts it in the free top-right corner beside the chip. It shows with the controls on hover
+   or keyboard focus, and stays visible on touch screens. */
+.ovv-pip .ovv-pip-swap { position: absolute; right: 34px; bottom: 6px; z-index: 4; opacity: 0; pointer-events: none; transition: opacity .2s ease; }
+.ovv-pip:hover .ovv-pip-swap, .ovv-pip:focus-within .ovv-pip-swap { opacity: 1; pointer-events: auto; }
+.ovv-pip:has(.ovfu[data-size="s"]) .ovv-pip-swap { top: 6px; right: 6px; bottom: auto; }
+@media (hover: none), (pointer: coarse) { .ovv-pip .ovv-pip-swap { opacity: 1; pointer-events: auto; } }
+html[data-ov-motion="off"] .ovv-pip .ovv-pip-swap { transition: none; }
 /* One quiet line, once: a span whose PiP VOD is gone (pages.js pipsOf sets missing). */
 .ovv-pip-note { margin: .5rem 0 0; font-size: .8rem; color: var(--ovv-faint); }
 

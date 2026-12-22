@@ -2249,7 +2249,7 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
             }),
             // ov-thread.js joins the comment box with the shared composer (GIFs, emoji, the + sheet, voice; the owner, 12-05:
             // "use unified"), keeping the look of the comments under videos.
-            sharedScripts: ['ov-views.js', 'ov-float.js', 'ov-thread.js', ...PREFS_SHARED, ...TIMELINE_SHARED],
+            sharedScripts: ['ov-views.js', 'ov-float.js', 'ov-float-ui.js', 'ov-thread.js', ...PREFS_SHARED, ...TIMELINE_SHARED],
             scripts: ['js/vod-pip.js', 'js/vod-stage.js', 'js/video.js', 'js/video-prefs.js', 'js/video-timeline.js', 'js/comments.js'],
             localStyles: [...(manageable ? ['css/labels.css'] : [])],
             player: true,
