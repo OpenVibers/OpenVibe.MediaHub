@@ -271,8 +271,9 @@ a.ovv-channel-name:hover { text-decoration: underline; }
 .ovv-dl--up .ovv-dl-menu { top: auto; bottom: calc(100% + 8px); }   /* no room below the button: it opens upward (video.js) */
 .ovv-dl-row--all { margin-top: 4px; padding-top: 10px; border-top: 1px solid var(--ovv-line); border-radius: 0 0 10px 10px; }
 .ovv-dl-hint { margin: 4px 10px 6px; font-size: .78rem; color: var(--ovv-faint); }
-/* A finger needs 44px: every format (the chapter downloads too) on a touch screen at any width. */
-@media (pointer: coarse) { .ovv-dl-format { min-height: 44px; min-width: 44px; } }
+/* A finger needs 44px: every format (the chapter downloads too) wherever a touch screen is present, at any width.
+   any-pointer, not pointer: a touch laptop's primary pointer is its trackpad (pointer: fine), yet a finger taps the menu. */
+@media (any-pointer: coarse) { .ovv-dl-format { min-height: 44px; min-width: 44px; } }
 .ovv-panel-dl { margin: .7rem 0 0; font-size: .82rem; color: var(--ovv-dim); }
 .ovv-panel .ovv-panel-dl a { display: inline; padding: 0; border-radius: 0; font-size: inherit; font-weight: 700; color: var(--accent-light, var(--ovv-accent)); text-decoration: underline; }   /* not a chapter row (.ovv-chapters a) */
 .ovv-panel-dl i { margin-right: 4px; color: var(--ovv-faint); }

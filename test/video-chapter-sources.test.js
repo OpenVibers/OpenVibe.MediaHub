@@ -43,6 +43,15 @@ const vod = {
     const state = { rundownDown: false, eventsDown: false, proofMissing: false };
     const vod2 = { ...vod, id: 502, stream_id: 2002, title: 'A stream with only AI moments' };
     const vod3 = { ...vod, id: 503, stream_id: 2003, title: 'An agent recording with every chapter source' };
+    // A Rundown topic five seconds from an AI moment: the merge keeps the AI row only.
+    const vod4 = { ...vod, id: 504, stream_id: 2004, title: 'A stream whose Rundown topic folds into an AI moment' };
+    // A clip of 501 whose window [160, 185) holds only the "AI demo" chapter of a list with every source.
+    const clip601 = {
+        id: 601, vod_id: 501, title: 'A clip around the AI demo', start_time: 160, end_time: 185, duration_seconds: 25,
+        created_at: '2026-10-26T11:00:00.000Z', view_count: 1, playback_url: 'https://openvibe.media/c/601', file_url: 'https://openvibe.media/c/601',
+        thumbnail_url: null, visibility: 'public', auto_generated: false, username: 'clipper', display_name: 'Clipper',
+        source_streamer_username: 'streamer', source_streamer_display_name: 'Streamer', ai_overview: '', comment_count: 0,
+    };
     const realFetch = globalThis.fetch;
     const fetchImpl = async (url, opts) => {
         const u = new URL(String(url));
@@ -51,6 +60,12 @@ const vod = {
             if (p === '/api/vods/501') return jsonResponse({ vod, clips: [] }, 200, u.searchParams.get('fresh') === '1' && !state.proofMissing);
             if (p === '/api/vods/502') return jsonResponse({ vod: vod2, clips: [] }, 200, u.searchParams.get('fresh') === '1' && !state.proofMissing);
             if (p === '/api/vods/502/memories') return jsonResponse({ memories: [{ offset_seconds: 15, description: 'Only AI chapter' }] }, 200, u.searchParams.get('fresh') === '1' && !state.proofMissing);
+            if (p === '/api/vods/504') return jsonResponse({ vod: vod4, clips: [] }, 200, u.searchParams.get('fresh') === '1' && !state.proofMissing);
+            if (p === '/api/vods/504/memories') return jsonResponse({ memories: [{ offset_seconds: 20, description: 'AI opening' }] }, 200, u.searchParams.get('fresh') === '1' && !state.proofMissing);
+            if (p === '/api/rundown/e/2004') return jsonResponse({ episode: { stream_id: 2004, chapters: [{ sec: 25, title: 'Rundown topic beside it' }] } }, 200, u.searchParams.get('fresh') === '1' && !state.proofMissing);
+            if (p === '/api/chat/2004/events') return jsonResponse({ stream_id: 2004, events: [] });
+            if (p === '/api/chat/2004/replay') return jsonResponse({ messages: [] });
+            if (p === '/api/clips/601') return jsonResponse({ clip: clip601 }, 200, u.searchParams.get('fresh') === '1' && !state.proofMissing);
             if (p === '/api/vods/503') return jsonResponse({ vod: vod3, clips: [] }, 200, u.searchParams.get('fresh') === '1' && !state.proofMissing);
             if (p === '/api/vods/503/memories') return jsonResponse({ memories: [{ offset_seconds: 25, description: 'AI fallback moment' }] }, 200, u.searchParams.get('fresh') === '1' && !state.proofMissing);
             if (p === '/api/vods/503/agent-steps') return jsonResponse({ task: 'Fix checkout', steps: [
@@ -156,6 +171,33 @@ const vod = {
             const txt = await getVideo('/v/503/download/chapters.txt');
             assert.strictEqual(txt.status, 200);
             assert.ok(txt.text.includes('0:05 Agent setup') && txt.text.includes('2:10 Camera → screen share') && txt.text.includes('2:30 Agent check') && !txt.text.includes('AI fallback moment') && !txt.text.includes('A failed test'), 'chapters.txt carries the same agent chapters');
+        });
+
+        await check('the Download menu credits only the sources of the chapters it exports (dedupe, clip window)', async () => {
+            const label = (text) => {
+                const m = /<span class="ovv-dl-label">Chapters<\/span><span class="ovv-dl-about">([^<]*)<\/span>/.exec(text);
+                return m ? m[1] : null;
+            };
+            const all = await getVideo('/v/501');
+            assert.strictEqual(label(all.text), '7 chapters, from AI moments, Rundown topics, stream events', 'every source kept is named');
+
+            // The Rundown topic at 0:25 folds into the AI moment at 0:20: one AI chapter, exported as such.
+            const folded = await getVideo('/v/504');
+            assert.strictEqual(folded.status, 200, folded.text.slice(0, 300));
+            assert.ok(!folded.text.includes('Rundown topic beside it'), 'the Rundown row is not on the page');
+            assert.strictEqual(label(folded.text), '1 chapter, made by AI', 'one surviving AI chapter is not credited to Rundown');
+            assert.ok(!folded.text.includes('From AI moments, Rundown topics'), 'nor does the chapters panel credit Rundown');
+            const exported = await getVideo('/v/504/download/chapters.json');
+            assert.strictEqual(exported.status, 200);
+            assert.ok(exported.text.includes('AI opening') && !exported.text.includes('Rundown topic beside it'), 'the export is that one AI row');
+
+            // The clip's window keeps only "AI demo" from a recording with Rundown and event chapters.
+            const clipPage = await getVideo('/c/601');
+            assert.strictEqual(clipPage.status, 200, clipPage.text.slice(0, 300));
+            assert.strictEqual(label(clipPage.text), '1 chapter, made by AI', 'a clip trimmed to one AI chapter is not credited to Rundown or events');
+            const clipTxt = await getVideo('/c/601/download/chapters.txt');
+            assert.strictEqual(clipTxt.status, 200);
+            assert.ok(clipTxt.text.includes('AI demo') && !/Rundown topic|Camera|Switched|Back after/.test(clipTxt.text), 'the clip export is that one AI row: ' + clipTxt.text);
         });
 
         await check('a down Rundown or Chat does not remove the AI chapters', async () => {
