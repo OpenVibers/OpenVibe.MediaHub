@@ -164,11 +164,11 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
         return typeof off === 'number' && Number.isFinite(off) && off >= 0 ? off : null;
     };
     const chaptersArrayValid = (raw) => Array.isArray(raw) && raw.every((c) => chapterOffset(c) !== null);
-    async function announcementProof(id) {
+    async function announcementProof(id, conn = s.db) {
         // Same effective chapter list as the watch page, sitemap and chapters.vtt: creator-saved chapters first,
         // else the finished AI analysis. A verified public upload with zero chapters still proves the bare watch
         // URL; malformed chapter data fails closed. The public audience is checked in this same read.
-        const row = await s.db.maybe(`SELECT a.chapters, c.chapters AS saved_chapters, u.watch_id, u.duration_seconds,
+        const row = await conn.maybe(`SELECT a.chapters, c.chapters AS saved_chapters, u.watch_id, u.duration_seconds,
             a.status AS ai_status, u.visibility AS legacy_visibility,
             u.status AS upload_status, u.state AS upload_state, sh.audience AS share_audience
             FROM ${announceUpload}
@@ -423,12 +423,8 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
                     await announceChapters(ai.upload_id, db);
                     // plan-ai-activity-1217: one counts-only ai.activity event for a public ready upload whose
                     // AI analysis just landed (never private/members work; no title, words, owner or media id).
-                    if (events) {
-                        const vis = await db.maybe(`SELECT u.visibility, sh.audience AS share_audience FROM video_uploads u
-                            LEFT JOIN shares sh ON sh.service = 'mediahub' AND sh.kind = 'video' AND sh.resource_id = u.id
-                            WHERE u.id = $1`, [ai.upload_id]);
-                        const audience = vis ? (vis.share_audience != null ? vis.share_audience : vis.visibility) : null;
-                        if (audience === 'public') {
+                    if (events && await announcementProof(ai.upload_id, db)) {
+                        {
                             await events.emit({
                                 event_type: 'ai.activity', version: 1,
                                 actor: { type: 'service', id: 'media-hub' }, subject: { type: 'video', id: String(ai.upload_id) },

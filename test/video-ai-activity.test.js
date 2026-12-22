@@ -69,6 +69,7 @@ async function activities(t) {
     await check('ai.activity@1 accepts the emitted counts-only payload shape', () => {
         const v = contracts.validate('ai.activity@1', { kind: 'ai_run', site: 'media', at: '2026-12-19T15:00:00.000Z', counts: { actions: 1 }, actor: null });
         assert.deepStrictEqual(v, { valid: true, errors: [] });
+        assert.ok(contracts.services.get('media-hub').eventsProduced.includes('ai.activity'), 'the MediaHub manifest declares the producer event type');
     });
     const ai = await startStub(async (req) => ({ status: req.method === 'GET' ? 200 : 201, body: { run: { id: 'run_1', status: 'succeeded', output: OUTPUT } } }));
     const live = await startStub(() => ({ body: { vods: [], clips: [], items: [], hasMore: false } }));
