@@ -39,6 +39,7 @@ const { asyncRouter } = require('../http/router');
 const { sameOrigin } = require('../http/principal');
 const { html, raw, notice, askAgent } = require('../render/html');
 const { markAttr } = require('../render/name-mark');
+const { draftScope, draftSavedPath } = require('./manage-draft');
 
 /**
  * The comments under a video or a clip are an OpenVibe.Community thread (plan AD.43 D, the owner 12-05: "interconnected
@@ -60,6 +61,7 @@ const labelsUi = require('../render/labels-ui');
 const formatBytes = (b) => rules.formatBytes(b).replace(/\.0 /, ' ');
 const { createVideoApiRoutes } = require('./api');
 const { createUploadApi, mountUploadPages } = require('./upload-routes');
+const { effectiveUploadChapters } = require('./upload-chapters');
 const { ACCESS_COOKIE, REFRESH_COOKIE } = require('../auth/sso');
 const { mountDownloads, downloadMenu, translationEntriesFor } = require('./downloads');
 const { actionMenu, deleteAction, menuLinks, companion, momentAt, momentStrip, whatItIs, shareButton, lengthWords, dayLabel, streamDate } = require('./watch-ui');
@@ -1064,7 +1066,9 @@ function createVideoRoutes(ctx) {
     const visibilityBadge = (v) => html`<span class="ovv-vis-badge ovv-vis-badge--${VISIBILITIES.includes(v) ? v : 'public'}"><i class="ovg-fill" data-ov-icon="${(VISIBILITY_LOOK[v] || VISIBILITY_LOOK.public)[0]}" aria-hidden="true"></i> ${visibilityLabel(v || 'public')}</span>`;
     /** The owner's Edit link in More opens the panel under the player. */
     const editButton = (what) => html`<a class="ovv-btn ovv-btn--edit" href="#manage" data-ovv-open="manage" title="Edit this ${what}: title, description, who can see it"><i class="ovg-fill" data-ov-icon="pencil" aria-hidden="true"></i> Edit</a>`;
-    const titleLine = (kind, title) => html`<div class="ovv-title-line"><span class="ovv-kind">${kind}</span><h1 class="ovv-title">${title}</h1></div>`;
+    // The kind, the title and (for the owner or staff) the three owner controls on one row; a long title wraps
+    // the controls under it, right-aligned, inside the same title row (never a separate boxed row: owner 12-20).
+    const titleLine = (kind, title, controls = '') => html`<div class="ovv-title-line"><div class="ovv-title-main"><span class="ovv-kind">${kind}</span><h1 class="ovv-title">${title}</h1></div>${controls}</div>`;
     const likeButton = (state, kind, id) => html`<button class="ovv-btn ovv-like" type="button" data-ovv-like="${kind}:${id}" aria-pressed="${state.liked ? 'true' : 'false'}" title="Like this ${kind === 'clip' ? 'clip' : kind === 'upload' ? 'video' : 'recording'}"><i data-ov-icon="heart" aria-hidden="true"></i> <span class="ovv-like-word">Like <span class="ovv-like-count">${state.count}</span></span></button>`;
     const channelRow = (username, name, followers) => {
         if (!username) return '';
@@ -1075,12 +1079,14 @@ function createVideoRoutes(ctx) {
     // More: what the row has no room for (11-17, Maticus: "some weird horizontal scroll bar with a bunch of shit in it";
     // eight buttons scrolled sideways, cut off even at 1280 px). Download is a row of its own here on a phone, where the
     // row keeps five tiles; Watch together and Ask your agent live here at every width. The owner's Edit and Delete are
-    // not here any more: they have their own bar under the title (ownerBar).
+    // not here any more: they sit on the title row (ownerBar).
     const watchMore = ({ path, kind, items, extras = '', download = false, copyMap = null }) => actionMenu({ icon: 'more', label: 'More', cls: 'ovv-more-menu', body: html`<div class="ovv-more-actions">${download ? html`<a class="ovv-more-dl" href="#download" data-ovv-more-dl><i data-ov-icon="download" aria-hidden="true"></i> Download</a>` : ''}${extras}<button type="button" data-ovv-copy-time="${base}${path}"${copyMap ? html` data-ovv-copy-time-map="${copyMap}"` : ''}><i data-ov-icon="copy" aria-hidden="true"></i> Copy link at time</button><button type="button" data-ovv-pip hidden><i data-ov-icon="window-restore" aria-hidden="true"></i> Picture in picture</button><a href="mailto:report@openvibe.network?subject=${encodeURIComponent(`Report ${kind} ${base}${path}`)}"><i data-ov-icon="flag" aria-hidden="true"></i> Report</a>${menuLinks(items)}</div>` });
     /**
-     * The owner's own bar, under the title: whose it is, who can see it, Edit and Delete in plain sight (11-17, Maticus:
-     * "the 'edit' button is buried … and delete button below that": both were in More, the last of eight buttons in a
-     * row that scrolled sideways). Edit opens the panel under the player; Delete asks once in its own small menu.
+     * The owner's controls on the title row: the Public/Unlisted/Private chip, Edit and Delete in plain sight (11-17,
+     * Maticus: "the 'edit' button is buried … and delete button below that": both were in More, the last of eight
+     * buttons in a row that scrolled sideways). Three plain 44 px controls, no panel around them; the title line
+     * places them at its right and wraps them under a long title (owner 12-20). Edit opens the panel under the player;
+     * Delete asks once in its own small menu.
      */
     // 11-18 (the owner's phone: "this ain't my clip" on someone else's clip): staff manage anyone's, and then the bar says
     // so ("As staff · @name's clip") instead of calling it theirs.
@@ -1090,7 +1096,8 @@ function createVideoRoutes(ctx) {
         const who = staff
             ? html`<span class="ovv-ownerbar-who is-staff"><i class="ovg-fill" data-ov-icon="key" aria-hidden="true"></i> As staff${whose ? html` · <span${markAttr({ username: whose })}>@${whose}</span>'s ${what}` : ''}</span>`
             : html`<span class="ovv-ownerbar-who"><i class="ovg-fill" data-ov-icon="user" aria-hidden="true"></i> Your ${what}</span>`;
-        return html`<div class="ovv-ownerbar${staff ? ' is-staff' : ''}" role="group" aria-label="${staff ? `Staff tools on this ${what}` : `Your ${what}`}">${who}${visibilityBadge(item.visibility)}<span class="ovv-ownerbar-tools">${editButton(what)}${deleteAction({ action: `/${kind === 'vod' ? 'v' : 'c'}/${id}`, what })}</span></div>`;
+        const vis = html`<a class="ovv-vis-link" href="#manage" data-ovv-open="manage" title="Change who can see it">${visibilityBadge(item.visibility)}</a>`;
+        return html`<div class="ovv-ownerbar${staff ? ' is-staff' : ''}" role="group" aria-label="${staff ? `Staff tools on this ${what}` : `Your ${what}`}">${who}${vis}<span class="ovv-ownerbar-tools">${editButton(what)}${deleteAction({ action: `/${kind === 'vod' ? 'v' : 'c'}/${id}`, what })}</span></div>`;
     };
     const watchFacts = (views, date, duration, visibility, watched = null, resumed = null, real = null) => {
         const count = Math.max(0, Number(views) || 0);
@@ -1271,10 +1278,10 @@ ${whole ? html`<input type="hidden" name="recording_time" value="1">` : ''}
 </form>` });
     }
 
-    function ownerPanel(kind, id, item, chaptersText = '', showChapters = false, fullManage = true) {
+    function ownerPanel(req, kind, id, item, chaptersText = '', showChapters = false, fullManage = true) {
         const what = kind === 'vod' ? 'recording' : 'clip';
         const action = `/${kind === 'vod' ? 'v' : 'c'}/${id}`;
-        return html`<details class="ovv-panel ovv-owner" id="manage"><summary><h2 id="h-owner"><i class="ovg-fill" data-ov-icon="pencil" aria-hidden="true"></i> Edit this ${what}</h2><span class="ovv-fine">${fullManage ? `Title, ${kind === 'vod' ? 'description, ' : ''}who can see it, labels` : 'Your chapters'}</span></summary>
+        return html`<details class="ovv-panel ovv-owner" id="manage" data-ovv-draft-scope="${draftScope(req, kind, id)}"><summary><h2 id="h-owner"><i class="ovg-fill" data-ov-icon="pencil" aria-hidden="true"></i> Edit this ${what}</h2><span class="ovv-fine">${fullManage ? `Title, ${kind === 'vod' ? 'description, ' : ''}who can see it, labels` : 'Your chapters'}</span></summary>
 ${fullManage ? html`<form class="ovv-owner-form" method="post" action="${action}/manage">
 <label class="ovv-field"><span>Title</span><input name="title" type="text" maxlength="200" value="${item.title || ''}" required></label>
 ${kind === 'vod' ? html`<label class="ovv-field"><span>Description</span><textarea name="description" rows="3" maxlength="2000">${item.description || ''}</textarea></label>` : ''}
@@ -1532,7 +1539,7 @@ ${kind === 'vod' && showChapters ? html`<form class="ovv-owner-form" method="pos
 
     // ── Uploads: /upload, /u/:id, /me/videos (server/video/upload-routes.js) ──
     const uploadCard = mountUploadPages(r, { ctx, page, notFound, signedIn, ownerOf, mustSignIn, sameSite, isStaff, visibilityOptions, visibilityLabel, durationLabel, dateLabel, httpsUrl, fileOf, hlsAttrs, grid, card, renderCaptionsVtt, renderChaptersVtt, vttTime, sendVtt, notFoundVtt, playlistForm, upNext, whatItIs, shareButton, renderVod, renderClip,
-        titleLine, watchFacts, watchAbout, watchMore, visibilityChoices, visibilityBadge, editButton, partyLink, likeButton, likesOf, parseClock, videoLd });
+        titleLine, watchFacts, watchAbout, watchMore, visibilityChoices, visibilityBadge, editButton, partyLink, likeButton, likesOf, parseClock, videoLd, parseChaptersText, fmtChapterTime });
 
     // ── Downloads: /v/:id/download/:file and /c/:id/download/:file (server/video/downloads.js) ──
     mountDownloads(r, { live, chat, ownView, currentItem, asPerson, notFound, base, httpsUrl, log, storedChapters: storedChaptersOf, media: ctx.media, videoAi: ctx.videoAi, fetchImpl: ctx.fetchImpl || globalThis.fetch,
@@ -2369,11 +2376,10 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
 ${savedNotice(req)}${req.query.chapters === 'saved' ? notice('Your chapters are saved.', 'ok') : ''}${req.query.chapters === 'cleared' ? notice('Your chapters were removed; the automatic chapters are back.', 'ok') : ''}${ownOnly ? notice('Private: only you (and OpenVibe staff) can see this recording.', 'info') : ''}
 <div class="ovv-player-wrap"${labelsUi.attrs(labelsUi.inForce(vod), { owner: vod.username, opened: true })}><video class="ovv-player" data-ov-player${miniAttr(vod.title || 'Stream recording', channelName || vod.username, watchPath, fileOf(vod))} controls preload="metadata" playsinline${posterAttr(httpsUrl(vod.thumbnail_url))}${avatarAttr(vod.username, config.networkUrl)}${shapeAttr} src="${fileOf(vod) || ''}" data-ovv-video${viewsRefAttr}${nextAttr}${viewAttr}${hlsAttr}>${segs.length ? html`<track kind="captions" label="Transcript (AI)" src="/v/${id}/captions.vtt" default>` : ''}${raw(translationTracks.map((e) => html`<track kind="captions" srclang="${e.lang}" label="Captions (${langNameOf(e.lang)})" src="/v/${id}/captions.vtt?lang=${encodeURIComponent(e.lang)}">`).join(''))}${mems.length && !ownOnly ? html`<track kind="chapters" src="/v/${id}/chapters.vtt">` : ''}</video><div class="ovv-timelinebar"${timelineBarAttrs(vod, config.media.publicUrl, mems)}></div>${pipsTag(pips)}${stageTag(vod.stage_tape, config.video.botUrl)}${agentSteps ? html`<div class="ovv-agent-overlay" data-ovv-agent="${JSON.stringify(agentSteps.map((s) => ({ at: Number(s.offset_seconds), title: s.title, status: s.status, tests: s.tests, cost: s.cost_usd })))}"><strong>AI agent</strong><span class="ovv-agent-task">${agent.task || vod.title}</span><span class="ovv-agent-current" aria-live="polite">Waiting for the first step</span><span class="ovv-agent-ticks" aria-label="Step timeline"></span><span class="ovv-agent-meta"></span></div>` : ''}</div>
 <div class="ovv-head">
-${titleLine('Stream recording', vod.title || 'Stream recording')}
+${titleLine('Stream recording', vod.title || 'Stream recording', manageable ? ownerBar('vod', id, vod, !owns(req, 'vod', vod)) : '')}
 ${momentStrip(moment)}
 ${labelsUi.chips(labelsUi.inForce(vod))}
 ${partNav}
-${manageable ? ownerBar('vod', id, vod, !owns(req, 'vod', vod)) : ''}
 <div class="ovv-head-row">
 ${channelRow(vod.username, channelName, vod.follower_count)}
 <div class="ovv-actions-shell"><div class="ovv-actions">${likeButton(likes, 'vod', id)}${raw(saveButton('vod', id, vod.title || 'Stream replay', `${base}${watchPath}`))}${raw(shareButton({ cls: 'ovv-btn', url: `${base}${watchPath}`, title: vod.title || 'Stream recording', text: about, image: thumbVariant(vod.thumbnail_url) || '', timeFrom: '.ovv-player' }))}${saveForm}${downloadMenu({ kind: 'vod', id, item: vod, has: { transcript: segs.length, chat: chatRows ? chatRows.rows.length + chatRows.leftOut : 0, chapters: mems.length, translations } })}${ownOnly ? '' : clipAction(req, id, vod)}${watchMore({ path: watchPath, kind: 'vod', items: moreItems, copyMap: vodCopyMap, download: true, extras: html`${partyLink(watchPath, vod.title || 'Stream recording', vod)}${raw(askAgent({ text: `About the video “${vod.title || 'Stream recording'}” on OpenVibe.Video (${base}${watchPath}): ` }))}` })}</div></div>
@@ -2381,7 +2387,7 @@ ${channelRow(vod.username, channelName, vod.follower_count)}
 ${vod.is_recording ? html`<p class="ovv-recording" role="status"><i class="ovg-fill" data-ov-icon="circle" aria-hidden="true"></i> This recording is still in progress. <a href="${liveChannel}">Watch the live channel</a>.</p>` : ''}
 </div>
 </div>
-${manageable || chapterEditor ? ownerPanel('vod', id, vod, ownChaptersText, chapterEditor, manageable) : ''}
+${manageable || chapterEditor ? ownerPanel(req, 'vod', id, vod, ownChaptersText, chapterEditor, manageable) : ''}
 ${watchAbout({ related: vod.title, facts, description: vod.description || about, ai: vod.ai_overview, parts: partsList, chapters: side && mems && mems.length ? [] : mems, path: watchPath, tags: Array.isArray(vod.tags) ? vod.tags : [], from: channelName ? html`<p class="ovv-about-from">Streamed live on <a href="${liveChannel}"><span${markAttr({ username: vod.username })}>${channelName}</span>'s OpenVibe.Live channel</a>${vod.stream_category ? html`, in ${String(vod.stream_category).charAt(0).toUpperCase()}${String(vod.stream_category).slice(1)}` : ''}.</p>` : '' })}
 <section class="ovv-panel ovv-comments">${commentsHtml}</section>
 </div>
@@ -2637,17 +2643,16 @@ ${savedNotice(req)}${req.query.made === '1' ? notice('Your clip was made. It is 
 ${cutting ? html`<div class="ovv-player-wrap ovv-cutting" role="status" data-ovv-reload="8"><p><i class="ovg-fill" data-ov-icon="scissors" aria-hidden="true"></i> This clip is being cut. It plays here in a moment; the page checks again by itself.</p></div>`
         : html`<div class="ovv-player-wrap"${labelsUi.attrs(labelsUi.inForce(clip), { owner: clip.username, opened: true })}><video class="ovv-player" data-ov-player${miniAttr(clip.title || 'Clip', clip.source_streamer_display_name || clip.display_name || clip.username, watchPath, fileOf(clip))} controls preload="metadata" playsinline${avatarAttr(clip.username, config.networkUrl)}${posterAttr(httpsUrl(clip.thumbnail_url))} src="${fileOf(clip) || ''}" data-ovv-video${viewsRefAttr}${nextAttr}${viewAttr}${hlsAttr}>${segs.length ? html`<track kind="captions" label="Transcript (AI)" src="/c/${id}/captions.vtt" default>` : ''}${raw(translationTracks.map((e) => html`<track kind="captions" srclang="${e.lang}" label="Captions (${langNameOf(e.lang)})" src="/c/${id}/captions.vtt?lang=${encodeURIComponent(e.lang)}">`).join(''))}${clipChapters.length && !ownOnly ? html`<track kind="chapters" src="/c/${id}/chapters.vtt">` : ''}</video><div class="ovv-timelinebar"${timelineBarAttrs(clip, config.media.publicUrl)}></div></div>`}
 <div class="ovv-head">
-${titleLine(aiClip ? 'AI clip' : 'Clip', clip.title || 'Clip')}
+${titleLine(aiClip ? 'AI clip' : 'Clip', clip.title || 'Clip', manageable ? ownerBar('clip', id, clip, !owns(req, 'clip', clip)) : '')}
 ${momentStrip(moment)}
 ${labelsUi.chips(labelsUi.inForce(clip))}
-${manageable ? ownerBar('clip', id, clip, !owns(req, 'clip', clip)) : ''}
 <div class="ovv-head-row">
 ${channelRow(clip.source_streamer_username || clip.username, clip.source_streamer_display_name || clip.display_name || clip.username, clip.follower_count)}
 <div class="ovv-actions-shell"><div class="ovv-actions">${likeButton(likes, 'clip', id)}${raw(saveButton('clip', id, clip.title || 'Clip', `${base}${watchPath}`))}${raw(shareButton({ cls: 'ovv-btn', url: `${base}${watchPath}`, title: clip.title || 'Clip', text: clip.ai_overview || attribution, image: thumbVariant(clip.thumbnail_url) || '', timeFrom: '.ovv-player' }))}${saveForm}${cutting || !downloadsOk ? '' : downloadMenu({ kind: 'clip', id, item: clip, has: { transcript: segs.length, chapters: clipChapters.length, translations } })}${fullRecording ? html`<a class="ovv-btn ovv-full-rec" href="${fullRecording}" title="Watch the recording it was cut from, from this moment"><i class="ovg-fill" data-ov-icon="film" aria-hidden="true"></i> Full recording</a>` : ''}${watchMore({ path: watchPath, kind: 'clip', items: moreItems, copyMap: clipCopyMap, download: !cutting && downloadsOk, extras: html`${fullRecording ? html`<a class="ovv-btn ovv-more-full" href="${fullRecording}" title="Watch the recording it was cut from, from this moment"><i class="ovg-fill" data-ov-icon="film" aria-hidden="true"></i> Full recording</a>` : ''}${cutting ? '' : partyLink(watchPath, clip.title || 'Clip', clip)}${raw(askAgent({ text: `About the clip “${clip.title || 'Clip'}” on OpenVibe.Video (${base}${watchPath}): ` }))}` })}</div></div>
 </div>
 </div>
 </div>
-${manageable ? ownerPanel('clip', id, clip) : ''}
+${manageable ? ownerPanel(req, 'clip', id, clip) : ''}
 ${watchAbout({ related: clip.title, facts, description: clip.description || clip.ai_overview || attribution, source: clipCredit, madeBy, madeByUser: clip.username, ai: clip.ai_overview, parts: sourcePartsList, tags: Array.isArray(clip.tags) ? clip.tags : [] })}
 <section class="ovv-panel ovv-comments">${commentsHtml}</section>
 </div>
@@ -2696,7 +2701,7 @@ ${more || ''}
         const text = String((req.body && req.body.chapters_text) || '');
         if (!text.trim()) {
             await ctx.s.db.exec('DELETE FROM video_chapters WHERE vod_id = $1', [Number(id)]);
-            return res.redirect(`${back}?chapters=cleared`);
+            return res.redirect(draftSavedPath(`${back}?chapters=cleared`, req.body, ['chapters_text']));
         }
         const parsed = parseChaptersText(text, data.vod.duration_seconds);
         if (parsed.error) {
@@ -2704,7 +2709,7 @@ ${more || ''}
         }
         await ctx.s.db.exec('INSERT INTO video_chapters (vod_id, chapters, updated_by, updated_at) VALUES ($1, $2, $3, $4) ON CONFLICT (vod_id) DO UPDATE SET chapters = EXCLUDED.chapters, updated_by = EXCLUDED.updated_by, updated_at = EXCLUDED.updated_at',
             [Number(id), JSON.stringify(parsed.chapters), ownerOf(req), ctx.s.iso()]);
-        return res.redirect(`${back}?chapters=saved`);
+        return res.redirect(draftSavedPath(`${back}?chapters=saved`, req.body, ['chapters_text']));
     });
 
     r.post('/v/:id/clip', mustSignIn('here', 'Sign in to make a clip.'), async (req, res) => {
@@ -2765,7 +2770,8 @@ ${more || ''}
             await asPerson(req, res, (token) => live.updateVod(token, id, { title: f.title, description: f.description, visibility: f.visibility, ...(f.labels !== undefined ? { labels: f.labels } : {}) }));
         } catch (err) { return ownerRefused(req, res, err, back); }
         live.forget('vod', id);
-        return res.redirect(303, `${back}?saved=1`);
+        return res.redirect(303, draftSavedPath(`${back}?saved=1`, req.body,
+            ['title', 'description', 'visibility', ...(f.labels !== undefined ? ['labels'] : [])]));
     });
 
     r.post('/v/:id/delete', mustSignIn('here', 'Sign in to manage your recording.'), async (req, res) => {
@@ -2796,14 +2802,21 @@ ${more || ''}
             current = d && d.clip;
         } catch (err) { return ownerRefused(req, res, err, back); }
         if (!current) return notFound(req, res);
+        const saved = [];
         try {
             if (f.title !== String(current.title || '')) await asPerson(req, res, (token) => live.setClipTitle(token, id, f.title));
+            saved.push('title');
             if (f.visibility !== String(current.visibility || '')) await asPerson(req, res, (token) => live.setClipVisibility(token, id, f.visibility));
+            saved.push('visibility');
             const sameLabels = (x, y) => x.length === y.length && x.every((l) => y.includes(l));
             if (f.labels !== undefined && !sameLabels(f.labels, labelsUi.inForce(current))) await asPerson(req, res, (token) => live.setClipLabels(token, id, f.labels));
-        } catch (err) { live.forget('clip', id); return ownerRefused(req, res, err, back); }
+            if (f.labels !== undefined) saved.push('labels');
+        } catch (err) {
+            live.forget('clip', id);
+            return ownerRefused(req, res, err, draftSavedPath(back, req.body, saved));
+        }
         live.forget('clip', id);
-        return res.redirect(303, `${back}?saved=1`);
+        return res.redirect(303, draftSavedPath(`${back}?saved=1`, req.body, saved));
     });
 
     r.post('/c/:id/delete', mustSignIn('here', 'Sign in to manage your clip.'), async (req, res) => {
@@ -3107,15 +3120,27 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
     // watch page's rule -- finite, non-negative offsets only -- over the stored rows, with
     // duplicate links dropped. Callers pass their lastmod policy (build: the upload's day;
     // serve: the cached entry's day).
+    // The one effective upload-chapter query used by both the cold build and warm serve revalidation (saved chapters
+    // from video_upload_chapters win; AI chapters from a finished analysis fill in). Rows without either are omitted.
+    const UPLOAD_MOMENT_ROWS = `SELECT u.id, u.watch_id, u.visibility, u.updated_at, u.duration_seconds,
+            c.chapters AS saved_chapters, a.chapters AS ai_chapters, a.status AS ai_status, s.audience AS share_audience
+        FROM video_uploads u
+        LEFT JOIN video_upload_chapters c ON c.upload_id = u.id
+        LEFT JOIN video_upload_ai a ON a.upload_id = u.id
+        LEFT JOIN shares s ON s.service = 'mediahub' AND s.kind = 'video' AND s.resource_id = u.id
+        WHERE u.status = 'ready' AND u.state = 'active'
+          AND (c.upload_id IS NOT NULL OR (a.status = 'done' AND a.chapters IS NOT NULL))
+        ORDER BY u.updated_at DESC LIMIT 500`;
     function uploadMomentEntries(row, lastmodOf) {
-        let chapters = row.chapters_json;
-        if (typeof chapters === 'string') { try { chapters = JSON.parse(chapters); } catch { return []; } }
+        const chapters = effectiveUploadChapters({
+            saved: row.saved_chapters, ai: row.ai_chapters, aiDone: row.ai_status === 'done', durationSeconds: row.duration_seconds,
+        });
         const at = row.watch_id ? `/watch?v=${row.watch_id}` : `/u/${row.id}`;
         const cut = at.includes('?') ? '&' : '?';
         const seen = new Set();
         const out = [];
-        for (const c of (Array.isArray(chapters) ? chapters : []).slice(0, 200)) {
-            const off = Number(c && (c.offset_seconds != null ? c.offset_seconds : c.start));
+        for (const c of chapters.slice(0, 200)) {
+            const off = Number(c && c.offset_seconds);
             if (!Number.isFinite(off) || off < 0) continue;
             const loc = `${base}${at}${cut}t=${off}`;
             if (seen.has(loc)) continue;
@@ -3138,12 +3163,7 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
         let rows = [];
         let readFailed = false;
         try {
-            rows = await ctx.s.db.many(`SELECT u.id, u.watch_id, u.visibility, u.updated_at, a.chapters AS chapters_json, s.audience AS share_audience
-                FROM video_uploads u
-                JOIN video_upload_ai a ON a.upload_id = u.id AND a.status = 'done'
-                LEFT JOIN shares s ON s.service = 'mediahub' AND s.kind = 'video' AND s.resource_id = u.id
-                WHERE u.status = 'ready' AND u.state = 'active' AND a.chapters IS NOT NULL
-                ORDER BY u.updated_at DESC LIMIT 500`) || [];
+            rows = await ctx.s.db.many(UPLOAD_MOMENT_ROWS) || [];
         } catch { readFailed = true; }
         // The verdicts come from ONE CURRENT snapshot (11:31), never the cached rows: removal
         // flips an upload's state without touching its share, so a cached row still reads
@@ -3435,12 +3455,7 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
         // The current effective audience decides per upload (share row over the legacy bit), fail closed.
         const momentUploadByLoc = new Map();
         try {
-            const rows = await ctx.s.db.many(`SELECT u.id, u.watch_id, u.visibility, u.updated_at, a.chapters AS chapters_json, s.audience AS share_audience
-                FROM video_uploads u
-                JOIN video_upload_ai a ON a.upload_id = u.id AND a.status = 'done'
-                LEFT JOIN shares s ON s.service = 'mediahub' AND s.kind = 'video' AND s.resource_id = u.id
-                WHERE u.status = 'ready' AND u.state = 'active' AND a.chapters IS NOT NULL
-                ORDER BY u.updated_at DESC LIMIT 500`);
+            const rows = await ctx.s.db.many(UPLOAD_MOMENT_ROWS);
             for (const row of rows) {
                 const pub = row.share_audience != null ? row.share_audience === 'public' : row.visibility === 'public';
                 if (!pub) continue;
@@ -3695,4 +3710,4 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
     return r;
 }
 
-module.exports = { createVideoRoutes, chapters, chapterTitle, mergeChapters, streamEventTitle, rundownChaptersOf, eventChaptersOf, clipChaptersOf, clipWindowOf, parseChaptersText, chatMessageRows, renderChaptersVtt };
+module.exports = { createVideoRoutes, chapters, chapterTitle, mergeChapters, streamEventTitle, rundownChaptersOf, eventChaptersOf, clipChaptersOf, clipWindowOf, parseChaptersText, fmtChapterTime, chatMessageRows, renderChaptersVtt };

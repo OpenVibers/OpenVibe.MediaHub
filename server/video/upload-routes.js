@@ -26,40 +26,17 @@ const { sameOrigin } = require('../http/principal');
 const { html, raw, notice, askAgent } = require('../render/html');
 const { markAttr } = require('../render/name-mark');
 const { companion, momentAt, momentStrip, deleteAction, actionMenu } = require('./watch-ui');
+const { draftScope, draftSavedPath } = require('./manage-draft');
 const { downloadMenu, sendText, transcriptFormats, chapterFormats, infoJson, fileBase, disposition, zip } = require('./downloads');
+const { finiteScalar, chapterRows, normaliseStoredChapters, effectiveUploadChapters } = require('./upload-chapters');
 
 /** An AI overview that is the analyser's own measurements (no model wrote it: "Length analysed: 2:13. Streams: …"),
  *  never shown as the video's summary (the owner's phone, 11-18). ai-edit.js asks for a model's summary again. */
 const isFactsOverview = (t) => /^Length analysed:/.test(String(t || '').trim());
 
-/** A chapter's name as a list says it: its first sentence, at most seven words (the AI names a chapter by the words said
- *  there, which ran to a whole verse: "Got some ashwagandha. Got me some magnesium. Got me some daba. Got me"). */
-function chapterName(title, i) {
-    const t = String(title || '').replace(/\s+/g, ' ').trim();
-    if (!t || /^(highlight|start)$/i.test(t)) return i === 0 ? 'Start' : 'Highlight';
-    const first = ((t.match(/^.*?[.!?](?=\s|$)/) || [t])[0]).replace(/[.!?]+$/, '').trim() || t;
-    const words = first.split(' ');
-    return words.length > 7 ? `${words.slice(0, 7).join(' ')}…` : first;
-}
-/** The AI's chapters → the rows the chapter list draws ({ offset_seconds, description }); a repeated name is numbered. */
-function chapterRows(list) {
-    const seen = new Map();
-    return (Array.isArray(list) ? list : []).filter((c) => c && finiteScalar(c.start) != null).map((c, i) => {
-        let name = chapterName(c.title, i);
-        const n = (seen.get(name) || 0) + 1;
-        seen.set(name, n);
-        if (n > 1) name = `${name} (${n})`;
-        return { offset_seconds: Math.max(0, Math.floor(finiteScalar(c.start))), description: name };
-    });
-}
 /** A cue time only as a finite scalar (23:51): a boolean or array decoy-coerces through
  *  Number() (true -> 1s, [5] -> 5s), so anything but a finite number or a numeric string
- *  is not a time at all -- null, never a guessed second. */
-function finiteScalar(v) {
-    if (typeof v === 'number') return Number.isFinite(v) ? v : null;
-    if (typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v))) return Number(v);
-    return null;
-}
+ *  is not a time at all -- null, never a guessed second. Shared in ./upload-chapters.js. */
 /**
  * The transcript as lines a person reads (11-18: one 133-second segment showed as "1 lines"): a long segment is split at
  * its sentences, short ones joined to about a line, each line timed in proportion to where its words fall.
@@ -101,7 +78,7 @@ function transcriptLines(segments) {
     return out.slice(0, 5000);
 }
 const RELATED_STOP = new Set(['this', 'that', 'with', 'from', 'your', 'have', 'what', 'when', 'into', 'about', 'video', 'videos', 'just', 'like', 'more', 'some']);
-const { UploadError } = require('./uploads');
+const { UploadError, VISIBILITY, audienceOf } = require('./uploads');
 const { ShareError } = require('openvibe-sdk/share');
 const { createCommentsClient, CommentError } = require('./comments-client');
 const { renderThread } = require('openvibe-shared/thread');
@@ -247,8 +224,26 @@ function createUploadApi({ ctx, config }) {
 /** The pages; `h` carries the video site's helpers (page, notFound, signedIn, ownerOf, mustSignIn, sameSite, isStaff, cards). */
 function mountUploadPages(r, h) {
     const { ctx, page, notFound, signedIn, ownerOf, mustSignIn, sameSite, isStaff, visibilityOptions, visibilityLabel, durationLabel, dateLabel, httpsUrl, fileOf, hlsAttrs, grid, card, renderCaptionsVtt, renderChaptersVtt, vttTime, sendVtt, notFoundVtt, playlistForm, upNext, whatItIs, shareButton, renderVod, renderClip, parseClock,
-        titleLine, watchFacts, watchAbout, watchMore, visibilityChoices, visibilityBadge, editButton, partyLink, likeButton, likesOf, videoLd } = h;
+        titleLine, watchFacts, watchAbout, watchMore, visibilityChoices, visibilityBadge, editButton, partyLink, likeButton, likesOf, videoLd, parseChaptersText, fmtChapterTime } = h;
     const up = ctx.videoUploads;
+    /** The creator-saved chapters of an upload, re-checked against its current duration, or null. */
+    async function storedUploadChapters(row) {
+        if (!row || !row.id) return null;
+        try {
+            const saved = await ctx.s.db.maybe('SELECT chapters FROM video_upload_chapters WHERE upload_id = $1', [row.id]);
+            return saved ? normaliseStoredChapters(saved.chapters, row.duration_seconds) : null;
+        } catch { return null; }
+    }
+    /** An upload's chapters: the creator's saved list first, else the AI's highlights, like a recording (M38). */
+    async function uploadChaptersFor(row, ai = undefined) {
+        const own = row && row.status === 'ready' ? await storedUploadChapters(row) : null;
+        if (own) return { chapters: own, own: true };
+        if (ai === undefined) {
+            ai = row && row.status === 'ready' && ctx.videoAi ? await ctx.videoAi.forUpload(row).catch(() => null) : null;
+        }
+        const aiDone = Boolean(ai && (ai.status === 'done' || (Array.isArray(ai.segments) && ai.segments.length)));
+        return { chapters: aiDone ? effectiveUploadChapters({ ai: ai.chapters, aiDone: true, durationSeconds: row && row.duration_seconds }) : [], own: false };
+    }
     const comments = createCommentsClient({ config: ctx.config, fetchImpl: ctx.fetchImpl || globalThis.fetch });
     const commentLimit = rateLimit({ windowMs: 60_000, limit: 10, standardHeaders: true, legacyHeaders: false });
     const commentSort = (req) => req.query.sort === 'new' ? 'new' : 'top';
@@ -565,7 +560,11 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
             ? await ctx.videoAi.captionLangs(row.id, ai).catch(() => [])
             : [];
         const langLabel = (l) => { try { return new Intl.DisplayNames(['en'], { type: 'language' }).of(l) || l; } catch { return l; } };
-        const tracks = aiDone ? html`${ai.segments.length ? html`<track kind="captions" label="Captions (AI)" src="/u/${row.id}/captions.vtt" default>` : ''}${captionLangs.filter((l) => cleanLang(l) && langBase(l) !== langBase(ai.language || 'en')).map((l) => html`<track kind="captions" srclang="${l}" label="Captions (${langLabel(l)})" src="/u/${row.id}/captions.vtt?lang=${encodeURIComponent(l)}">`)}${ai.chapters.length ? html`<track kind="chapters" src="/u/${row.id}/chapters.vtt">` : ''}` : '';
+        const chapterSet = ready ? await uploadChaptersFor(row, ai) : { chapters: [], own: false };
+        const chapterList = chapterSet.chapters;
+        const chaptersOwn = chapterSet.own;
+        const chapterTrack = chapterList.length ? html`<track kind="chapters" src="/u/${row.id}/chapters.vtt">` : '';
+        const tracks = aiDone ? html`${ai.segments.length ? html`<track kind="captions" label="Captions (AI)" src="/u/${row.id}/captions.vtt" default>` : ''}${captionLangs.filter((l) => cleanLang(l) && langBase(l) !== langBase(ai.language || 'en')).map((l) => html`<track kind="captions" srclang="${l}" label="Captions (${langLabel(l)})" src="/u/${row.id}/captions.vtt?lang=${encodeURIComponent(l)}">`)}${chapterTrack}` : chapterTrack;
         // The page's one address: /watch?v=<watch id> (its /u/<id> redirects here until an id exists).
         const watchPath = row.watch_id ? `/watch?v=${row.watch_id}` : `/u/${row.id}`;
         // Relative ?t=-90s (plan-dvr §2.1, M54): an upload has no stream start, so only the relative
@@ -661,13 +660,12 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
         // Likes (11-18): an upload is liked like a recording, by its number.
         const likes = ready && likeButton && likesOf ? await likesOf(req, 'upload', row.seq).catch(() => null) : null;
         const aiSummary = aiDone && ai.overview && !isFactsOverview(ai.overview) ? String(ai.overview).trim() : '';
-        const chapterList = aiDone ? chapterRows(ai.chapters) : [];
         const lines = aiDone ? transcriptLines(ai.segments) : [];
         const dlMenu = ready ? downloadMenu({ kind: 'upload', id: row.id, item: { ...row, file_size: row.size_bytes, username: row.owner_username, thumbnail_url: null }, has: { transcript: lines.length, chapters: chapterList.length } }) : '';
-        const side = ready ? companion({ kind: 'upload', id: row.id, watchId: row.watch_id || null, chat: null, chapters: chapterList.length > 1 ? chapterList : [],
+        const side = ready ? companion({ kind: 'upload', id: row.id, watchId: row.watch_id || null, chat: null, chapters: chapterList,
             transcript: lines, long: Number(row.duration_seconds) >= 3600, downloads: false,
             lineClip: viewerClip && signedIn(req) && ctx.videoCuts.sourceEligible(row) && Number.isFinite(Number(row.duration_seconds)) && Number(row.duration_seconds) > 0 ? { action: `/u/${row.id}/clip`, cap: clipCap, duration: Number(row.duration_seconds) || null } : null,
-            notes: { chapters: 'Made by AI from the video', transcript: 'Written by AI from the audio — it can be wrong' } }) : null;
+            notes: { chapters: chaptersOwn ? 'From your chapters' : 'Made by AI from the video', transcript: 'Written by AI from the audio — it can be wrong' } }) : null;
         const channelRows = ready && channel ? await up.channel(channel, 49).catch(() => []) : [];
         const channelCount = channelRows.length + (channelRows.some((x) => x.id === row.id) || !listed ? 0 : 1);
         const moreRows = channelRows.filter((x) => x.id !== row.id).slice(0, 8);
@@ -745,7 +743,7 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
             ? html`<span class="ovv-ownerbar-who is-staff"><i class="ovg-fill" data-ov-icon="key" aria-hidden="true"></i> As staff${channel ? html` · <span${markAttr({ username: channel })}>@${channel}</span>'s video` : ''}</span>`
             : html`<span class="ovv-ownerbar-who"><i class="ovg-fill" data-ov-icon="user" aria-hidden="true"></i> Your video</span>`}<a class="ovv-vis-link" href="#manage" data-ovv-open="manage" title="Change who can see it">${visibilityBadge(visNow)}</a><span class="ovv-ownerbar-tools">${editButton('video')}${deleteAction({ action: `/u/${row.id}`, what: 'video' })}</span></div>` : '';
         const studio = ownNow && ready && row.state === 'active' && studioVideoEdit ? html`<a class="ovv-btn" href="${studioEditUrl(row)}"><i class="ovg-fill" data-ov-icon="scissors" aria-hidden="true"></i> Trim and cover in Studio</a>` : '';
-        const ownerPanel = manageNow ? html`<details class="ovv-panel ovv-owner" id="manage"${req.query.edit === '1' ? raw(' open') : ''}><summary><h2 id="h-owner"><i class="ovg-fill" data-ov-icon="pencil" aria-hidden="true"></i> Edit this video</h2><span class="ovv-fine">Title, description, who can see it</span></summary>
+        const ownerPanel = manageNow ? html`<details class="ovv-panel ovv-owner" id="manage" data-ovv-draft-scope="${draftScope(req, 'upload', row.id)}"${req.query.edit === '1' ? raw(' open') : ''}><summary><h2 id="h-owner"><i class="ovg-fill" data-ov-icon="pencil" aria-hidden="true"></i> Edit this video</h2><span class="ovv-fine">Title, description, who can see it</span></summary>
 <form class="ovv-owner-form" method="post" action="/u/${row.id}/manage"><input type="hidden" name="aud_rev" value="${audRevNow}">
 <label class="ovv-field"><span>Title</span><input name="title" type="text" maxlength="120" value="${row.title}" required></label>
 <label class="ovv-field"><span>Description</span><textarea name="description" rows="4" maxlength="5000" placeholder="What is it about? Words people search for help them find it.">${row.description}</textarea></label>
@@ -754,6 +752,7 @@ ${audienceNow === 'people' ? html`<label class="ovv-field"><span>Who can see it<
 </form>
 ${aiSummary && aiSummary !== row.description ? html`<form class="ovv-owner-ai" method="post" action="/u/${row.id}/manage"><input type="hidden" name="description" value="${aiSummary}"><p class="ovv-fine"><span class="ovv-ai-chip">AI summary</span> ${aiSummary}</p><button class="ovv-btn ovv-btn--small" type="submit">Use it as the description</button></form>` : ''}
 ${aiDone && ai.segments && ai.segments.length ? html`<form class="ovv-owner-form" method="post" action="/u/${row.id}/captions/translate"><label class="ovv-field"><span>Translate the captions</span><input name="lang" type="text" size="10" maxlength="35" placeholder="es" required></label><p class="ovv-fine">Queue a translation of this video's captions (for example <code>es</code> or <code>pt-BR</code>). It runs in the background and the translated track joins the captions menu once it is ready.</p><button class="ovv-btn ovv-btn--small" type="submit">Queue translation</button></form>` : ''}
+${manageNow && ready && row.state === 'active' ? html`<form class="ovv-owner-form" method="post" action="/u/${row.id}/chapters"><label class="ovv-field"><span>Chapters</span><textarea name="chapters_text" rows="6" maxlength="20000" placeholder="0:00 First chapter">${chapterList.map((c) => `${fmtChapterTime(c.offset_seconds)} ${c.description}`).join('\n')}</textarea></label><p class="ovv-fine">One chapter per line: the time, then the title (for example <code>12:30 Building the robot</code>). Saving replaces the automatic chapters on the watch page, the seek bar and the downloads. Leave it empty and save to remove yours and go back to automatic.</p><button class="ovv-btn ovv-btn--small" type="submit">Save chapters</button></form>` : ''}
 ${studio ? html`<p class="ovv-owner-studio">${studio}</p>` : ''}
 ${cutsOn && ownNow ? cutPanel(row, cuts, cutBusy, reel) : ''}
 </details>` : '';
@@ -769,12 +768,14 @@ ${cutsOn && ownNow ? cutPanel(row, cuts, cutBusy, reel) : ''}
             ...(listedNow && thumb ? { image: thumb, ogType: 'video.other' } : {}),
             ...(listedNow ? { jsonLd: [videoLd({ base: ctx.config.video.url, path: watchPath, item: { ...row, ...(vod || {}), username: row.owner_username, display_name: channel, view_count: row.views }, title: row.title, description: about, chapterList })] } : {}),
             sharedScripts: ready ? ['ov-thread.js'] : [],
-            scripts: ready ? ['js/video.js', 'js/comments.js'] : [],
+            // The owner/staff Edit (and Delete) controls render before processing finishes, so their script must
+            // load then too; comments only exist once the video is ready.
+            scripts: ready ? ['js/video.js', 'js/comments.js'] : manageNow ? ['js/video.js'] : [],
             player: !!(ready && vod),
             body: html`<div class="ovv-watch ovv-watch--vod ovv-watch--upload">
 <div class="ovv-col ovv-col--main">
 <div class="ovv-stage">
-${req.query.saved === '1' ? notice('Saved.', 'ok') : ''}${req.query.aud === 'stale' ? notice('Who can see it was changed elsewhere, so that part was not saved. Your title and description were.', 'warn') : ''}${req.query.reported === '1' ? notice('Thanks: the report reached OpenVibe staff.', 'ok') : ''}
+${req.query.saved === '1' ? notice('Saved.', 'ok') : ''}${req.query.aud === 'stale' ? notice('Who can see it was changed elsewhere, so that part was not saved. Your title and description were.', 'warn') : ''}${req.query.reported === '1' ? notice('Thanks: the report reached OpenVibe staff.', 'ok') : ''}${req.query.chapters === 'saved' ? notice('Your chapters are saved.', 'ok') : ''}${req.query.chapters === 'cleared' ? notice('Your chapters were removed; the automatic chapters are back.', 'ok') : ''}
 ${row.state === 'hidden' ? notice('Hidden after reports: only you and OpenVibe staff can see it until staff decide.', 'warn') : ''}
 ${row.visibility === 'private' && ready ? notice('Private: only you (and OpenVibe staff) can see this video.', 'info') : ''}
 ${original && original.state !== 'removed' ? html`<p class="ovv-fine ovv-edited-from">An edited copy of <a href="${original.watch_id ? `/watch?v=${original.watch_id}` : `/u/${original.id}`}">${original.title}</a>, made by the AI cut.</p>` : ''}
@@ -783,9 +784,8 @@ ${ready && vod ? html`<div class="ovv-player-wrap"><video class="ovv-player" dat
             : row.status === 'failed' ? html`<p>This upload could not be processed. ${row.error || ''}</p>`
                 : html`<p>The upload stopped before the end (${row.parts_received} of ${row.parts_expected} parts). Upload the file again from <a href="/upload">Upload</a>.</p>`}</div>`}
 <div class="ovv-head">
-${titleLine('Upload', row.title)}
+${titleLine('Upload', row.title, ownerBar)}
 ${momentStrip(moment)}
-${ownerBar}
 <div class="ovv-head-row">
 ${channel ? html`<div class="ovv-byline"><a class="ovv-avatar" href="/@${channel}" aria-hidden="true" tabindex="-1">${channel.slice(0, 1).toUpperCase()}${/^[A-Za-z0-9_]{1,32}$/.test(channel) ? html`<img src="${ctx.config.networkUrl}/avatar/${channel}" alt="" loading="lazy">` : ''}</a><div class="ovv-byline-text"><a class="ovv-channel-name" href="/@${channel}"${markAttr({ username: channel })}>@${channel}</a><span class="ovv-meta">${channelCount > 48 ? '48+ videos' : `${channelCount} ${channelCount === 1 ? 'video' : 'videos'}`}<span data-ovv-followers="${channel}" hidden></span></span></div>${own ? '' : html`<a class="ovv-btn ovv-follow" href="${livePublic}/@${channel}" data-ovv-follow="${channel}" title="Follow @${channel}"><i class="ovg-fill" data-ov-icon="plus" aria-hidden="true"></i> <span class="ovv-follow-w">Follow</span></a>`}</div>` : ''}
 ${ready ? html`<div class="ovv-actions-shell"><div class="ovv-actions">${likes ? likeButton(likes, 'upload', row.seq) : ''}${saveForm}${raw(shareButton({ cls: 'ovv-btn', url: `${ctx.config.video.url}${watchPath}`, title: row.title, text: about, image: thumb || '', timeFrom: vod ? '.ovv-player' : null, kind: 'video', id: row.id }))}${dlMenu}${clipForm}${bestClipForm}${watchMore({ path: watchPath, kind: 'video', items: [], extras: html`${vod ? partyLink(watchPath, row.title, vod) : ''}${raw(askAgent({ text: `About the video “${row.title}” on OpenVibe.Video (${ctx.config.video.url}${watchPath}): ` }))}` })}</div></div>` : ''}
@@ -914,15 +914,46 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
             if (formPost) return page(req, res, { title: 'Not queued', body: html`<h1>Not queued</h1><p>Translation is unavailable right now, so nothing was queued.</p><p><a href="/u/${x.row.id}">Back to the video</a></p>` }, 503);
             return res.status(503).json({ error: 'translation unavailable' });
         }
-        if (formPost) return res.redirect(303, `/u/${x.row.id}`);
+        if (formPost) return res.redirect(303, draftSavedPath(`/u/${x.row.id}`, req.body, ['lang']));
         return segs.length ? res.json({ ready: true, lang }) : res.status(202).json({ queued: true, lang });
     });
     r.get('/u/:id/chapters.vtt', async (req, res) => {
-        const x = await aiOf(req);
-        if (!x || !x.ai.chapters.length) return notFoundVtt(req, res);
-        const decided = await trackDecision(req, x.row);
+        const row = await up.byId(req.params.id);
+        if (!row || row.state === 'removed' || row.status !== 'ready' || !await maySeeUpload(req, row)) return notFoundVtt(req, res);
+        const set = await uploadChaptersFor(row);
+        if (!set.chapters.length) return notFoundVtt(req, res);
+        const decided = await trackDecision(req, row);
         if (!decided.serve) return notFoundVtt(req, res);
-        return sendVtt(res, renderChaptersVtt(x.ai.chapters.map((c) => ({ offset_seconds: c.start, description: c.title })), x.row.duration_seconds), !decided.cacheable);
+        return sendVtt(res, renderChaptersVtt(set.chapters, row.duration_seconds), !decided.cacheable);
+    });
+    // The creator's chapters (M38 for uploads): lines of "mm:ss Title"; empty clears back to the AI chapters.
+    // Only the upload's owner or staff may save them, behind the same same-site form checks as Manage.
+    r.post('/u/:id/chapters', mustSignIn('here', 'Sign in to edit chapters.'), async (req, res) => {
+        const row = await up.byId(req.params.id);
+        const who = whoOf(req);
+        if (!row || row.state === 'removed' || !(row.owner === who.requester || who.staff)) return notFound(req, res);
+        if (!sameSite(req, res, `/u/${row.id}`)) return undefined;
+        if (row.status !== 'ready' || row.state !== 'active') return notFound(req, res);
+        const text = String((req.body && req.body.chapters_text) || '');
+        const clear = !text.trim();
+        const parsed = clear ? null : parseChaptersText(text, row.duration_seconds);
+        if (parsed && parsed.error) {
+            return page(req, res, { title: 'Chapters not saved', body: html`<h1>Those chapters were not saved</h1>${notice(parsed.error, 'bad')}<p><a class="ovv-btn" href="/u/${row.id}">Go back</a></p>` }, 400);
+        }
+        try {
+            await ctx.s.db.tx(async (db) => {
+                if (clear) {
+                    await db.exec('DELETE FROM video_upload_chapters WHERE upload_id = $1', [row.id]);
+                } else {
+                    await db.exec('INSERT INTO video_upload_chapters (upload_id, chapters, updated_by, updated_at) VALUES ($1, $2, $3, $4) ON CONFLICT (upload_id) DO UPDATE SET chapters = EXCLUDED.chapters, updated_by = EXCLUDED.updated_by, updated_at = EXCLUDED.updated_at',
+                        [row.id, JSON.stringify(parsed.chapters), who.requester, ctx.s.iso()]);
+                }
+                if (ctx.videoAi && typeof ctx.videoAi.announceChapters === 'function') await ctx.videoAi.announceChapters(row.id, db);
+            });
+        } catch {
+            return page(req, res, { title: 'Chapters not saved', body: html`<h1>Those chapters were not saved</h1>${notice('Unable to save your chapter changes. Please try again.', 'bad')}<p><a class="ovv-btn" href="/u/${row.id}">Go back</a></p>` }, 503);
+        }
+        return res.redirect(303, draftSavedPath(`/u/${row.id}?chapters=${clear ? 'cleared' : 'saved'}`, req.body, ['chapters_text']));
     });
 
     const commentFailure = (req, res, row, err) => page(req, res, { title: 'Comment not sent',
@@ -986,9 +1017,10 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
         }
         const ai = ready ? await ctx.videoAi.forUpload(row) : null;
         const aiDone = Boolean(ai && (ai.status === 'done' || (Array.isArray(ai.segments) && ai.segments.length)));
+        const chapterSet = ready ? await uploadChaptersFor(row, ai) : { chapters: [], own: false };
         // Built lazily per file (20:53): a transcript-only read never pays for chapters, and back.
         const loadSegs = () => (aiDone ? transcriptLines(ai.segments) : []);
-        const loadChs = () => (aiDone ? chapterRows(ai.chapters) : []);
+        const loadChs = () => chapterSet.chapters;
         const infoItem = { ...row, username: row.owner_username, ai_overview: aiDone ? ai.overview : null, view_count: row.views };
         const textFiles = () => {
             const out = [];
@@ -1084,8 +1116,9 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
         const who = whoOf(req);
         if (!row || row.state === 'removed' || !(row.owner === who.requester || who.staff)) return notFound(req, res);
         if (!sameSite(req, res, `/u/${row.id}`)) return undefined;
+        const b = req.body || {};
+        const saved = [];
         try {
-            const b = req.body || {};
             // Audience revision guard (02:29): a form built before a concurrent privacy
             // change must not undo it. Stale token -> metadata saves, audience does not.
             let audStale = false;
@@ -1096,17 +1129,20 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
                     const cur = ctx.sharing ? await ctx.sharing.shareOf('video', row.id).catch(() => null) : null;
                     const curToken = cur ? `${cur.audience}:${cur.revision}` : `legacy:${row.visibility}`;
                     audStale = String(b.aud_rev) !== curToken;
-                    // The existing audience by default (06:06): a form that submits the
-                    // audience it was built with changes nothing -- skip the write
-                    // entirely (a staff same-audience write is refused by Sharing's
-                    // editor policy, and the metadata save must not fail with it).
-                    audienceUnchanged = !audStale && cur && b.visibility === undefined && String(b.audience) === cur.audience;
+                    // Both the modern select and the legacy radios submit their selected audience
+                    // on a metadata-only edit. An unchanged valid value does not need permission
+                    // to change sharing; a different or invalid value still takes the normal path.
+                    const validVisibility = b.visibility === undefined || VISIBILITY.includes(b.visibility);
+                    const desired = b.audience !== undefined ? b.audience : validVisibility ? audienceOf(b.visibility) : null;
+                    audienceUnchanged = !audStale && validVisibility && desired === (cur ? cur.audience : audienceOf(row.visibility));
                 }
             }
             // Separate saves (02:37): metadata first, then the audience under its
             // revision -- a ShareError from the atomic audience write means the
             // audience moved since the form was built; the metadata already saved.
-            await up.update(row, { title: b.title === undefined ? undefined : b.title, description: b.description });
+            await up.update(row, { title: b.title, description: b.description });
+            if (b.title !== undefined) saved.push('title');
+            if (b.description !== undefined) saved.push('description');
             if (!audStale && !audienceUnchanged && (b.visibility !== undefined || b.audience !== undefined)) {
                 try {
                     await up.update(row, { visibility: b.visibility, audience: b.audience, audienceRev: b.aud_rev, actor: { subject: String(who.requester || '').replace(/^user:/, ''), staff: who.staff } });
@@ -1115,13 +1151,16 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
                     else throw aerr;
                 }
             }
-            if (audStale) return res.redirect(303, `/u/${row.id}?saved=1&aud=stale`);
+            if (audStale) return res.redirect(303, draftSavedPath(`/u/${row.id}?saved=1&aud=stale`, b, saved));
+            if (b.audience !== undefined) saved.push('audience');
+            else if (b.visibility !== undefined) saved.push('visibility');
         } catch (err) {
             if (!(err instanceof UploadError || err instanceof ShareError)) throw err;
-            return page(req, res, { title: 'Not saved', body: html`<h1>Not saved</h1><p>${err.detail}</p><p><a href="${row.watch_id ? `/watch?v=${row.watch_id}` : `/u/${row.id}`}">Back</a></p>` }, err.status);
+            const back = draftSavedPath(row.watch_id ? `/watch?v=${row.watch_id}` : `/u/${row.id}`, b, saved);
+            return page(req, res, { title: 'Not saved', body: html`<h1>Not saved</h1><p>${err.detail}</p><p><a href="${back}#manage">Back</a></p>` }, err.status);
         }
         if (ctx.videoSearch) ctx.videoSearch.kick();
-        return res.redirect(303, `/u/${row.id}?saved=1`);
+        return res.redirect(303, draftSavedPath(`/u/${row.id}?saved=1`, b, saved));
     });
 
     r.post('/u/:id/cut', mustSignIn('here'), async (req, res) => {
