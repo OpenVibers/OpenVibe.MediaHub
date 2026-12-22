@@ -57,6 +57,10 @@ const usageOf = async (s, owner) => {
     return { images: Number(r ? r.n : 0), bytes: Number(r ? r.bytes : 0) };
 };
 
+/** How many of a person's pictures "apply to all my existing pictures" would act on: the active ones, exactly the rows
+ * sharing.applyDefault('picture') walks. A hidden (waiting on staff) or removed picture is not a target. */
+const activeCountOf = async (s, owner) => Number(await s.db.value("SELECT count(*)::int FROM pics_images WHERE owner = $1 AND state = 'active'", [owner]));
+
 /** Count one upload for an uploader today; answers the count after it. */
 async function countUpload(s, uploader, day) {
     return Number(await s.db.value(
@@ -134,7 +138,7 @@ const removeFromAlbum = (s, albumId, imageId) => s.db.exec('DELETE FROM pics_alb
 const albumsHolding = (s, imageId) => s.db.many('SELECT a.* FROM pics_album_images ai JOIN pics_albums a ON a.id = ai.album_id WHERE ai.image_id = $1 ORDER BY a.title', [imageId]);
 
 module.exports = {
-    imageBySlug, imageById, insertImage, updateImage, deleteImage, recordRotation, imagesOf, ownHashes, ownedByHash, usageOf, countUpload, uploadsToday,
+    imageBySlug, imageById, insertImage, updateImage, deleteImage, recordRotation, imagesOf, ownHashes, ownedByHash, usageOf, activeCountOf, countUpload, uploadsToday,
     blockedSha, blockedDhashes, block, addReport, reportsFor, staffQueue, staffCounts, idleAnonymous,
     albumBySlug, albumsOf, albumCount, insertAlbum, updateAlbum, deleteAlbum, albumImages, albumImageCount, addToAlbum, removeFromAlbum, albumsHolding,
 };

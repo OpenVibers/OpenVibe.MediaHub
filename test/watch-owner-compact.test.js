@@ -1,9 +1,14 @@
 'use strict';
 /**
- * V3 (owner phone notes, 12-20): on a phone the owner actions (Your recording · Public · Edit · Delete) are one
- * small compact control in the corner — the bar shrinks to its contents at the row's end, the "Your recording"
- * words leave the screen (kept for screen readers), and Edit/Delete are icon buttons that still announce their
- * names. On a wide screen nothing changes. Only the owner (or staff, labelled) sees the bar at all.
+ * 12-20 (the owner's phone screenshot of openvibe.video/watch for his recording "EYE TOKEY 40"):
+ * the owner controls — the Public visibility chip, Edit and Delete — ride on the title row, right of the
+ * kind and title, as three plain 44 px buttons with no panel background or border around them; a long title
+ * wraps them under it, right-aligned, inside the same title row. On a phone Edit and Delete stay compact 44 px
+ * icon buttons and "Your recording" leaves the screen (it stays for screen readers); a staff bar keeps whose
+ * it is on screen. Only the owner (or staff, labelled) sees the controls at all.
+ *
+ * The channel row's Workshop badge and equipped hat ride inline after the name on one line (CSS; measured in real
+ * Chrome for recordings, clips and uploads across roles, widths and themes by test/watch-owner-title-row-chrome.test.js).
  *
  *   node test/watch-owner-compact.test.js
  */
@@ -54,37 +59,62 @@ function vreq(base, p, { cookie } = {}) {
     const kimCookie = t.signIn(kim);
     const samCookie = t.signIn(sam);
 
-    await check('the phone owner bar is one compact control; the words stay in the DOM', async () => {
+    await check('the owner controls are on the title row, right of the title, as three plain 44 px buttons', async () => {
         const css = fs.readFileSync(path.join(__dirname, '..', 'public', 'css', 'video.css'), 'utf8');
-        const at = css.indexOf('@media (max-width: 600px) {\n  .ovv-watch .ovv-ownerbar { position: relative; width: fit-content;');
-        assert.ok(at > 0, 'the compact phone rule exists');
-        const block = css.slice(at, css.indexOf('\n}\n', at));
-        assert.ok(block.includes('margin: 10px 0 12px auto'), 'tucked at the row end (the corner), sized to its contents');
-        assert.ok(block.includes('.ovv-ownerbar-who:not(.is-staff) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);'), 'Your recording is screen-reader-only on a phone');
-        assert.ok(/\.ovv-ownerbar-who\.is-staff \{[^}]*font-size/.test(block) && !/\.ovv-ownerbar-who\.is-staff \{[^}]*position: absolute/.test(block), 'a staff bar keeps whose it is on screen');
-        assert.ok(block.includes('min-height: 44px; padding: 0 13px; gap: 0; font-size: 0;'), 'Edit and Delete are icon buttons with 44 px targets');
-        assert.ok(!/\.ovv-ownerbar-tools \{ flex: 1 1 100%/.test(block), 'the old full-width stretch is gone');
+        // The title row wraps a long title's controls under it, aligned right.
+        const titleRule = /\.ovv-watch \.ovv-title-line \{ display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 8px 12px; min-width: 0; margin-bottom: 14px; \}/.exec(css);
+        assert.ok(titleRule, 'the title row is a wrapping flex row');
+        assert.ok(/\.ovv-watch \.ovv-title-main \{ display: flex; align-items: baseline; gap: 9px; flex: 1 1 auto; min-width: 0; \}/.test(css), 'the kind and title stay one block');
+        // No panel behind the controls; three plain controls at 44 px.
+        const barRule = /\.ovv-watch \.ovv-ownerbar \{ ([^}]+) \}/.exec(css);
+        assert.ok(barRule, 'the owner controls rule exists');
+        const bar = barRule[1];
+        for (const part of ['flex-wrap: wrap;', 'justify-content: flex-end;', 'margin: 0 0 0 auto;', 'padding: 0;', 'border: 0;', 'border-radius: 0;', 'background: none;']) {
+            assert.ok(bar.includes(part), `owner controls: ${part}`);
+        }
+        assert.ok(!/\.ovv-watch \.ovv-ownerbar \{[^}]*background: color-mix/.test(css), 'no panel background behind the owner controls');
+        assert.ok(/\.ovv-watch \.ovv-ownerbar \.ovv-vis-badge \{ box-sizing: border-box; min-height: 44px; padding: 0 14px; font-size: \.82rem; white-space: nowrap; \}/.test(css), 'the visibility chip is a 44 px control');
+        assert.ok(/\.ovv-watch \.ovv-ownerbar-tools > \.ovv-btn, \.ovv-watch \.ovv-ownerbar-tools > details > summary\.ovv-btn \{[^}]*min-width: 44px; min-height: 44px;/.test(css), 'Edit and Delete are 44 px controls');
+        assert.ok(/\.ovv-watch \.ovv-ownerbar-who:not\(\.is-staff\) \{ position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset\(50%\); white-space: nowrap; \}/.test(css), 'Your recording is screen-reader-only; a staff control stays visible');
+        assert.ok(/\.ovv-watch \.ovv-ownerbar-who\.is-staff \{ display: inline-flex; align-items: center; gap: 6px;/.test(css), 'a staff bar keeps whose it is on screen');
+        assert.ok(/@media \(max-width: 600px\) \{\n  \.ovv-watch \.ovv-ownerbar \{ position: relative; width: fit-content; max-width: 100%; margin: 0 0 0 auto; padding: 0; gap: 6px; \}/.test(css), 'the phone owner controls stay compact at the title row\'s end');
+        assert.ok(css.includes('.ovv-watch .ovv-ownerbar-tools > .ovv-btn, .ovv-watch .ovv-ownerbar-tools > details > summary.ovv-btn { width: 44px; min-width: 44px; min-height: 44px; padding: 0; gap: 0; font-size: 0; }'), 'Edit and Delete are 44 px icon buttons with their words kept for screen readers');
+        // The channel row: the Workshop badge and equipped hat (inserted before the name by openvibe-shared items.js)
+        // ride inline after the name on one line, each in its own grid cell so both stay visible; the follower count
+        // drops below; the name truncates instead of overflowing.
+        assert.ok(/\.ovv-watch \.ovv-byline-text \{ display: grid; grid-template-columns: minmax\(0, 1fr\) max-content max-content; align-items: center; justify-content: start; column-gap: 0; row-gap: 2px; flex: 0 1 auto; min-width: 0; \}/.test(css), 'the byline text is a three-track grid so the badge and hat share the name line without overlapping');
+        assert.ok(/\.ovv-watch \.ovv-byline-text > \.ovv-channel-name \{ grid-column: 1; grid-row: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; \}/.test(css), 'the name sits first and truncates');
+        assert.ok(/\.ovv-watch \.ovv-byline-text > \.ov-badge \{ grid-column: 2; grid-row: 1; margin: 0 0 0 4px; \}/.test(css), 'the Workshop badge sits inline after the name in its own cell');
+        assert.ok(/\.ovv-watch \.ovv-byline-text > \.ov-hat \{ grid-column: 3; grid-row: 1; margin: 0 0 0 4px; \}/.test(css), 'the equipped hat sits inline after the badge in its own cell');
+        assert.ok(/\.ovv-watch \.ovv-byline-text > \.ovv-meta \{ grid-column: 1 \/ -1; grid-row: 2; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; \}/.test(css), 'the follower line drops under the name');
         const mine = await vreq(t.base, '/v/101', { cookie: kimCookie });
         assert.strictEqual(mine.status, 200);
-        assert.ok(/class="ovv-ownerbar"[^>]*aria-label="Your recording"[\s\S]*?ovv-vis-badge--public[\s\S]*?class="ovv-btn ovv-btn--edit"[^>]*title="Edit this recording/.test(mine.text), 'who, visibility, Edit');
-        assert.ok(/class="ovv-pop ovv-deleter"[\s\S]*?title="Delete this recording"/.test(mine.text), 'Delete keeps its title while icon-only');
+        assert.ok(/<div class="ovv-title-line"><div class="ovv-title-main"><span class="ovv-kind">Stream recording<\/span><h1 class="ovv-title">Kim stream<\/h1><\/div><div class="ovv-ownerbar" role="group" aria-label="Your recording">/.test(mine.text), 'the owner controls are inside the title row');
+        assert.ok(/<div class="ovv-ownerbar"[^>]*aria-label="Your recording"[\s\S]*?<a class="ovv-vis-link" href="#manage" data-ovv-open="manage" title="Change who can see it"><span class="ovv-vis-badge ovv-vis-badge--public"/.test(mine.text), 'the Public chip is a control (a link to Edit)');
+        assert.ok(/class="ovv-ownerbar"[^>]*aria-label="Your recording"[\s\S]*?ovv-vis-badge--public[\s\S]*?class="ovv-btn ovv-btn--edit"[^>]*title="Edit this recording[\s\S]*?class="ovv-pop ovv-deleter"[\s\S]*?title="Delete this recording"/.test(mine.text), 'Public chip, Edit and Delete, in order');
+        assert.ok((mine.text.match(/class="ovv-ownerbar(?:\s|")/g) || []).length === 1, 'one owner control group, not a second boxed row');
+        const headStart = mine.text.indexOf('<div class="ovv-head">');
+        const headRowStart = mine.text.indexOf('class="ovv-head-row"');
+        const beforeHeadRow = mine.text.slice(headStart, headRowStart);
+        assert.strictEqual((beforeHeadRow.match(/class="ovv-ownerbar"/g) || []).length, 1, 'the owner controls appear once, in the title row');
+        assert.ok(beforeHeadRow.indexOf('class="ovv-title-line"') < beforeHeadRow.indexOf('class="ovv-ownerbar"'), 'no separate owner row below the title');
         assert.ok(mine.text.includes('Your recording'), 'the who words remain in the DOM for screen readers');
     });
 
-    await check('someone else and a guest get no owner bar at all', async () => {
+    await check('someone else and a guest get no owner controls at all', async () => {
         for (const [label, cookie] of [['another person', samCookie], ['a guest', null]]) {
             const r = await vreq(t.base, '/v/101', { cookie });
             assert.strictEqual(r.status, 200, label);
-            assert.ok(!r.text.includes('class="ovv-ownerbar"'), `no owner bar for ${label}`);
+            assert.ok(!r.text.includes('class="ovv-ownerbar"'), `no owner controls for ${label}`);
             assert.ok(!r.text.includes('ovv-btn--edit'), `no Edit for ${label}`);
             assert.ok(!r.text.includes('ovv-deleter'), `no Delete for ${label}`);
         }
     });
 
-    await check('staff keep a labelled bar, never "Your recording"', async () => {
+    await check('staff keep a labelled control, never "Your recording"', async () => {
         const ada = t.network.addUser('ada-staff', { role: 'admin' });
         const r = await vreq(t.base, '/v/101', { cookie: t.signIn(ada) });
-        assert.ok(/class="ovv-ownerbar is-staff"/.test(r.text), 'the staff bar');
+        assert.ok(/class="ovv-ownerbar is-staff"/.test(r.text), 'the staff controls');
         assert.ok(r.text.includes('As staff'), 'labelled as staff');
         assert.ok(!/aria-label="Your recording"/.test(r.text), 'never called theirs');
     });

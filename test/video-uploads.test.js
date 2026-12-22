@@ -151,6 +151,23 @@ function vreq(base, path, { method = 'GET', cookie, form, json, body, same = tru
         assert.ok(!/window\.confirm|onclick="return confirm/.test(mine.text), 'never a browser confirm');
     });
 
+    await check('a processing upload\'s owner page loads video.js so its Edit and Delete controls work', async () => {
+        const wid = [...t.media.vods.values()][0].watch_id;
+        const db = t.ctx.s.db;
+        await db.query("UPDATE video_uploads SET status = 'processing' WHERE id = $1", [id]);
+        try {
+            const page = await vreq(t.base, `/watch?v=${wid}`, { cookie: kimCookie });
+            assert.strictEqual(page.status, 200, page.text.slice(0, 200));
+            assert.ok(page.text.includes('ovv-player-wrap ovv-processing') && page.text.includes('Processing: OpenVibe.Media'), 'the processing status is shown');
+            assert.ok(/class="ovv-ownerbar"[\s\S]*?data-ovv-open="manage"/.test(page.text), 'the owner Edit control is offered');
+            assert.strictEqual(String(page.headers.refresh || ''), '15', 'the processing page keeps its 15-second idle status refresh');
+            assert.ok(page.text.includes('/js/video.js?v='), 'the script that opens Edit loads on the processing page');
+            assert.ok(!page.text.includes('/js/comments.js?v='), 'comments wait until the video is ready');
+        } finally {
+            await db.query("UPDATE video_uploads SET status = 'ready' WHERE id = $1", [id]);
+        }
+    });
+
     await check('a ready upload goes in a playlist (kind upload, by its number): listed, played, and next in line', async () => {
         const watch = await vreq(t.base, `/u/${id}`, { cookie: samCookie });
         assert.ok(watch.text.includes('title="Add to a playlist"'), 'a signed-in viewer can add it to a playlist');
@@ -179,9 +196,12 @@ function vreq(base, path, { method = 'GET', cookie, form, json, body, same = tru
         // Every audience change carries a FRESH revision off the current form (03:10):
         // a missing/stale aud_rev is a stale save and the audience must not move.
         const formToken = async () => /name="aud_rev" value="([^"]+)"/.exec((await vreq(t.base, `/u/${id}`, { cookie: kimCookie })).text)?.[1];
-        const r = await vreq(t.base, `/u/${id}/manage`, { method: 'POST', cookie: kimCookie, form: { title: 'Coast trip', description: 'x', visibility: 'private', aud_rev: await formToken() } });
+        const r = await vreq(t.base, `/u/${id}/manage`, { method: 'POST', cookie: kimCookie, form: { title: 'Coast trip', description: 'x', visibility: 'private', aud_rev: await formToken(), ovv_draft_id: 'ab'.repeat(16) } });
         assert.strictEqual(r.status, 303);
         assert.ok(!String(r.headers.location).includes('aud=stale'), 'a fresh revision saves the audience change');
+        const receipt = new URL(r.headers.location, 'https://test.invalid');
+        assert.strictEqual(receipt.searchParams.get('ovv_saved'), 'ab'.repeat(16));
+        assert.strictEqual(receipt.searchParams.get('ovv_fields'), 'title,description,visibility');
         assert.strictEqual([...t.media.vods.values()][0].title, 'Coast trip');
         assert.strictEqual((await vreq(t.base, `/u/${id}`)).status, 404);
         assert.strictEqual((await vreq(t.base, `/u/${id}`, { cookie: samCookie })).status, 404);
@@ -190,6 +210,34 @@ function vreq(base, path, { method = 'GET', cookie, form, json, body, same = tru
         assert.ok(!(await vreq(t.base, '/')).text.includes(`/u/${id}`), 'off the home page');
         assert.strictEqual((await vreq(t.base, `/u/${id}/manage`, { method: 'POST', cookie: samCookie, form: { title: 'Mine now' } })).status, 404);
         await vreq(t.base, `/u/${id}/manage`, { method: 'POST', cookie: kimCookie, form: { title: 'Coast trip', visibility: 'public', aud_rev: await formToken() } });
+    });
+
+    await check('staff may submit metadata with a fresh unchanged audience without widening or dropping validation', async () => {
+        const staff = t.network.addUser('video_moderator', { role: 'admin' });
+        const staffCookie = t.signIn(staff);
+        const token = async () => /name="aud_rev" value="([^"]+)"/.exec((await vreq(t.base, `/u/${id}`, { cookie: kimCookie })).text)[1];
+        const manage = (cookie, form) => vreq(t.base, `/u/${id}/manage`, { method: 'POST', cookie, form });
+        const initial = await token();
+        const unchanged = await manage(staffCookie, { title: 'Coast trip', visibility: 'public', aud_rev: initial });
+        assert.strictEqual(unchanged.status, 303);
+        assert.strictEqual(await token(), initial, 'same visibility radio made no audience write');
+        const invalid = await manage(staffCookie, { audience: 'public', visibility: 'unsupported', aud_rev: initial });
+        assert.strictEqual(invalid.status, 422, 'a second invalid field still takes the normal validation path');
+        const narrow = await manage(staffCookie, { visibility: 'private', aud_rev: initial });
+        assert.strictEqual(narrow.status, 303, 'the authorized staff transition remains usable');
+        const narrowed = await token();
+        assert.notStrictEqual(narrowed, initial);
+        const refused = await manage(staffCookie, { visibility: 'public', aud_rev: narrowed });
+        assert.ok([403, 404].includes(refused.status), 'staff still cannot widen access');
+        assert.strictEqual(await token(), narrowed);
+        const specific = await manage(kimCookie, { audience: 'people', aud_rev: narrowed });
+        assert.strictEqual(specific.status, 303);
+        const people = await token();
+        const sameSpecific = await manage(staffCookie, { title: 'Coast trip', audience: 'people', aud_rev: people });
+        assert.strictEqual(sameSpecific.status, 303);
+        assert.strictEqual(await token(), people, 'the explicit same-audience select remains a metadata-only save');
+        const restore = await manage(kimCookie, { visibility: 'public', aud_rev: people });
+        assert.strictEqual(restore.status, 303);
     });
 
     await check('a short description is kept, and the meta description says what the video is (SEO audit 11-03)', async () => {

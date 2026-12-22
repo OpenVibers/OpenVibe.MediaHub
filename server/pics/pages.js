@@ -74,6 +74,8 @@ const FILE_CACHE = 'public, max-age=600, s-maxage=60';
 const cacheFor = (row) => (row.state === 'active' && (row.audience === 'public' || row.audience === 'link' || row.audience === undefined) ? FILE_CACHE : 'private, no-store');
 const KIND = { jpg: 'JPEG', png: 'PNG', gif: 'GIF', webp: 'WebP', avif: 'AVIF' };
 
+const { DESCRIPTION } = require('./summary');
+
 function createPicsRoutes(ctx) {
     const { config, s, media, log } = ctx;
     const pics = ctx.pics;
@@ -294,7 +296,7 @@ ${signedIn(req) ? html`<label>Who can open what you upload now <select name="aud
         const mine = signedIn(req) ? (await store.imagesOf(s, whoOf(req).requester, { limit: 12 })).rows : [];
         const canUpload = signedIn(req) || cfg.anonymous;
         const pictureDefault = signedIn(req) ? await sharing.defaultAudience(whoOf(req).requester, 'picture') : 'link';
-        const description = 'Upload a picture and get a link to share or embed anywhere: a gallery of what people chose to publish, albums, any size or format, and location and camera details removed from every picture.';
+        const description = DESCRIPTION;
         const faq = homeFaq();
         // The curl sample keeps its line breaks: a backslash and a newline, so it can be copied and run as it is.
         const curl = ['curl -X POST ' + base + '/api/v1/images \\', '  -H "Authorization: Bearer $OPENVIBE_TOKEN" \\', '  -H "Content-Type: image/jpeg" \\', '  --data-binary @photo.jpg'].join('\n');
@@ -314,7 +316,7 @@ ${signedIn(req) ? html`<label>Who can open what you upload now <select name="aud
         }
         return page(req, res, {
             index: true,
-            title: `${SITE_NAME}: share and embed pictures with a link`,
+            title: 'Share and embed pictures with a link',
             description,
             jsonLd: [
                 seo.jsonLd.website({ name: SITE_NAME, url: base, description }),
@@ -771,9 +773,14 @@ ${pics.REASONS.map((r) => html`<label class="ovp-radio"><input type="radio" name
         const pictureDefault = await sharing.defaultAudience(owner, 'picture');
         // UI note #115 (12-08): this default sat right under the upload's own choice, both reading Everyone. It is the
         // starting point for later uploads, so it comes after your pictures, under its own heading.
+        // Plan 83: "apply to all my existing pictures" acts on every active picture at once, so it shows only when there
+        // is one (as Your videos does). It counts what sharing.applyDefault would change, not the quota's count: a gallery
+        // of only hidden or removed pictures keeps just the default for new uploads, as an empty one does.
+        const applyTargets = await store.activeCountOf(s, owner);
+        const applyAll = applyTargets > 0 ? html`<label><input type="checkbox" name="apply" value="1"> Apply to all my existing pictures</label>` : '';
         const defaultsBlock = html`<section class="ovp-defaults" aria-labelledby="ovp-defaults-h"><h2 id="ovp-defaults-h">Sharing for new pictures</h2>
 <p class="muted">Each upload starts with this. Change one picture's sharing on its own page.</p>
-<form class="ovp-form" method="post" action="/mine/share-default"><label>New pictures start as <select name="audience">${audienceOptions(pictureDefault)}</select></label><label><input type="checkbox" name="apply" value="1"> Apply to all my existing pictures</label><button class="ovp-btn" type="submit">Save default</button></form></section>`;
+<form class="ovp-form" method="post" action="/mine/share-default"><label>New pictures start as <select name="audience">${audienceOptions(pictureDefault)}</select></label>${applyAll}<button class="ovp-btn" type="submit">Save default</button></form></section>`;
         return page(req, res, {
             title: 'Your pictures', styles: ['kit.css'], scripts: ['js/pics.js'],
             body: html`<div class="ovp-section-head"><h1>Your pictures</h1><span class="muted">${use.images} picture${use.images === 1 ? '' : 's'} · ${formatBytes(use.bytes)} of ${formatBytes(cfg.quotaBytes)}</span></div>
@@ -806,7 +813,7 @@ ${albums.length ? html`<div class="ovp-albums">${albums.map((a) => html`<a class
         : raw(kit.empty({ icon: 'image', title: 'No albums yet', text: 'Name one above and press Create, or add a picture to a new album from its page.' }))}
 <section class="ovp-defaults" aria-labelledby="ovp-album-defaults-h"><h2 id="ovp-album-defaults-h">Sharing for new albums</h2>
 <p class="muted">Each new album starts with this. Change one album's sharing on its own page.</p>
-<form class="ovp-form" method="post" action="/albums/share-default"><label>New albums start as <select name="audience">${audienceOptions(albumDefault)}</select></label><label><input type="checkbox" name="apply" value="1"> Apply to all my existing albums</label><button class="ovp-btn" type="submit">Save default</button></form></section>`,
+<form class="ovp-form" method="post" action="/albums/share-default"><label>New albums start as <select name="audience">${audienceOptions(albumDefault)}</select></label>${albums.length ? html`<label><input type="checkbox" name="apply" value="1"> Apply to all my existing albums</label>` : ''}<button class="ovp-btn" type="submit">Save default</button></form></section>`,
             styles: ['kit.css'],
         });
     });
@@ -949,7 +956,7 @@ ${row.state === 'hidden' ? html`<button class="ovp-btn" name="action" value="res
         name: SITE_NAME,
         markdown: true,
         base,
-        summary: 'Picture hosting on the OpenVibe network: upload a picture, get a link to share or embed, albums, any size or format.',
+        summary: DESCRIPTION,
         details: 'Uploads use the person\'s audience choice, Everyone by default. Only explicitly published pictures appear in the public gallery. Each one is re-encoded with its metadata removed, and can be had resized and converted at /i/<slug>/w/<320|640|1280|1920|2560>.<webp|avif|jpg|png>. Alt text: the uploader writes it or asks OpenVibe.AI for a draft (POST /api/v1/images/<slug>/describe). API: POST /api/v1/images with the picture as the body (an OpenVibe sign-in token as a Bearer).',
         sections: [
             { title: 'Start here', links: [{ title: SITE_NAME, url: `${base}/` }] },

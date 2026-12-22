@@ -12,7 +12,7 @@ assert.ok(at > 0, 'the channel page has its actions row');
 const start = pages.lastIndexOf('<header class="ovv-channel-head">', at);
 const head = pages.slice(start, pages.indexOf('</header>', at));
 assert.ok(head.includes('<span data-ovv-followers="${username}" hidden></span>'), 'the follower count in the meta line');
-assert.ok(head.includes('<div class="ovv-channel-acts"><a class="ovv-btn ovv-follow" href="${livePublic}/@${username}" data-ovv-follow="${username}"'), 'Follow first, as a link to the channel until the script knows');
+assert.ok(head.includes('<div class="ovv-channel-acts">${isOwnChannel(req, username, subject) ? \'\' : html`<a class="ovv-btn ovv-follow" href="${livePublic}/@${username}" data-ovv-follow="${username}"'), 'Follow first for anyone but the channel itself (V4: no Follow on your own channel), as a link until the script knows');
 assert.ok(head.indexOf('data-ovv-follow') < head.indexOf('shareButton('), 'then Share');
 const css = fs.readFileSync(path.join(__dirname, '..', 'public', 'css', 'video.css'), 'utf8');
 assert.ok(/\.ovv-channel-acts \.ovv-follow \{[^}]*border-radius: 999px; background: color-mix\(in srgb, var\(--live-red/.test(css), 'the red call to act, as on the watch page');
