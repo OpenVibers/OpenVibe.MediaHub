@@ -293,7 +293,8 @@ const WATCH = ['wVideo00001', 'wVideo00002', 'wVideo00003', 'wVideo00004', 'wVid
 
     await check('event-only uploads reconcile into the ledger before the first GET; HEAD creates no receipt', async () => {
         await reset();
-        const eventOnly = await insert(20, { at: '2026-12-20T10:00:00.000Z', title: 'Event Only' });
+        // maybePublished stamps published_at after ready_at; 0017's legacy value (equal to ready_at) is not proof.
+        const eventOnly = await insert(20, { at: '2026-12-20T10:00:00.000Z', publishedAt: '2026-12-20T10:00:05.000Z', title: 'Event Only' });
         await db.query('DELETE FROM video_feed_publications');
         await db.query("UPDATE video_uploads SET state = 'removed' WHERE id = $1", [eventOnly]);
         const first = await feed('?limit=50');
@@ -337,7 +338,7 @@ const WATCH = ['wVideo00001', 'wVideo00002', 'wVideo00003', 'wVideo00004', 'wVid
                 assert.deepStrictEqual(await stored(), initial, method + ' ' + tag + ' cannot witness a body');
             }
         }
-        const event = await insert(42, { at: '2026-12-20T14:00:00.000Z', state: 'removed', publishedAt: '2026-12-20T14:00:00.000Z' });
+        const event = await insert(42, { at: '2026-12-20T14:00:00.000Z', state: 'removed', publishedAt: '2026-12-20T14:00:05.000Z' });
         const result = await feed('', { 'If-None-Match': '"other", W/"different"' });
         assert.strictEqual(result.status, 200);
         assert.deepStrictEqual(result.json().items.map(x => x.id), [row]);
@@ -398,6 +399,99 @@ const WATCH = ['wVideo00001', 'wVideo00002', 'wVideo00003', 'wVideo00004', 'wVid
             await awaitFeedTransactions();
             assert.strictEqual(Number(await db.value('SELECT count(*) FROM video_feed_publications')), 1);
             assert.strictEqual((await feed('', { 'If-None-Match': retry.headers.etag })).status, 304);
+        }
+    });
+
+    await check('legacy 0017 published_at is not proof: a never-announced upload is never named in withdrawn', async () => {
+        await reset();
+        await db.query('DELETE FROM event_outbox');
+        const backfill = require('fs').readFileSync(require('path').join(__dirname, '..', 'migrations', '0047_video_feed_publications.sql'), 'utf8')
+            .split(/;\s*$/m).map(sql => sql.replace(/^\s*--.*$/gm, '').trim()).find(sql => /^INSERT INTO video_feed_publications/.test(sql));
+        assert.ok(backfill, 'migration 0047 has its backfill statement');
+        const announce = async (id, at) => { await t.ctx.eventsOutbox.videoPublished(await db.maybe('SELECT * FROM video_uploads WHERE id = $1', [id]), at); };
+        // 0017 shape: published_at = COALESCE(ready_at, created_at) and no event; the owner later made it link-only.
+        const legacyLink = await insert(50, { at: '2026-11-01T10:00:00.000Z', title: 'LEGACY LINK SECRET' });
+        await setShare(legacyLink, 'link');
+        await db.query("UPDATE video_uploads SET visibility = 'unlisted' WHERE id = $1", [legacyLink]);
+        const legacyPrivate = await insert(51, { at: '2026-11-01T11:00:00.000Z', title: 'LEGACY PRIVATE SECRET' });
+        await db.query("UPDATE video_uploads SET visibility = 'private' WHERE id = $1", [legacyPrivate]);
+        // Published by maybePublished (published_at after ready_at); the relay already pruned its sent event.
+        const pruned = await insert(52, { at: '2026-11-02T10:00:00.000Z', publishedAt: '2026-11-02T10:00:07.000Z' });
+        await db.query("UPDATE video_uploads SET visibility = 'private' WHERE id = $1", [pruned]);
+        // Its event is still in the outbox, even though published_at happens to equal ready_at.
+        const outboxed = await insert(53, { at: '2026-11-03T10:00:00.000Z' });
+        await announce(outboxed, '2026-11-03T10:00:00.000Z');
+        await db.query("UPDATE video_uploads SET state = 'removed' WHERE id = $1", [outboxed]);
+        // Events refused its card, so it never appeared anywhere a withdrawal could correct.
+        const rejected = await insert(54, { at: '2026-11-04T10:00:00.000Z', publishedAt: '2026-11-04T10:00:07.000Z', title: 'REJECTED SECRET' });
+        await announce(rejected, '2026-11-04T10:00:07.000Z');
+        await db.query("UPDATE event_outbox SET rejected_at = 1 WHERE envelope->'subject'->>'id' = $1", [rejected]);
+        await db.query("UPDATE video_uploads SET visibility = 'private' WHERE id = $1", [rejected]);
+        const ledger = async () => (await db.many('SELECT source_id FROM video_feed_publications ORDER BY source_id')).map(r => r.source_id);
+        const hidden = [legacyLink, legacyPrivate, rejected];
+
+        // The migration's backfill tracks only uploads with evidence of publication.
+        await db.query(backfill);
+        assert.deepStrictEqual(await ledger(), [pruned, outboxed]);
+        let r = await feed('?limit=50');
+        assert.strictEqual(r.status, 200, r.text);
+        assert.deepStrictEqual(r.json().items, []);
+        assert.deepStrictEqual(r.json().withdrawn, [{ id: pruned, type: 'video' }, { id: outboxed, type: 'video' }]);
+        for (const id of hidden) assert.ok(!r.text.includes(id), id + ' was never announced, so it is never withdrawn');
+
+        // Without any ledger row, the per-request reconciliation applies the same rule.
+        await awaitFeedTransactions();
+        await db.query('DELETE FROM video_feed_publications');
+        r = await feed('?limit=50');
+        assert.deepStrictEqual(r.json().withdrawn, [{ id: pruned, type: 'video' }]);
+        for (const id of hidden) assert.ok(!r.text.includes(id), id + ' stays out of the reconciliation');
+
+        // A legacy upload that is public is served and tracked like any other; a later narrowing then withdraws it.
+        await db.query("UPDATE shares SET audience = 'public' WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [legacyLink]);
+        await db.query("UPDATE video_uploads SET visibility = 'public' WHERE id = $1", [legacyLink]);
+        r = await feed('?limit=50');
+        assert.deepStrictEqual(r.json().items.map(x => x.id), [legacyLink]);
+        await awaitFeedTransactions();
+        await setShare(legacyLink, 'link');
+        r = await feed('?limit=50');
+        assert.ok(r.json().withdrawn.some(w => w.id === legacyLink), 'served once, so its narrowing is withdrawn');
+        await db.query('DELETE FROM event_outbox');
+    });
+
+    await check('a card keeps its first timestamp when the owner republishes it in the editor after a withdrawal', async () => {
+        await reset();
+        const vodUpdate = t.ctx.media.vodUpdate;
+        t.ctx.media.vodUpdate = async () => ({ ok: true });
+        try {
+            const owner = `user:${ownerOf(60)}`;
+            const T0 = '2026-11-01T10:00:00.000Z', T1 = '2026-11-15T10:00:00.000Z';
+            const old = await insert(60, { at: T0, visibility: 'private', title: 'Old private' });
+            // "Sharing for new videos" with "Apply to all my existing videos": public through Sharing, no published_at.
+            await t.ctx.sharing.applyDefault(owner, 'video', 'public');
+            const made = await db.maybe('SELECT visibility, published_at FROM video_uploads WHERE id = $1', [old]);
+            assert.deepStrictEqual([made.visibility, made.published_at], ['public', null]);
+            const newer = await insert(61, { at: T1, title: 'Newer public' });
+            let r = await feed('?limit=50');
+            assert.deepStrictEqual(r.json().items.map(x => [x.id, x.at]), [[newer, T1], [old, T0]], 'first card at ready_at');
+            await awaitFeedTransactions();
+
+            await t.ctx.sharing.applyDefault(owner, 'video', 'private');
+            r = await feed('?limit=50');
+            assert.deepStrictEqual(r.json().items.map(x => x.id), [newer]);
+            assert.deepStrictEqual(r.json().withdrawn, [{ id: old, type: 'video' }]);
+            await awaitFeedTransactions();
+
+            // Republished in the editor: maybePublished stamps published_at now, after the newer video.
+            const saved = await t.ctx.videoUploads.update(await t.ctx.videoUploads.byId(old), { audience: 'public', actor: { subject: ownerOf(60) } });
+            assert.ok(saved.published_at > T1, 'the editor stamps published_at with the current time');
+            r = await feed('?limit=1');
+            assert.deepStrictEqual(r.json().items.map(x => [x.id, x.at]), [[newer, T1]], 'the old video does not displace the newer one');
+            assert.deepStrictEqual(r.json().restored.map(x => [x.id, x.at]), [[old, T0]], 'restored at its first card time');
+            assert.deepStrictEqual(r.json().withdrawn, []);
+            r = await feed('?limit=50');
+            assert.deepStrictEqual(r.json().items.map(x => [x.id, x.at]), [[newer, T1], [old, T0]]);
+        } finally {
+            t.ctx.media.vodUpdate = vodUpdate;
         }
     });
 

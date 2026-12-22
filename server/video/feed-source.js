@@ -11,7 +11,8 @@
  * tracked upload that is no longer public (hidden, removed, unlisted, private, not ready, malformed or missing),
  * including the oldest/newest edge, the last item, an empty feed, rows below the page limit and ETag/304 refreshes.
  * A still-public upload outside the page is active history and is never withdrawn. A republished upload outside the
- * page is returned in `restored` at its original publication timestamp. A read is not an acknowledgement: Network
+ * page is returned in `restored` at its first card's timestamp (card_at, kept from the first served body, so a later
+ * published_at from the editor never moves an old card above newer ones). A read is not an acknowledgement: Network
  * can lose the response or roll back its write, and a wider reader must not consume a restoration before Network's
  * narrower poll sees it, so the withdrawn receipt is kept while the upload is public and `restored` is repeated
  * whenever the item is outside the current page. Withdrawal wins before serialization and the ETag.
@@ -42,11 +43,19 @@ const SELECT_PAGE = `SELECT v.id, v.owner, v.owner_username, v.title, v.descript
     FROM video_uploads v ${SHARE_JOIN}
     WHERE ${PUBLIC_WHERE}
     ORDER BY COALESCE(v.published_at, v.ready_at, v.created_at) DESC, v.id DESC LIMIT $1`;
-// Prior event publication is durable proof even if its HTTP bookkeeping row is missing.
-const TRACKED_SELECT = `SELECT source_id, withdrawn, true AS recorded FROM video_feed_publications
+// Prior event publication is durable proof even if its HTTP bookkeeping row is missing, but published_at alone is
+// not: migration 0017 set it to COALESCE(ready_at, created_at) on legacy uploads without any event, and announcing
+// such an id in `withdrawn` would expose a video that is now link-only or private. Only a published_at that
+// maybePublished wrote, on a person's upload whose event was not rejected, counts (migration 0047 also accepts the
+// event row itself while the outbox still holds it).
+const TRACKED_SELECT = `SELECT source_id, withdrawn, card_at, true AS recorded FROM video_feed_publications
     UNION ALL
-    SELECT v.id, false, false FROM video_uploads v WHERE v.published_at IS NOT NULL
+    SELECT v.id, false, NULL, false FROM video_uploads v WHERE v.published_at IS NOT NULL
+      AND v.published_at IS DISTINCT FROM COALESCE(v.ready_at, v.created_at)
+      AND v.owner ~ '^(user:)?usr_'
       AND NOT EXISTS (SELECT 1 FROM video_feed_publications p WHERE p.source_id = v.id)
+      AND NOT EXISTS (SELECT 1 FROM event_outbox o WHERE o.rejected_at IS NOT NULL
+            AND o.envelope->>'event_type' = 'mediahub.video.published' AND o.envelope->'subject'->>'id' = v.id)
     ORDER BY source_id ASC`;
 // One authoritative read of every candidate id (this page's snapshot plus tracked rows) decides eligibility
 // for new, tracked and restored uploads together before anything is emitted or recorded.
@@ -59,8 +68,8 @@ const ELIGIBLE_ROWS = `SELECT v.id, v.owner, v.owner_username, v.title, v.descri
 const LOCK_SHARES = `SELECT resource_id FROM shares WHERE service = 'mediahub' AND kind = 'video'
     AND resource_id = ANY($1::text[]) ORDER BY resource_id FOR SHARE`;
 const LOCK_UPLOADS = 'SELECT id FROM video_uploads WHERE id = ANY($1::text[]) ORDER BY id FOR SHARE';
-const WRITE_RECEIPTS_SQL = `INSERT INTO video_feed_publications (source_id, withdrawn)
-    SELECT source_id, withdrawn FROM unnest($1::text[], $2::boolean[]) AS sent(source_id, withdrawn)
+const WRITE_RECEIPTS_SQL = `INSERT INTO video_feed_publications (source_id, withdrawn, card_at)
+    SELECT source_id, withdrawn, card_at FROM unnest($1::text[], $2::boolean[], $3::text[]) AS sent(source_id, withdrawn, card_at)
     ORDER BY source_id ON CONFLICT (source_id) DO UPDATE SET withdrawn = true
     WHERE EXCLUDED.withdrawn AND NOT video_feed_publications.withdrawn`;
 const RESPONSE_GONE = Symbol('feed response closed before delivery');
@@ -171,6 +180,13 @@ async function serve(s, { origin = FALLBACK_ORIGIN, mediaUrl = FALLBACK_ORIGIN, 
         // and aged history is still ordered consistently.
         const candidateIds = [...new Set([...snapshotIds, ...trackedIds])];
         const recorded = new Set(tracked.filter(row => row.recorded).map(row => row.source_id));
+        // The first served card's time wins over a later published_at (an upload made public through Sharing is
+        // first served at ready_at; the editor sets published_at only when it is republished after a withdrawal).
+        const cardAt = new Map();
+        for (const tr of tracked) {
+            const at = tr && tr.card_at != null ? isoOf(tr.card_at) : null;
+            if (at) cardAt.set(String(tr.source_id), at);
+        }
         const first = new Set(witness ? snapshotIds.filter(id => !recorded.has(id)) : []);
         if (first.size) {
             // Only this bounded set can acquire a first HTTP receipt. Do not lock the entire feed history.
@@ -181,7 +197,8 @@ async function serve(s, { origin = FALLBACK_ORIGIN, mediaUrl = FALLBACK_ORIGIN, 
         if (candidateIds.length) eligibleRows = await s.db.many(ELIGIBLE_ROWS, [candidateIds]);
         const eligible = [];
         for (const row of Array.isArray(eligibleRows) ? eligibleRows : []) {
-            const item = feedItemOf(row, { origin, mediaUrl });
+            const firstAt = row && cardAt.get(String(row.id));
+            const item = feedItemOf(firstAt ? { ...row, published_at: firstAt } : row, { origin, mediaUrl });
             if (item) eligible.push(item);
         }
         sortItems(eligible);
@@ -225,12 +242,12 @@ async function serve(s, { origin = FALLBACK_ORIGIN, mediaUrl = FALLBACK_ORIGIN, 
         const out = { items, withdrawn, restored: restoredItems };
         if (reply) await reply(out, async (body) => {
             const wasWithdrawn = new Set(tracked.filter(row => row.withdrawn === true).map(row => row.source_id));
-            const active = body.items.filter(item => first.has(item.id)).map(item => item.id);
+            const active = body.items.filter(item => first.has(item.id));
             const removed = body.withdrawn.filter(item => !wasWithdrawn.has(item.id)).map(item => item.id);
             if (active.length || removed.length) {
-                await s.db.query(WRITE_RECEIPTS_SQL, [[...active, ...removed], [
+                await s.db.query(WRITE_RECEIPTS_SQL, [[...active.map(item => item.id), ...removed], [
                     ...active.map(() => false), ...removed.map(() => true),
-                ]]);
+                ], [...active.map(item => item.at), ...removed.map(() => null)]]);
             }
         });
         return out;
