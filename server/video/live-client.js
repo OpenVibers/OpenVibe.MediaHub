@@ -377,6 +377,19 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
             return getJson(`/api/vods/${id}/agent-steps`, { fresh: true, requireProof: true });
         },
         agentStepsAs: (token, id) => asPerson(token, 'GET', `/api/vods/${id}/agent-steps`),
+        /** The chapter sources read now (?fresh=1, never this client's cache or its stale answer): what the watch and
+         *  clip pages, chapters.vtt and the chapter downloads all resolve from (chapters.js currentChapterSources), so
+         *  no one of them lists a cached source beside another's refreshed one. Display reads: unlike the *Fresh
+         *  authority reads they do not require the proof header. Live down reads as a failed source (no chapters). */
+        vodMemoriesNow(id) {
+            return getJson(`/api/vods/${id}/memories`, { fresh: true });
+        },
+        agentStepsNow(id) {
+            return getJson(`/api/vods/${id}/agent-steps`, { fresh: true });
+        },
+        rundownEpisodeNow(streamId) {
+            return isId(streamId) ? getJson(`/api/rundown/e/${streamId}`, { fresh: true }) : Promise.resolve(null);
+        },
         /** What was heard in a VOD, as caption cues in its own time ("[laughter]"; Live's sound-captions.js), or null. */
         vodSounds(id) {
             return getJson(`/api/vods/${id}/sounds`);

@@ -238,6 +238,24 @@ function chapterSourceNote({ ai = 0, rundown = 0, events = 0, own = 0 } = {}) {
 }
 
 /**
+ * The chapter sources as they are now, for every place a viewer meets a recording's chapters: the watch and clip pages
+ * (their list, the "From ..." note and the Download menu's chapters row), chapters.vtt and the chapter downloads. These
+ * are separate requests, so with the ordinary cached reads one could serve a warm answer (an AI moment cached at 0:08)
+ * while the next read a refreshed one (a Rundown topic at 0:15 that replaced it), and the menu would name a source the
+ * track and the export no longer have. Every source here is read past this server's caches (Live's ?fresh=1 reads, a
+ * fresh Chat read), so all of them resolve from the current sources. A reader a client lacks is left as it is.
+ */
+function currentChapterSources(live, chat) {
+    const has = (name) => live && typeof live[name] === 'function';
+    const liveNow = live ? { ...live,
+        ...(has('vodMemoriesNow') ? { vodMemories: (vid) => live.vodMemoriesNow(vid) } : {}),
+        ...(has('agentStepsNow') ? { agentSteps: (vid) => live.agentStepsNow(vid) } : {}),
+        ...(has('rundownEpisodeNow') ? { rundownEpisode: (sid) => live.rundownEpisodeNow(sid) } : {}) } : live;
+    const chatNow = chat && typeof chat.streamEventsFresh === 'function' ? { ...chat, streamEvents: (sid) => chat.streamEventsFresh(sid) } : chat;
+    return { live: liveNow, chat: chatNow };
+}
+
+/**
  * Resolve a recording's chapters once for the watch page, chapters.vtt and the downloads.
  * `own` reads a private recording's AI state as the signed-in owner through `asPerson` (the caller's SSO wrapper);
  * a public recording reads Live signed out. Every source fails soft to [].
@@ -457,6 +475,6 @@ function seekRedirect(req, res, path, offset) {
 
 module.exports = {
     moments, chapterTitle, chapters, streamEventTitle, rundownChaptersOf, eventChaptersOf,
-    mergeChapters, chapterSourceNote, chapterSourceCounts, resolveChapters, normalizeStored, clipChaptersOf, clipWindowOf, clipMomentRows,
+    mergeChapters, chapterSourceNote, chapterSourceCounts, currentChapterSources, resolveChapters, normalizeStored, clipChaptersOf, clipWindowOf, clipMomentRows,
     utcSeconds, seekOffset, seekRedirect, joinedPartsOf, streamToVodSeconds,
 };

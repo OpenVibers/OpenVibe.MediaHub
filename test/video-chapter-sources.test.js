@@ -52,6 +52,12 @@ const vod = {
         thumbnail_url: null, visibility: 'public', auto_generated: false, username: 'clipper', display_name: 'Clipper',
         source_streamer_username: 'streamer', source_streamer_display_name: 'Streamer', ai_overview: '', comment_count: 0,
     };
+    // warm-fresh-label-parity: 505 first has one AI moment at 0:08 (no Rundown episode, no stream events); then that moment
+    // is gone, a Rundown topic at 0:15 is current and Chat has a stream event at 2:00. A clip of it, 605, plays [5, 30).
+    const vod5 = { ...vod, id: 505, stream_id: 2005, title: 'A stream whose chapter source changed' };
+    const clip605 = { ...clip601, id: 605, vod_id: 505, title: 'A clip across the switch', start_time: 5, end_time: 30, duration_seconds: 25,
+        playback_url: 'https://openvibe.media/c/605', file_url: 'https://openvibe.media/c/605' };
+    state.switched505 = false;
     const realFetch = globalThis.fetch;
     const fetchImpl = async (url, opts) => {
         const u = new URL(String(url));
@@ -66,6 +72,15 @@ const vod = {
             if (p === '/api/chat/2004/events') return jsonResponse({ stream_id: 2004, events: [] });
             if (p === '/api/chat/2004/replay') return jsonResponse({ messages: [] });
             if (p === '/api/clips/601') return jsonResponse({ clip: clip601 }, 200, u.searchParams.get('fresh') === '1' && !state.proofMissing);
+            if (p === '/api/vods/505') return jsonResponse({ vod: vod5, clips: [] }, 200, u.searchParams.get('fresh') === '1' && !state.proofMissing);
+            if (p === '/api/clips/605') return jsonResponse({ clip: clip605 }, 200, u.searchParams.get('fresh') === '1' && !state.proofMissing);
+            if (p === '/api/vods/505/memories') return jsonResponse({ memories: state.switched505 ? [] : [{ offset_seconds: 8, description: 'AI intro' }] }, 200, u.searchParams.get('fresh') === '1' && !state.proofMissing);
+            if (p === '/api/rundown/e/2005') {
+                if (!state.switched505) return jsonResponse({ error: 'No such episode' }, 404);
+                return jsonResponse({ episode: { stream_id: 2005, chapters: [{ sec: 15, title: 'Rundown topic: the switch' }] } }, 200, u.searchParams.get('fresh') === '1' && !state.proofMissing);
+            }
+            if (p === '/api/chat/2005/events') return jsonResponse({ stream_id: 2005, events: state.switched505 ? [{ id: 7, kind: 'orientation', orientation: 'portrait', timestamp: '2026-10-12T09:32:00Z' }] : [] });
+            if (p === '/api/chat/2005/replay') return jsonResponse({ messages: [] });
             if (p === '/api/vods/503') return jsonResponse({ vod: vod3, clips: [] }, 200, u.searchParams.get('fresh') === '1' && !state.proofMissing);
             if (p === '/api/vods/503/memories') return jsonResponse({ memories: [{ offset_seconds: 25, description: 'AI fallback moment' }] }, 200, u.searchParams.get('fresh') === '1' && !state.proofMissing);
             if (p === '/api/vods/503/agent-steps') return jsonResponse({ task: 'Fix checkout', steps: [
@@ -198,6 +213,51 @@ const vod = {
             const clipTxt = await getVideo('/c/601/download/chapters.txt');
             assert.strictEqual(clipTxt.status, 200);
             assert.ok(clipTxt.text.includes('AI demo') && !/Rundown topic|Camera|Switched|Back after/.test(clipTxt.text), 'the clip export is that one AI row: ' + clipTxt.text);
+        });
+
+        await check('warm-fresh-label-parity: after a cached AI chapter is replaced, menu, track and export all name the current source', async () => {
+            const label = (text) => {
+                const m = /<span class="ovv-dl-label">Chapters<\/span><span class="ovv-dl-about">([^<]*)<\/span>/.exec(text);
+                return m ? m[1] : null;
+            };
+            const vttRows = (text) => text.split('\n\n').slice(1).map((b) => b.trim().split('\n')).filter((l) => l.length >= 2)
+                .map((l) => [l[0].split(' --> ')[0], l[1]]);
+            const jsonRows = (text) => JSON.parse(text).chapters.map((c) => [c.start, c.title]);
+            // Warm every read: the page, its track and its export all see the AI moment at 0:08.
+            const warm = await getVideo('/v/505');
+            assert.strictEqual(warm.status, 200, warm.text.slice(0, 300));
+            assert.strictEqual(label(warm.text), '1 chapter, made by AI');
+            assert.deepStrictEqual(vttRows((await getVideo('/v/505/chapters.vtt')).text), [['00:00:08.000', 'AI intro']]);
+            assert.deepStrictEqual(jsonRows((await getVideo('/v/505/download/chapters.json')).text), [[8, 'AI intro']]);
+            assert.strictEqual(label((await getVideo('/c/605')).text), '1 chapter, made by AI');
+            await getVideo('/c/605/chapters.vtt');
+            await getVideo('/c/605/download/chapters.json');
+
+            // Now the AI moment is gone and a Rundown topic at 0:15 is current (seven seconds from the old one, so a
+            // cached AI row beside the refreshed Rundown would fold it away and keep saying "made by AI"), and Chat's
+            // stream event at 2:00 is new since its answer was cached.
+            state.switched505 = true;
+            const page = await getVideo('/v/505');
+            assert.strictEqual(page.status, 200, page.text.slice(0, 300));
+            assert.strictEqual(label(page.text), '2 chapters, from Rundown topics, stream events', 'the menu names the current sources');
+            assert.ok(page.text.includes('Rundown topic: the switch') && page.text.includes('Turned portrait') && !page.text.includes('AI intro'), 'the page lists the current chapters');
+            assert.ok(page.text.includes('From Rundown topics, stream events'), 'and its chapters note names the same sources');
+            const vtt = await getVideo('/v/505/chapters.vtt');
+            assert.strictEqual(vtt.status, 200);
+            assert.deepStrictEqual(vttRows(vtt.text), [['00:00:15.000', 'Rundown topic: the switch'], ['00:02:00.000', 'Turned portrait']], 'the track is the same current chapters');
+            const exported = await getVideo('/v/505/download/chapters.json');
+            assert.strictEqual(exported.status, 200);
+            assert.deepStrictEqual(jsonRows(exported.text), [[15, 'Rundown topic: the switch'], [120, 'Turned portrait']], 'the export is the same current chapters');
+
+            const clipPage = await getVideo('/c/605');
+            assert.strictEqual(clipPage.status, 200, clipPage.text.slice(0, 300));
+            assert.strictEqual(label(clipPage.text), '1 chapter, from Rundown topics', 'the clip menu names the current source');
+            const clipVtt = await getVideo('/c/605/chapters.vtt');
+            assert.strictEqual(clipVtt.status, 200);
+            assert.deepStrictEqual(vttRows(clipVtt.text), [['00:00:10.000', 'Rundown topic: the switch']], 'the clip track is the same chapter in clip time');
+            const clipJson = await getVideo('/c/605/download/chapters.json');
+            assert.strictEqual(clipJson.status, 200);
+            assert.deepStrictEqual(jsonRows(clipJson.text), [[10, 'Rundown topic: the switch']], 'the clip export too');
         });
 
         await check('a down Rundown or Chat does not remove the AI chapters', async () => {

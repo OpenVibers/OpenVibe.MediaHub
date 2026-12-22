@@ -37,11 +37,12 @@ function createChatClient({ config, fetchImpl = globalThis.fetch, log = console 
     }
 
     /** Any public Chat read for a stream, or null when it cannot be read (never throws). */
-    async function readStream(streamId, leaf) {
+    async function readStream(streamId, leaf, { fresh = false } = {}) {
         if (!isId(streamId)) return null;
 
         const url = `${base}/api/chat/${streamId}/${leaf}`;
-        const cached = hit(url);
+        // A fresh read skips the cached answer (it still refreshes it for the next ordinary read).
+        const cached = fresh ? undefined : hit(url);
         if (cached !== undefined) return cached;
 
         let res;
@@ -71,8 +72,10 @@ function createChatClient({ config, fetchImpl = globalThis.fetch, log = console 
     const chatReplay = (streamId) => readStream(streamId, 'replay');
     /** Broadcast timeline events for a stream (Task AA: device, orientation, source, reconnect), or null. */
     const streamEvents = (streamId) => readStream(streamId, 'events');
+    /** The same events read now, past the cache: the chapter list every chapter surface resolves (chapters.js). */
+    const streamEventsFresh = (streamId) => readStream(streamId, 'events', { fresh: true });
 
-    return { chatReplay, streamEvents };
+    return { chatReplay, streamEvents, streamEventsFresh };
 }
 
 module.exports = { createChatClient };

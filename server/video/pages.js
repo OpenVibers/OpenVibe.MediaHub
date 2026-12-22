@@ -65,7 +65,7 @@ const { effectiveUploadChapters } = require('./upload-chapters');
 const { ACCESS_COOKIE, REFRESH_COOKIE } = require('../auth/sso');
 const { mountDownloads, downloadMenu, chapterSourceText, translationEntriesFor } = require('./downloads');
 const { actionMenu, deleteAction, menuLinks, companion, momentAt, momentStrip, whatItIs, shareButton, lengthWords, dayLabel, streamDate } = require('./watch-ui');
-const { moments, chapters, chapterTitle, resolveChapters, chapterSourceNote, chapterSourceCounts, mergeChapters, streamEventTitle, rundownChaptersOf, eventChaptersOf, clipChaptersOf, clipWindowOf, clipMomentRows, seekOffset, seekRedirect, joinedPartsOf } = require('./chapters');
+const { moments, chapters, chapterTitle, resolveChapters, chapterSourceNote, chapterSourceCounts, mergeChapters, streamEventTitle, rundownChaptersOf, eventChaptersOf, clipChaptersOf, clipWindowOf, clipMomentRows, seekOffset, seekRedirect, joinedPartsOf, currentChapterSources } = require('./chapters');
 const { renderThread } = require('openvibe-shared/thread');
 // The composer under videos and pictures is the flat skin (Shared 4.364.0; the owner, 12-05: "I do like this style and
 // theme of these comment section here under videos"): a tinted well without a border, kept apart from the forum's classic.
@@ -2010,7 +2010,7 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         if (!sourceVod) return notFoundVtt(req, res);
         // The same authorized context the access check used (re-check 11:24): a private source's
         // automatic chapters are read as the viewer, exactly as downloads read them.
-        const resolved = await resolveChapters({ id: String(clip.vod_id), vod: sourceVod, live, chat, own: signedIn(req), asPerson: signedIn(req) ? (fn) => asPerson(req, res, fn) : null, stored: await storedChaptersOf(clip.vod_id) }).catch(() => null);
+        const resolved = await resolveChapters({ id: String(clip.vod_id), vod: sourceVod, ...currentChapterSources(live, chat), own: signedIn(req), asPerson: signedIn(req) ? (fn) => asPerson(req, res, fn) : null, stored: await storedChaptersOf(clip.vod_id) }).catch(() => null);
         const rows = clipChaptersOf(resolved && resolved.chapters, clip);
         if (!rows.length) return notFoundVtt(req, res);
         // One playback window bounds selection and rendering alike; viewer-authorized bytes are
@@ -2029,7 +2029,7 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         const vod = await currentItem(req, res, 'vod', id);
         if (!vod) return notFoundVtt(req, res);
         const viewer = signedIn(req);
-        const resolved = await resolveChapters({ id, vod, live, chat, own: viewer, asPerson: viewer ? (fn) => asPerson(req, res, fn) : null, stored: await storedChaptersOf(id) });
+        const resolved = await resolveChapters({ id, vod, ...currentChapterSources(live, chat), own: viewer, asPerson: viewer ? (fn) => asPerson(req, res, fn) : null, stored: await storedChaptersOf(id) });
         if (!resolved.chapters.length) return notFoundVtt(req, res);
         const decided = await vodTrackDecision(req, res, id);
         return decided.serve ? sendVtt(res, renderChaptersVtt(resolved.chapters, vod.duration_seconds), !decided.cacheable) : notFoundVtt(req, res);
@@ -2141,7 +2141,7 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         // (one after another, five services' answers in turn, the page's p95 was 581 ms on 2026-10-17).
         const fail = Symbol('failed');
         const storedChapters = await storedChaptersOf(id);
-        const chapterAnswer = resolveChapters({ id, vod, live, chat, own: ownOnly, asPerson: ownOnly ? (fn) => asPerson(req, res, fn) : null, stored: storedChapters })
+        const chapterAnswer = resolveChapters({ id, vod, ...currentChapterSources(live, chat), own: ownOnly, asPerson: ownOnly ? (fn) => asPerson(req, res, fn) : null, stored: storedChapters })
             .catch(() => ({ chapters: [], counts: { ai: 0, rundown: 0, events: 0, own: 0 } }));
         const [chapterRes, cm, replay, saveForm, up, hist, more, agent, ownerReal] = await Promise.all([
             chapterAnswer,
@@ -2387,7 +2387,7 @@ ${more || ''}
         // A readable clip's chapters come from its current source and playback window.
         let clipChapterRows = [];
         if (currentSource) {
-            clipChapterRows = await resolveChapters({ id: String(clip.vod_id), vod: currentSource, live, chat, own: signedIn(req), asPerson: signedIn(req) ? (fn) => asPerson(req, res, fn) : null, stored: await storedChaptersOf(clip.vod_id) }).then((r) => r.chapters).catch(() => []);
+            clipChapterRows = await resolveChapters({ id: String(clip.vod_id), vod: currentSource, ...currentChapterSources(live, chat), own: signedIn(req), asPerson: signedIn(req) ? (fn) => asPerson(req, res, fn) : null, stored: await storedChaptersOf(clip.vod_id) }).then((r) => r.chapters).catch(() => []);
         }
         const chapterSourcePublic = !clip.vod_id || Boolean(currentSource && currentSource.visibility === 'public');
         let clipChapters = clipChaptersOf(clipChapterRows, clip);

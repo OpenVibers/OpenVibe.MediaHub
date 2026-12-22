@@ -20,7 +20,7 @@
  */
 const zlib = require('zlib');
 const { html } = require('../render/html');
-const { resolveChapters, clipChaptersOf, clipWindowOf } = require('./chapters');
+const { resolveChapters, clipChaptersOf, clipWindowOf, currentChapterSources } = require('./chapters');
 
 const FILE_NAME_MAX = 120;
 const THUMB_MAX_BYTES = 10 * 1024 * 1024;
@@ -445,7 +445,7 @@ function mountDownloads(r, deps) {
         };
     }
 
-    /** The recording's chapters from the same resolver the watch page and chapters.vtt use. */
+    /** The recording's chapters from the same resolver and the same current sources the watch page and chapters.vtt use. */
     async function chapterList(req, res, id, item, own, kind, source = null) {
         try {
             const stored = storedChapters ? await storedChapters(kind === 'clip' ? item.vod_id : id).catch(() => null) : null;
@@ -454,10 +454,10 @@ function mountDownloads(r, deps) {
                 // under the source access load() just checked at serve time — never the cached read.
                 const sourceVod = source;
                 if (!sourceVod) return [];
-                const out = await resolveChapters({ id: String(item.vod_id), vod: sourceVod, live, chat, own, asPerson: own ? (fn) => asPerson(req, res, fn) : null, stored });
+                const out = await resolveChapters({ id: String(item.vod_id), vod: sourceVod, ...currentChapterSources(live, chat), own, asPerson: own ? (fn) => asPerson(req, res, fn) : null, stored });
                 return clipChaptersOf(out.chapters, item);
             }
-            const out = await resolveChapters({ id, vod: item, live, chat, own, asPerson: own ? (fn) => asPerson(req, res, fn) : null, stored });
+            const out = await resolveChapters({ id, vod: item, ...currentChapterSources(live, chat), own, asPerson: own ? (fn) => asPerson(req, res, fn) : null, stored });
             return out.chapters;
         } catch { return []; }
     }
