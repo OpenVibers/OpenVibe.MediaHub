@@ -683,6 +683,14 @@ html[data-ov-motion="off"] .ovv-rec-tile { transition: none; }
 .ovv-pip:focus-visible { outline: 2px solid var(--ovp-accent, #3b82f6); outline-offset: 2px; }
 /* The box takes the recording's own shape (video.js readShape), so contain shows it whole (2026-11-07). */
 .ovv-pip-video { display: block; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
+/* The named swap control sits in the shared chrome's bottom row, clear of its resize grip; a compact card
+   (the phone default) puts it in the free top-right corner beside the chip. It shows with the controls on hover
+   or keyboard focus, and stays visible on touch screens. */
+.ovv-pip .ovv-pip-swap { position: absolute; right: 34px; bottom: 6px; z-index: 4; opacity: 0; pointer-events: none; transition: opacity .2s ease; }
+.ovv-pip:hover .ovv-pip-swap, .ovv-pip:focus-within .ovv-pip-swap { opacity: 1; pointer-events: auto; }
+.ovv-pip:has(.ovfu[data-size="s"]) .ovv-pip-swap { top: 6px; right: 6px; bottom: auto; }
+@media (hover: none), (pointer: coarse) { .ovv-pip .ovv-pip-swap { opacity: 1; pointer-events: auto; } }
+html[data-ov-motion="off"] .ovv-pip .ovv-pip-swap { transition: none; }
 /* One quiet line, once: a span whose PiP VOD is gone (pages.js pipsOf sets missing). */
 .ovv-pip-note { margin: .5rem 0 0; font-size: .8rem; color: var(--ovv-faint); }
 

@@ -126,7 +126,10 @@
         if (!root) return null;
         const loader = typeof o.attachSource === 'function' ? o.attachSource : null;
         const state = { items: [], missing: [], swapped: null, host: null, intent: main.paused ? 'pause' : 'play',
-            bufferHold: false, swapping: false, missingShown: false, destroyed: false, timer: 0 };
+            bufferHold: false, swapping: false, swapPromise: null, swapItem: null, dismissed: new Set(),
+            missingShown: false, destroyed: false, timer: 0 };
+        const cameraKey = (p) => String(p && p.vod_id != null ? p.vod_id : (p && p.file) || '');
+        const isDismissed = (it) => !it || state.dismissed.has(cameraKey(it.p));
         const valid = spans.filter((p) => p && !p.missing && p.file && Number.isFinite(Number(p.from)) && Number(p.to) > Number(p.from)
             && Number.isFinite(Number(p.offset)));
         const missing = spans.filter((p) => p && p.missing && Number.isFinite(Number(p.from)) && Number(p.to) > Number(p.from));
@@ -146,6 +149,10 @@
             const muted = !!(it.g && it.g.muted) || main.muted;
             it.video.muted = muted;
             if (it.chrome) it.chrome.update({ muted: muted });
+            if (it.box) {
+                const swapped = state.swapped === it;
+                it.box.setAttribute('aria-label', (swapped ? 'Showing the main recording.' : 'Picture-in-picture: ' + it.p.title + '.') + ' Tap to swap it with the main video.');
+            }
         }
 
         function paintLabel(it) {
@@ -153,17 +160,86 @@
             const swapped = state.swapped === it;
             const title = swapped ? (document.querySelector('.ovv-head h1') || {}).textContent || 'The main recording' : it.p.title;
             it.box.classList.toggle('is-swapped', swapped);
-            it.box.title = swapped ? 'Showing the main recording. Tap to swap back.' : 'Tap to swap with the main video.';
+            it.box.title = swapped ? 'Showing the main recording. Tap or use Swap back with the main video.' : 'Tap or use Swap with the main video.';
             it.open.href = swapped ? location.pathname + location.search : it.p.href;
+            if (it.swapBtn) {
+                const label = swapped ? 'Swap back with the main video' : 'Swap with the main video';
+                it.swapBtn.setAttribute('aria-label', label);
+                it.swapBtn.title = label;
+            }
             if (it.chrome) it.chrome.update({ title: title });
             paintMute(it);
+            it.box.setAttribute('aria-label', (swapped ? 'Showing the main recording.' : 'Picture-in-picture: ' + it.p.title + '.') + ' Tap to swap it with the main video.');
+        }
+
+        function clearHoldAndResume() {
+            const held = state.bufferHold;
+            state.bufferHold = false;
+            if (held && state.intent === 'play' && !state.swapped && !state.swapping) {
+                const p = main.play();
+                if (p && p.catch) p.catch(() => {});
+                playAll();
+            }
+            if (held) sync(true);
         }
 
         function closePip(it) {
+            if (!it) return;
+            state.dismissed.add(cameraKey(it.p));
             it.dismissed = true;
+            it.waiting = false;
+            clearTimeout(it.waitTimer);
             if (it.box) it.box.hidden = true;
             if (it.video && !it.video.paused) it.video.pause();
             if (it.float) it.float.save();
+            const after = () => {
+                if (state.destroyed) return;
+                if (state.swapped === it) restoreSwappedToHost(it, state.intent === 'play');
+                else clearHoldAndResume();
+            };
+            if (state.swapping || state.swapPromise) Promise.resolve(state.swapPromise).then(after);
+            else after();
+        }
+
+        /** Put the host recording back in the main player (close while swapped or swap back). */
+        function restoreSwappedToHost(it, playAfter) {
+            const host = state.host;
+            if (!host) { state.swapped = null; state.bufferHold = false; sync(true); return Promise.resolve(); }
+            const mapped = hostTimeAt(it && it.p, main.currentTime);
+            const hostAt = mapped != null ? mapped : Math.max(0, Number(it && it.video && it.video.currentTime) || 0);
+            state.swapped = null;
+            state.swapping = true;
+            state.swapItem = it || null;
+            state.bufferHold = false;
+            if (it) { it.waiting = false; clearTimeout(it.waitTimer); }
+            const op = setSource(main, host.file, host.hls, host.hlsLib)
+                .then(() => whenMetadata(main))
+                .then(() => {
+                    if (state.destroyed) return;
+                    if (main.readyState >= 1) main.currentTime = hostAt;
+                    if (host.poster) main.setAttribute('poster', host.poster); else main.removeAttribute('poster');
+                    if (host.crossorigin) main.setAttribute('crossorigin', host.crossorigin); else main.removeAttribute('crossorigin');
+                    restoreHostTracks(host);
+                    state.host = null;
+                })
+                .catch(() => {})
+                .then(() => {
+                    state.bufferHold = false;
+                    state.swapping = false;
+                    state.swapItem = null;
+                    state.swapPromise = null;
+                    state.intent = playAfter ? 'play' : 'pause';
+                    if (state.destroyed) return;
+                    if (it) { paintLabel(it); paintMute(it); }
+                    sync(true);
+                    if (playAfter) {
+                        const p = main.play();
+                        if (p && p.catch) p.catch(() => {});
+                        playAll();
+                    }
+                });
+            state.swapPromise = op;
+            return op;
         }
 
         function setSource(video, file, hls, hlsLib) {
@@ -232,6 +308,13 @@
                     close: { onClose: () => closePip(it) },
                 });
             }
+            const swapBtn = document.createElement('button');
+            swapBtn.type = 'button';
+            swapBtn.className = 'ovfu-btn ovv-pip-swap';
+            swapBtn.innerHTML = '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><path d="M4 8h14m0 0-3.5-3.5M18 8l-3.5 3.5M20 16H6m0 0 3.5-3.5M6 16l3.5 3.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+            swapBtn.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); swap(it); });
+            box.append(swapBtn);
+            it.swapBtn = swapBtn;
             paintLabel(it);
 
             box.addEventListener('click', (e) => { e.stopPropagation(); });
@@ -289,7 +372,7 @@
                 store: null,   // the place is this device's (localStorage), not the account's
                 defaults: { x: it.p.x, y: it.p.y, w: it.p.w, mode: 'dock', muted: it.g.muted },
                 aspect: it.aspect || 16 / 9,
-                minPx: 150,
+                minPx: 248,   // a phone card wide enough for the compact chrome to keep Close, sound, Swap and Open
                 doubleTap: false,   // a tap is the swap; the corner/pinch still sizes it
                 onChange: (geom) => { it.g = geom; paintMute(it); },
             });
@@ -382,16 +465,17 @@
             const wanted = new Set();
             if (state.swapped) {
                 const it = state.swapped;
-                if (inSwapped(it, t)) wanted.add(it);
+                if (!isDismissed(it) && inSwapped(it, t)) wanted.add(it);
             } else {
                 for (const it of state.items) {
+                    if (isDismissed(it)) continue;
                     if (t >= Number(it.p.from) - LOAD_AHEAD && t < Number(it.p.to)) { ensureBuilt(it); load(it); }
                     if (t >= Number(it.p.from) && t < Number(it.p.to)) wanted.add(it);
                 }
             }
             for (const it of state.items) {
                 if (!it.box) continue;
-                const on = wanted.has(it) && !it.dismissed;
+                const on = wanted.has(it) && !it.dismissed && !isDismissed(it);
                 if (on) {
                     if (it.box.hidden) {
                         it.box.hidden = false;
@@ -454,12 +538,15 @@
         }
 
         function swap(it) {
-            if (!it || !it.loaded || !it.video || state.swapping || it.p.missing) return;
+            if (!it || !it.loaded || !it.video || state.swapping || it.p.missing || isDismissed(it)) return;
             const back = state.swapped === it;
             if (!back && state.swapped) return;   // swap the shown one back first
             if (back && !state.host) return;
-            const wasPlaying = !main.paused;
+            const wasPlaying = state.bufferHold ? state.intent === 'play' : !main.paused;
             state.swapping = true;
+            state.swapItem = it;
+            state.bufferHold = false;
+            for (const other of state.items) { other.waiting = false; clearTimeout(other.waitTimer); }
             const t = main.currentTime;
             main.pause();
             pauseAll();
@@ -482,18 +569,23 @@
                     restoreHostTracks({ tracks: [] });
                     main.removeAttribute('poster');
                 });
-                Promise.all([hostLoad, pipLoad]).then(() => {
+                const op = Promise.all([hostLoad, pipLoad]).then(() => {
                     state.swapping = false;
+                    state.swapItem = null;
+                    state.swapPromise = null;
                     state.intent = wasPlaying ? 'play' : 'pause';
+                    if (state.destroyed) return;
                     paintLabel(it);
                     for (const other of state.items) if (other !== it && other.box) other.box.hidden = true;
                     sync(true);
-                    if (wasPlaying) { const p = main.play(); if (p && p.catch) p.catch(() => {}); playAll(); }
-                });
+                    if (wasPlaying && !isDismissed(it)) { const p = main.play(); if (p && p.catch) p.catch(() => {}); playAll(); }
+                }).catch(() => { state.swapping = false; state.swapItem = null; state.swapPromise = null; });
+                state.swapPromise = op;
                 return;
             }
             const pt = main.currentTime;
-            const hostAt = it.video.currentTime;
+            const mappedHost = hostTimeAt(it.p, main.currentTime);
+            const hostAt = mappedHost != null ? mappedHost : it.video.currentTime;
             state.swapped = null;
             const backMain = setSource(main, state.host.file, state.host.hls, state.host.hlsLib).then(() => whenMetadata(main)).then(() => {
                 if (main.readyState >= 1) main.currentTime = Math.max(0, hostAt);
@@ -505,14 +597,19 @@
                 if (it.video.readyState >= 1) it.video.currentTime = Math.max(0, pt);
                 it.primed = false;
             });
-            Promise.all([backMain, backPip]).then(() => {
+            const op = Promise.all([backMain, backPip]).then(() => {
                 state.swapping = false;
+                state.swapItem = null;
+                state.swapPromise = null;
+                state.host = null;
                 state.intent = wasPlaying ? 'play' : 'pause';
+                if (state.destroyed) return;
                 paintLabel(it);
                 paintMute(it);
                 sync(true);
                 if (wasPlaying) { const p = main.play(); if (p && p.catch) p.catch(() => {}); playAll(); }
-            });
+            }).catch(() => { state.swapping = false; state.swapItem = null; state.swapPromise = null; });
+            state.swapPromise = op;
         }
 
         /* ── wire it to the main player ─────────────────────────────────────────────────────────────────── */
