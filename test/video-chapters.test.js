@@ -54,6 +54,68 @@ assert.strictEqual(streamToVodSeconds(joinedVod([{ stream_offset_sec: 0, start_s
     assert.ok(renderChaptersVtt(merged, 111).includes('00:00:10.500 -->'), 'and lands in the VTT at its fractional place');
 }
 // Chapter sources beyond AI moments: Rundown topics, Task AA broadcast events, and their merge.
+// Completeness (04:07): memories down leaves the lookup incomplete even when a
+// healthy Rundown found moments -- they publish, but the recording stays
+// retryable so recovered memories still get indexed.
+(async () => {
+    const { resolveChapters } = require('../server/video/chapters');
+    const vod = { id: 101, stream_id: 55, duration_seconds: 600 };
+    const chat = { streamEvents: async () => ({ events: [] }) };
+    const liveDown = {
+        isId: (x) => /^\d+$/.test(String(x || '')),
+        vodMemories: async () => null,
+        agentSteps: async () => ({ steps: [] }),
+        rundownEpisode: async () => ({ chapters: [{ sec: 5, title: 'Topic' }] }),
+    };
+    const down = await resolveChapters({ id: 101, vod, live: liveDown, chat });
+    assert.strictEqual(down.complete, false, 'memories down: incomplete despite the Rundown moment');
+    assert.ok(down.chapters.some((c) => c.description === 'Topic'), 'the known Rundown moment still publishes');
+    const liveUp = { ...liveDown, vodMemories: async () => ({ memories: [] }) };
+    const up = await resolveChapters({ id: 101, vod, live: liveUp, chat });
+    assert.strictEqual(up.complete, true, 'memories answering completes the lookup');
+    const liveAgent = { ...liveDown, agentSteps: async () => ({ steps: [{ status: 'started', offset_seconds: 9, title: 'Step' }] }) };
+    const viaAgent = await resolveChapters({ id: 101, vod, live: liveAgent, chat });
+    assert.strictEqual(viaAgent.complete, true, 'contributed agent steps answer for the AI source');
+    // Empty steps must not shadow recovered memories (05:27), and completed-only
+    // steps contribute nothing usable, so an outage stays incomplete.
+    const liveEmptySteps = { ...liveDown, vodMemories: async () => ({ memories: [{ offset_seconds: 80, description: 'Recovered' }] }) };
+    const recovered = await resolveChapters({ id: 101, vod, live: liveEmptySteps, chat });
+    assert.ok(recovered.chapters.some((c) => c.description === 'Recovered' && c.offset_seconds === 80), 'the recovered memory moment publishes past the empty steps response');
+    assert.strictEqual(recovered.complete, true, 'memories answering completes the lookup');
+    const liveCompletedOnly = { ...liveDown, agentSteps: async () => ({ steps: [{ status: 'completed', offset_seconds: 9, title: 'Done' }] }) };
+    const outage = await resolveChapters({ id: 101, vod, live: liveCompletedOnly, chat });
+    assert.strictEqual(outage.complete, false, 'completed-only steps mark no completeness during a memories outage');
+    // A Rundown outage beside confirmed-empty AI/events is unproven, not complete
+    // (05:45): the bare list publishes, the item stays retryable for recovered
+    // Rundown chapters, and a later confirmed-empty Rundown completes it.
+    const liveRundownDown = { ...liveUp, rundownEpisode: async () => null };
+    const rundownOutage = await resolveChapters({ id: 101, vod, live: liveRundownDown, chat });
+    assert.strictEqual(rundownOutage.complete, false, 'a Rundown outage beside empty AI/events is incomplete');
+    const liveRundownEmpty = { ...liveUp, rundownEpisode: async () => ({ chapters: [] }) };
+    const rundownConfirmed = await resolveChapters({ id: 101, vod, live: liveRundownEmpty, chat });
+    assert.strictEqual(rundownConfirmed.complete, true, 'a confirmed-empty Rundown completes the lookup');
+    // A chat-events outage on a recording with a stream id also stays incomplete.
+    const eventsOutage = await resolveChapters({ id: 101, vod, live: liveRundownEmpty, chat: { streamEvents: async () => null } });
+    assert.strictEqual(eventsOutage.complete, false, 'a chat-events outage is incomplete');
+    // Invalid agent steps contribute nothing (05:45): nonnumeric, boolean and
+    // past-the-end offsets cannot prove the AI source during a memories outage.
+    const liveInvalidSteps = {
+        ...liveDown,
+        agentSteps: async () => ({ steps: [
+            { status: 'started', offset_seconds: 'soon', title: 'Words' },
+            { status: 'started', offset_seconds: true, title: 'Boolean' },
+            { status: 'started', offset_seconds: 99999, title: 'Past the end' },
+            { status: 'started', offset_seconds: 9, title: '' },
+        ] }),
+    };
+    const invalidSteps = await resolveChapters({ id: 101, vod, live: liveInvalidSteps, chat });
+    assert.strictEqual(invalidSteps.complete, false, 'invalid steps mark no completeness during a memories outage');
+    assert.ok(!invalidSteps.chapters.some((c) => c.description === 'Past the end'), 'a past-the-end step never publishes');
+    // No stream id: Rundown/events are not configured, so their absence cannot
+    // fail the lookup.
+    const noStream = await resolveChapters({ id: 101, vod: { id: 101, duration_seconds: 600 }, live: liveRundownDown, chat });
+    assert.strictEqual(noStream.complete, true, 'a recording with no stream completes without Rundown/events');
+})().catch((e) => { console.error(e); process.exit(1); });
 const { mergeChapters, streamEventTitle, rundownChaptersOf, eventChaptersOf, clipChaptersOf, clipWindowOf, parseChaptersText, chatMessageRows } = require('../server/video/pages');
 // Replay across a sub-second join (04:56): a message in the 10.4-10.6s sliver cannot
 // be placed at whole-second precision without rounding back into the previous part.

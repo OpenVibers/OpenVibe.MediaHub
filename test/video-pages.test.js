@@ -349,6 +349,7 @@ function startLive() {
         }
         const comments = /^\/api\/comments\/(vod|clip)\/(\d+)$/.exec(p);
         if (comments) {
+            if (req.method === 'GET' && comments[1] === 'clip' && state.onClipComments) state.onClipComments(comments[2]);
             if (req.method === 'POST') {
                 const chunks = [];
                 req.on('data', (chunk) => chunks.push(chunk));
@@ -386,6 +387,7 @@ function startLive() {
             setClip201StartAfterFresh: (n, start) => { state.clip201StartAfterFresh = n; state.clip201FreshReads = 0; state.clip201StartFresh = start; },
             setVod101Visibility: (v) => { state.vod101Visibility = v; },
             setVod101Thumb: (v) => { state.vod101Thumb = v; },
+            setOnClipComments: (fn) => { state.onClipComments = fn; },
             setBeforeVod101Memories: (fn) => { state.beforeVod101Memories = fn; },
             setVod101Unlisted: (v) => { state.vod101Unlisted = v; },
             setVod6025Private: (v) => { state.vod6025Private = v; },
@@ -476,6 +478,22 @@ function countOccurrences(haystack, needle) {
     });
     const getVideo = (p) => request(t.base, p, 'openvibe.video');
     const getDownload = (p) => request(t.base, p, 'openvibe.download');
+
+    // The watch route reads its comments after the entry clip/source pair and before its
+    // final authority check. Change the fixture at that real boundary, not at an estimated
+    // millisecond offset. A request that never reaches that boundary must fail the test.
+    async function getDuringClipRender(path, mutate) {
+        const id = /^\/c\/(\d+)(?:\?|$)/.exec(path)[1];
+        let changed = false;
+        live.setOnClipComments((clipId) => {
+            if (!changed && clipId === id) { changed = true; mutate(); }
+        });
+        try {
+            const page = await getVideo(path);
+            assert.ok(changed, `clip ${id} reached its mid-render comment read`);
+            return page;
+        } finally { live.setOnClipComments(null); }
+    }
 
     await check('Video comment API reads the Live thread and requires sign-in for writes', async () => {
         const read = await getVideo('/api/v1/video/comments/vod/101');
@@ -2050,17 +2068,12 @@ function countOccurrences(haystack, needle) {
         const wall = await getVideo('/c/210?t=2026-10-26T21%3A05%3A50.000Z');
         assert.strictEqual(wall.status, 302, 'a wall-clock link into the clip window redirects');
         assert.ok(String(wall.headers.location).includes('t=100'), `mapped through the pair to the clip offset (${wall.headers.location})`);
-        live.setDetailSlowMs(400);
         try {
-            const pending = getVideo('/c/210?t=2026-10-26T21%3A05%3A50.000Z');
-            await new Promise((r) => setTimeout(r, 900));
-            live.setClip210VodId(6027);
-            const page = await pending;
+            const page = await getDuringClipRender('/c/210?t=2026-10-26T21%3A05%3A50.000Z', () => live.setClip210VodId(6027));
             assert.strictEqual(page.status, 200, 'a re-point during rendering must not redirect on the entry-time source map');
             assert.ok(!page.text.includes('data-ovv-copy-time-map='), 'the rendered copy map is elapsed-only when the final pair cannot be verified');
         } finally {
             live.setClip210VodId(0);
-            live.setDetailSlowMs(0);
         }
         live.setFreshUnsupported(true);
         try {
@@ -2084,42 +2097,28 @@ function countOccurrences(haystack, needle) {
     await check('a source revoked during rendering emits no borrowed chapters (21:39)', async () => {
         const normal = (await getVideo('/c/201')).text;
         assert.ok(normal.includes('<track kind="chapters"'), 'the public source lends its chapters to the clip page');
-        // Every Live detail read is slow, so the render is still in flight when the source
-        // goes private: the final recheck (fresh clip + bound source) must drop the borrowed
-        // chapters instead of emitting them on the entry-time public read.
-        live.setDetailSlowMs(400);
+        // The source goes private after the entry reads. The final recheck must drop
+        // the borrowed chapters instead of emitting them on the entry-time public read.
         try {
-            const pending = getVideo('/c/201');
-            await new Promise((r) => setTimeout(r, 900));
-            live.setVod101Private(true);
-            const page = (await pending).text;
+            const page = (await getDuringClipRender('/c/201', () => live.setVod101Private(true))).text;
             assert.ok(!page.includes('<track kind="chapters"'), 'no borrowed chapter track after a mid-render revocation');
         } finally {
             live.setVod101Private(false);
-            live.setDetailSlowMs(0);
         }
     });
 
     await check('a clip made unlisted or re-windowed during rendering loses its moment and borrowed chapters (10:06)', async () => {
         const normal = await getVideo('/c/201?t=5');
         assert.ok(normal.text.includes('class="ovv-moment"'), 'baseline: the clip moment renders');
-        live.setDetailSlowMs(400);
         try {
-            const pending = getVideo('/c/201?t=5');
-            await new Promise((r) => setTimeout(r, 900));
-            live.setClip201Visibility('unlisted');
-            const page = await pending;
+            const page = await getDuringClipRender('/c/201?t=5', () => live.setClip201Visibility('unlisted'));
             assert.ok(!page.text.includes('class="ovv-moment"'), 'no indexable moment when the clip goes unlisted mid-render');
             assert.ok(page.text.includes('<meta name="robots" content="noindex">'), 'noindex on the final decision');
-        } finally { live.setClip201Visibility(null); live.setDetailSlowMs(0); }
-        live.setDetailSlowMs(400);
+        } finally { live.setClip201Visibility(null); }
         try {
-            const pending = getVideo('/c/201');
-            await new Promise((r) => setTimeout(r, 900));
-            live.setClip201Window([8, 15]);
-            const page = await pending;
+            const page = await getDuringClipRender('/c/201', () => live.setClip201Window([8, 15]));
             assert.ok(!page.text.includes('<track kind="chapters"'), 'borrowed chapters drop when the clip window changes mid-render');
-        } finally { live.setClip201Window(null); live.setDetailSlowMs(0); }
+        } finally { live.setClip201Window(null); }
     });
 
     await check('a source revoked or a window edit during rendering also drops the clip moment metadata (10:16)', async () => {
@@ -2129,118 +2128,78 @@ function countOccurrences(haystack, needle) {
         // Source private mid-render: the borrowed chapters already drop (21:39); the moment
         // title, description and canonical built from the entry reads must die with them,
         // and no public metadata or cache may survive the revocation.
-        live.setDetailSlowMs(400);
         try {
-            const pending = getVideo('/c/201?t=5');
-            await new Promise((r) => setTimeout(r, 900));
-            live.setVod101Private(true);
-            const page = await pending;
+            const page = await getDuringClipRender('/c/201?t=5', () => live.setVod101Private(true));
             assert.ok(noMomentMetadata(page.text), 'no moment metadata after a mid-render source revocation');
             assert.ok(page.text.includes('<meta name="robots" content="noindex">'), 'noindex on the final decision');
             assert.ok(/private/.test((page.headers && page.headers['cache-control']) || ''), 'no public cache after revocation');
-        } finally { live.setVod101Private(false); live.setDetailSlowMs(0); }
+        } finally { live.setVod101Private(false); }
         // Window edit mid-render: the moment was resolved against the old window.
-        live.setDetailSlowMs(400);
         try {
-            const pending = getVideo('/c/201?t=5');
-            await new Promise((r) => setTimeout(r, 900));
-            live.setClip201Window([8, 15]);
-            const page = await pending;
+            const page = await getDuringClipRender('/c/201?t=5', () => live.setClip201Window([8, 15]));
             assert.ok(noMomentMetadata(page.text), 'no moment metadata after a mid-render window edit');
-        } finally { live.setClip201Window(null); live.setDetailSlowMs(0); }
+        } finally { live.setClip201Window(null); }
     });
 
     await check('a clip removed or made private during rendering answers 404 with no player (10:40)', async () => {
-        live.setDetailSlowMs(400);
         try {
-            const pending = getVideo('/c/201');
-            await new Promise((r) => setTimeout(r, 900));
-            live.setClip201Gone(true);
-            const page = await pending;
+            const page = await getDuringClipRender('/c/201', () => live.setClip201Gone(true));
             assert.strictEqual(page.status, 404, 'a clip removed mid-render answers 404');
             assert.ok(!page.text.includes('<video'), 'no player from the entry-time clip');
-        } finally { live.setClip201Gone(false); live.setDetailSlowMs(0); }
-        live.setDetailSlowMs(400);
+        } finally { live.setClip201Gone(false); }
         try {
-            const pending = getVideo('/c/201');
-            await new Promise((r) => setTimeout(r, 900));
-            live.setClip201Visibility('private');
-            const page = await pending;
+            const page = await getDuringClipRender('/c/201', () => live.setClip201Visibility('private'));
             assert.strictEqual(page.status, 404, 'a clip made private mid-render answers 404 to a guest');
             assert.ok(!page.text.includes('<video'), 'no player after a mid-render privatization');
-        } finally { live.setClip201Visibility(null); live.setDetailSlowMs(0); }
+        } finally { live.setClip201Visibility(null); }
     });
 
     await check('a revoked source or a rename during rendering leaves no old links, parts or title (10:40)', async () => {
         const normal = await getVideo('/c/201');
         assert.ok(normal.text.includes('ovv-full-rec'), 'baseline: the full-recording link renders');
-        live.setDetailSlowMs(400);
         try {
-            const pending = getVideo('/c/201');
-            await new Promise((r) => setTimeout(r, 900));
-            live.setVod101Private(true);
-            const page = await pending;
+            const page = await getDuringClipRender('/c/201', () => live.setVod101Private(true));
             assert.ok(!page.text.includes('ovv-full-rec'), 'no full-recording link to the revoked source');
             assert.ok(!page.text.includes('ovv-about-parts'), 'no source parts list for the revoked source');
-        } finally { live.setVod101Private(false); live.setDetailSlowMs(0); }
-        live.setDetailSlowMs(400);
+        } finally { live.setVod101Private(false); }
         try {
-            const pending = getVideo('/c/201');
-            await new Promise((r) => setTimeout(r, 900));
-            live.setClip201Title('Renamed mid-render');
-            const page = await pending;
+            const page = await getDuringClipRender('/c/201', () => live.setClip201Title('Renamed mid-render'));
             assert.ok(page.text.includes('Renamed mid-render'), 'the final title ships, not the entry copy');
-        } finally { live.setClip201Title(null); live.setDetailSlowMs(0); }
+        } finally { live.setClip201Title(null); }
     });
 
     await check('detaching the clip mid-render clears the prior recording link, parts and credit (10:49)', async () => {
         const normal = await getVideo('/c/201');
         assert.ok(normal.text.includes('ovv-full-rec'), 'baseline: the full-recording link renders');
-        live.setDetailSlowMs(400);
         try {
-            const pending = getVideo('/c/201');
-            await new Promise((r) => setTimeout(r, 900));
-            live.setClip201Detached(true);   // final read: vod_id cleared
-            const page = await pending;
+            const page = await getDuringClipRender('/c/201', () => live.setClip201Detached(true));
             assert.strictEqual(page.status, 200, 'the detached clip itself still renders');
             assert.ok(!page.text.includes('ovv-full-rec'), 'no full-recording link after detach');
             assert.ok(!page.text.includes('ovv-about-parts'), 'no source parts after detach');
             assert.ok(!page.text.includes('href="/v/101"') && !page.text.includes('href="/watch?v='), 'no link to the prior recording');
-        } finally { live.setClip201Detached(false); live.setDetailSlowMs(0); }
+        } finally { live.setClip201Detached(false); }
     });
 
     await check('a version change mid-render recomputes the HLS pairing from the final clip (10:49)', async () => {
-        live.setDetailSlowMs(400);
         try {
-            const pending = getVideo('/c/201');
-            await new Promise((r) => setTimeout(r, 900));
-            live.setClip201AltVersion(true);   // final read: a different media file + playlist
-            const page = await pending;
+            const page = await getDuringClipRender('/c/201', () => live.setClip201AltVersion(true));
             assert.ok(page.text.includes('201-alt.mp4'), 'the final MP4 ships');
             assert.ok(page.text.includes('med_201alt/master.m3u8'), 'the HLS URL is recomputed from the final version, not the entry one');
-        } finally { live.setClip201AltVersion(false); live.setDetailSlowMs(0); }
+        } finally { live.setClip201AltVersion(false); }
     });
 
     await check('same-MP4 identity changes rebuild HLS, transcript and the moment excerpt from the final row (10:56)', async () => {
         // HLS URL changes under a stable MP4: the shipped playlist is the final read's.
-        live.setDetailSlowMs(400);
         try {
-            const pending = getVideo('/c/201');
-            await new Promise((r) => setTimeout(r, 900));
-            live.setClip201AltHls(true);
-            const page = await pending;
+            const page = await getDuringClipRender('/c/201', () => live.setClip201AltHls(true));
             assert.ok(page.text.includes('med_201new/master.m3u8'), 'the final HLS URL ships under the same MP4');
-        } finally { live.setClip201AltHls(false); live.setDetailSlowMs(0); }
+        } finally { live.setClip201AltHls(false); }
         // Transcript changes under a stable MP4: the moment excerpt rebuilds from the
         // final transcript instead of riding the entry-time copy.
-        live.setDetailSlowMs(400);
         try {
-            const pending = getVideo('/c/201?t=5');
-            await new Promise((r) => setTimeout(r, 900));
-            live.setClip201AltTranscript(true);
-            const page = await pending;
+            const page = await getDuringClipRender('/c/201?t=5', () => live.setClip201AltTranscript(true));
             assert.ok(page.text.includes('CURRENT-TEXT'), 'the final transcript text ships');
-        } finally { live.setClip201AltTranscript(false); live.setDetailSlowMs(0); }
+        } finally { live.setClip201AltTranscript(false); }
     });
 
     await check('an object-only clip replacement cannot reuse the prior translation menu', async () => {
@@ -2279,29 +2238,21 @@ function countOccurrences(haystack, needle) {
     });
 
     await check('a final trim re-derives the full-recording link; a denied source disables downloads (10:56)', async () => {
-        live.setDetailSlowMs(400);
         try {
-            const pending = getVideo('/c/201');
-            await new Promise((r) => setTimeout(r, 900));
-            live.setClip201Window([8, 15]);
-            const page = await pending;
+            const page = await getDuringClipRender('/c/201', () => live.setClip201Window([8, 15]));
             assert.match(page.text, /class="ovv-btn ovv-full-rec" href="\/v\/101\?t=8"/, 'the tile seeks to the final window start');
             assert.match(page.text, /class="ovv-btn ovv-more-full" href="\/v\/101\?t=8"/, 'the More action seeks to that same start');
             assert.match(page.text, /class="ovv-source">Cut from <a href="\/v\/101\?t=8">A public recording<\/a> at 0:08/, 'the About credit links to and displays the final start');
             assert.ok(!page.text.includes('href="/v/101?t=5"') && !page.text.includes('</a> at 0:05'), 'no stale entry-window seek or displayed time');
             assert.ok(!page.text.includes('ovv-about-parts'), 'no parts spanned on the entry window');
-        } finally { live.setClip201Window(null); live.setDetailSlowMs(0); }
+        } finally { live.setClip201Window(null); }
         const normal = await getVideo('/c/201');
         assert.ok(normal.text.includes('class="ovv-dl"'), 'baseline: the download menu renders');
-        live.setDetailSlowMs(400);
         try {
-            const pending = getVideo('/c/201');
-            await new Promise((r) => setTimeout(r, 900));
-            live.setVod101Private(true);
-            const page = await pending;
+            const page = await getDuringClipRender('/c/201', () => live.setVod101Private(true));
             assert.ok(!page.text.includes('class="ovv-dl"'), 'denied source access disables the download menu');
             assert.ok(!page.text.includes('ovv-more-dl'), 'and its More-menu download entry');
-        } finally { live.setVod101Private(false); live.setDetailSlowMs(0); }
+        } finally { live.setVod101Private(false); }
     });
 
     await t.close();
