@@ -53,13 +53,14 @@ function load(extra = {}) {
     // Mounted on a page with the copy-time map: ov-timeline receives shareUrl using wall-clock.
     let captured = null;
     const video = { duration: 10, readyState: 1, currentTime: 0, paused: true, addEventListener() {} };
+    const wrap = { querySelector: () => video, getAttribute: () => null, hasAttribute: () => false };
     const bar = {
-        dataset: {}, getAttribute: () => '',
-        closest: () => ({ querySelector: () => video }),
+        dataset: {}, getAttribute: () => '', classList: { toggle() {} },
+        closest: () => wrap,
     };
     load({
         document: {
-            querySelectorAll: () => [bar],
+            querySelectorAll: (sel) => (sel === '[data-ovv-timeline]' ? [bar] : []),
             querySelector: (sel) => (sel === '[data-ovv-copy-time-map]' ? { getAttribute: () => MAP } : null),
         },
         location: { href: 'https://openvibe.video/watch?v=5', search: '' },
@@ -75,12 +76,13 @@ function load(extra = {}) {
     // An upload page without the map keeps the existing elapsed-seconds share link.
     let uploadCaptured = null;
     const uploadVideo = { duration: 10, readyState: 1, currentTime: 0, paused: true, addEventListener() {} };
+    const uploadWrap = { querySelector: () => uploadVideo, getAttribute: () => null, hasAttribute: () => false };
     const uploadBar = {
-        dataset: {}, getAttribute: () => '',
-        closest: () => ({ querySelector: () => uploadVideo }),
+        dataset: {}, getAttribute: () => '', classList: { toggle() {} },
+        closest: () => uploadWrap,
     };
     load({
-        document: { querySelectorAll: () => [uploadBar], querySelector: () => null },
+        document: { querySelectorAll: (sel) => (sel === '[data-ovv-timeline]' ? [uploadBar] : []), querySelector: () => null },
         window: {
             OpenVibeTimeline: {
                 create: (el, opts) => { uploadCaptured = opts; return { position: () => 0, setTimeline() {}, bindVideo() {}, seek() {} }; },
