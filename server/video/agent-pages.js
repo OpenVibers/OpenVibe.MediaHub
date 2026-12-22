@@ -7,6 +7,19 @@
 // that is not public (a private recording, a missing item) has no twin.
 const TWIN_PATH_RE = /^(?:\/(?:v|c)\/\d+|\/watch)$/;
 
+/**
+ * The pages with a Markdown twin: the home, API docs and every watch page (a recording's, clip's or upload's
+ * /watch?v=<watch id>, and the numbered /v/:id, /c/:id pages still answered for an id without one). One predicate
+ * for the twin renderer and the HTML page's head/Link discovery, so a page never claims a twin it does not have.
+ */
+function isTwinPath(path) {
+    let p = String(path || '/').split(/[?#]/)[0];
+    if (p === '/index.md') p = '/';
+    else if (p.length > 3 && p.endsWith('.md')) p = p.slice(0, -3);
+    p = p.replace(/\/+$/, '') || '/';
+    return p === '/' || p === '/docs' || TWIN_PATH_RE.test(p);
+}
+
 /** A request as an anonymous browser makes it: no session, no cookies, the video host. */
 function anonymousRequest(path, search, host) {
     const url = path + search;
@@ -71,11 +84,11 @@ async function renderIn(router, host, p, search = '') {
 function createAgentPages({ router, videoHost }) {
     async function renderPublicPage(path, { query } = {}) {
         const p = String(path || '/').replace(/\/+$/, '') || '/';
-        if (p !== '/' && p !== '/docs' && !TWIN_PATH_RE.test(p)) return null;
+        if (!isTwinPath(p)) return null;
         return renderIn(router, videoHost, p, query && query.toString() ? `?${query.toString()}` : '');
     }
 
     return { renderPublicPage };
 }
 
-module.exports = { createAgentPages, TWIN_PATH_RE, renderIn };
+module.exports = { createAgentPages, TWIN_PATH_RE, isTwinPath, renderIn };

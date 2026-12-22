@@ -7,8 +7,13 @@
  * panel, a signed-in person's playlist form) and the layer renders every page signed out.
  */
 const assert = require('assert');
+const crypto = require('crypto');
 const http = require('http');
 const { boot, check, done } = require('./helpers/boot');
+
+const WATCH_102 = crypto.createHash('sha256').update('watch:102').digest('base64url').slice(0, 11);
+/** Seed the stand-in Media server's watch-id table with one VOD, as a real upload/recording would be. */
+const seedWatch = (media, id, title) => media.vods.set(id, { id, watch_id: WATCH_102, title, visibility: 'public', status: 'ready', user_id: 1, deleted: false });
 
 const usernameOf = (auth) => {
     const tok = String(auth || '').replace(/^Bearer /, '');
@@ -18,6 +23,7 @@ const usernameOf = (auth) => {
 function startLive() {
     const vods = {
         101: { id: 101, title: 'Kim stream', description: 'First', duration_seconds: 3600, created_at: '2026-10-12T10:00:00.000Z', playback_url: 'https://openvibe.media/v/101', visibility: 'public', username: 'kim', display_name: 'Kim' },
+        102: { id: 102, watch_id: WATCH_102, title: 'Kim watch stream', description: 'Second', duration_seconds: 600, created_at: '2026-10-12T10:30:00.000Z', playback_url: 'https://openvibe.media/v/102', visibility: 'public', username: 'kim', display_name: 'Kim' },
         103: { id: 103, title: 'Kim private', description: '', duration_seconds: 20, created_at: '2026-10-12T09:00:00.000Z', playback_url: 'https://openvibe.media/v/103', visibility: 'private', username: 'kim', display_name: 'Kim' },
     };
     const clips = {
@@ -35,6 +41,7 @@ function startLive() {
             return json(200, m[1] === 'vods' ? { vod: item, clips: [] } : { clip: item });
         }
         if (url.pathname === '/api/vods/101/memories') return json(200, { memories: [{ offset_seconds: 10, description: 'Intro setup' }, { offset_seconds: 30, description: 'The middle part' }] });
+        if (url.pathname === '/api/vods/102/memories') return json(200, { memories: [{ offset_seconds: 10, description: 'Watch intro' }, { offset_seconds: 30, description: 'Watch middle' }] });
         if (url.pathname === '/api/vods') return json(200, { vods: Object.values(vods).filter((v) => v.visibility === 'public'), hasMore: false });
         if (url.pathname === '/api/clips') return json(200, { clips: Object.values(clips).filter((c) => c.visibility === 'public') });
         return json(404, { error: 'not found' });
@@ -61,6 +68,7 @@ function vreq(base, path, { method = 'GET', cookie, host = 'openvibe.video', acc
 (async () => {
     const live = await startLive();
     const t = await boot({ env: { MEDIAHUB_VIDEO_URL: 'https://openvibe.video', MEDIAHUB_LIVE_URL: live.url, MEDIAHUB_LIVE_PUBLIC_URL: 'https://openvibe.live', MEDIAHUB_CHAT_URL: live.url } });
+    seedWatch(t.media, 102, 'Kim watch stream');
     const kim = t.network.addUser('kim');
     const kimCookie = t.signIn(kim);
 
@@ -113,6 +121,30 @@ function vreq(base, path, { method = 'GET', cookie, host = 'openvibe.video', acc
         assert.ok(/<link rel="describedby" href="\/llms\.txt">/.test(r.text), 'and llms.txt');
         assert.ok(r.headers.link.includes('<https://openvibe.video/v/101.md>; rel="alternate"; type="text/markdown"'), 'the Link header too');
         assert.ok(!(await vreq(t.base, '/search')).headers.link, 'a page with no twin claims none');
+    });
+
+    await check('a /watch?v= page and its moment twin: head and Link name the watch twin, query included', async () => {
+        const watchPath = `/watch?v=${WATCH_102}`;
+        const momentPath = `${watchPath}&t=10`;
+        const page = await vreq(t.base, watchPath);
+        assert.strictEqual(page.status, 200, page.text.slice(0, 200));
+        assert.ok(page.text.includes(`<link rel="alternate" type="text/markdown" href="https://openvibe.video/watch.md?v=${WATCH_102}">`), 'the HTML head names the /watch twin');
+        assert.ok(page.headers.link.includes(`<https://openvibe.video/watch.md?v=${WATCH_102}>; rel="alternate"; type="text/markdown"`), 'the Link header names the /watch twin too');
+        const twin = await vreq(t.base, `/watch.md?v=${WATCH_102}`);
+        assert.strictEqual(twin.status, 200);
+        assert.ok(/^text\/markdown/.test(twin.headers['content-type']), 'markdown');
+        assert.ok(twin.text.includes('# Kim watch stream') && twin.text.includes(`canonical: "https://openvibe.video${watchPath}"`), 'the watch twin names the page');
+        const momentPage = await vreq(t.base, momentPath);
+        assert.strictEqual(momentPage.status, 200);
+        assert.ok(momentPage.text.includes(`<link rel="alternate" type="text/markdown" href="https://openvibe.video/watch.md?v=${WATCH_102}&amp;t=10">`), 'the moment page names its own twin');
+        assert.ok(momentPage.headers.link.includes(`<https://openvibe.video/watch.md?v=${WATCH_102}&t=10>; rel="alternate"; type="text/markdown"`), 'and the Link header carries the moment query');
+        const moment = await vreq(t.base, `/watch.md?v=${WATCH_102}&t=10`);
+        assert.strictEqual(moment.status, 200);
+        assert.ok(/^text\/markdown/.test(moment.headers['content-type']), 'moment markdown');
+        assert.ok(moment.text.includes('title: "Watch intro — Kim watch stream') && moment.text.includes(`canonical: "https://openvibe.video${momentPath}"`), 'the moment twin carries its chapter title and canonical');
+        const pref = await vreq(t.base, watchPath, { accept: 'text/markdown' });
+        assert.strictEqual(pref.status, 200);
+        assert.ok(/^text\/markdown/.test(pref.headers['content-type']) && pref.text.includes('# Kim watch stream'), 'a markdown preference on /watch gets the twin');
     });
 
     await check('a moment twin (M45): the chapter strip rides in the Markdown, only while the recording is listed-public', async () => {

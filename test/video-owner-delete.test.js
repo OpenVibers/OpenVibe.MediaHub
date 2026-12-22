@@ -17,10 +17,13 @@ assert.match(out, /<form method="post" action="\/v\/42\/delete"><input type="hid
 assert.match(out, /Delete for good<\/button>/, 'one button says what happens');
 
 const pages = fs.readFileSync(path.join(__dirname, '..', 'server', 'video', 'pages.js'), 'utf8');
-// The owner's own bar under the title, on both watch pages (11-17, Maticus: Edit and Delete were buried in More).
-assert.ok(pages.includes('deleteAction({ action: `/${kind === \'vod\' ? \'v\' : \'c\'}/${id}`, what })'), 'Delete is in the owner bar');
-// 11-18: staff's bar says it is staff's ("As staff"), so each page says whether the viewer owns it.
-assert.ok(pages.includes("${manageable ? ownerBar('vod', id, vod, !owns(req, 'vod', vod)) : ''}") && pages.includes("${manageable ? ownerBar('clip', id, clip, !owns(req, 'clip', clip)) : ''}"), 'on both watch pages');
+// The owner's controls ride on the title row, on both watch pages (11-17, Maticus: Edit and Delete were buried in
+// More; 12-20, the owner: the controls move onto the title row beside the title, not a boxed row below it).
+assert.ok(pages.includes('deleteAction({ action: `/${kind === \'vod\' ? \'v\' : \'c\'}/${id}`, what })'), 'Delete is in the owner controls');
+// 11-18: staff's controls say it is staff's ("As staff"), so each page says whether the viewer owns it.
+assert.ok(pages.includes("titleLine('Stream recording', vod.title || 'Stream recording', manageable ? ownerBar('vod', id, vod, !owns(req, 'vod', vod)) : '')") && pages.includes("titleLine(aiClip ? 'AI clip' : 'Clip', clip.title || 'Clip', manageable ? ownerBar('clip', id, clip, !owns(req, 'clip', clip)) : '')"), 'owner controls on the title row of both watch pages');
+const uploads = fs.readFileSync(path.join(__dirname, '..', 'server', 'video', 'upload-routes.js'), 'utf8');
+assert.ok(uploads.includes("titleLine('Upload', row.title, ownerBar)"), 'and on an upload\'s watch page');
 const more = pages.slice(pages.indexOf('const watchMore = '), pages.indexOf('const ownerBar = '));
 assert.ok(!/deleteAction|editButton/.test(more), 'not in More');
 const panel = pages.slice(pages.indexOf('function ownerPanel('), pages.indexOf('// The shell\'s navbar/footer scripts'));

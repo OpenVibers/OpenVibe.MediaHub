@@ -20,6 +20,7 @@ const { markAttr } = require('../render/name-mark');
 
 const NETWORK_URL = 'https://openvibe.network';
 const SITE_NAME = 'OpenVibe.Pics';
+const { DESCRIPTION } = require('./summary');
 const TAGLINE = 'Share pictures. Fast, open, yours.';
 const PUBLIC_DIR = path.join(__dirname, '..', '..', 'public');
 
@@ -47,7 +48,7 @@ function hasTwin(o) {
 
 function renderPage(o) {
     // The front page's title says what the site is (search results show it; at most 60 characters).
-    const title = o.title || (o.path === '/' ? `${SITE_NAME}: share pictures, fast and open` : SITE_NAME);
+    const title = o.title || (o.path === '/' ? 'Share pictures, fast and open · OpenVibe.Pics' : SITE_NAME);
     const viewer = o.viewer || { kind: 'anonymous' };
     const signedIn = viewer.kind === 'user';
     const pathNow = o.path || '/';
@@ -78,7 +79,7 @@ ${render(o.body)}
         title,
         titleSuffix: o.title ? ` · ${SITE_NAME}` : '',
         siteName: SITE_NAME,
-        description: o.description || `${SITE_NAME} — ${TAGLINE}`,
+        description: o.description || DESCRIPTION,
         canonical,
         ...(hasTwin(o) ? { agentLayer: true, llms: '/llms.txt' } : {}),
         robots: o.noindex ? 'noindex' : (o.index ? 'index, follow' : 'noindex, nofollow'),
