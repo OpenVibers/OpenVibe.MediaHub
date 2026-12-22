@@ -27,6 +27,7 @@ function startLive() {
         201: { id: 201, vod_id: 101, title: 'Kim clip', start_time: 5, end_time: 15, duration_seconds: 10, playback_url: 'https://openvibe.media/c/201', visibility: 'public', username: 'kim', display_name: 'Kim' },
     };
     const calls = [];
+    let refuseClipAudience = false;
     const server = http.createServer((req, res) => {
         const url = new URL(req.url, 'http://127.0.0.1');
         const who = usernameOf(req.headers.authorization);
@@ -60,6 +61,7 @@ function startLive() {
                 if (!who) return json(401, { error: 'Authentication required' });
                 if (!owns) return json(403, { error: 'Not authorized' });
                 if (req.method === 'DELETE') { delete store[m[2]]; return json(200, { message: 'deleted' }); }
+                if (refuseClipAudience && m[1] === 'clips' && m[3] === '/visibility') return json(403, { error: 'Audience change refused' });
                 Object.assign(item, body);
                 return json(200, m[1] === 'vods' ? { vod: item } : { message: 'ok' });
             }
@@ -68,7 +70,7 @@ function startLive() {
             return json(404, { error: 'not found' });
         });
     });
-    return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({ url: `http://127.0.0.1:${server.address().port}`, vods, clips, calls, close: () => new Promise((r) => server.close(r)) })));
+    return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({ url: `http://127.0.0.1:${server.address().port}`, vods, clips, calls, refuseClipAudience: (value) => { refuseClipAudience = value; }, close: () => new Promise((r) => server.close(r)) })));
 }
 
 function vreq(base, path, { method = 'GET', cookie, form, same = true } = {}) {
@@ -155,9 +157,11 @@ function vreq(base, path, { method = 'GET', cookie, form, same = true } = {}) {
 
     await check('an edit is made on Live as the person, then the page shows it', async () => {
         await vreq(t.base, '/v/101');   // warm the read cache
-        const r = await vreq(t.base, '/v/101/manage', { method: 'POST', cookie: kimCookie, form: { title: 'Kim renamed', description: 'Second', visibility: 'unlisted' } });
+        const r = await vreq(t.base, '/v/101/manage', { method: 'POST', cookie: kimCookie, form: { title: 'Kim renamed', description: 'Second', visibility: 'unlisted', ovv_draft_id: 'ab'.repeat(16) } });
         assert.strictEqual(r.status, 303, r.text.slice(0, 300));
-        assert.strictEqual(r.headers.location, '/v/101?saved=1');
+        const receipt = new URL(r.headers.location, 'https://test.invalid');
+        assert.strictEqual(receipt.searchParams.get('ovv_saved'), 'ab'.repeat(16));
+        assert.strictEqual(receipt.searchParams.get('ovv_fields'), 'title,description,visibility');
         const call = live.calls.pop();
         assert.deepStrictEqual(call, { method: 'PUT', path: '/api/vods/101', who: 'kim', body: { title: 'Kim renamed', description: 'Second', visibility: 'unlisted' } });
         const after = await vreq(t.base, '/v/101?saved=1', { cookie: kimCookie });
@@ -200,6 +204,14 @@ function vreq(base, path, { method = 'GET', cookie, form, same = true } = {}) {
         assert.deepStrictEqual(live.calls.slice(n).map((c) => `${c.method} ${c.path}`), ['PUT /api/clips/201/title'], 'the title only');
         r = await vreq(t.base, '/c/201/manage', { method: 'POST', cookie: kimCookie, form: { title: 'Kim clip 2', visibility: 'unlisted' } });
         assert.deepStrictEqual(live.calls.slice(n + 1).map((c) => `${c.method} ${c.path}`), ['PUT /api/clips/201/visibility']);
+        live.refuseClipAudience(true);
+        r = await vreq(t.base, '/c/201/manage', { method: 'POST', cookie: kimCookie,
+            form: { title: 'Confirmed clip title', visibility: 'public', ovv_draft_id: 'ab'.repeat(16) } });
+        live.refuseClipAudience(false);
+        assert.strictEqual(r.status, 403, 'independent audience write can be refused');
+        assert.strictEqual(live.clips[201].title, 'Confirmed clip title');
+        assert.strictEqual(live.clips[201].visibility, 'unlisted');
+        assert.ok(r.text.includes('ovv_fields=title') && !r.text.includes('ovv_fields=title%2Cvisibility'), 'only the committed title is acknowledged');
         r = await vreq(t.base, '/c/201/delete', { method: 'POST', cookie: kimCookie, form: {} });
         assert.strictEqual(r.status, 422, 'no confirmation');
         r = await vreq(t.base, '/c/201/delete', { method: 'POST', cookie: kimCookie, form: { confirm: '1' } });
@@ -216,9 +228,12 @@ function vreq(base, path, { method = 'GET', cookie, form, same = true } = {}) {
         const strangerPage = await vreq(t.base, '/v/101', { cookie: samCookie });
         assert.ok(!strangerPage.text.includes('name="chapters_text"'), 'a stranger sees no editor');
 
-        let r = await vreq(t.base, '/v/101/chapters', { method: 'POST', cookie: kimCookie, form: { chapters_text: '0:00 Cold open\n0:20 The good part' } });
+        let r = await vreq(t.base, '/v/101/chapters', { method: 'POST', cookie: kimCookie, form: { chapters_text: '0:00 Cold open\n0:20 The good part', ovv_draft_id: 'ab'.repeat(16) } });
         assert.strictEqual(r.status, 302, `the owner saves (${r.status})`);
-        assert.ok(String(r.headers.location || '').includes('chapters=saved'));
+        const receipt = new URL(r.headers.location, 'https://test.invalid');
+        assert.strictEqual(receipt.searchParams.get('chapters'), 'saved');
+        assert.strictEqual(receipt.searchParams.get('ovv_saved'), 'ab'.repeat(16));
+        assert.strictEqual(receipt.searchParams.get('ovv_fields'), 'chapters_text');
         const vtt = await vreq(t.base, '/v/101/chapters.vtt');
         assert.strictEqual(vtt.status, 200);
         assert.ok(vtt.text.includes('Cold open') && vtt.text.includes('The good part'), 'chapters.vtt serves the saved chapters');
