@@ -1228,9 +1228,10 @@ html[data-ov-motion=off] .ovv-follow--pop { animation: none; }
 .ovv-timeline-menu .ovtl-controls {
   position: absolute; z-index: 5; inset-inline-start: 0; inset-block-end: calc(100% + 6px);
   display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 3px;
-  box-sizing: border-box; width: min(100%, 16rem); max-height: min(8.5rem, 50vh); overflow: auto; padding: 5px;
+  box-sizing: border-box; width: min(100%, 16rem); max-height: min(8.5rem, 50vh, var(--ovv-timeline-room, 50vh)); overflow: auto; overscroll-behavior: contain; padding: 5px;
   border-radius: 8px; background: var(--bg-card, #192338); color: var(--text-primary, #fff); box-shadow: 0 4px 18px #0009;
 }
+/* --ovv-timeline-room (video-timeline.js): the player's height above the options row; a short player scrolls the list. */
 .ovv-timeline-menu:not([open]) .ovtl-controls { display: none; }
 .ovv-timeline-menu .ovtl-btn { justify-content: flex-start; min-height: 36px; padding: 4px 7px; font-size: 0.75rem; }
 /* Open options sit above the fresh-paused big Play button (z-index 4), which otherwise taps through them at narrow widths. */

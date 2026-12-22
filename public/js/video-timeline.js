@@ -89,6 +89,14 @@
         return basic && row ? { basic, row } : null;
     }
 
+    // ov-timeline.js injects ov-timeline.css itself (a runtime <link>, so it blocks nothing). Until that sheet
+    // applies the timeline's slider has no height, so the Shared scrubber must stay until it does.
+    function timelineStyled(host) {
+        const track = host.querySelector('.ovtl-track');
+        // A hidden host still reports the computed height: 28px with the sheet, 'auto' without it.
+        return !!track && parseFloat(getComputedStyle(track).height) > 0;
+    }
+
     function placeTimeline(host, slot) {
         const actions = host.querySelector('.ovtl-controls');
         const remaining = host.querySelector('.ovtl-behind');
@@ -128,10 +136,24 @@
         // Already handled by ov-timeline. Do not let Shared player seek again on the same key.
         host.addEventListener('keydown', (event) => { if (event.defaultPrevented) event.stopPropagation(); });
 
+        // The options open upward inside the player, which clips its content. On a short (ultrawide) player the
+        // list gets the room between the player's top and the summary's row, and scrolls inside it, instead of
+        // its first actions being cut off above the top edge with nothing to scroll.
+        const player = slot.row.closest('.ov-player');
+        const fit = () => {
+            if (!player || !menu.isConnected) return;
+            const room = slot.row.getBoundingClientRect().top - player.getBoundingClientRect().top - 6 - 4;
+            menu.style.setProperty('--ovv-timeline-room', `${Math.max(44, Math.floor(room))}px`);
+        };
+        menu.addEventListener('toggle', fit);
+        if (typeof ResizeObserver === 'function' && player) new ResizeObserver(fit).observe(player);
+        else window.addEventListener('resize', fit);
+
         const wasFocused = document.activeElement === slot.basic;
         slot.row.insertBefore(menu, slot.row.querySelector('.ov-player-spacer'));
         slot.basic.replaceWith(host);
         host.hidden = false;
+        fit();
         if (wasFocused) slider.focus();
         return (label) => {
             currentChapter.textContent = label ? `Chapter: ${label}` : '';
@@ -159,6 +181,7 @@
         let serverMarkers = null;
         let serverBroadcast = null;
         let showChapter = null, chapterStops = [];
+        let placed = false, styleWait = false;
         function paintChapter() {
             if (!showChapter || !tl) return;
             const at = tl.position();
@@ -209,12 +232,57 @@
             ...(framesCache ? { frames: framesCache } : {}),
         });
 
+        // Without the timeline's stylesheet (or the Shared player's bar) the Shared scrubber stays the seek control.
+        function keepBasic() {
+            if (tl) { tl.destroy(); tl = null; }
+            barEl.hidden = true;
+            barEl.dataset.ovvTimelineState = 'basic';
+        }
+
+        function place() {
+            if (styleWait) return false;
+            if (!timelineStyled(barEl)) {
+                const link = document.getElementById('ovt-timeline-css');
+                // No sheet on its way (absent, or loaded without the timeline's rules): keep the scrubber.
+                if (!link || link.sheet) { keepBasic(); return false; }
+                styleWait = true;
+                const settle = () => {
+                    link.removeEventListener('load', settle);
+                    link.removeEventListener('error', settle);
+                    styleWait = false;
+                    if (timelineStyled(barEl)) ensureTl();
+                    else keepBasic();
+                };
+                link.addEventListener('load', settle);
+                link.addEventListener('error', settle);
+                return false;
+            }
+            const slot = playerControls(video);
+            showChapter = slot && placeTimeline(barEl, slot);
+            if (!showChapter) { keepBasic(); return false; }
+            placed = true;
+            barEl.dataset.ovvTimelineState = 'on';
+            const durationMs = video.duration * 1000;
+            tl.bindVideo(video, { startMs: 0 });
+            if (!/[?&]t=/.test(location.search) && tl.position() > (video.currentTime || 0) * 1000 + 1000 && tl.position() < durationMs - 2000) {
+                try { video.currentTime = tl.position() / 1000; } catch { /* metadata still settling */ }
+            }
+            // The live-oriented timeline defaults to the far edge without an explicit position.
+            // Before a paused VOD's first timeupdate, its chapter and remaining time must already be correct.
+            tl.setPosition((video.currentTime || 0) * 1000);
+            video.addEventListener('timeupdate', () => {
+                paintChapter();
+                if (video.playbackRate !== 1 && video.duration && video.currentTime >= video.duration - 0.5) video.playbackRate = 1;
+                if (currentGap) paintOverlay();
+            });
+            return true;
+        }
+
         function ensureTl() {
             const durationMs = Number.isFinite(video.duration) && video.duration > 0 ? video.duration * 1000 : 0;
-            if (!durationMs) return;
+            if (!durationMs || barEl.dataset.ovvTimelineState === 'basic') return;
             if (!tl) {
-                const slot = playerControls(video);
-                if (!slot) return; // No second seek bar alongside the native or basic player.
+                if (!playerControls(video)) return; // No second seek bar alongside the native or basic player.
                 // M29: resume is keyed to the broadcast (the timeline's object id, from its URL), not
                 // the part — except a shared ?t= link, which always wins over the remembered place.
                 const hasT = /[?&]t=/.test(location.search);
@@ -236,27 +304,10 @@
                         if (action === 'golive') tl.seek(durationMs, 'button');
                     },
                 });
-                showChapter = placeTimeline(barEl, slot);
-                if (!showChapter) {
-                    tl.destroy();
-                    tl = null;
-                    return;
-                }
-                tl.bindVideo(video, { startMs: 0 });
-                if (!hasT && tl.position() > (video.currentTime || 0) * 1000 + 1000 && tl.position() < durationMs - 2000) {
-                    try { video.currentTime = tl.position() / 1000; } catch { /* metadata still settling */ }
-                }
-                // The live-oriented timeline defaults to the far edge without an explicit position.
-                // Before a paused VOD's first timeupdate, its chapter and remaining time must already be correct.
-                tl.setPosition((video.currentTime || 0) * 1000);
-                video.addEventListener('timeupdate', () => {
-                    paintChapter();
-                    if (video.playbackRate !== 1 && video.duration && video.currentTime >= video.duration - 0.5) video.playbackRate = 1;
-                    if (currentGap) paintOverlay();
-                });
             } else {
                 tl.setTimeline(timelineObj(durationMs));
             }
+            if (!placed && !place()) return;
             chapterStops = tl.chapters();
             paintChapter();
         }
