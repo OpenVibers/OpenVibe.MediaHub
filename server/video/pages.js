@@ -1785,16 +1785,29 @@ ${kind === 'vod' && showChapters ? html`<form class="ovv-owner-form" method="pos
         const more = merged.length > HOME_PAGE || sources.some((src) => src.rows.length === take);
         const nextHref = more ? `/?${new URLSearchParams({ ...(feedKind === 'all' ? {} : { feed: feedKind }), o: `${ov + shown('streams')}.${oc + shown('clips')}.${ou + shown('uploads')}` }).toString()}` : null;
         const vodItems = sources[0].rows;
-        const description = 'Watch stream recordings, clips and uploads on OpenVibe.Video, or record your own video in the browser.';
+        const description = 'Free video hosting on OpenVibe.Video: watch stream recordings, clips and uploads, or upload a video or record in your browser, with AI captions and chapters.';
         const listed = vodItems.slice(0, HOME_LIMIT).map((it) => ({ name: it.title || 'Stream recording', url: `${base}${it.watch_id ? `/watch?v=${it.watch_id}` : `/v/${it.id}`}` }));
         return page(req, res, {
             index: true,
             styles: ['kit.css'],
             scripts: ['js/video-home.js'],
-            title: 'OpenVibe.Video: watch streams again and share your videos',
+            title: 'OpenVibe.Video: Free Video Hosting, Watch & Upload',
             description,
             jsonLd: [
-                seo.jsonLd.website({ name: 'OpenVibe.Video', url: base, description }),
+                seo.jsonLd.website({ name: 'OpenVibe.Video', url: base, description, searchUrl: `${base}/search?q={q}` }),
+                {
+                    ...seo.jsonLd.softwareApp({
+                        name: 'OpenVibe.Video', url: base, description, category: 'MultimediaApplication',
+                        keywords: 'free video hosting, upload video free, watch recordings online, stream recordings, clips, AI captions, openvibe',
+                    }),
+                    featureList: [
+                        'Free video hosting: upload MP4, MOV, M4V, WebM or MKV, or record your camera or screen in the browser',
+                        'Watch OpenVibe.Live stream recordings and clips after the stream ends, with AI captions, chapters and chat replay',
+                        'Cut a clip from any recording and share it on your channel',
+                        'Playlists and a channel page for every person at openvibe.video/@you',
+                        'One free OpenVibe account across every site',
+                    ],
+                },
                 seo.jsonLd.organization(),
                 seo.jsonLd.webPage({ name: 'OpenVibe.Video', url: `${base}/`, description, siteUrl: base }),
                 ...(listed.length ? [seo.jsonLd.itemList('Latest stream recordings on OpenVibe.Video', listed, { url: `${base}/` })] : []),
@@ -2243,6 +2256,7 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
             styles: ['kit.css', 'thread.css', 'thread-inline.css'],
             description: moment ? (moment.excerpt ? `${moment.title}: ${moment.excerpt}` : moment.title) : about,
             canonical: moment ? `${base}${watchPath}${watchPath.includes('?') ? '&' : '?'}t=${moment.start}` : `${base}${watchPath}`,
+            crumbs: [{ label: 'Home', href: '/' }, ...(vod.username ? [{ label: `@${vod.username}`, href: `/@${vod.username}` }] : []), { label: moment ? moment.title : (vod.title || 'Stream recording') }],
             ...(ownOnly || vod.is_recording ? {} : {
                 jsonLd: videoLd({ base, path: watchPath, item: vod, title: vod.title || 'Stream recording', description: about, chapterList: mems }),
                 image: thumbVariant(vod.thumbnail_url) || undefined, ogType: 'video.other',
@@ -2509,6 +2523,7 @@ ${more || ''}
             styles: ['kit.css', 'thread.css', 'thread-inline.css'],
             description: moment ? (moment.excerpt ? `${moment.title}: ${moment.excerpt}` : moment.title) : (clip.ai_overview || factualDescription('clip', clip)),
             canonical: moment ? `${base}${watchPath}${watchPath.includes('?') ? '&' : '?'}t=${moment.start}` : `${base}${watchPath}`,
+            crumbs: [{ label: 'Home', href: '/' }, ...(clip.source_streamer_username ? [{ label: `@${clip.source_streamer_username}`, href: `/@${clip.source_streamer_username}` }] : []), { label: moment ? moment.title : (clip.title || 'Clip') }],
             ...(ownOnly || aiClip || finalUnlisted ? {} : {
                 // Clip parts (M47) are held: a clip's chapters are borrowed from its source, so
                 // publishing them as parts needs ONE revision proving clip and source visibility
@@ -3538,6 +3553,12 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
                 { title: 'Start here', links: [{ title: SITE_NAME, url: `${base}/` }] },
                 { title: 'Latest recordings', links: links(vodItems, 'vod') },
                 { title: 'Latest clips', links: links(clipItems, 'clip') },
+                { title: 'Elsewhere on OpenVibe', links: [
+                    { title: 'Go live free from your browser on OpenVibe.Live', url: 'https://openvibe.live/', note: 'free live streaming with or without OBS: browser and phone streaming, free RTMP for OBS; every stream is recorded and lands here as a VOD or clip' },
+                    { title: 'Free chat rooms and group chat on OpenVibe.Chat', url: 'https://openvibe.chat/', note: 'the global chat room, servers with voice channels, group chats and calls under the same OpenVibe account' },
+                    { title: 'Public media library on OpenVibe.Media', url: 'https://openvibe.media/', note: 'where the bytes behind these watch pages are stored and served, with transcripts and timelines' },
+                    { title: 'Your files, shared on your terms', url: config.baseUrl, note: 'the private drive on the same account: upload files, share links you can revoke, back up a folder' },
+                ] },
             ],
             // llmstxt.org's "## Optional": what an agent may skip when it needs a shorter context.
             optional: [
