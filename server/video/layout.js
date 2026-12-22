@@ -64,6 +64,17 @@ function renderPage(o) {
     const crumbs = (o.crumbs || []).length
         ? html`<nav class="crumbs" aria-label="Breadcrumbs">${o.crumbs.map((c, i) => html`${i ? ' / ' : ''}${c.href ? html`<a href="${c.href}">${c.label}</a>` : c.label}`)}</nav>`
         : '';
+    // An indexable page that already shows crumbs also carries them as BreadcrumbList JSON-LD —
+    // whether or not the page sent JSON-LD of its own — unless it sent its own breadcrumbs.
+    // A noindex page never gets structured breadcrumbs.
+    const jsonLdNodes = (() => {
+        if (!o.index || !(o.crumbs || []).length) return o.jsonLd;
+        const nodes = [].concat(o.jsonLd || []);
+        if (nodes.some((n) => n && n['@type'] === 'BreadcrumbList')) return o.jsonLd;
+        const base = String(o.baseUrl || '').replace(/\/+$/, '');
+        const absUrl = (href) => (/^https?:\/\//i.test(href) ? href : `${base}${href.startsWith('/') ? '' : '/'}${href}`);
+        return [...nodes, seo.jsonLd.breadcrumbs(o.crumbs.map((c) => ({ name: String(c.label), url: c.href ? absUrl(c.href) : canonical })))];
+    })();
     const feedLinks = [
         seo.feedLinkTags({ rss: '/feed.xml', title: `${SITE_NAME}: newest videos (RSS)` }),
         seo.feedLinkTags({ atom: '/feed.atom', title: `${SITE_NAME}: newest videos (Atom)` }),
@@ -96,7 +107,7 @@ ${render(o.body)}
         description: o.description || `${SITE_NAME} — ${TAGLINE}`,
         canonical,
         robots: o.noindex ? 'noindex' : (o.index ? 'index, follow' : 'noindex, nofollow'),
-        ...(o.jsonLd ? { jsonLd: oneGraph(o.jsonLd) } : {}),
+        ...(jsonLdNodes ? { jsonLd: oneGraph(jsonLdNodes) } : {}),
         ...(o.image ? { image: o.image, imageAlt: title } : {}),
         ...(o.ogType ? { type: o.ogType } : {}),
         home: '/',

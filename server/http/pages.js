@@ -388,6 +388,10 @@ ${folder ? html`<input type="hidden" name="folder" value="${folder.id}">` : ''}
         const usage = await drive.usage(owner);
         const binCount = await drive.binCount(owner);
         const shareDefault = await sharing.defaultAudience(owner, 'download');
+        // Plan 83: "apply to all my existing files" acts on every file at once, so it shows only when there is one, as on
+        // Pics and Video. usage.files counts what sharing.applyDefault('download') walks (not binned, not deleted), across
+        // every folder: an empty folder still offers it, a drive with only binned files or Pics/Video items does not.
+        const applyAll = usage.files > 0 ? html`<label><input type="checkbox" name="apply" value="1"> Apply to all my existing files</label>` : '';
         const title = q ? `“${q}”` : folder ? folder.name : 'My files';
         const empty = !files.length && !folders.length;
         const publicViewFiles = await publicFileViews(ownFiles);
@@ -404,7 +408,7 @@ ${folder ? html`<input type="hidden" name="folder" value="${folder.id}">` : ''}
 <div class="dr-new-panel" role="group" aria-label="Add to ${folder ? folder.name : 'My files'}">
 <p class="dr-new-title">Add to <b>${folder ? folder.name : 'My files'}</b></p>
 ${uploadForm(folder, shareDefault)}
-<form method="post" action="/files/share-default"><label>New files <select name="audience"><option value="public"${shareDefault === 'public' ? raw(' selected') : ''}>Everyone</option><option value="link"${shareDefault === 'link' ? raw(' selected') : ''}>Anyone with the link</option><option value="people"${shareDefault === 'people' ? raw(' selected') : ''}>Specific people</option><option value="private"${shareDefault === 'private' ? raw(' selected') : ''}>Only me</option></select></label><label><input type="checkbox" name="apply" value="1"> Apply to all my existing files</label><button class="ovk-btn ovk-btn--quiet" type="submit">Save default</button></form>
+<form method="post" action="/files/share-default"><label>New files <select name="audience"><option value="public"${shareDefault === 'public' ? raw(' selected') : ''}>Everyone</option><option value="link"${shareDefault === 'link' ? raw(' selected') : ''}>Anyone with the link</option><option value="people"${shareDefault === 'people' ? raw(' selected') : ''}>Specific people</option><option value="private"${shareDefault === 'private' ? raw(' selected') : ''}>Only me</option></select></label>${applyAll}<button class="ovk-btn ovk-btn--quiet" type="submit">Save default</button></form>
 ${folderForm(folder)}
 <a class="dr-new-row" href="/sync">${ui.icon('sync')}<span><b>Back up a folder</b><small>Keep a folder on your computer copied here</small></span></a>
 </div></details>
