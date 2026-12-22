@@ -455,7 +455,8 @@
             if (!el) return;
             if (chaptersOverlayNow()) {
                 if (!el.hasAttribute('data-ov-scroll')) el.setAttribute('data-ov-scroll', 'overlay end');
-                if (window.OpenVibeScroll) window.OpenVibeScroll.scan(el.closest('.ovv-watch') || el);
+                // attach, not scan: since Shared 4.490 a scan leaves a list alone that was detached on purpose (below, at phone width).
+                if (window.OpenVibeScroll) window.OpenVibeScroll.attach(el);
             } else {
                 const jump = el.querySelector(':scope > .ovs-end');
                 const jumpHadFocus = jump && document.activeElement === jump;
