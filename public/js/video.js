@@ -430,21 +430,280 @@
         });
     }
 
+    // Shared scrollbars (chat-overhaul §4): the companion lists are this page's scrollers — overlay
+    // thumb plus jump-to-end on the long ones (R1220-0803-1). Guarded: ov-scroll.js arrives with the
+    // kit's default loader (openvibe-shared #918 in flight); until then the lists keep native bars.
+    function companionScroll() {
+        // Chapters only get the overlay while their list is the scroller: at ≤1000px/coarse
+        // video.css lets the list grow visible and the page scrolls instead, so a pinned Jump
+        // would be clipped with nothing to scroll (review round on #762). Re-evaluated live on
+        // width/pointer changes: detaching also drops the attribute, or ov-scroll's own
+        // mutation scan would re-attach it at phone widths.
+        const mq = typeof window.matchMedia === 'function' ? window.matchMedia('(max-width: 1000px), (pointer: coarse)') : null;
+        const chaptersOverlayNow = function () { return !mq || !mq.matches; };
+        document.querySelectorAll('.ovv-watch .ovv-tp-body').forEach(function (el) {
+            if (!chaptersOverlayNow() && el.classList.contains('ovv-chapter-list')) return;
+            if (!el.hasAttribute('data-ov-scroll')) el.setAttribute('data-ov-scroll', 'overlay end');
+        });
+        if (window.OpenVibeScroll) window.OpenVibeScroll.scan(document.querySelector('.ovv-watch') || document);
+        const applyChapters = function () {
+            const el = document.querySelector('.ovv-watch .ovv-chapter-list');
+            if (!el) return;
+            if (chaptersOverlayNow()) {
+                if (!el.hasAttribute('data-ov-scroll')) el.setAttribute('data-ov-scroll', 'overlay end');
+                if (window.OpenVibeScroll) window.OpenVibeScroll.scan(el.closest('.ovv-watch') || el);
+            } else {
+                const jump = el.querySelector(':scope > .ovs-end');
+                const jumpHadFocus = jump && document.activeElement === jump;
+                if (window.OpenVibeScroll) window.OpenVibeScroll.detach(el);
+                el.removeAttribute('data-ov-scroll');
+                // Chapter links survive the change; only replace focus lost with a removed Jump.
+                if (jumpHadFocus && !jump.isConnected && document.activeElement === document.body) {
+                    if (el.tabIndex < 0) el.tabIndex = -1;
+                    el.focus({ preventScroll: true });
+                }
+            }
+        };
+        if (mq && typeof mq.addEventListener === 'function') mq.addEventListener('change', applyChapters);
+        else if (mq && mq.addListener) mq.addListener(applyChapters);
+        // The Jump button is opacity-0 whenever the list is at its end, but stays tabbable;
+        // keep its tab stop in step with .ovs-away here until Shared syncs it inside place()
+        // (then this observer can go).
+        document.querySelectorAll('.ovv-watch .ovv-tp-body').forEach(function (el) {
+            if (el.dataset.ovJumpTabSync) return;
+            el.dataset.ovJumpTabSync = '1';
+            const syncJump = function () {
+                const j = el.querySelector('.ovs-end');
+                if (!j) return;
+                const away = el.classList.contains('ovs-away');
+                j.tabIndex = away ? 0 : -1;
+                // Keyboard activation sends the list to its end and hides the Jump under the
+                // focus: park focus on the scroller itself (review round on #762).
+                if (!away && document.activeElement === j) {
+                    if (el.tabIndex < 0) el.tabIndex = -1;
+                    el.focus({ preventScroll: true });
+                }
+            };
+            syncJump();
+            if (typeof MutationObserver === 'function') new MutationObserver(syncJump).observe(el, { attributes: true, attributeFilter: ['class'] });
+            el.addEventListener('scroll', syncJump, { passive: true });
+        });
+    }
+
     // Links that open a folded panel on this page (More → Manage), and the same for an address that names one.
-    function openers() {
-        const open = function (id) {
+    function openers(restored) {
+        const open = function (id, skipFocus) {
             const d = document.getElementById(id);
             if (!d || d.tagName !== 'DETAILS') return false;
             d.open = true;
             d.scrollIntoView({ block: 'start', behavior: 'smooth' });
-            const first = d.querySelector('input, textarea, select');
-            if (first) setTimeout(function () { first.focus({ preventScroll: true }); }, 300);
+            const first = Array.prototype.find.call(d.querySelectorAll('input, textarea, select'), function (el) {
+                return el.type !== 'hidden' && !el.disabled && !el.hidden;
+            });
+            if (first && !skipFocus) {
+                // The keyboard or pointer may move focus before the panel's delayed focus (Tab into Delete, Escape
+                // restoring its summary, moving focus away, or a direct-link #manage load where the body owned
+                // focus): only move focus when nothing has taken it since this open.
+                const owner = document.activeElement;
+                let moved = false;
+                const track = function () { if (document.activeElement !== owner) moved = true; };
+                document.addEventListener('focusin', track, true);
+                setTimeout(function () {
+                    document.removeEventListener('focusin', track, true);
+                    if (!d.open || moved || document.activeElement !== owner) return;
+                    first.focus({ preventScroll: true });
+                }, 300);
+            }
             return true;
         };
         document.querySelectorAll('[data-ovv-open]').forEach(function (a) {
             a.addEventListener('click', function (e) { if (open(a.getAttribute('data-ovv-open'))) e.preventDefault(); });
         });
-        if (window.location.hash.length > 1) open(window.location.hash.slice(1));
+        if (window.location.hash.length > 1) {
+            const id = window.location.hash.slice(1);
+            open(id, restored && id === 'manage');
+        }
+    }
+
+    // A processing upload refresh keeps only its signed-in editor's unsaved work. A form submission
+    // is not a save: wait for the matching response and clear just the fields that response confirms.
+    function manageDrafts() {
+        if (typeof document.getElementById !== 'function') return false;
+        const d = document.getElementById('manage');
+        const scope = d && d.getAttribute('data-ovv-draft-scope');
+        if (!scope) return false;
+        let store;
+        try { store = window.sessionStorage; } catch (e) { return false; }
+        const key = 'ovv-manage-draft:v3:' + scope;
+        const controls = Array.from(d.querySelectorAll('input, textarea, select'));
+        const editable = function (el) {
+            return el.name && !el.disabled && !['hidden', 'submit', 'button', 'reset', 'file', 'image'].includes(el.type);
+        };
+        const action = (form) => form ? form.getAttribute('action') || '' : '';
+        const checked = (el) => el.type === 'radio' || el.type === 'checkbox';
+        const fieldKey = (el) => JSON.stringify([action(el.form), el.name, el.type, checked(el) ? el.value : '']);
+        const revision = controls.find((el) => el.type === 'hidden' && el.name === 'aud_rev');
+        const serverRevision = revision && revision.value;
+        // Upload renders either visibility radios or the Specific people select. Draft the
+        // audience as one setting, independent of which widget the next response renders.
+        const audienceFields = revision ? controls.filter((el) => editable(el) && el.form === revision.form
+            && (el.name === 'visibility' || el.name === 'audience')) : [];
+        const audienceKey = audienceFields.length ? JSON.stringify([action(revision.form), 'audience']) : null;
+        const audienceValue = (value) => value === 'unlisted' ? 'link' : value;
+        const activeAudience = () => audienceFields.find((el) => !checked(el) || el.checked);
+        const audience = () => activeAudience() ? audienceValue(activeAudience().value) : null;
+        const serverAudience = audience();
+        const audienceDraft = (value) => ({ key: audienceKey, name: 'audience', value });
+        const previousAudience = (key) => {
+            if (!audienceKey || !key || key === audienceKey) return null;
+            try {
+                const [url, name, type, option] = JSON.parse(key);
+                if (url === action(revision.form) && (name === 'visibility' || name === 'audience')) return { type, option };
+            } catch (e) { /* ignore unrecognized draft keys */ }
+            return null;
+        };
+        // v3 drafts already in this tab may have saved an unchecked/checked pair or a raw select value.
+        const normalizeFields = (draft) => (Array.isArray(draft) ? draft : []).flatMap((f) => {
+            if (!f || typeof f.key !== 'string') return [];
+            const old = previousAudience(f.key);
+            if (!old) return [f];
+            if (old.type === 'radio' && f.value !== true) return [];
+            return [audienceDraft(audienceValue(old.type === 'radio' ? old.option : f.value))];
+        });
+        const fields = new Map(controls.filter((el) => editable(el) && !audienceFields.includes(el)).map((el) => [fieldKey(el), el]));
+        const value = (el) => checked(el) ? el.checked : el.value;
+        const baseline = new Map(Array.from(fields, ([k, el]) => [k, value(el)]));
+        const summary = d.querySelector(':scope > summary');
+        const editor = document.querySelector('.ovv-ownerbar .ovv-btn--edit[data-ovv-open="manage"]');
+        const remove = document.querySelector('.ovv-deleter > summary');
+        const buttons = Array.from(d.querySelectorAll('form button[type="submit"]'));
+        const sameButton = (el, f) => action(el.form) === f.action && el.textContent.trim() === f.label;
+        const focusState = function () {
+            const el = document.activeElement;
+            if (!el || el === document.body) return null;
+            if (audienceFields.includes(el)) return { field: audienceKey };
+            if (fields.get(fieldKey(el)) === el) {
+                return { field: fieldKey(el), start: el.selectionStart, end: el.selectionEnd, direction: el.selectionDirection };
+            }
+            if (el === remove || (remove && remove.parentElement.contains(el))) return { remove: true };
+            if (el === summary) return { summary: true };
+            if (el === editor) return { editor: true };
+            if (buttons.includes(el)) return { action: action(el.form), label: el.textContent.trim() };
+            return el.id ? { id: el.id } : null;
+        };
+        const changes = () => {
+            const draft = Array.from(fields, ([k, el]) => ({ key: k, name: el.name, value: value(el) }))
+                .filter((f) => baseline.get(f.key) !== f.value);
+            const selected = audience();
+            if (selected !== null && selected !== serverAudience) draft.push(audienceDraft(selected));
+            return draft;
+        };
+        const hasAudienceDraft = (draft) => draft.some((f) => f.key === audienceKey);
+        let pending = [];
+        const save = function () {
+            if (!d.open) return;
+            const draft = changes();
+            // Metadata and chapter edits never own the audience revision. Reverting an audience edit
+            // also lets the next edit start from the current server revision without another reload.
+            if (revision && !hasAudienceDraft(draft)) revision.value = serverRevision;
+            try {
+                store.setItem(key, JSON.stringify({ open: true, fields: draft, focus: focusState(),
+                    revision: revision && revision.value, pending }));
+            } catch (e) { /* storage unavailable */ }
+        };
+        let data;
+        try { data = JSON.parse(store.getItem(key) || 'null'); } catch (e) { /* unavailable or malformed */ }
+        // A fresh explicit #manage link still gets its normal focus if there is no unsaved work.
+        // A reload, address change without that explicit opener, or return from a save keeps the working focus.
+        const navigation = window.performance.getEntriesByType('navigation')[0];
+        const explicitOpen = window.location.hash === '#manage' && navigation && navigation.type === 'navigate';
+        const restored = data && data.open === true && (!explicitOpen || (Array.isArray(data.fields) && data.fields.length));
+        if (restored) {
+            let draft = normalizeFields(data.fields);
+            pending = Array.isArray(data.pending) ? data.pending.slice(-4)
+                .filter((s) => s && typeof s.id === 'string').map((s) => ({ id: s.id, fields: normalizeFields(s.fields) })) : [];
+            const url = new URL(window.location.href);
+            const id = url.searchParams.get('ovv_saved');
+            const names = (url.searchParams.get('ovv_fields') || '').split(',');
+            const sent = id && pending.find((s) => s.id === id);
+            if (sent) {
+                draft = draft.filter((f) => !(names.includes(f.name) || (f.key === audienceKey && names.includes('visibility')))
+                    || !sent.fields.some((s) => s.key === f.key && s.value === f.value));
+                pending = pending.filter((s) => s !== sent);
+            }
+            if (id) {
+                url.searchParams.delete('ovv_saved');
+                url.searchParams.delete('ovv_fields');
+                window.history.replaceState(window.history.state, '', url);
+            }
+            for (const f of draft) {
+                if (f.key === audienceKey) {
+                    for (const el of audienceFields) {
+                        if (el.type === 'radio' && audienceValue(el.value) === f.value) el.checked = true;
+                        else if (el.options) {
+                            const option = Array.from(el.options).find((o) => audienceValue(o.value) === f.value && !o.disabled);
+                            if (option) el.value = option.value;
+                        }
+                    }
+                    continue;
+                }
+                const el = fields.get(f.key);
+                if (!el) continue;
+                if (checked(el)) el.checked = f.value === true;
+                else el.value = String(f.value);
+            }
+            // Compare against this response's baseline after applying the draft. An unrelated edit or
+            // an audience already confirmed by the server must not bring back an old revision.
+            if (revision && typeof data.revision === 'string' && hasAudienceDraft(changes())) revision.value = data.revision;
+            d.open = true;
+            const f = data.focus;
+            const unrelatedAnchor = window.location.hash && window.location.hash !== '#manage';
+            if (f && !unrelatedAnchor && (document.activeElement === document.body || document.activeElement === document.documentElement)) {
+                const el = f.field ? ((f.field === audienceKey || previousAudience(f.field)) ? activeAudience() : fields.get(f.field))
+                    : f.remove ? remove : f.summary ? summary : f.editor ? editor
+                    : f.id ? document.getElementById(f.id) : buttons.find((b) => sameButton(b, f));
+                if (el && !el.disabled && el.getClientRects().length) {
+                    el.focus({ preventScroll: true });
+                    if (typeof el.setSelectionRange === 'function' && typeof f.start === 'number' && typeof f.end === 'number') {
+                        el.setSelectionRange(f.start, f.end, f.direction || 'none');
+                    }
+                }
+            }
+        }
+        d.addEventListener('toggle', function () {
+            if (d.open) save();
+            else {
+                pending = [];
+                try { store.removeItem(key); } catch (e) { /* storage unavailable */ }
+            }
+        });
+        document.addEventListener('focusin', save);
+        for (const event of ['input', 'change', 'keyup', 'mouseup', 'select']) d.addEventListener(event, save);
+        document.addEventListener('selectionchange', function () {
+            const el = document.activeElement;
+            if (el && fields.get(fieldKey(el)) === el) save();
+        });
+        window.addEventListener('pagehide', save);
+        d.addEventListener('submit', function (event) {
+            const form = event.target;
+            const sent = changes().filter((f) => (f.key === audienceKey ? revision : fields.get(f.key)).form === form);
+            if (sent.length && window.crypto && window.crypto.getRandomValues) {
+                const id = Array.from(window.crypto.getRandomValues(new Uint8Array(16)),
+                    (n) => n.toString(16).padStart(2, '0')).join('');
+                let receipt = form.querySelector('input[name="ovv_draft_id"]');
+                if (!receipt) {
+                    receipt = document.createElement('input');
+                    receipt.type = 'hidden';
+                    receipt.name = 'ovv_draft_id';
+                    form.appendChild(receipt);
+                }
+                receipt.value = id;
+                pending = pending.slice(-3).concat({ id, fields: sent });
+            }
+            save();
+        });
+        if (restored) save();
+        return Boolean(restored);
     }
 
     // The transcript follows the video (the line being said is marked and kept in view inside its panel, unless the
@@ -469,6 +728,10 @@
                     if (hit) shown++;
                 });
                 if (empty) empty.hidden = shown > 0;
+                // Filtering changes the overflow, but ov-scroll only watches scroll/resize/childList;
+                // re-measure so the rail and Jump follow (a filtered-to-fit list drops both).
+                const h = window.OpenVibeScroll && window.OpenVibeScroll.handleOf(body);
+                if (h) h.update();
             });
         }
         if (!video) return;
@@ -513,7 +776,8 @@
         copyButtons();
         moreTab();
         tabs();
-        openers();
+        companionScroll();
+        openers(manageDrafts());
 
         const video = document.querySelector('video[data-ovv-video]');
         transcript(video);

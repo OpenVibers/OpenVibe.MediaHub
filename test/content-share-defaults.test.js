@@ -200,6 +200,20 @@ const { boot, check, done } = require('./helpers/boot');
 
             // Fresh token: the authoritative write lands with every hook.
             const fresh = await readyVideo();
+            // An unchanged valid selection submits normally but must not perform an audience write.
+            const sameToken = await formToken(fresh);
+            const realSharingUpdate = t.ctx.sharing.update;
+            let writes = 0;
+            t.ctx.sharing.update = async (...a) => { writes++; return realSharingUpdate(...a); };
+            try {
+                const result = await managePost(`/u/${fresh.id}/manage`, owner, { title: 'Same audience', visibility: 'public', aud_rev: sameToken });
+                assert.strictEqual(result.status, 303, result.text.slice(0, 300));
+                assert.ok(!String(result.headers.location).includes('aud=stale'));
+                assert.strictEqual(writes, 0, 'an unchanged selection never invokes the sharing update');
+                assert.strictEqual(await formToken(fresh), sameToken, 'an unchanged selection keeps the revision');
+                assert.strictEqual((await t.ctx.videoUploads.byId(fresh.id)).title, 'Same audience');
+            } finally { t.ctx.sharing.update = realSharingUpdate; }
+
             const okPost = await managePost(`/u/${fresh.id}/manage`, owner, { title: 'Fresh Title', audience: 'private', aud_rev: await formToken(fresh) });
             assert.strictEqual(okPost.status, 303, okPost.text.slice(0, 300));
             assert.ok(!String(okPost.headers.location).includes('aud=stale'), 'a current revision saves cleanly');
@@ -219,10 +233,16 @@ const { boot, check, done } = require('./helpers/boot');
             // the Sharing update; the write loses and the metadata-first split holds.
             const raced = await readyVideo();
             const raceToken = await formToken(raced);
-            const realSharingUpdate = t.ctx.sharing.update;
-            t.ctx.sharing.update = async (...a) => { await t.ctx.sharing.setAudience({ subject: owner.subject }, 'video', raced.id, 'private'); return realSharingUpdate(...a); };
+            writes = 0;
+            t.ctx.sharing.update = async (...a) => {
+                writes++;
+                await t.ctx.sharing.setAudience({ subject: owner.subject }, 'video', raced.id, 'private');
+                return realSharingUpdate(...a);
+            };
             try {
-                const racePost = await managePost(`/u/${raced.id}/manage`, owner, { title: 'Race Title', visibility: 'public', aud_rev: raceToken });
+                const racePost = await managePost(`/u/${raced.id}/manage`, owner, { title: 'Race Title', visibility: 'unlisted', aud_rev: raceToken });
+                assert.strictEqual(racePost.status, 303, racePost.text.slice(0, 300));
+                assert.strictEqual(writes, 1, 'a real change reaches the atomic audience write');
                 assert.ok(String(racePost.headers.location).includes('aud=stale'), 'a lost revision race reports stale');
             } finally { t.ctx.sharing.update = realSharingUpdate; }
             assert.strictEqual((await share('video', raced.id)).audience, 'private', 'the racing flip stands; the stale write did not land');
