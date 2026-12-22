@@ -291,6 +291,9 @@ a.ovv-channel-name:hover { text-decoration: underline; }
   .ovv-dl-format { min-height: 36px; padding: 4px 13px; font-size: .82rem; }
   .ovv-dl-hint { display: none; }
 }
+/* The phone sheet sits above the app bar like the other sheets (the shared navbar sets --ovnav-appbar-h): from 8 px
+   off the bottom, its last row (Everything, ZIP) was behind the bar and could not be tapped. */
+@media (max-width: 600px) { .ovv-dl-menu { bottom: calc(8px + var(--ovnav-appbar-h, 0px)); max-height: calc(82dvh - var(--ovnav-appbar-h, 0px)); } }
 
 /* Playlists */
 .ovv-save { position: relative; }
