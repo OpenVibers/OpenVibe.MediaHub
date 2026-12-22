@@ -17,6 +17,7 @@ const ovServe = require('openvibe-shared/serve');
 const shell = require('openvibe-shared/shell');
 const cache = require('openvibe-shared/cache-policy');
 const seo = require('openvibe-shared/seo');
+const { isTwinPath } = require('./agent-pages');
 const { html, raw, esc, render } = require('../render/html');
 const { markAttr } = require('../render/name-mark');
 
@@ -40,13 +41,9 @@ const asset = (rel) => `/${rel}?v=${assetVersion(rel)}`;
 const CAM_KIT_SRI = 'sha384-kl3F2X7Nsbid7Ono8Hgl02mz3pe7rFZdcLwl3CxzLbrsTStW2bYUrnhsAYKQKaSM';   // Cam #295 (12-11): the kit that answers an empty device list with no camera API
 const CAM_KIT_URL = 'https://openvibe.cam/embed/cam-kit.js?v=kl3F2X7Nsbid';
 
-// The pages with a Markdown twin (openvibe-shared/agent-layer): the home and the watch pages of a
-// recording and a clip. The others (search, categories, an account's playlists) have none.
-const TWIN_PATH_RE = /^\/(?:v|c)\/\d+$/;
-function hasTwin(path) {
-    const p = String(path || '/').split('?')[0].replace(/\/+$/, '') || '/';
-    return p === '/' || p === '/docs' || TWIN_PATH_RE.test(p);
-}
+// The pages with a Markdown twin (openvibe-shared/agent-layer): the home, API docs and every watch page, including
+// /watch?v=<id> (with ?t= for a moment). agent-pages.js owns the one path predicate; this shell only names the twin.
+const hasTwin = isTwinPath;
 
 /** o: title, description, body (html), config, path, index, noindex, viewer, private, crumbs [{label, href}], scripts [rel],
  *     player (true: the network's video player, openvibe-shared player.js/css, on video[data-ov-player]),
@@ -162,12 +159,13 @@ const GUEST_HTML = 'public, max-age=0, must-revalidate';
 function send(res, status, o) {
     if (!res.get('Cache-Control')) res.set('Cache-Control', o.cache || (o.private ? cache.htmlHeaders({ private: true }) : GUEST_HTML));
     res.set('Vary', 'Host');
-    // A page with a twin names it in the Link header, the same way the twin names the page.
+    // A page with a twin names it in the Link header, the same way the twin names the page. Use the page's own
+    // canonical (a /watch?v=<id> page and its ?t= moment carry their query), not just the URL path.
     if (hasTwin(o.path)) {
-        const canonical = `${String(o.baseUrl).replace(/\/+$/, '')}${String(o.path || '/').split('?')[0]}`;
+        const canonical = o.canonical || `${String(o.baseUrl || '').replace(/\/+$/, '')}${String(o.path || '/').split('?')[0]}`;
         res.set('Link', seo.linkHeaderTags(canonical, '/llms.txt').header);
     }
     res.status(status).type('html').send(renderPage(o));
 }
 
-module.exports = { renderPage, send, asset, assetVersion, SITE_NAME, TAGLINE, raw, html };
+module.exports = { renderPage, send, asset, assetVersion, SITE_NAME, TAGLINE, raw, html, hasTwin };

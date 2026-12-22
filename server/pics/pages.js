@@ -74,9 +74,7 @@ const FILE_CACHE = 'public, max-age=600, s-maxage=60';
 const cacheFor = (row) => (row.state === 'active' && (row.audience === 'public' || row.audience === 'link' || row.audience === undefined) ? FILE_CACHE : 'private, no-store');
 const KIND = { jpg: 'JPEG', png: 'PNG', gif: 'GIF', webp: 'WebP', avif: 'AVIF' };
 
-// The one home summary: the home route's meta/JSON-LD, the llms.txt summary and
-// the layout fallback (identical literal in layout.js, pinned by test) serve this.
-const DESCRIPTION = 'Upload a picture and get a link to share or embed anywhere: albums, any size or format, and location and camera details removed from every picture.';
+const { DESCRIPTION } = require('./summary');
 
 function createPicsRoutes(ctx) {
     const { config, s, media, log } = ctx;
