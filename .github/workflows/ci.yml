@@ -15,8 +15,8 @@ jobs:
       # OV_SKIP_BROWSER=1: the shared lane runs no browser; the chrome lane below owns the proof.
       test: 'export OV_SKIP_BROWSER=1; eval "$(node_modules/openvibe-sdk/scripts/test-services.sh up)" && npm test && npm run test:pg'
   # The browser lane (re-check 17:49): installs Playwright's core driver (no browser download;
-  # it drives the runner's system Chrome) and runs the clip-form, timeline and companion-scroll Chrome proofs for
-  # real, with OV_REQUIRE_BROWSER=1 so they exit nonzero (not skipped) if driver or Chrome is missing.
+  # it drives the runner's system Chrome) and runs the clip-form, timeline, companion-scroll, owner-title-row and
+  # VOD picture-in-picture Chrome proofs for real, with OV_REQUIRE_BROWSER=1 so they exit nonzero (not skipped) if driver or Chrome is missing.
   chrome:
     runs-on: ubuntu-latest
     steps:
@@ -29,11 +29,14 @@ jobs:
       - run: OV_REQUIRE_BROWSER=1 node test/clip-form-chrome.test.js
       - run: OV_REQUIRE_BROWSER=1 node test/video-timeline-chrome.test.js
       - run: OV_REQUIRE_BROWSER=1 node test/watch-companion-scroll.test.js
+      - run: OV_REQUIRE_BROWSER=1 node test/watch-chapters-phone.test.js
+      - run: OV_REQUIRE_BROWSER=1 node test/watch-chapters-nojs-real.test.js
       - run: OV_REQUIRE_BROWSER=1 node test/watch-player-unpin-phone.test.js
       - run: OV_REQUIRE_BROWSER=1 node test/narrow-overflow.test.js
       - run: OV_REQUIRE_BROWSER=1 node test/watch-timeline-fold-chrome.test.js
       - run: OV_REQUIRE_BROWSER=1 node test/watch-owner-title-row-chrome.test.js
       - run: OV_REQUIRE_BROWSER=1 node test/video-download-targets-chrome.test.js
+      - run: OV_REQUIRE_BROWSER=1 node test/vod-pip-chrome.test.js
   # Secret scan (gitleaks) and dependency audit, shared by every OpenVibers repo (Track Q).
   security:
     uses: OpenVibers/OpenVibe.Shared/.github/workflows/security.yml@0584043496d2b737dc667380b1bf2f700aaafcda
