@@ -2,6 +2,8 @@
 /**
  * Plan 83 (PLATFORM-04): an empty Pics gallery offers no bulk action that has nothing to act on, while a full one keeps
  * it and it still works. The bulk action is "Apply to all my existing pictures / albums" under the sharing defaults.
+ * It shows when the bulk action has a target: an active picture, as sharing.applyDefault counts them, not hidden or
+ * removed ones.
  */
 const assert = require('assert');
 const http = require('http');
@@ -44,6 +46,36 @@ const { boot, check, done } = require('./helpers/boot');
             assert.ok(albums.text.includes('New albums start as <select'), 'the default for new albums stays');
             assert.ok(!albums.text.includes('Apply to all my existing albums'));
             assert.ok(!applyBox.test(albums.text));
+        });
+        await check('a gallery of only hidden or removed pictures offers no apply-to-all; one active picture brings it back', async () => {
+            const owner = t.network.addUser('pics-held');
+            const upload = async (n) => {
+                const buffer = await sharp({ create: { width: 16, height: 16, channels: 3, background: { r: 9, g: n * 50, b: 30 } } }).png().toBuffer();
+                const out = await t.ctx.pics.upload({ requester: requester(owner) }, { buffer, name: `held-${n}.png` }, { audience: 'public' });
+                assert.strictEqual(out.ok, true, JSON.stringify(out));
+                return out.image.id;
+            };
+            const setState = (id, state) => t.ctx.s.db.exec('UPDATE pics_images SET state = $2 WHERE id = $1', [id, state]);
+            const held = await upload(1);
+            await setState(held, 'hidden');
+            let mine = await request('/mine', owner);
+            assert.strictEqual(mine.status, 200, mine.text.slice(0, 200));
+            assert.ok(mine.text.includes('1 picture ·'), 'the quota line still counts the hidden picture');
+            assert.ok(mine.text.includes('New pictures start as <select'), 'the default for new pictures stays');
+            assert.ok(!applyBox.test(mine.text), 'hidden only: nothing for apply-to-all to change');
+            await setState(held, 'removed');
+            mine = await request('/mine', owner);
+            assert.ok(mine.text.includes('New pictures start as <select'));
+            assert.ok(!applyBox.test(mine.text), 'removed only: nothing for apply-to-all to change');
+            await setState(held, 'hidden');
+            const active = await upload(2);
+            mine = await request('/mine', owner);
+            assert.ok(mine.text.includes('Apply to all my existing pictures') && applyBox.test(mine.text), 'mixed: the active picture is a target');
+            const saved = await request('/mine/share-default', owner, { audience: 'private', apply: '1' });
+            assert.strictEqual(saved.status, 303, saved.text.slice(0, 200));
+            assert.strictEqual((await t.ctx.sharing.shareOf('picture', active)).audience, 'private', 'the active picture follows');
+            const heldShare = await t.ctx.sharing.shareOf('picture', held);
+            assert.ok(!heldShare || heldShare.audience !== 'private', 'the hidden picture is not a target of the bulk action');
         });
         await check('a full gallery offers apply-to-all, and it changes every existing picture', async () => {
             const ids = [];

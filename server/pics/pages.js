@@ -773,9 +773,11 @@ ${pics.REASONS.map((r) => html`<label class="ovp-radio"><input type="radio" name
         const pictureDefault = await sharing.defaultAudience(owner, 'picture');
         // UI note #115 (12-08): this default sat right under the upload's own choice, both reading Everyone. It is the
         // starting point for later uploads, so it comes after your pictures, under its own heading.
-        // Plan 83: "apply to all my existing pictures" acts on every picture at once, so it shows only when there is one
-        // (as Your videos does); an empty gallery keeps just the default for new uploads.
-        const applyAll = use.images > 0 ? html`<label><input type="checkbox" name="apply" value="1"> Apply to all my existing pictures</label>` : '';
+        // Plan 83: "apply to all my existing pictures" acts on every active picture at once, so it shows only when there
+        // is one (as Your videos does). It counts what sharing.applyDefault would change, not the quota's count: a gallery
+        // of only hidden or removed pictures keeps just the default for new uploads, as an empty one does.
+        const applyTargets = await store.activeCountOf(s, owner);
+        const applyAll = applyTargets > 0 ? html`<label><input type="checkbox" name="apply" value="1"> Apply to all my existing pictures</label>` : '';
         const defaultsBlock = html`<section class="ovp-defaults" aria-labelledby="ovp-defaults-h"><h2 id="ovp-defaults-h">Sharing for new pictures</h2>
 <p class="muted">Each upload starts with this. Change one picture's sharing on its own page.</p>
 <form class="ovp-form" method="post" action="/mine/share-default"><label>New pictures start as <select name="audience">${audienceOptions(pictureDefault)}</select></label>${applyAll}<button class="ovp-btn" type="submit">Save default</button></form></section>`;
