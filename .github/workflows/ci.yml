@@ -29,6 +29,8 @@ jobs:
       - run: OV_REQUIRE_BROWSER=1 node test/clip-form-chrome.test.js
       - run: OV_REQUIRE_BROWSER=1 node test/video-timeline-chrome.test.js
       - run: OV_REQUIRE_BROWSER=1 node test/watch-companion-scroll.test.js
+      - run: OV_REQUIRE_BROWSER=1 node test/watch-chapters-phone.test.js
+      - run: OV_REQUIRE_BROWSER=1 node test/watch-chapters-nojs-real.test.js
       - run: OV_REQUIRE_BROWSER=1 node test/watch-player-unpin-phone.test.js
       - run: OV_REQUIRE_BROWSER=1 node test/narrow-overflow.test.js
       - run: OV_REQUIRE_BROWSER=1 node test/watch-timeline-fold-chrome.test.js

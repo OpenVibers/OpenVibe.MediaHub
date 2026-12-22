@@ -804,6 +804,11 @@ html[data-ov-motion=off] .ovv-stat:hover{transform: none}
   .ovv-tp-body { overscroll-behavior-y: auto; }
   .ovv-chapter-list, .ovv-chapters ol { max-height: none; overflow: visible; }
   .ovv-transcript-body, .ovv-chat-body { max-height: min(60vh, 26rem); max-height: min(60svh, 26rem); }
+  /* #762/#763: the caps further down (the pinned player's fixed height, the upload's max-height) and, without
+     JavaScript (every panel shown, no --tabs), the 22rem per-panel cap above clipped a long chapter list. While the
+     chapters panel shows, the companion grows with it; chat and transcript keep the bounded boxes on the line above. */
+  .ovv-watch .ovv-companion:has(.ovv-tp:not([hidden]) > .ovv-chapter-list) { height: auto; max-height: none; overflow: visible; }
+  .ovv-companion:not(.ovv-companion--tabs) .ovv-tp-body.ovv-chapter-list { max-height: none; }
 }
 /* A sign-in prompt: the sentence, then the button under it (phone sweep, 2026-11-01). */
 .notice.signin-prompt { display: grid; gap: 12px; justify-items: start; }
