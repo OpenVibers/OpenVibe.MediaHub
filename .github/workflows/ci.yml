@@ -31,6 +31,7 @@ jobs:
       - run: OV_REQUIRE_BROWSER=1 node test/watch-companion-scroll.test.js
       - run: OV_REQUIRE_BROWSER=1 node test/watch-player-unpin-phone.test.js
       - run: OV_REQUIRE_BROWSER=1 node test/narrow-overflow.test.js
+      - run: OV_REQUIRE_BROWSER=1 node test/watch-timeline-fold-chrome.test.js
       - run: OV_REQUIRE_BROWSER=1 node test/watch-owner-title-row-chrome.test.js
   # Secret scan (gitleaks) and dependency audit, shared by every OpenVibers repo (Track Q).
   security:
