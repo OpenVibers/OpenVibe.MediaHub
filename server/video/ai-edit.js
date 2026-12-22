@@ -424,13 +424,15 @@ function createAiEdit({ s, media, config, fetchImpl = globalThis.fetch, log = co
                     // plan-ai-activity-1217: one counts-only ai.activity event for a public ready upload whose
                     // AI analysis just landed (never private/members work; no title, words, owner or media id).
                     if (events && await announcementProof(ai.upload_id, db)) {
-                        {
+                        try {
                             await events.emit({
                                 event_type: 'ai.activity', version: 1,
                                 actor: { type: 'service', id: 'media-hub' }, subject: { type: 'video', id: String(ai.upload_id) },
                                 visibility: 'internal', priority: 'low',
                                 payload: { kind: 'ai_run', site: 'media', at: new Date(Math.floor(s.now() / 60000) * 60000).toISOString(), counts: { actions: 1 }, actor: null },
                             });
+                        } catch (eventErr) {
+                            log.warn(`[OpenVibe.Video] could not queue ai.activity for ${ai.upload_id}:`, eventErr.message);
                         }
                     }
                     return saved;
