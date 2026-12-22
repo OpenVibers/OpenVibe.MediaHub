@@ -8,6 +8,7 @@
  */
 const assert = require('assert');
 const http = require('http');
+const crypto = require('crypto');
 const { boot, check, done } = require('./helpers/boot');
 let liveFeedSlowMs = 0;   // the fake Live's content feed answers this late while set (the sitemap's stale answer)
 let feedExtra = false;    // add non-public items to the list answers for the feed exclusion check
@@ -133,7 +134,35 @@ function startLive() {
         agent104FirstAt: 2, vod101Private: false, vod101Unlisted: false, vod101Visibility: null, vod101UpdatedAt: null, vod101Revision: null,
         clip201Unlisted: false, clip210Unlisted: false, clip210VodId: 0,
         clip201Visibility: null, clip201Window: null, clip201Gone: false, clip201Title: null, clip201Detached: false, clip201AltVersion: false,
-        clip201AltHls: false, clip201AltTranscript: false, clip201Start: null, freshUnsupported: false, warmCache: false, warm: new Map(),
+        clip201AltHls: false, clip201AltTranscript: false, clip201Start: null, clip201Revision: null, freshUnsupported: false, warmCache: false, warm: new Map(),
+    };
+    // Clip 201's detail as Live presents it now. Its source_revision is the CLIP stamp
+    // (Live #1544): bound to the clip id, its source, its exact window and the source's
+    // own stamp, so it differs from the VOD's stamp and moves with any of them, as Live's
+    // does. setClip201Revision overrides it ('' = Live answered unstamped).
+    const clip201Now = () => {
+        const clip = {
+            ...publicClip,
+            ...(state.clip201Visibility ? { visibility: state.clip201Visibility } : {}),
+            ...(state.clip201Unlisted ? { visibility: 'unlisted' } : {}),
+            ...(state.clip201Start ? { start_time: state.clip201Start } : {}),
+            ...(state.clip201Window ? { start_time: state.clip201Window[0], end_time: state.clip201Window[1] } : {}),
+            ...(state.clip201Title ? { title: state.clip201Title } : {}),
+            ...(state.clip201VodId ? { vod_id: state.clip201VodId } : {}),
+            ...(state.clip201Thumb ? { thumbnail_url: state.clip201Thumb } : {}),
+            ...(state.clip201Auto ? { auto_generated: true } : {}),
+            ...(state.clip201WatchId ? { watch_id: state.clip201WatchId } : {}),
+            ...(state.clip201Detached ? { vod_id: null } : {}),
+            ...(state.clip201AltVersion ? { playback_url: 'https://openvibe.media/c/201-alt', file_url: 'https://openvibe.media/c/201-alt.mp4', hls_url: 'https://openvibe.media/o/med_201alt/master.m3u8' } : {}),
+            ...(state.clip201AltHls ? { hls_url: 'https://openvibe.media/o/med_201new/master.m3u8' } : {}),
+            ...(state.clip201ObjectId ? { object_id: state.clip201ObjectId } : {}),
+            ...(state.clip201AltTranscript ? { ai_transcript_json: [{ start: 4, end: 8, text: 'CURRENT-TEXT' }] } : {}),
+        };
+        if (state.clip201Revision === '') return clip;
+        clip.source_revision = state.clip201Revision != null ? state.clip201Revision
+            : crypto.createHash('sha256').update(JSON.stringify(['clip', clip.id, clip.vod_id, clip.start_time, clip.end_time,
+                state.vod101Revision != null ? state.vod101Revision : 'a'.repeat(64)])).digest('hex');
+        return clip;
     };
     const feedClip = () => (state.clipFeedThumb ? { ...clipListItem, thumbnail_url: state.clipFeedThumb } : clipListItem);
     const server = http.createServer(async (req, res) => {
@@ -294,23 +323,7 @@ function startLive() {
         if (clipDetail) {
             if (clipDetail[1] === '201') {
                 if (state.clip201Gone) return json(404, { error: 'not found' });
-                return json(200, { clip: {
-                    ...publicClip,
-                    ...(state.clip201Visibility ? { visibility: state.clip201Visibility } : {}),
-                    ...(state.clip201Unlisted ? { visibility: 'unlisted' } : {}),
-                    ...(state.clip201Start ? { start_time: state.clip201Start } : {}),
-                    ...(state.clip201Window ? { start_time: state.clip201Window[0], end_time: state.clip201Window[1] } : {}),
-                    ...(state.clip201Title ? { title: state.clip201Title } : {}),
-                    ...(state.clip201VodId ? { vod_id: state.clip201VodId } : {}),
-                    ...(state.clip201Thumb ? { thumbnail_url: state.clip201Thumb } : {}),
-                    ...(state.clip201Auto ? { auto_generated: true } : {}),
-                    ...(state.clip201WatchId ? { watch_id: state.clip201WatchId } : {}),
-                    ...(state.clip201Detached ? { vod_id: null } : {}),
-                    ...(state.clip201AltVersion ? { playback_url: 'https://openvibe.media/c/201-alt', file_url: 'https://openvibe.media/c/201-alt.mp4', hls_url: 'https://openvibe.media/o/med_201alt/master.m3u8' } : {}),
-                    ...(state.clip201AltHls ? { hls_url: 'https://openvibe.media/o/med_201new/master.m3u8' } : {}),
-                    ...(state.clip201ObjectId ? { object_id: state.clip201ObjectId } : {}),
-                    ...(state.clip201AltTranscript ? { ai_transcript_json: [{ start: 4, end: 8, text: 'CURRENT-TEXT' }] } : {}),
-                } });
+                return json(200, { clip: clip201Now() });
             }
             if (clipDetail[1] === '210') return json(200, { clip: { ...publicClip, id: 210, vod_id: 6025, title: 'Across the join', start_time: 600, end_time: 750, duration_seconds: 150, ...(state.clip210Unlisted ? { visibility: 'unlisted' } : {}), ...(state.clip210VodId ? { vod_id: state.clip210VodId } : {}) } });
             if (clipDetail[1] === '212') return json(200, { clip: { ...publicClip, id: 212, vod_id: 6027, title: 'Across a skipped part', start_time: 50, end_time: 250, duration_seconds: 200 } });
@@ -368,6 +381,8 @@ function startLive() {
             setClip201Unlisted: (v) => { state.clip201Unlisted = v; },
             setClip201VodId: (v) => { state.clip201VodId = v; },
             setClip201Start: (v) => { state.clip201Start = v; },
+            setClip201Revision: (v) => { state.clip201Revision = v; },
+            clip201Stamp: () => clip201Now().source_revision || null,
             setFreshUnsupported: (v) => { state.freshUnsupported = v; },
             setVod101Visibility: (v) => { state.vod101Visibility = v; },
             setVod101Thumb: (v) => { state.vod101Thumb = v; },
@@ -1826,6 +1841,12 @@ function countOccurrences(haystack, needle) {
             content_hash: 'x', owner_subject: 'user:clipper', filename: 'clip201.webm', created_at: '2026-10-12T10:00:00.000Z',
         });
         t.media.seedClipCaptions(201, 'es', 'WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nHola a todos\n');
+        // The track was generated against the CLIP stamp (Live #1546 -> AI -> Media's header),
+        // which is not the source recording's stamp.
+        const clipStamp = live.clip201Stamp();
+        const vodStamp = 'a'.repeat(64);
+        assert.ok(/^[0-9a-f]{64}$/.test(clipStamp) && clipStamp !== vodStamp, 'the fixture gives the clip and its VOD different stamps');
+        t.media.seedClipCaptionRev(201, 'es', clipStamp);
         const realLangs = t.ctx.videoAi && t.ctx.videoAi.objectCaptionLangs;
         t.ctx.videoAi = t.ctx.videoAi || {};
         t.ctx.videoAi.objectCaptionLangs = async (objectId) => {
@@ -1896,17 +1917,49 @@ function countOccurrences(haystack, needle) {
             } finally { t.ctx.media.clipCaptionsTrack = realClipText; live.setVod101Revision(null); }
             assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 200, 'revision stable again: the translation serves');
             // Stale track revision (00:49): entry and final reads agree with each other,
-            // but the DELIVERED track proves an older source revision -- refuse it.
+            // but the DELIVERED track proves an older clip revision -- refuse it.
             t.media.seedClipCaptionRev(201, 'es', 'c'.repeat(64));
-            assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 404, 'a track generated against an older source revision does not serve');
-            t.media.seedClipCaptionRev(201, 'es', 'a'.repeat(64));
-            assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 200, 'track revision matches the entry source again: serves');
+            assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 404, 'a track generated against an older clip revision does not serve');
+            // Only the CLIP stamp is accepted: a track stamped with the source recording's
+            // (VOD) stamp proves nothing about this clip's window and never serves.
+            t.media.seedClipCaptionRev(201, 'es', vodStamp);
+            assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 404, 'a track carrying the VOD stamp is refused');
+            t.media.seedClipCaptionRev(201, 'es', clipStamp);
+            assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 200, 'a track carrying the clip stamp serves');
             t.media.seedClipCaptionRev(201, 'es', '');
             assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 404, 'a track with no generation stamp never serves (missing stays off)');
-            t.media.seedClipCaptionRev(201, 'es', null);
+            t.media.seedClipCaptionRev(201, 'es', clipStamp);
+            // The clip stamp is required on the fresh clip reads too. Same source, same
+            // window, both public: only the clip's stamp moves during the fetch (Live #1546:
+            // a same-window clip-object replacement) -- the bytes in hand do not serve.
+            t.ctx.media.clipCaptionsTrack = async (...a) => { live.setClip201Revision('e'.repeat(64)); return realClipText(...a); };
+            try {
+                assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 404, 'clip stamp moved during the fetch: refused');
+            } finally { t.ctx.media.clipCaptionsTrack = realClipText; live.setClip201Revision(null); }
+            // A fresh read stamped with the VOD's value instead of the clip's is not a match either.
+            t.ctx.media.clipCaptionsTrack = async (...a) => { live.setClip201Revision(vodStamp); return realClipText(...a); };
+            try {
+                assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 404, 'the final clip read must present the clip stamp, not the VOD stamp');
+            } finally { t.ctx.media.clipCaptionsTrack = realClipText; live.setClip201Revision(null); }
+            // Live answers the clip unstamped (its proof timed out): no track, translation or source.
+            live.setClip201Revision('');
+            try {
+                assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 404, 'an unstamped clip read approves no translation');
+                assert.strictEqual((await getVideo('/c/201/captions.vtt')).status, 404, 'an unstamped clip read approves no source track');
+            } finally { live.setClip201Revision(null); }
+            // Unstamped mid-fetch: the entry read was stamped, the final one is not.
+            t.ctx.media.clipCaptionsTrack = async (...a) => { live.setClip201Revision(''); return realClipText(...a); };
+            try {
+                assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 404, 'final clip read unstamped: refused');
+            } finally { t.ctx.media.clipCaptionsTrack = realClipText; live.setClip201Revision(null); }
+            // The source recording's own stamp is not the binding (the clip stamp carries
+            // it): an unstamped VOD read leaves the clip-stamped track to the access checks.
             live.setVod101Revision('');
-            assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 404, 'a source read with no current revision cannot approve any track');
-            live.setVod101Revision(null);
+            live.setClip201Revision(clipStamp);
+            try {
+                assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 200, 'VOD unstamped, clip stamped: the clip stamp decides');
+            } finally { live.setClip201Revision(null); live.setVod101Revision(null); }
+            assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 200, 'stamps back to normal: the translation serves');
             // No freshness proof on the decision reads (01:09): a Live that ignores
             // ?fresh=1 answers without the proof header -- tracks are refused outright
             // (anonymous and owner alike) until corrected Live #1509 is deployed.

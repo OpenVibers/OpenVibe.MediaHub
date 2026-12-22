@@ -40,7 +40,7 @@ async function startMedia({ maxSingle = 256 * 1024 * 1024 } = {}) {
     const deleted = [];
     const vods = new Map();        // OpenVibe.Video uploads: id → { id, title, visibility, user_id, bytes, types, status }
     const clipCaptions = new Map(); // "clipId|lang" → WebVTT text (seeded by tests)
-    const clipCaptionRevs = new Map(); // "clipId|lang" → source-revision stamp the track proves (00:49)
+    const clipCaptionRevs = new Map(); // "clipId|lang" → the clip stamp the track was generated against (x-ov-caption-rev)
     const captions = new Map();    // "v6026|es" → WebVTT text (seeded by tests)
     const vodCaptions = new Map(); // "vodId|lang" → WebVTT text (seeded by tests)
     const deletedVods = [];
@@ -121,7 +121,10 @@ async function startMedia({ maxSingle = 256 * 1024 * 1024 } = {}) {
             if (capMatch[1] === 'c') {
                 const text = clipCaptions.get(`${capMatch[2]}|${lang}`);
                 if (text) {
-                    res.writeHead(200, { 'Content-Type': 'text/vtt; charset=utf-8', 'x-ov-caption-rev': clipCaptionRevs.get(`${capMatch[2]}|${lang}`) ?? 'a'.repeat(64) });
+                    // No default stamp: a track carries x-ov-caption-rev only when a test seeds
+                    // the clip stamp it was generated against (Media sends none for unstamped).
+                    const rev = clipCaptionRevs.get(`${capMatch[2]}|${lang}`);
+                    res.writeHead(200, { 'Content-Type': 'text/vtt; charset=utf-8', ...(rev ? { 'x-ov-caption-rev': rev } : {}) });
                     return res.end(text);
                 }
             }

@@ -2003,17 +2003,23 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
      *  from a non-public source only while they may still read that source themselves.
      *  Cacheable (revalidating, never fresh) only for an anonymous read of a clip and source
      *  that are both public right now; every other served track is private, no-store. */
-    /** The revision a track fetch is bound to: the clip's source, Live's source_revision
-     *  for it (the content hash from the generation snapshot's detail read) and its
-     *  playback window, as read when the bytes were fetched. The final decision must
-     *  approve THIS revision -- a clip re-pointed or trimmed during the fetch, or a track
-     *  generated against an older source revision, must not ship. */
+    /** The revision a track fetch is bound to: the clip's source, its playback window and
+     *  the CLIP's own stamp -- Live's clip detail source_revision (Live #1544), bound to
+     *  the clip id, its exact window, the verified clip object and the source recording's
+     *  verified revision. It is never the source recording's (VOD) stamp: a VOD stamp says
+     *  nothing about which clip window produced a track. The final decision must approve
+     *  THIS revision -- a clip re-pointed, trimmed or replaced during the fetch, or a track
+     *  generated against an older clip revision, must not ship. */
+    const clipRevisionOf = (clip) => (clip && typeof clip.source_revision === 'string' && /^[0-9a-f]{64}$/.test(clip.source_revision) ? clip.source_revision : null);
     const clipExpectOf = (clip) => {
         const w = clipWindowOf(clip);
-        return { vodId: clip && clip.vod_id, updatedAt: (clip && clip.updated_at) || null, start: w ? w.start : null, stop: w ? w.stop : null };
+        return { vodId: clip && clip.vod_id, updatedAt: (clip && clip.updated_at) || null, start: w ? w.start : null, stop: w ? w.stop : null, clipRevision: clipRevisionOf(clip) };
     };
     const clipBound = (clip, expect) => {
-        if (!expect || !clip) return true;
+        if (!expect || !clip) return false;
+        // The fresh clip read must present the very clip stamp the entry read did: an
+        // unstamped answer, or any other stamp, approves nothing.
+        if (!expect.clipRevision || clipRevisionOf(clip) !== expect.clipRevision) return false;
         if (Number(clip.vod_id) !== Number(expect.vodId)) return false;
         if (expect.updatedAt != null && String(clip.updated_at || '') !== String(expect.updatedAt)) return false;
         if (expect.start == null) return true;
@@ -2030,20 +2036,20 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
             const d = await live.currentVod(Number(vodId)).catch(() => null);
             return d && d.vod && d.vod.visibility === 'public' ? { vod: d.vod, proof: d._freshProof === true } : null;
         };
-        // Exact source revision (00:36): the source row the bytes were fetched against must
-        // still be the source row now -- its updated-at stamp proves no edit (chapters,
-        // transcript, trim) landed mid-fetch. Skipped only when the entry read carried none.
-        const sourceRevisionOk = (vod) => Boolean(expect && expect.sourceRevision && vod && typeof vod.source_revision === 'string' && vod.source_revision === expect.sourceRevision);
+        // Revision binding is the clip stamp's job (clipBound): it already carries the
+        // source recording's verified revision, so a source edit mid-fetch moves it. The
+        // source reads below are current-ACCESS checks only (public now, or the viewer's
+        // own fresh view), each on its own fresh-proven response.
         if (signedIn(req)) {
             const ownClip = await ownView(req, res, 'clip', id).catch(() => null);
             // Proof on the exact responses (01:09): the owner read and the source read must
             // each carry their own freshness proof -- a client-wide marker proves neither.
             if (ownClip && ownClip.clip && clipBound(ownClip.clip, expect) && ownClip._freshProof === true) {
                 const srcPublic = await srcVodOf(ownClip.clip.vod_id);
-                let srcOk = Boolean(srcPublic && srcPublic.proof && sourceRevisionOk(srcPublic.vod));
+                let srcOk = Boolean(srcPublic && srcPublic.proof);
                 if (!srcOk && ownClip.clip.vod_id) {
                     const srcOwn = await ownView(req, res, 'vod', String(ownClip.clip.vod_id)).catch(() => null);
-                    srcOk = Boolean(srcOwn && srcOwn.vod && srcOwn._freshProof === true && sourceRevisionOk(srcOwn.vod));
+                    srcOk = Boolean(srcOwn && srcOwn.vod && srcOwn._freshProof === true);
                 }
                 return { serve: srcOk, cacheable: false };
             }
@@ -2052,10 +2058,10 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         const clip = again && again.clip;
         if (!clip || clip.visibility !== 'public' || !live.isId(String(clip.vod_id)) || !clipBound(clip, expect) || again._freshProof !== true) return { serve: false, cacheable: false };
         const srcPublic = await srcVodOf(clip.vod_id);
-        if (srcPublic && srcPublic.proof && sourceRevisionOk(srcPublic.vod)) return { serve: true, cacheable: !signedIn(req) };
+        if (srcPublic && srcPublic.proof) return { serve: true, cacheable: !signedIn(req) };
         if (signedIn(req)) {
             const srcOwn = await ownView(req, res, 'vod', String(clip.vod_id)).catch(() => null);
-            if (srcOwn && srcOwn.vod && srcOwn._freshProof === true && sourceRevisionOk(srcOwn.vod)) return { serve: true, cacheable: false };
+            if (srcOwn && srcOwn.vod && srcOwn._freshProof === true) return { serve: true, cacheable: false };
         }
         return { serve: false, cacheable: false };
     }
@@ -2077,15 +2083,16 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         // The source owner passes the entry gate too (22:03): their own authorized view of
         // the recording counts as source authority, never shared-cached.
         let sourceRead = sourcePublic;
-        let sourceVod0 = sourceData && sourceData.vod;
         if (!sourceRead && signedIn(req) && data.clip.vod_id) {
             const srcOwn0 = await ownView(req, res, 'vod', String(data.clip.vod_id)).catch(() => null);
             sourceRead = Boolean(srcOwn0 && srcOwn0.vod);
-            if (sourceRead) sourceVod0 = srcOwn0.vod;
         }
         if (!ownerRead && !(data.clip.visibility === 'public' && sourceRead)) return notFoundVtt(req, res);
-        // The revision this request's bytes are bound to (00:25 clip binding + 00:36 source proof).
-        const expect = { ...clipExpectOf(data.clip), sourceRevision: (sourceVod0 && sourceVod0.source_revision) || null };
+        // The revision this request's bytes are bound to: the clip's own stamp from this
+        // fresh clip read (Live #1544). Unstamped (Live's proof timed out, or a Live without
+        // #1544) serves no track at all -- missing stays off.
+        const expect = clipExpectOf(data.clip);
+        if (!expect.clipRevision) return notFoundVtt(req, res);
         // A translation language proxies Media's stored clip track (M36); the source language
         // (or no ask) serves Live's clip transcript below. Unknown languages 404 — a track is
         // never relabelled, and an invalid tag is rejected, not answered with source text.
@@ -2099,11 +2106,11 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
                 if (!entries.some((e) => e.lang === reqLang) || !ctx.media || !ctx.media.clipCaptionsTrack) return notFoundVtt(req, res);
                 const track = await ctx.media.clipCaptionsTrack(id, reqLang, await viewerTokenFor(req, res));
                 if (!track || !track.text) return notFoundVtt(req, res);
-                // The delivered track must carry its own source-revision proof (00:49):
-                // matching metadata reads prove nothing about which revision produced
-                // these bytes. Missing entry stamp, missing track revision, or a stale
-                // one (track generated before the entry source edit) refuses delivery.
-                if (!expect.sourceRevision || track.revision == null || String(track.revision) !== String(expect.sourceRevision)) return notFoundVtt(req, res);
+                // The delivered track must carry the CLIP stamp it was generated against
+                // (Live #1546 captures it; AI stores it; Media sends it as x-ov-caption-rev):
+                // the source recording's stamp, a missing stamp, or an older clip stamp
+                // (another window, object or source revision) refuses delivery.
+                if (track.revision == null || String(track.revision) !== expect.clipRevision) return notFoundVtt(req, res);
                 const text = track.text;
                 const decided = await clipTrackDecision(req, res, id, expect);
                 return decided.serve ? sendVtt(res, text, !decided.cacheable) : notFoundVtt(req, res);
