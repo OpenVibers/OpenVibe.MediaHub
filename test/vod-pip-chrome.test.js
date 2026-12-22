@@ -8,7 +8,11 @@
  *     (the PIP's own page normally, the current recording page while swapped);
  *   - Close while swapped restores the host source, time, poster, captions, playback intent and resumes buffered play;
  *   - a dismissed camera stays dismissed across later spans while another camera remains available;
- *   - a span whose VOD is missing says so once, quietly, and draws no PIP.
+ *   - a span whose VOD is missing says so once, quietly, and draws no PIP;
+ *   - a 9:16 camera over a 390 px phone's 16:9 player keeps a card wide enough for Open (a desktop keeps its shape);
+ *   - with video.js's own loader on native HLS, closing a swapped camera restores a file-only host served from an
+ *     origin without CORS headers (the camera's playlist fallback and CORS mode do not stay behind);
+ *   - closing a swapped camera while the host is slower than the 4 s metadata wait still opens it at the mapped second.
  *
  *   node test/vod-pip-chrome.test.js
  *   PLAYWRIGHT_PATH=/path/to/playwright CHROME_BIN=/usr/bin/google-chrome node test/vod-pip-chrome.test.js
@@ -55,25 +59,52 @@ const REPEAT = [
     { vod_id: 802, file: '/pip.webm', hls: null, from: 3.2, to: 4.6, offset: 0.2, x: 0.2, y: 0.2, w: 0.3, muted: false, title: 'Second camera', href: '/v/802' },
     { ...PIP, from: 5.0, to: 5.9, offset: 0.8, title: 'Robot camera' },
 ];
+const PORTRAIT = { ...PIP, vod_id: 804, file: '/pip-portrait.webm', title: 'Portrait camera', href: '/v/804' };
+// A camera with a playlist: the test browser is told it plays HLS natively, and the "playlist" is the camera's WebM
+// at another address, so video.js's native branch (CORS mode + fallback to the file) runs for real.
+const HLS_CAMERA = { ...PIP, vod_id: 803, hls: '/pip.webm?playlist=1', title: 'HLS camera', href: '/v/803' };
 const mapped = (main) => PIP.offset + (main - PIP.from);
 
-const pageHtml = (pips) => `<!doctype html><html lang="en" data-theme-mode="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>VOD PiP test</title>
+// video.js's own source loader (attachSource with its seek/loadScript helpers), as the watch page runs it.
+const videoJs = fs.readFileSync(path.join(root, 'public', 'js', 'video.js'), 'utf8');
+const fnOf = (name) => {
+    const m = new RegExp(`function ${name}\\([^)]*\\) \\{[\\s\\S]*?\\n {4}\\}\\n`).exec(videoJs);
+    assert.ok(m, name + '() is in video.js');
+    return m[0];
+};
+const realLoader = `(function () { const can = HTMLMediaElement.prototype.canPlayType; HTMLMediaElement.prototype.canPlayType = function (t) { return /mpegurl/i.test(t) ? 'maybe' : can.call(this, t); }; })();
+${fnOf('seek')}${fnOf('loadScript')}${fnOf('attachSource')}
+window.attachCalls = 0;
+attachSource(document.getElementById('main')).then(function () {
+    window.api = VodPip.attach(document.getElementById('main'), { attachSource: function (v) { window.attachCalls += 1; return attachSource(v); } });
+});`;
+const stubLoader = `window.attachCalls = 0;
+function attachSource(video) { window.attachCalls += 1; if (window.loaderHook) window.loaderHook(video); return Promise.resolve('file'); }
+window.api = VodPip.attach(document.getElementById('main'), { attachSource: attachSource });`;
+let crossBase = '';   // the same files from another origin, which sends no CORS headers (a file edge)
+
+const pageHtml = (pips, o = {}) => `<!doctype html><html lang="en" data-theme-mode="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>VOD PiP test</title>
 <link rel="stylesheet" href="/css/app.css"><link rel="stylesheet" href="/css/video.css"><link rel="stylesheet" href="/ov-float.css"><link rel="stylesheet" href="/ov-float-ui.css">
 <style>body{margin:0;background:var(--bg-primary,#111);color:var(--text-primary,#eee)}.ovv-player-wrap{width:100%;max-width:1100px;margin:0 auto}</style></head>
-<body><div class="ovv-watch ovv-watch--vod"><div class="ovv-col ovv-col--main"><div class="ovv-stage"><div class="ovv-player-wrap"><video id="main" class="ovv-player" data-ov-player data-ovv-video poster="/poster.svg" playsinline preload="metadata" src="/main.webm"><track kind="captions" label="Transcript" src="/captions.vtt" default></video><script type="application/json" data-ovv-pips>${JSON.stringify(pips).replace(/</g, '\\u003c')}</script><div class="ovv-timelinebar"></div></div></div><div class="ovv-head"><h1>Host recording</h1></div></div></div>
+<body><div class="ovv-watch ovv-watch--vod"><div class="ovv-col ovv-col--main"><div class="ovv-stage"><div class="ovv-player-wrap"><video id="main" class="ovv-player" data-ov-player data-ovv-video poster="/poster.svg" playsinline preload="metadata" src="${o.mainSrc || '/main.webm'}"><track kind="captions" label="Transcript" src="/captions.vtt" default></video><script type="application/json" data-ovv-pips>${JSON.stringify(pips).replace(/</g, '\\u003c')}</script><div class="ovv-timelinebar"></div></div></div><div class="ovv-head"><h1>Host recording</h1></div></div></div>
 <script src="/ov-float.js"></script><script src="/ov-float-ui.js"></script><script src="/vod-pip.js"></script>
 <script>
-window.attachCalls = 0;
-function attachSource(video) { window.attachCalls += 1; return Promise.resolve('file'); }
-window.api = VodPip.attach(document.getElementById('main'), { attachSource: attachSource });
+${o.loader || stubLoader}
 </script></body></html>`;
 
 let watchHits = 0;
 let destinationHits = 0;
-const server = http.createServer((req, res) => {
+// A slow host: while on, requests for the host recording's ?slow address wait until release() (a connection slower
+// than 4 s; a fresh address, so Chrome's media cache cannot answer it from the floating view's copy).
+let holdMain = false;
+const held = [];
+const release = () => { holdMain = false; held.splice(0).forEach((go) => go()); };
+const VIDEOS = { '/main.webm': 'vod-main.webm', '/pip.webm': 'vod-pip.webm', '/pip-portrait.webm': 'vod-pip-portrait.webm' };
+const handler = (req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
-    if (url.pathname === '/main.webm' || url.pathname === '/pip.webm') {
-        const data = fixture(url.pathname === '/main.webm' ? 'vod-main.webm' : 'vod-pip.webm');
+    if (holdMain && url.pathname === '/main.webm' && url.searchParams.has('slow')) { held.push(() => handler(req, res)); return; }
+    if (VIDEOS[url.pathname]) {
+        const data = fixture(VIDEOS[url.pathname]);
         const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
         if (range) {
             const start = range[1] ? Number(range[1]) : 0;
@@ -120,7 +151,10 @@ const server = http.createServer((req, res) => {
     if (url.pathname === '/watch') {
         watchHits += 1;
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-        res.end(pageHtml(url.searchParams.get('case') === 'repeat' ? REPEAT : [PIP, MISSING]));
+        const which = url.searchParams.get('case');
+        if (which === 'portrait') res.end(pageHtml([PORTRAIT]));
+        else if (which === 'hls') res.end(pageHtml([HLS_CAMERA], { mainSrc: crossBase + '/main.webm', loader: realLoader }));
+        else res.end(pageHtml(which === 'repeat' ? REPEAT : [PIP, MISSING]));
         return;
     }
     if (url.pathname.startsWith('/v/')) {
@@ -133,7 +167,9 @@ const server = http.createServer((req, res) => {
     watchHits += 1;
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
     res.end(pageHtml([PIP, MISSING]));
-});
+};
+const server = http.createServer(handler);
+const crossServer = http.createServer(handler);
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const sample = (page) => page.evaluate(() => {
@@ -150,7 +186,9 @@ const sample = (page) => page.evaluate(() => {
 
 (async () => {
     await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
+    await new Promise((ok) => crossServer.listen(0, '127.0.0.1', ok));
     const base = `http://127.0.0.1:${server.address().port}`;
+    crossBase = `http://127.0.0.1:${crossServer.address().port}`;
     const browser = await playwright.chromium.launch({
         executablePath: chrome,
         headless: true,
@@ -315,6 +353,105 @@ const sample = (page) => page.evaluate(() => {
             await ctx.close();
         }
 
+        // ── a 9:16 camera on a 390 px phone keeps Open: the card stays wide enough for the compact chrome (the
+        //    camera is letterboxed in it); a desktop keeps the camera's own shape ──────────────────────────────
+        for (const width of [390, 1280]) {
+            const { ctx, page } = await browserPage(width, width <= 390 ? 844 : 900, { hasTouch: width <= 390 });
+            try {
+                await gotoWatch(page, 'paper', '?v=42&case=portrait');
+                await playAt(page, 1.5);
+                await waitBox(page);
+                await page.evaluate(() => document.getElementById('main').pause());
+                await page.waitForFunction(() => { const v = document.querySelector('.ovv-pip video'); return v.videoWidth === 90 && v.videoHeight === 160 && document.getElementById('main').paused; }, null, { timeout: 4000 });
+                const f = await page.evaluate(() => {
+                    const box = document.querySelector('.ovv-pip');
+                    const r = box.getBoundingClientRect();
+                    const fr = document.getElementById('main').parentNode.getBoundingClientRect();
+                    const open = box.querySelector('[data-ovfu="open"]');
+                    const o = open.getBoundingClientRect();
+                    return {
+                        frame: { w: Math.round(fr.width), h: Math.round(fr.height) }, box: { w: r.width, h: r.height, top: r.top - fr.top, bottom: r.bottom - fr.top },
+                        open: { visible: !!o.width && getComputedStyle(open).display !== 'none' && !open.classList.contains('is-dropped'), w: Math.round(o.width), inBox: o.left >= r.left - 1 && o.right <= r.right + 1 && o.top >= r.top - 1 && o.bottom <= r.bottom + 1 },
+                        fit: getComputedStyle(box.querySelector('video')).objectFit, overflow: Math.max(document.documentElement.scrollWidth - innerWidth, 0),
+                    };
+                });
+                const key = `portrait ${width}: ` + JSON.stringify(f);
+                assert.equal(f.fit, 'contain', key + ' the camera is shown whole');
+                assert.equal(f.overflow, 0, key);
+                if (width <= 390) {
+                    assert.ok(f.box.w >= 247.5, 'a portrait camera keeps a card wide enough for the compact chrome on a phone: ' + key);
+                    assert.ok(f.box.top >= -1 && f.box.bottom <= f.frame.h + 1, 'and the card stays inside the player: ' + key);
+                    assert.ok(f.open.visible && f.open.w === 44 && f.open.inBox, 'Open (the camera\u2019s source link) stays on a phone: ' + key);
+                } else {
+                    assert.ok(Math.abs(f.box.w / f.box.h - 9 / 16) < 0.03, 'a desktop card keeps the camera\u2019s own 9:16 shape: ' + key);
+                }
+            } finally {
+                await ctx.close();
+            }
+        }
+
+        // ── native HLS with video.js's own loader: closing a swapped camera brings back a file-only host whose edge
+        //    sends no CORS headers (the camera's CORS mode and its fallback to the camera file do not stay behind) ──
+        {
+            const { ctx, page } = await browserPage(900, 620);
+            try {
+                const hostSrc = crossBase + '/main.webm';
+                await gotoWatch(page, 'vibe', '?v=42&case=hls');
+                await page.waitForFunction(() => !!window.api, null, { timeout: 4000 });
+                await playAt(page, 1.5);
+                await waitBox(page);
+                assert.equal(await page.evaluate(() => document.querySelector('.ovv-pip video').getAttribute('src')), '/pip.webm?playlist=1', 'the camera plays its playlist (native HLS branch)');
+                await pressControl(page, '.ovv-pip-swap');
+                await page.waitForFunction(() => (document.getElementById('main').getAttribute('src') || '').endsWith('/pip.webm?playlist=1') && document.querySelector('.ovv-pip').classList.contains('is-swapped'), null, { timeout: 8000 });
+                await page.waitForFunction((src) => { const v = document.querySelector('.ovv-pip video'); return v.getAttribute('src') !== '/pip.webm?playlist=1' && (v.readyState >= 1 || !!v.error || v.getAttribute('src') !== src); }, hostSrc, { timeout: 8000 });
+                const boxed = await page.evaluate(() => { const v = document.querySelector('.ovv-pip video'); return { src: v.getAttribute('src'), crossorigin: v.getAttribute('crossorigin'), error: v.error && v.error.code, ready: v.readyState }; });
+                assert.deepEqual({ src: boxed.src, crossorigin: boxed.crossorigin, error: boxed.error }, { src: hostSrc, crossorigin: null, error: null }, 'swapped: the floating view plays the file-only host without CORS mode ' + JSON.stringify(boxed));
+                await pressControl(page, '.ovv-pip [data-ovfu="close"]');
+                await page.waitForFunction(() => document.querySelector('.ovv-pip').hidden && window.api.items[0].open.href === '/v/803', null, { timeout: 8000 });
+                await page.waitForFunction(() => { const m = document.getElementById('main'); return m.readyState >= 1 || !!m.error; }, null, { timeout: 8000 });
+                const restored = await page.evaluate(() => { const m = document.getElementById('main'); return { src: m.getAttribute('src'), crossorigin: m.getAttribute('crossorigin'), error: m.error && m.error.code, ready: m.readyState >= 1 }; });
+                assert.deepEqual(restored, { src: hostSrc, crossorigin: null, error: null, ready: true }, 'closing the swapped HLS camera restores the file-only host, never the dismissed camera');
+                assert.equal(await page.evaluate(() => [...document.querySelectorAll('.ovv-pip')].every((b) => b.hidden)), true, 'and the camera stays dismissed');
+            } finally {
+                await ctx.close();
+            }
+        }
+
+        // ── a host slower than the 4 s metadata wait: closing the swapped camera still opens it at the mapped second ──
+        {
+            const { ctx, page } = await browserPage(900, 620);
+            try {
+                await gotoWatch(page, 'vibe', '?v=42');
+                await playAt(page, 3.4);
+                await waitBox(page);
+                await pressControl(page, '.ovv-pip-swap');
+                await page.waitForFunction(() => (document.getElementById('main').getAttribute('src') || '').endsWith('/pip.webm') && document.querySelector('.ovv-pip').classList.contains('is-swapped') && document.getElementById('main').readyState >= 1, null, { timeout: 8000 });
+                await page.evaluate(() => document.getElementById('main').pause());
+                await page.waitForFunction(() => document.getElementById('main').paused, null, { timeout: 4000 });
+                const cameraAt = await page.evaluate(() => document.getElementById('main').currentTime);
+                const hostAt = cameraAt - PIP.offset + PIP.from;
+                assert.ok(hostAt > 2, 'swapped well into the recording (' + hostAt + ')');
+                holdMain = true;
+                // The host's loader goes to the slow address, and the 4 s metadata wait passes at once (the slow
+                // connection outlasts it).
+                await page.evaluate(() => { window.loaderHook = (v) => { if (v.id === 'main' && v.getAttribute('src') === '/main.webm') v.setAttribute('src', '/main.webm?slow=1'); }; const real = window.setTimeout; window.__realTimeout = real; window.setTimeout = function (fn, ms, ...args) { return real(fn, ms === 4000 ? 30 : ms, ...args); }; });
+                await pressControl(page, '.ovv-pip [data-ovfu="close"]');
+                await page.waitForFunction(() => document.querySelector('.ovv-pip').hidden && window.api.items[0].open.href === '/v/801', null, { timeout: 8000 });
+                await page.evaluate(() => { window.setTimeout = window.__realTimeout; });
+                const waiting = await page.evaluate(() => { const m = document.getElementById('main'); return { src: m.getAttribute('src'), ready: m.readyState }; });
+                assert.deepEqual(waiting, { src: '/main.webm?slow=1', ready: 0 }, 'the restore gave up waiting while the host was still loading');
+                assert.ok(held.length > 0, 'the host request is the one being held');
+                release();
+                const landed = await until(() => page.evaluate((want) => { const m = document.getElementById('main'); return m.readyState >= 1 && Math.abs(m.currentTime - want) < 0.3; }, hostAt), 8000);
+                const at = await page.evaluate(() => ({ t: document.getElementById('main').currentTime, paused: document.getElementById('main').paused }));
+                assert.ok(landed, `the late host opens at the mapped second (${at.t} vs ${hostAt}), not at zero`);
+                assert.equal(at.paused, true, 'and keeps the paused intent');
+            } finally {
+                release();
+                await ctx.close();
+            }
+        }
+
         // ── mounted matrix: 390/1280 x Paper/Vibe, both Open destinations, swap, close while swapped/buffering,
         //    pauses and repeated spans ──────────────────────────────────────────────────────────────────────
         for (const width of [390, 1280]) for (const theme of ['paper', 'vibe']) {
@@ -466,5 +603,6 @@ const sample = (page) => page.evaluate(() => {
     } finally {
         await browser.close();
         await new Promise((r) => server.close(r));
+        await new Promise((r) => crossServer.close(r));
     }
-})().catch((err) => { console.error(err); server.close(() => process.exit(1)); });
+})().catch((err) => { console.error(err); release(); crossServer.close(); server.close(() => process.exit(1)); });

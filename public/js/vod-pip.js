@@ -33,6 +33,10 @@
     const LOAD_AHEAD = 10;      // seconds before its span that a PIP's file is loaded
     const TAP_PX = 4;           // a press that moves less is a tap (OVFloat's own threshold)
     const HOLD_MS = 450;        // a PIP that waits this long pauses the main one too
+    const BASE = 16 / 9;        // the shape OVFloat measures a box's width for
+    const CARD_PX = 248;        // a phone card wide enough for the compact chrome to keep Close, sound, Swap and Open
+    const PHONE_FRAME_PX = 640; // OVFloat's phone-sized frame, where its minimum width applies
+    const MAX_SHAPE = 3.2;      // the widest card a narrow camera is letterboxed into
 
     const clamp = (v, lo, hi, dflt) => {
         const n = Number(v);
@@ -212,13 +216,12 @@
             state.swapItem = it || null;
             state.bufferHold = false;
             if (it) { it.waiting = false; clearTimeout(it.waitTimer); }
-            const op = setSource(main, host.file, host.hls, host.hlsLib)
+            const op = setSource(main, host.file, host.hls, host.hlsLib, host.crossorigin)
                 .then(() => whenMetadata(main))
                 .then(() => {
                     if (state.destroyed) return;
-                    if (main.readyState >= 1) main.currentTime = hostAt;
+                    seekWhenReady(main, hostAt);
                     if (host.poster) main.setAttribute('poster', host.poster); else main.removeAttribute('poster');
-                    if (host.crossorigin) main.setAttribute('crossorigin', host.crossorigin); else main.removeAttribute('crossorigin');
                     restoreHostTracks(host);
                     state.host = null;
                 })
@@ -242,9 +245,19 @@
             return op;
         }
 
-        function setSource(video, file, hls, hlsLib) {
+        /**
+         * Give `video` a new recording. What the page's loader installed for the last one goes first: its fallback to
+         * that recording's file (video.js attachSource, native HLS) and its CORS mode. Left on, a file whose edge sends
+         * no CORS header fails in CORS mode and the old fallback puts the previous recording back (a dismissed camera
+         * returned to the main player). `crossorigin` is the new source's own mode (the host's as it was; none for a
+         * camera, whose playlist the loader sets).
+         */
+        function setSource(video, file, hls, hlsLib, crossorigin) {
             if (!video || !file) return Promise.resolve();
+            cancelSeek(video);
             if (video._ovvHls) { try { video._ovvHls.destroy(); } catch { /* gone */ } video._ovvHls = null; }
+            if (typeof video._ovvFallback === 'function') { video.removeEventListener('error', video._ovvFallback); video._ovvFallback = null; }
+            if (crossorigin) video.setAttribute('crossorigin', crossorigin); else video.removeAttribute('crossorigin');
             video.removeAttribute('data-ovv-hls');
             if (hls) {
                 video.setAttribute('data-ovv-hls', hls);
@@ -254,6 +267,27 @@
             }
             video.setAttribute('src', file);
             return loader ? Promise.resolve(loader(video)).catch(() => {}) : Promise.resolve();
+        }
+
+        /**
+         * Put `video` at `t`: now if it knows its duration, otherwise once it does. whenMetadata stops waiting after
+         * 4 s so the swap never hangs; on a slow connection the recording arrives later and must still open at the
+         * viewer's mapped second, not at zero. A new source (setSource) cancels a seek still waiting.
+         */
+        function seekWhenReady(video, t) {
+            cancelSeek(video);
+            if (!video || !Number.isFinite(t)) return;
+            const at = Math.max(0, t);
+            if (video.readyState >= 1) { video.currentTime = at; return; }
+            const apply = () => { video._ovvPipSeek = null; video.currentTime = at; };
+            video._ovvPipSeek = apply;
+            video.addEventListener('loadedmetadata', apply, { once: true });
+        }
+
+        function cancelSeek(video) {
+            if (!video || !video._ovvPipSeek) return;
+            video.removeEventListener('loadedmetadata', video._ovvPipSeek);
+            video._ovvPipSeek = null;
         }
 
         function whenMetadata(video) {
@@ -270,7 +304,36 @@
         function readShape(it, video) {
             if (!video || !video.videoWidth || !video.videoHeight) return;
             it.aspect = video.videoWidth / video.videoHeight;
-            if (it.float) it.float.setAspect(it.aspect);
+            fitShape(it);
+        }
+
+        /**
+         * The card's shape: the camera's own, unless on a phone-sized frame that makes the card narrower than CARD_PX.
+         * OVFloat's minimum is a 16:9 width that a narrow shape shrinks by area, and its height cap shrinks it again
+         * (a 9:16 camera over a 390 x 219 player came out 105 px wide, and the shared chrome dropped Open). Then the
+         * card takes the narrowest wider shape that keeps CARD_PX, and the camera is letterboxed in it (object-fit:
+         * contain). A desktop frame keeps the camera's shape at any size the viewer picks.
+         */
+        function fitShape(it) {
+            const f = it.float;
+            const cam = it.aspect > 0 ? it.aspect : BASE;
+            if (!f || typeof f.metrics !== 'function') { if (f) f.setAspect(cam); return; }
+            let phone = false;
+            const wide = (a) => {   // whether the card at shape `a` keeps CARD_PX (an unmeasured frame counts as wide)
+                f.setAspect(a);
+                const m = f.metrics();
+                if (!m || !(m.rw > 0)) return true;
+                phone = m.rw < PHONE_FRAME_PX;
+                return m.wf * m.rw >= CARD_PX - 0.5;
+            };
+            if (wide(cam) || !phone || cam >= MAX_SHAPE) return;
+            let lo = cam, hi = Math.max(cam, BASE);
+            while (hi < MAX_SHAPE && !wide(hi)) { lo = hi; hi = Math.min(MAX_SHAPE, hi * 1.5); }
+            for (let i = 0; i < 10; i++) {
+                const mid = (lo + hi) / 2;
+                if (wide(mid)) hi = mid; else lo = mid;
+            }
+            f.setAspect(hi);
         }
 
         function ensureBuilt(it) {
@@ -372,11 +435,12 @@
                 store: null,   // the place is this device's (localStorage), not the account's
                 defaults: { x: it.p.x, y: it.p.y, w: it.p.w, mode: 'dock', muted: it.g.muted },
                 aspect: it.aspect || 16 / 9,
-                minPx: 248,   // a phone card wide enough for the compact chrome to keep Close, sound, Swap and Open
+                minPx: CARD_PX,   // its 16:9 width on a phone; fitShape keeps a narrower camera's card as wide
                 doubleTap: false,   // a tap is the swap; the corner/pinch still sizes it
                 onChange: (geom) => { it.g = geom; paintMute(it); },
             });
             it.g = it.float.geom();
+            fitShape(it);
             paintMute(it);
             return it.float;
         }
@@ -558,14 +622,14 @@
                 const hostAt = t;
                 state.swapped = it;
                 // The floating view becomes the main recording, at the same second.
-                const hostLoad = setSource(it.video, host.file, host.hls, host.hlsLib).then(() => whenMetadata(it.video)).then(() => {
-                    if (it.video.readyState >= 1) it.video.currentTime = Math.max(0, hostAt);
+                const hostLoad = setSource(it.video, host.file, host.hls, host.hlsLib, host.crossorigin).then(() => whenMetadata(it.video)).then(() => {
+                    seekWhenReady(it.video, hostAt);
                     it.video.muted = true;
                     it.primed = false;
                 });
                 // The main player becomes the PIP's recording, at the mapped second.
                 const pipLoad = setSource(main, it.p.file, it.p.hls, host.hlsLib).then(() => whenMetadata(main)).then(() => {
-                    if (main.readyState >= 1) main.currentTime = Math.max(0, pt);
+                    seekWhenReady(main, pt);
                     restoreHostTracks({ tracks: [] });
                     main.removeAttribute('poster');
                 });
@@ -587,14 +651,13 @@
             const mappedHost = hostTimeAt(it.p, main.currentTime);
             const hostAt = mappedHost != null ? mappedHost : it.video.currentTime;
             state.swapped = null;
-            const backMain = setSource(main, state.host.file, state.host.hls, state.host.hlsLib).then(() => whenMetadata(main)).then(() => {
-                if (main.readyState >= 1) main.currentTime = Math.max(0, hostAt);
+            const backMain = setSource(main, state.host.file, state.host.hls, state.host.hlsLib, state.host.crossorigin).then(() => whenMetadata(main)).then(() => {
+                seekWhenReady(main, hostAt);
                 if (state.host.poster) main.setAttribute('poster', state.host.poster); else main.removeAttribute('poster');
-                if (state.host.crossorigin) main.setAttribute('crossorigin', state.host.crossorigin);
                 restoreHostTracks(state.host);
             });
             const backPip = setSource(it.video, it.p.file, it.p.hls, state.host.hlsLib).then(() => whenMetadata(it.video)).then(() => {
-                if (it.video.readyState >= 1) it.video.currentTime = Math.max(0, pt);
+                seekWhenReady(it.video, pt);
                 it.primed = false;
             });
             const op = Promise.all([backMain, backPip]).then(() => {
@@ -639,6 +702,12 @@
         });
         main.addEventListener('ended', () => pauseAll());
 
+        // A turned phone or a player that takes a new shape changes what keeps the card wide enough: fit it again.
+        const refit = () => { if (!state.destroyed) for (const it of state.items) if (it.float) fitShape(it); };
+        const frameWatch = typeof ResizeObserver === 'function' ? new ResizeObserver(refit) : null;
+        if (frameWatch) frameWatch.observe(root);
+        if (typeof window !== 'undefined') window.addEventListener('resize', refit);
+
         state.timer = setInterval(tick, TICK_MS);
         sync(true);
 
@@ -651,6 +720,8 @@
             destroy() {
                 state.destroyed = true;
                 clearInterval(state.timer);
+                if (frameWatch) frameWatch.disconnect();
+                if (typeof window !== 'undefined') window.removeEventListener('resize', refit);
                 for (const it of state.items) {
                     clearTimeout(it.waitTimer);
                     if (it.chrome) it.chrome.destroy();
