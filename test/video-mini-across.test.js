@@ -2,8 +2,8 @@
 /**
  * The small player across sites (plan 216, openvibe-shared mini.js): with MEDIAHUB_VIDEO_MINI_ACROSS unset (the
  * default, production) no watch page names another site and no video is marked; with it set, the mini.js tag names
- * the sites (data-across) and only a public recording or clip with no content labels in force is marked
- * data-ov-mini-public. Unlisted and labelled ones never are.
+ * the sites (data-across) and only a public, ready recording or clip with no content labels in force (main's partyPlayable rule) is marked
+ * data-ov-mini-public. Unlisted, labelled and not-ready ones never are.
  *   node test/video-mini-across.test.js
  */
 const assert = require('assert');
@@ -23,6 +23,7 @@ function startLive() {
         501: { ...base, id: 501, title: 'Harbour at night', playback_url: 'https://openvibe.media/v/501', visibility: 'public' },
         502: { ...base, id: 502, title: 'Only with the link', playback_url: 'https://openvibe.media/v/502', visibility: 'unlisted' },
         503: { ...base, id: 503, title: 'Labelled', playback_url: 'https://openvibe.media/v/503', visibility: 'public', content_labels: { labels: ['flashing'], suggested: [] } },
+        504: { ...base, id: 504, title: 'Still processing', playback_url: 'https://openvibe.media/v/504', visibility: 'public', status: 'processing' },
     };
     const clips = {
         601: { ...base, id: 601, vod_id: 501, title: 'The boats', start_time: 5, end_time: 15, duration_seconds: 10, playback_url: 'https://openvibe.media/c/601', visibility: 'public' },
@@ -95,8 +96,8 @@ async function withApp(across, fn) {
             assert.match(c, / data-ov-mini data-ov-mini-title="The boats"[^>]* data-ov-mini-public[ >]/, c);
         });
 
-        await check('on: unlisted and labelled videos stay on this site', async () => {
-            for (const p of ['/v/502', '/c/602', '/v/503']) {
+        await check('on: unlisted, labelled and not-ready videos stay on this site (the Watch together rule)', async () => {
+            for (const p of ['/v/502', '/c/602', '/v/503', '/v/504']) {
                 const r = await get(p);
                 assert.strictEqual(r.status, 200, `${p}: ${r.text.slice(0, 300)}`);
                 const tag = playerTag(r.text);
