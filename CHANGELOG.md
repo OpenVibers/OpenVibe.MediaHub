@@ -4,6 +4,14 @@ What changed in OpenVibe.MediaHub, newest first. Each site also publishes its pa
 
 ## Unreleased
 
+- The drive can tell you that you already have a file (2026-12-23, plan 154: an uploader's duplicate offers the
+  person's real file, with Open it, Use that one and Upload again). `GET /api/v1/files/duplicate?sha256=` answers
+  the caller's own newest live file with those bytes, or `duplicate: false`. It never names another person's file
+  (shared with everyone or not), one in the bin, one deleted, or a file stored before Media gave a sha256, and the
+  answer carries no audience or share. A bad digest is 422 `file.hash_invalid`; a failed lookup is an error, never
+  "no duplicate". A sync key may ask for its owner. Nothing is refused: uploading again stays allowed. The upload
+  tray will use it next. No migration. Test: `test/drive-duplicate.test.js`.
+
 - A recording's picture-in-picture plays in sync with it (2026-11-13, Maticus: "the robot PiP freezes on VODs"). The
   streams a Live recording drew over itself now each plays its own VOD over the watch page: while the main video is
   inside a span the PiP is at `offset + (main - from)`, outside it the PiP hides. It follows the main's play, pause,

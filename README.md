@@ -410,6 +410,7 @@ local copy is gone. It authenticates with a **sync key** made on `/sync` (`OPENV
 | Route | |
 |---|---|
 | `GET /files`, `POST /files`, `GET /files/:id`, `DELETE /files/:id` | your files |
+| `GET /files/duplicate?sha256=` | before an upload: your own live file with the same bytes (`duplicate`, `file`, `links.page`), never someone else's, a binned one or its shares |
 | `GET /folders`, `POST /folders` | your folders |
 | `POST /shares`, `DELETE /shares/:slug` | make (`{ file_id \| folder_id, hours, usernames? }`) and revoke share links |
 | `GET /agent-grants`, `POST /agent-grants`, `DELETE /agent-grants/:id` | list, make and revoke a read-only grant for one agent and one file; grants expire after 1–720 hours |
