@@ -1099,8 +1099,13 @@ function createVideoRoutes(ctx) {
         const who = staff
             ? html`<span class="ovv-ownerbar-who is-staff"><i class="ovg-fill" data-ov-icon="key" aria-hidden="true"></i> As staff${whose ? html` · <span${markAttr({ username: whose })}>@${whose}</span>'s ${what}` : ''}</span>`
             : html`<span class="ovv-ownerbar-who"><i class="ovg-fill" data-ov-icon="user" aria-hidden="true"></i> Your ${what}</span>`;
-        const vis = html`<a class="ovv-vis-link" href="#manage" data-ovv-open="manage" title="Change who can see it">${visibilityBadge(item.visibility)}</a>`;
-        return html`<div class="ovv-ownerbar${staff ? ' is-staff' : ''}" role="group" aria-label="${staff ? `Staff tools on this ${what}` : `Your ${what}`}">${who}${vis}<span class="ovv-ownerbar-tools">${editButton(what)}${deleteAction({ action: `/${kind === 'vod' ? 'v' : 'c'}/${id}`, what })}</span></div>`;
+        return html`<div class="ovv-ownerbar${staff ? ' is-staff' : ''}" role="group" aria-label="${staff ? `Staff tools on this ${what}` : `Your ${what}`}">${who}${visibilityMenu(`/${kind === 'vod' ? 'v' : 'c'}/${id}`, item.visibility)}<span class="ovv-ownerbar-tools">${editButton(what)}${deleteAction({ action: `/${kind === 'vod' ? 'v' : 'c'}/${id}`, what })}</span></div>`;
+    };
+    // Ask 37 (owner 12-20): the chip changes who can see it right there, not only through Edit. Three 44 px choices in
+    // one form (works without JavaScript); each saves on OpenVibe.Live as the person, and Live checks they may.
+    const visibilityMenu = (action, visibility) => {
+        const now = VISIBILITIES.includes(visibility) ? visibility : 'public';
+        return html`<details class="ovv-pop ovv-vis-menu" data-ovv-menu><summary class="ovv-vis-link" title="Change who can see it" aria-label="Who can see it: ${visibilityLabel(now)}. Change">${visibilityBadge(now)}</summary><div class="ovv-pop-panel" role="group" aria-label="Who can see it"><p class="ovv-pop-title">Who can see it</p><form class="ovv-vis-picks" method="post" action="${action}/visibility">${VISIBILITIES.map((v) => html`<button class="ovv-vis-pick" type="submit" name="visibility" value="${v}" aria-pressed="${v === now ? 'true' : 'false'}"><i class="ovg-fill" data-ov-icon="${VISIBILITY_LOOK[v][0]}" aria-hidden="true"></i><span><b>${visibilityLabel(v)}</b><small>${VISIBILITY_LOOK[v][1]}</small></span></button>`)}</form></div></details>`;
     };
     const watchFacts = (views, date, duration, visibility, watched = null, resumed = null, real = null) => {
         const count = Math.max(0, Number(views) || 0);
@@ -2690,6 +2695,28 @@ ${more || ''}
         live.forget('vod', id);
         return res.redirect(303, req.viewer.username && live.isUsername(req.viewer.username) ? `/@${req.viewer.username}?deleted=1` : '/?deleted=1');
     });
+
+    // The owner bar's visibility chip (Ask 37): only the visibility, on the same Live routes as the Edit panel (PUT
+    // /api/vods/:id, PUT /api/clips/:id/visibility), which check owner or staff themselves. A refusal or a Live that did
+    // not answer is "not saved", never a quiet success; the cached read is dropped either way, so the page shows the truth.
+    for (const [letter, kind] of [['v', 'vod'], ['c', 'clip']]) {
+        r.post(`/${letter}/:id/visibility`, mustSignIn('here', `Sign in to manage your ${kind === 'vod' ? 'recording' : 'clip'}.`), async (req, res) => {
+            const id = String(req.params.id || '');
+            if (!live.isId(id)) return notFound(req, res);
+            const back = `/${letter}/${id}`;
+            if (!sameSite(req, res, back)) return undefined;
+            const visibility = String((req.body || {}).visibility || '');
+            if (!VISIBILITIES.includes(visibility)) return fieldError(req, res, 'Choose public, unlisted or private.', back);
+            try {
+                await asPerson(req, res, (token) => (kind === 'vod' ? live.updateVod(token, id, { visibility }) : live.setClipVisibility(token, id, visibility)));
+            } catch (err) {
+                live.forget(kind, id);
+                return ownerRefused(req, res, err, back);
+            }
+            live.forget(kind, id);
+            return res.redirect(303, `${back}?saved=1`);
+        });
+    }
 
     r.post('/c/:id/manage', mustSignIn('here', 'Sign in to manage your clip.'), async (req, res) => {
         const id = String(req.params.id || '');

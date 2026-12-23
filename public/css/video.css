@@ -1113,6 +1113,17 @@ html[data-ov-motion=off] .ovv-watch .ovv-ownerbar { animation: none; }
   .ovv-watch .ovv-ownerbar .ovv-vis-badge { padding: 0 12px; }
 }
 
+/* Ask 37 (owner 12-20): the visibility chip opens three 44 px choices that save at once, the current one marked. On a
+   phone the panel is the shared bottom sheet; on a wider screen it opens from the chip's right edge, inside the page. */
+.ovv-vis-picks { display: grid; gap: 6px; margin: 0; }
+.ovv-vis-pick { box-sizing: border-box; display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 8px 12px; border: 1px solid var(--ovv-line); border-radius: 10px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.ovv-vis-pick:hover, .ovv-vis-pick:focus-visible { background: var(--bg-hover, #1c2a44); }
+.ovv-vis-pick[aria-pressed="true"] { border-color: var(--ovv-accent); box-shadow: inset 0 0 0 1px var(--ovv-accent); }
+.ovv-vis-pick i { display: grid; place-items: center; flex: none; width: 20px; height: 20px; font-size: 20px; color: var(--ovv-accent); }
+.ovv-vis-pick > span { display: grid; gap: 2px; min-width: 0; }
+.ovv-vis-pick small { color: var(--ovv-faint); font-size: .8rem; }
+@media (min-width: 601px) { .ovv-vis-menu .ovv-pop-panel { left: auto; right: 0; width: min(300px, calc(100vw - 32px)); } }
+
 /* A stream recorded in parts: the parts under the title, each with its length. */
 .ovv-watch .ovv-parts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 10px 0 0; }
 .ovv-watch .ovv-parts-label { display: inline-flex; align-items: center; gap: 6px; margin-right: 2px; font-size: .82rem; font-weight: 700; color: var(--ovv-dim); }
