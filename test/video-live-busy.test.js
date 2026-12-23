@@ -32,16 +32,19 @@ function startLive() {
             res.writeHead(status, { 'Content-Type': 'application/json', ...(fresh ? { 'Cache-Control': 'no-store', 'x-ov-fresh-read': '1' } : {}), ...extra });
             res.end(JSON.stringify(body));
         };
+        const busyExtra = () => (state.busy && state.busy.retryAfter != null ? { 'Retry-After': String(state.busy.retryAfter) } : {});
+        // Comments: Live answers a rate-limited read with 429 + Retry-After while busy is set.
+        if (/^\/api\/comments\/(vod|clip)\/\d+$/.test(url.pathname) && req.method === 'GET') {
+            if (state.busy) return json(state.busy.status, { error: 'Too many requests' }, busyExtra());
+            return json(200, { comments: [], total: 0 });
+        }
         const m = /^\/api\/(vods|clips)\/(\d+)$/.exec(url.pathname);
         if (!m || req.method !== 'GET') return json(404, { error: 'not found' });
         const item = (m[1] === 'vods' ? vods : clips)[m[2]];
         // Live checks access first: a stranger or a signed-out read is the missing-item 404, never "busy".
         if (!item || (item.visibility === 'private' && who !== item.username)) return json(404, { error: 'not found' });
         state.reads += 1;
-        if (state.busy) {
-            const extra = state.busy.retryAfter != null ? { 'Retry-After': String(state.busy.retryAfter) } : {};
-            return json(state.busy.status, { error: 'Media is busy; try again shortly', retry: true }, extra);
-        }
+        if (state.busy) return json(state.busy.status, { error: 'Media is busy; try again shortly', retry: true }, busyExtra());
         return json(200, m[1] === 'vods' ? { vod: item, clips: [] } : { clip: item });
     });
     return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({ url: `http://127.0.0.1:${server.address().port}`, state, close: () => new Promise((r) => server.close(r)) })));
@@ -150,6 +153,24 @@ const refreshOf = (text) => {
         assert.strictEqual(r.status, 503);
         assert.strictEqual(r.headers['retry-after'], '7');
         assert.deepStrictEqual(refreshOf(r.text), { seconds: 7, url: '/v/401?retry=1' });
+    });
+
+    await check('a comment read Live rate-limited is 503 + its Retry-After, signed in or out, not a 502', async () => {
+        live.state.busy = { status: 429, retryAfter: 12 };
+        for (const cookie of [kimCookie, undefined]) {
+            const r = await vget(t.base, '/api/v1/video/comments/vod/401', cookie);
+            assert.strictEqual(r.status, 503, `busy is "try again", not broken (${cookie ? 'signed in' : 'signed out'})`);
+            assert.strictEqual(r.headers['retry-after'], '12', "Live's own wait");
+            assert.ok(/no-store/.test(String(r.headers['cache-control'])));
+            assert.strictEqual(JSON.parse(r.text).code, 'video.comment.unavailable', 'the stable code');
+        }
+        live.state.busy = { status: 502, retryAfter: null };
+        const down = await vget(t.base, '/api/v1/video/comments/vod/401', kimCookie);
+        assert.strictEqual(down.status, 502, 'Live down without a wait stays 502');
+        assert.strictEqual(down.headers['retry-after'], undefined);
+        live.state.busy = null;
+        const ok = await vget(t.base, '/api/v1/video/comments/vod/401', kimCookie);
+        assert.strictEqual(ok.status, 200);
     });
 
     await check('once Live answers, the retried page plays the signed clip', async () => {
