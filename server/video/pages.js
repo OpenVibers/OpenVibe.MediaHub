@@ -169,6 +169,19 @@ function fileOf(item) {
     return httpsUrl(item.file_url) || httpsUrl(item.playback_url);
 }
 
+/**
+ * May a watch party play this item (Watch together)? Only what anyone with the link may watch: public or unlisted,
+ * ready, not removed, and with no content label in force, because a party shows it to everyone in it. The same rule
+ * as the party resolver (/api/v1/video/watchable), so a page never offers a party that openvibe.party then refuses.
+ */
+function partyPlayable(item) {
+    if (!item || typeof item !== 'object') return false;
+    if (item.visibility !== 'public' && item.visibility !== 'unlisted') return false;
+    if (item.status && item.status !== 'ready') return false;
+    if (item.state && item.state !== 'active') return false;
+    return !labelsUi.inForce(item).length;
+}
+
 /** Player prefs + captions ride the shared scripts only when the pinned openvibe-shared carries them
  * (M25): ovServe.url throws for a file the pin lacks. They flip on by themselves at the pin bump. */
 const PREFS_SHARED = (() => {
@@ -835,12 +848,13 @@ function createVideoRoutes(ctx) {
     const livePublic = String(config.video.livePublicUrl).replace(/\/+$/, '');
     const videoHostname = (() => { try { return new URL(config.video.url).hostname; } catch { return 'openvibe.video'; } })();
     // Watch together (Party watch v1, plan R1): the same page as a watch party on openvibe.party, which plays OpenVibe
-    // media in step for everyone there. The party takes the page's own address as its media and the item's title.
-    // The party plays the item's own file (on openvibe.media, a host the Contracts manifests name); the watch page goes
-    // with it as the party's source. No file yet (still cutting or processing), no button.
-    const partyLink = (path, title, item) => {
+    // media in step for everyone there. The party plays the item's own file (on openvibe.media, a host the Contracts
+    // manifests name); the watch page goes with it as the party's source, with the item's title. The button is only on
+    // what /api/v1/video/watchable vouches for (partyPlayable): no file yet, private, not ready or labelled, no button.
+    // `about` is what decides when the file comes from elsewhere (an upload's row beside Media's playback).
+    const partyLink = (path, title, item, about = item) => {
         const file = item ? fileOf(item) : null;
-        if (!file) return '';
+        if (!file || !partyPlayable(about)) return '';
         return html`<a class="ovv-btn" href="https://openvibe.party/new?media=${encodeURIComponent(file)}&source_url=${encodeURIComponent(`${base}${path}`)}&title=${encodeURIComponent(String(title || 'Watch party'))}"><i class="ovg-fill" data-ov-icon="members" aria-hidden="true"></i> Watch together</a>`;
     };
 
@@ -1330,8 +1344,7 @@ ${kind === 'vod' && showChapters ? html`<form class="ovv-owner-form" method="pos
         if (!live.isId(String(id))) return null;
         const data = await (kind === 'clip' ? live.clip(String(id)) : live.vod(String(id))).catch(() => null);
         const item = data && (kind === 'clip' ? data.clip : data.vod);
-        if (!item || labelsUi.inForce(item).length) return null;
-        if (item.status && item.status !== 'ready') return null;
+        if (!partyPlayable(item)) return null;
         const file = fileOf(item);
         if (!file) return null;
         return { ...watchable({ kind, title: item.title, page_url: `${base}${watchHref(kind, item.id || id, item.watch_id)}`, thumbnail_url: item.thumbnail_url,
@@ -1352,7 +1365,7 @@ ${kind === 'vod' && showChapters ? html`<form class="ovv-owner-form" method="pos
             if (!/^[A-Za-z0-9_-]{11}$/.test(watchId)) return null;
             const row = await ctx.videoUploads.byWatchId(watchId);
             if (row) {
-                if (row.state !== 'active' || row.status !== 'ready' || row.visibility === 'private' || labelsUi.inForce(row).length) return null;
+                if (row.status !== 'ready' || !partyPlayable(row)) return null;
                 const v2 = await ctx.videoUploads.playback(row).catch(() => null);
                 const file = v2 && fileOf(v2);
                 if (!file) return null;
@@ -2280,7 +2293,7 @@ ${labelsUi.chips(labelsUi.inForce(vod))}
 ${partNav}
 <div class="ovv-head-row">
 ${channelRow(req, vod.username, channelName, vod.follower_count, knownSubject(vod.creator_subject_id) || creatorSubject)}
-<div class="ovv-actions-shell"><div class="ovv-actions">${likeButton(likes, 'vod', id)}${raw(saveButton('vod', id, vod.title || 'Stream replay', `${base}${watchPath}`))}${raw(shareButton({ cls: 'ovv-btn', url: `${base}${watchPath}`, title: vod.title || 'Stream recording', text: about, image: thumbVariant(vod.thumbnail_url) || '', timeFrom: '.ovv-player' }))}${saveForm}${downloadMenu({ kind: 'vod', id, item: vod, has: { transcript: segs.length, chat: chatRows ? chatRows.rows.length + chatRows.leftOut : 0, chapters: mems.length, translations } })}${ownOnly ? '' : clipAction(req, id, vod)}${watchMore({ path: watchPath, kind: 'vod', items: moreItems, copyMap: vodCopyMap, download: true, extras: html`${partyLink(watchPath, vod.title || 'Stream recording', vod)}${raw(askAgent({ text: `About the video “${vod.title || 'Stream recording'}” on OpenVibe.Video (${base}${watchPath}): ` }))}` })}</div></div>
+<div class="ovv-actions-shell"><div class="ovv-actions">${likeButton(likes, 'vod', id)}${raw(saveButton('vod', id, vod.title || 'Stream replay', `${base}${watchPath}`))}${raw(shareButton({ cls: 'ovv-btn', url: `${base}${watchPath}`, title: vod.title || 'Stream recording', text: about, image: thumbVariant(vod.thumbnail_url) || '', timeFrom: '.ovv-player' }))}${saveForm}${downloadMenu({ kind: 'vod', id, item: vod, has: { transcript: segs.length, chat: chatRows ? chatRows.rows.length + chatRows.leftOut : 0, chapters: mems.length, translations } })}${ownOnly ? '' : clipAction(req, id, vod)}${watchMore({ path: watchPath, kind: 'vod', items: moreItems, copyMap: vodCopyMap, download: true, extras: html`${ownOnly ? '' : partyLink(watchPath, vod.title || 'Stream recording', vod)}${raw(askAgent({ text: `About the video “${vod.title || 'Stream recording'}” on OpenVibe.Video (${base}${watchPath}): ` }))}` })}</div></div>
 </div>
 ${vod.is_recording ? html`<p class="ovv-recording" role="status"><i class="ovg-fill" data-ov-icon="circle" aria-hidden="true"></i> This recording is still in progress. <a href="${liveChannel}">Watch the live channel</a>.</p>` : ''}
 </div>
@@ -3628,4 +3641,4 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
     return r;
 }
 
-module.exports = { createVideoRoutes, chapters, chapterTitle, mergeChapters, streamEventTitle, rundownChaptersOf, eventChaptersOf, clipChaptersOf, clipWindowOf, parseChaptersText, fmtChapterTime, chatMessageRows, renderChaptersVtt };
+module.exports = { createVideoRoutes, partyPlayable, chapters, chapterTitle, mergeChapters, streamEventTitle, rundownChaptersOf, eventChaptersOf, clipChaptersOf, clipWindowOf, parseChaptersText, fmtChapterTime, chatMessageRows, renderChaptersVtt };
