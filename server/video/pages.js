@@ -872,8 +872,8 @@ function createVideoRoutes(ctx) {
     const cleanVodLang = (v) => (ctx.videoAi && ctx.videoAi.canonicalTag ? ctx.videoAi.canonicalTag(v) : (/^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$/.test(String(v || '')) ? String(v) : null));
     const langNameOf = (tag) => { try { return new Intl.DisplayNames(['en'], { type: 'language' }).of(tag); } catch { return String(tag).split('-')[0].toUpperCase(); } };
 
-    /** Stored caption languages for a VOD (M35): resolve the Media object authoritatively by
-     *  legacy ref, then read AI's track inventory. Any failure = no translations (source only). */
+    /** Stored caption languages for a VOD (M35) or a clip (M36): the Media object from the
+     *  authorized payload, then AI's track inventory. Any failure = no translations (source only). */
     async function vodCaptionLangs(vod, token = null) {
         try {
             if (!ctx.videoAi || !ctx.videoAi.objectCaptionLangs) return { entries: [], sourceBase: null, sourceLang: null };
@@ -913,23 +913,6 @@ function createVideoRoutes(ctx) {
         if (isStaff(req)) return true;
         const owner = String(item.creator_subject_id || '');
         return /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(owner) && owner === String(req.viewer.subject || '');
-    }
-
-    const cleanCaptionLang = (v) => (ctx.videoAi && ctx.videoAi.canonicalTag ? ctx.videoAi.canonicalTag(v) : (/^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$/.test(String(v || '')) ? String(v) : null));
-
-    /** Stored caption languages for a Media object by legacy ref (M36): resolve the object
-     *  authoritatively, then read AI's track inventory. Any failure = no translations. */
-    async function captionLangsForItem(item, token = null) {
-        try {
-            if (!ctx.videoAi || !ctx.videoAi.objectCaptionLangs) return { entries: [], sourceBase: null };
-            // Object id from the authorized item payload itself (never a cross-tenant lookup:
-            // MediaHub's service credential cannot resolve Live-owned objects in Media's live tenant).
-            const objectId = item && /^med_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(item.object_id || '')) ? String(item.object_id) : null;
-            if (!objectId) return { entries: [], sourceBase: null };
-            const entries = await ctx.videoAi.objectCaptionLangs(objectId, token);
-            const source = entries.map((e) => e.source_lang).find(Boolean);
-            return { entries: entries || [], sourceBase: source ? String(source).split('-')[0].toLowerCase() : null };
-        } catch { return { entries: [], sourceBase: null }; }
     }
 
     const signedIn = (req) => Boolean(req.viewer && req.viewer.kind === 'user' && req.viewer.subject);
@@ -2129,13 +2112,17 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         // (or no ask) serves Live's clip transcript below. Unknown languages 404 — a track is
         // never relabelled, and an invalid tag is rejected, not answered with source text.
         const langAsk = req.query && req.query.lang != null && String(req.query.lang) !== '';
-        const reqLang = langAsk ? cleanCaptionLang(req.query.lang) : null;
+        const reqLang = langAsk ? cleanVodLang(req.query.lang) : null;
         if (langAsk && !reqLang) return notFoundVtt(req, res);
         if (reqLang) {
-            const { entries, sourceBase } = await captionLangsForItem(data.clip, await viewerTokenFor(req, res));
-            const isSource = sourceBase && reqLang.split('-')[0].toLowerCase() === sourceBase;
+            // The VOD sibling's source rule (05:45), from the same inventory reader: only an
+            // exact canonical source-tag ask falls through to the clip transcript. A stored
+            // same-base variant (en-GB beside an en source, zh-Hant-TW beside zh-Hans)
+            // proxies its own track; an unstored variant 404s instead of relabelling.
+            const { entries, sourceLang } = await vodCaptionLangs(data.clip, await viewerTokenFor(req, res));
+            const isSource = sourceLang && reqLang === sourceLang;
             if (!isSource) {
-                if (!entries.some((e) => e.lang === reqLang) || !ctx.media || !ctx.media.clipCaptionsTrack) return notFoundVtt(req, res);
+                if (!entries.some((e) => cleanVodLang(e.lang) === reqLang) || !ctx.media || !ctx.media.clipCaptionsTrack) return notFoundVtt(req, res);
                 const track = await ctx.media.clipCaptionsTrack(id, reqLang, await viewerTokenFor(req, res));
                 if (!track || !track.text) return notFoundVtt(req, res);
                 // The delivered track must carry the CLIP stamp it was generated against
@@ -2536,7 +2523,12 @@ ${more || ''}
         let hlsAttr = hlsAttrs(clip);
         let segs = transcriptSegments(clip);
         let translations = downloadsOk && segs.length ? await translationEntriesFor({ media: ctx.media, videoAi: ctx.videoAi }, 'clip', clip, await viewerTokenFor(req, res)) : [];
-        let translationTracks = translations;
+        // The player's translation tracks follow the captions route's own source rule
+        // (vodCaptionLangs, exact canonical tag), as on the recording page: a same-base
+        // variant is its own track, and the track the route treats as the source is not
+        // offered twice.
+        const clipCaptionLangs = downloadsOk && segs.length ? await vodCaptionLangs(clip, await viewerTokenFor(req, res)) : { entries: [], sourceLang: null };
+        let translationTracks = clipCaptionLangs.entries.filter((e) => !clipCaptionLangs.sourceLang || cleanVodLang(e.lang) !== clipCaptionLangs.sourceLang);
         const moreItems = [];
         if (clip.source_streamer_username) moreItems.push({ href: `${livePublic}/@${clip.source_streamer_username}`, icon: 'live', label: 'Channel on OpenVibe.Live', hint: 'Live streams and chat' });
         if (threadUrl) moreItems.push({ href: threadUrl, icon: 'chat', label: 'Discuss on OpenVibe.Community' });
@@ -2630,6 +2622,16 @@ ${more || ''}
         watchPath = clip.watch_id ? `/watch?v=${clip.watch_id}` : `/c/${id}`;
         const facts = watchFacts(publicViewsOf(clip), clip.created_at, clip.duration_seconds != null ? clip.duration_seconds : clip.duration, clip.visibility, watchedOf(finalReal), null, finalReal);
         if (!finalSourcePublicNow && entryVodId) downloadsOk = false;
+        // Caption tracks are offered only when /c/:id/captions.vtt would serve them to this
+        // viewer (clipTrackDecision): the final clip carries Live's clip stamp, is still
+        // bound to its source, both reads are freshness-proven, the clip is public or the
+        // viewer's to manage, and the source is public or the viewer's to manage. An
+        // unstamped clip, a standalone or detached clip, or a source the viewer can no
+        // longer read gets no track rather than one that 404s.
+        const clipTracksOk = Boolean(clipRevisionOf(finalClip) && !repointed && finalClip.vod_id && live.isId(String(finalClip.vod_id))
+            && finalClip._freshProof === true && (finalClip.visibility === 'public' || mayManage(req, 'clip', finalClip))
+            && finalSource && finalSource._freshProof === true && (finalSource.visibility === 'public' || mayManage(req, 'vod', finalSource)));
+        if (!clipTracksOk) translationTracks = [];
         // Identity, not only the MP4 (10:56): a stable file can hide a changed HLS URL,
         // transcript or caption inventory. Any identity change rebuilds the derived
         // pieces from the final row and discards the prior version's translations
@@ -2689,7 +2691,7 @@ ${more || ''}
 <div class="ovv-stage">
 ${savedNotice(req)}${req.query.made === '1' ? notice('Your clip was made. It is credited to you on OpenVibe.Live and here.', 'ok') : ''}${ownOnly ? notice('Private: only you (and OpenVibe staff) can see this clip.', 'info') : ''}
 ${cutting ? html`<div class="ovv-player-wrap ovv-cutting" role="status" data-ovv-reload="8"><p><i class="ovg-fill" data-ov-icon="scissors" aria-hidden="true"></i> This clip is being cut. It plays here in a moment; the page checks again by itself.</p></div>`
-        : html`<div class="ovv-player-wrap"${labelsUi.attrs(labelsUi.inForce(clip), { owner: clip.username, opened: true })}><video class="ovv-player" data-ov-player${miniAttr(clip.title || 'Clip', clip.source_streamer_display_name || clip.display_name || clip.username, watchPath, fileOf(clip))} controls preload="metadata" playsinline${avatarAttr(clip.username, config.networkUrl)}${posterAttr(httpsUrl(clip.thumbnail_url))} src="${fileOf(clip) || ''}" data-ovv-video${viewsRefAttr}${nextAttr}${viewAttr}${hlsAttr}>${segs.length ? html`<track kind="captions" label="Transcript (AI)" src="/c/${id}/captions.vtt" default>` : ''}${raw(translationTracks.map((e) => html`<track kind="captions" srclang="${e.lang}" label="Captions (${langNameOf(e.lang)})" src="/c/${id}/captions.vtt?lang=${encodeURIComponent(e.lang)}">`).join(''))}${clipChapters.length && !ownOnly ? html`<track kind="chapters" src="/c/${id}/chapters.vtt">` : ''}</video></div><div class="ovv-timeline-fold is-folded"><button type="button" class="ovv-timeline-toggle" data-ovv-timeline-toggle aria-expanded="false" aria-label="Seek controls"><span class="ovv-timeline-toggle-t" aria-hidden="true">Seek</span></button><div class="ovv-timelinebar"${timelineBarAttrs(clip, config.media.publicUrl)}></div></div>`}
+        : html`<div class="ovv-player-wrap"${labelsUi.attrs(labelsUi.inForce(clip), { owner: clip.username, opened: true })}><video class="ovv-player" data-ov-player${miniAttr(clip.title || 'Clip', clip.source_streamer_display_name || clip.display_name || clip.username, watchPath, fileOf(clip))} controls preload="metadata" playsinline${avatarAttr(clip.username, config.networkUrl)}${posterAttr(httpsUrl(clip.thumbnail_url))} src="${fileOf(clip) || ''}" data-ovv-video${viewsRefAttr}${nextAttr}${viewAttr}${hlsAttr}>${segs.length && clipTracksOk ? html`<track kind="captions" label="Transcript (AI)" src="/c/${id}/captions.vtt" default>` : ''}${raw(translationTracks.map((e) => html`<track kind="captions" srclang="${e.lang}" label="Captions (${langNameOf(e.lang)})" src="/c/${id}/captions.vtt?lang=${encodeURIComponent(e.lang)}">`).join(''))}${clipChapters.length && !ownOnly ? html`<track kind="chapters" src="/c/${id}/chapters.vtt">` : ''}</video></div><div class="ovv-timeline-fold is-folded"><button type="button" class="ovv-timeline-toggle" data-ovv-timeline-toggle aria-expanded="false" aria-label="Seek controls"><span class="ovv-timeline-toggle-t" aria-hidden="true">Seek</span></button><div class="ovv-timelinebar"${timelineBarAttrs(clip, config.media.publicUrl)}></div></div>`}
 <div class="ovv-head">
 ${titleLine(aiClip ? 'AI clip' : 'Clip', clip.title || 'Clip', manageable ? ownerBar('clip', id, clip, !owns(req, 'clip', clip)) : '')}
 ${momentStrip(moment)}

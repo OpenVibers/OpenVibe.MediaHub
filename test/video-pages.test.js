@@ -2000,6 +2000,102 @@ function countOccurrences(haystack, needle) {
         }
     });
 
+    await check('Clip caption variants: only the exact canonical source tag serves the clip transcript; a stored same-base variant serves its own track (M36, as the VOD 05:45)', async () => {
+        const clipStamp = live.clip201Stamp();
+        t.media.seedClipCaptions(201, 'en-GB', 'WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nGday from the British clip track\n');
+        t.media.seedClipCaptionRev(201, 'en-GB', clipStamp);
+        t.media.seedClipCaptions(201, 'zh-Hant-TW', 'WEBVTT\n\n00:00:00.000 --> 00:00:02.000\n剪輯大家好\n');
+        t.media.seedClipCaptionRev(201, 'zh-Hant-TW', clipStamp);
+        const realLangs = t.ctx.videoAi && t.ctx.videoAi.objectCaptionLangs;
+        t.ctx.videoAi = t.ctx.videoAi || {};
+        let inventory = [{ lang: 'en', source_lang: 'en' }, { lang: 'en-GB', source_lang: 'en' }, { lang: 'zh-Hant-TW', source_lang: 'en' }];
+        t.ctx.videoAi.objectCaptionLangs = async () => inventory;
+        try {
+            const page = await getVideo('/c/201');
+            assert.strictEqual(page.status, 200);
+            assert.ok(page.text.includes('srclang="en-GB"') && page.text.includes('/c/201/captions.vtt?lang=en-GB'), 'the stored en-GB clip track is advertised');
+            assert.ok(!page.text.includes('srclang="en"'), 'the exact source tag is not advertised as a translation');
+            const gb = await getVideo('/c/201/captions.vtt?lang=en-GB');
+            assert.strictEqual(gb.status, 200, `the en-GB clip track proxies (${gb.status})`);
+            assert.ok(gb.text.includes('Gday from the British clip track') && !gb.text.includes('Clip words here'), 'en-GB serves its own stored bytes, never the en source transcript under that label');
+            assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=en-AU')).status, 404, 'an unstored en-AU variant 404s, never the English source');
+            const en = await getVideo('/c/201/captions.vtt?lang=en');
+            assert.strictEqual(en.status, 200);
+            assert.ok(en.text.includes('Clip words here'), 'the exact source tag serves the clip transcript');
+            // Script+region against a script source: zh-Hant-TW beside a zh-Hans source.
+            inventory = [{ lang: 'zh-Hans', source_lang: 'zh-Hans' }, { lang: 'zh-Hant-TW', source_lang: 'zh-Hans' }];
+            const zhPage = await getVideo('/c/201');
+            assert.ok(zhPage.text.includes('srclang="zh-Hant-TW"') && !zhPage.text.includes('srclang="zh-Hans"'), 'zh-Hant-TW is advertised; the zh-Hans source is not offered twice');
+            const tw = await getVideo('/c/201/captions.vtt?lang=zh-Hant-TW');
+            assert.strictEqual(tw.status, 200, `the zh-Hant-TW clip track proxies (${tw.status})`);
+            assert.ok(tw.text.includes('剪輯大家好') && !tw.text.includes('Clip words here'), 'zh-Hant-TW serves its own stored bytes, never the zh-Hans source transcript');
+            const hans = await getVideo('/c/201/captions.vtt?lang=zh-Hans');
+            assert.strictEqual(hans.status, 200);
+            assert.ok(hans.text.includes('Clip words here'), 'the exact zh-Hans source tag serves the clip transcript');
+            assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=zh')).status, 404, 'a bare base tag is neither the source nor stored: 404');
+            assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=zh-Hans-CN')).status, 404, 'an unstored region of the source script 404s');
+        } finally {
+            if (realLangs) t.ctx.videoAi.objectCaptionLangs = realLangs; else delete t.ctx.videoAi.objectCaptionLangs;
+        }
+    });
+
+    await check('the clip page offers only caption tracks the captions route serves: none when the final clip is unstamped, detached or its source unreadable (M36)', async () => {
+        t.media.seedClipCaptions(201, 'es', 'WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nHola a todos\n');
+        t.media.seedClipCaptionRev(201, 'es', live.clip201Stamp());
+        const realLangs = t.ctx.videoAi && t.ctx.videoAi.objectCaptionLangs;
+        t.ctx.videoAi = t.ctx.videoAi || {};
+        t.ctx.videoAi.objectCaptionLangs = async () => [{ lang: 'en', source_lang: 'en' }, { lang: 'es', source_lang: 'en' }];
+        const offered = (text) => [...text.matchAll(/<track kind="captions"[^>]* src="([^"]+)"/g)].map((m) => m[1].replace(/&amp;/g, '&'));
+        // Every track a page offers must serve to the same viewer.
+        const allServe = async (text, headers) => {
+            for (const src of offered(text)) {
+                const r = await request(t.base, src, 'openvibe.video', headers ? { headers } : undefined);
+                assert.strictEqual(r.status, 200, `the offered track ${src} serves (${r.status})`);
+            }
+        };
+        try {
+            const page = await getVideo('/c/201');
+            assert.deepStrictEqual(offered(page.text), ['/c/201/captions.vtt', '/c/201/captions.vtt?lang=es'], 'a stamped public clip of a public source offers its source and stored tracks');
+            await allServe(page.text);
+            // Unstamped final clip (Live's proof timed out): the route serves nothing, so the page offers nothing.
+            live.setClip201Revision('');
+            try {
+                const unstamped = await getVideo('/c/201');
+                assert.strictEqual(unstamped.status, 200, 'the clip itself still plays');
+                assert.ok(unstamped.text.includes('data-ovv-video'), 'the player is still there');
+                assert.deepStrictEqual(offered(unstamped.text), [], 'an unstamped clip offers no caption track');
+                assert.strictEqual((await getVideo('/c/201/captions.vtt')).status, 404, 'which the route would have refused');
+            } finally { live.setClip201Revision(null); }
+            // The source recording turned private: a guest can no longer read it, so no track.
+            live.setVod101Private(true);
+            try {
+                const srcGone = await getVideo('/c/201');
+                assert.strictEqual(srcGone.status, 200, 'the clip itself still plays');
+                assert.deepStrictEqual(offered(srcGone.text), [], 'a source the guest cannot read offers no caption track');
+                assert.strictEqual((await getVideo('/c/201/captions.vtt')).status, 404, 'which the route would have refused');
+                // The source owner still reads it: their page offers the tracks, and each serves.
+                const owner = t.network.addUser('streamer');
+                const cookie = { Cookie: t.signIn(owner) };
+                const ownPage = await request(t.base, '/c/201', 'openvibe.video', { headers: cookie });
+                assert.strictEqual(ownPage.status, 200);
+                assert.deepStrictEqual(offered(ownPage.text), ['/c/201/captions.vtt', '/c/201/captions.vtt?lang=es'], 'the source owner is offered both tracks');
+                await allServe(ownPage.text, cookie);
+            } finally { live.setVod101Private(false); }
+            // A clip detached from its source: the route serves no borrowed-source track.
+            live.setClip201Detached(true);
+            try {
+                const detached = await getVideo('/c/201');
+                assert.strictEqual(detached.status, 200, 'the detached clip itself still plays');
+                assert.deepStrictEqual(offered(detached.text), [], 'a detached clip offers no caption track');
+                assert.strictEqual((await getVideo('/c/201/captions.vtt')).status, 404, 'which the route would have refused');
+            } finally { live.setClip201Detached(false); }
+            const back = await getVideo('/c/201');
+            assert.strictEqual(offered(back.text).length, 2, 'back to normal: both tracks are offered again');
+        } finally {
+            if (realLangs) t.ctx.videoAi.objectCaptionLangs = realLangs; else delete t.ctx.videoAi.objectCaptionLangs;
+        }
+    });
+
     await check('Clip chapters: source recording chapters rebased into the clip window (M39)', async () => {
         const page = await getVideo('/c/201');
         assert.strictEqual(page.status, 200);
@@ -2408,7 +2504,9 @@ function countOccurrences(haystack, needle) {
             assert.strictEqual(swapped.status, 200);
             assert.ok(swapped.text.includes('CURRENT-TEXT'), 'the unchanged source transcript stays readable');
             assert.ok(!swapped.text.includes(oldTrack), 'no prior inventory when only the canonical object changes');
-            assert.deepStrictEqual(probes, [first, first], 'the swap happened while reading the entry object inventory');
+            // Each render reads the inventory twice -- the Download menu and the player's
+            // tracks, as on the recording page -- and every read is of the entry object.
+            assert.deepStrictEqual(probes, [first, first, first, first], 'the swap happened while reading the entry object inventory');
 
             const next = await getVideo('/c/201');
             assert.ok(next.text.includes('/c/201/download/transcript.de.vtt'), 'a stable replacement offers its own languages');
