@@ -178,8 +178,9 @@ const PREFS_SHARED = (() => {
 })();
 
 /**
- * The shared timeline bar's mount under the player (M24): video-timeline.js binds ov-timeline to the
- * <video> and, when the item carries its Media object id, asks Media's frames index for hover previews
+ * The watch player's hidden timeline data mount (served in the hidden fold after the player wrap):
+ * video-timeline.js binds ov-timeline to the <video>, moves it into the Shared player's bar in place of
+ * its scrubber, and, when the item carries its Media object id, asks Media's frames index for hover previews
  * (frames-json-format-1217). Without the id (or before that endpoint lands) the bar still draws from the
  * video's own metadata and previews show the time.
  */
@@ -1785,16 +1786,29 @@ ${kind === 'vod' && showChapters ? html`<form class="ovv-owner-form" method="pos
         const more = merged.length > HOME_PAGE || sources.some((src) => src.rows.length === take);
         const nextHref = more ? `/?${new URLSearchParams({ ...(feedKind === 'all' ? {} : { feed: feedKind }), o: `${ov + shown('streams')}.${oc + shown('clips')}.${ou + shown('uploads')}` }).toString()}` : null;
         const vodItems = sources[0].rows;
-        const description = 'Watch stream recordings, clips and uploads on OpenVibe.Video, or record your own video in the browser.';
+        const description = 'Free video hosting on OpenVibe.Video: watch stream recordings, clips and uploads, or upload a video or record in your browser, with AI captions and chapters.';
         const listed = vodItems.slice(0, HOME_LIMIT).map((it) => ({ name: it.title || 'Stream recording', url: `${base}${it.watch_id ? `/watch?v=${it.watch_id}` : `/v/${it.id}`}` }));
         return page(req, res, {
             index: true,
             styles: ['kit.css'],
             scripts: ['js/video-home.js'],
-            title: 'OpenVibe.Video: watch streams again and share your videos',
+            title: 'OpenVibe.Video: Free Video Hosting, Watch & Upload',
             description,
             jsonLd: [
-                seo.jsonLd.website({ name: 'OpenVibe.Video', url: base, description }),
+                seo.jsonLd.website({ name: 'OpenVibe.Video', url: base, description, searchUrl: `${base}/search?q={q}` }),
+                {
+                    ...seo.jsonLd.softwareApp({
+                        name: 'OpenVibe.Video', url: base, description, category: 'MultimediaApplication',
+                        keywords: 'free video hosting, upload video free, watch recordings online, stream recordings, clips, AI captions, openvibe',
+                    }),
+                    featureList: [
+                        'Free video hosting: upload MP4, MOV, M4V, WebM or MKV, or record your camera or screen in the browser',
+                        'Watch OpenVibe.Live stream recordings and clips after the stream ends, with AI captions, chapters and chat replay',
+                        'Cut a clip from any recording and share it on your channel',
+                        'Playlists and a channel page for every person at openvibe.video/@you',
+                        'One free OpenVibe account across every site',
+                    ],
+                },
                 seo.jsonLd.organization(),
                 seo.jsonLd.webPage({ name: 'OpenVibe.Video', url: `${base}/`, description, siteUrl: base }),
                 ...(listed.length ? [seo.jsonLd.itemList('Latest stream recordings on OpenVibe.Video', listed, { url: `${base}/` })] : []),
@@ -2243,6 +2257,7 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
             styles: ['kit.css', 'thread.css', 'thread-inline.css'],
             description: moment ? (moment.excerpt ? `${moment.title}: ${moment.excerpt}` : moment.title) : about,
             canonical: moment ? `${base}${watchPath}${watchPath.includes('?') ? '&' : '?'}t=${moment.start}` : `${base}${watchPath}`,
+            crumbs: [{ label: 'Home', href: '/' }, ...(vod.username ? [{ label: `@${vod.username}`, href: `/@${vod.username}` }] : []), { label: moment ? moment.title : (vod.title || 'Stream recording') }],
             ...(ownOnly || vod.is_recording ? {} : {
                 jsonLd: videoLd({ base, path: watchPath, item: vod, title: vod.title || 'Stream recording', description: about, chapterList: mems }),
                 image: thumbVariant(vod.thumbnail_url) || undefined, ogType: 'video.other',
@@ -2257,7 +2272,7 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
 <div class="ovv-col ovv-col--main">
 <div class="ovv-stage">
 ${savedNotice(req)}${req.query.chapters === 'saved' ? notice('Your chapters are saved.', 'ok') : ''}${req.query.chapters === 'cleared' ? notice('Your chapters were removed; the automatic chapters are back.', 'ok') : ''}${ownOnly ? notice('Private: only you (and OpenVibe staff) can see this recording.', 'info') : ''}
-<div class="ovv-player-wrap"${labelsUi.attrs(labelsUi.inForce(vod), { owner: vod.username, opened: true })}><video class="ovv-player" data-ov-player${miniAttr(vod.title || 'Stream recording', channelName || vod.username, watchPath, fileOf(vod))} controls preload="metadata" playsinline${posterAttr(httpsUrl(vod.thumbnail_url))}${avatarAttr(vod.username, config.networkUrl)}${shapeAttr} src="${fileOf(vod) || ''}" data-ovv-video${viewsRefAttr}${nextAttr}${viewAttr}${hlsAttr}>${segs.length ? html`<track kind="captions" label="Transcript (AI)" src="/v/${id}/captions.vtt" default>` : ''}${raw(translationTracks.map((e) => html`<track kind="captions" srclang="${e.lang}" label="Captions (${langNameOf(e.lang)})" src="/v/${id}/captions.vtt?lang=${encodeURIComponent(e.lang)}">`).join(''))}${mems.length && !ownOnly ? html`<track kind="chapters" src="/v/${id}/chapters.vtt">` : ''}</video>${pipsTag(pips)}${stageTag(vod.stage_tape, config.video.botUrl)}${agentSteps ? html`<div class="ovv-agent-overlay" data-ovv-agent="${JSON.stringify(agentSteps.map((s) => ({ at: Number(s.offset_seconds), title: s.title, status: s.status, tests: s.tests, cost: s.cost_usd })))}"><strong>AI agent</strong><span class="ovv-agent-task">${agent.task || vod.title}</span><span class="ovv-agent-current" aria-live="polite">Waiting for the first step</span><span class="ovv-agent-ticks" aria-label="Step timeline"></span><span class="ovv-agent-meta"></span></div>` : ''}</div><div class="ovv-timeline-fold is-folded"><button type="button" class="ovv-timeline-toggle" data-ovv-timeline-toggle aria-expanded="false" aria-label="Seek controls"><span class="ovv-timeline-toggle-t" aria-hidden="true">Seek</span></button><div class="ovv-timelinebar"${timelineBarAttrs(vod, config.media.publicUrl, mems)}></div></div>
+<div class="ovv-player-wrap"${labelsUi.attrs(labelsUi.inForce(vod), { owner: vod.username, opened: true })}><video class="ovv-player" data-ov-player${miniAttr(vod.title || 'Stream recording', channelName || vod.username, watchPath, fileOf(vod))} controls preload="metadata" playsinline${posterAttr(httpsUrl(vod.thumbnail_url))}${avatarAttr(vod.username, config.networkUrl)}${shapeAttr} src="${fileOf(vod) || ''}" data-ovv-video${viewsRefAttr}${nextAttr}${viewAttr}${hlsAttr}>${segs.length ? html`<track kind="captions" label="Transcript (AI)" src="/v/${id}/captions.vtt" default>` : ''}${raw(translationTracks.map((e) => html`<track kind="captions" srclang="${e.lang}" label="Captions (${langNameOf(e.lang)})" src="/v/${id}/captions.vtt?lang=${encodeURIComponent(e.lang)}">`).join(''))}${mems.length && !ownOnly ? html`<track kind="chapters" src="/v/${id}/chapters.vtt">` : ''}</video>${pipsTag(pips)}${stageTag(vod.stage_tape, config.video.botUrl)}${agentSteps ? html`<div class="ovv-agent-overlay" data-ovv-agent="${JSON.stringify(agentSteps.map((s) => ({ at: Number(s.offset_seconds), title: s.title, status: s.status, tests: s.tests, cost: s.cost_usd })))}"><strong>AI agent</strong><span class="ovv-agent-task">${agent.task || vod.title}</span><span class="ovv-agent-current" aria-live="polite">Waiting for the first step</span><span class="ovv-agent-ticks" aria-label="Step timeline"></span><span class="ovv-agent-meta"></span></div>` : ''}</div><div class="ovv-timeline-fold is-folded" hidden><button type="button" class="ovv-timeline-toggle" data-ovv-timeline-toggle aria-expanded="false" aria-label="Seek controls"><span class="ovv-timeline-toggle-t" aria-hidden="true">Seek</span></button><div class="ovv-timelinebar" hidden${timelineBarAttrs(vod, config.media.publicUrl, mems)}></div></div>
 <div class="ovv-head">
 ${titleLine('Stream recording', vod.title || 'Stream recording', manageable ? ownerBar('vod', id, vod, !owns(req, 'vod', vod)) : '')}
 ${momentStrip(moment)}
@@ -2509,8 +2524,16 @@ ${more || ''}
             styles: ['kit.css', 'thread.css', 'thread-inline.css'],
             description: moment ? (moment.excerpt ? `${moment.title}: ${moment.excerpt}` : moment.title) : (clip.ai_overview || factualDescription('clip', clip)),
             canonical: moment ? `${base}${watchPath}${watchPath.includes('?') ? '&' : '?'}t=${moment.start}` : `${base}${watchPath}`,
+            crumbs: [{ label: 'Home', href: '/' }, ...(clip.source_streamer_username ? [{ label: `@${clip.source_streamer_username}`, href: `/@${clip.source_streamer_username}` }] : []), { label: moment ? moment.title : (clip.title || 'Clip') }],
             ...(ownOnly || aiClip || finalUnlisted ? {} : {
-                jsonLd: [videoLd({ base, path: watchPath, item: clip, title: clip.title || 'Clip', description: clip.ai_overview || factualDescription('clip', clip) || attribution, partOf: sourceHref }), clipLd({ base, path: watchPath, item: clip, title: clip.title || 'Clip', description: clip.ai_overview || factualDescription('clip', clip) || attribution, partOf: sourceHref })].filter(Boolean),
+                // Clip parts (M47) are held: a clip's chapters are borrowed from its source, so
+                // publishing them as parts needs ONE revision proving clip and source visibility
+                // together. Separate fresh reads are not that proof, and Live's clip
+                // source_revision stamp binds content only (visibility stays out of it by design),
+                // so no clip VideoObject carries parts until Live issues such a revision. The
+                // page's chapters, track and downloads keep their own gates above, unchanged.
+                // Beside it, the Clip node names the window in its source (M70).
+                jsonLd: [videoLd({ base, path: watchPath, item: clip, title: clip.title || 'Clip', description: clip.ai_overview || factualDescription('clip', clip) || attribution, chapterList: [], partOf: sourceHref }), clipLd({ base, path: watchPath, item: clip, title: clip.title || 'Clip', description: clip.ai_overview || factualDescription('clip', clip) || attribution, partOf: sourceHref })].filter(Boolean),
                 image: thumbVariant(clip.thumbnail_url) || undefined, ogType: 'video.other',
             }),
             sharedScripts: ['ov-views.js', 'ov-thread.js', ...PREFS_SHARED, ...TIMELINE_SHARED],
@@ -2522,7 +2545,7 @@ ${more || ''}
 <div class="ovv-stage">
 ${savedNotice(req)}${req.query.made === '1' ? notice('Your clip was made. It is credited to you on OpenVibe.Live and here.', 'ok') : ''}${ownOnly ? notice('Private: only you (and OpenVibe staff) can see this clip.', 'info') : ''}
 ${cutting ? html`<div class="ovv-player-wrap ovv-cutting" role="status" data-ovv-reload="8"><p><i class="ovg-fill" data-ov-icon="scissors" aria-hidden="true"></i> This clip is being cut. It plays here in a moment; the page checks again by itself.</p></div>`
-        : html`<div class="ovv-player-wrap"${labelsUi.attrs(labelsUi.inForce(clip), { owner: clip.username, opened: true })}><video class="ovv-player" data-ov-player${miniAttr(clip.title || 'Clip', clip.source_streamer_display_name || clip.display_name || clip.username, watchPath, fileOf(clip))} controls preload="metadata" playsinline${avatarAttr(clip.username, config.networkUrl)}${posterAttr(httpsUrl(clip.thumbnail_url))} src="${fileOf(clip) || ''}" data-ovv-video${viewsRefAttr}${nextAttr}${viewAttr}${hlsAttr}>${clipChapters.length && !ownOnly ? html`<track kind="chapters" src="/c/${id}/chapters.vtt">` : ''}</video></div><div class="ovv-timeline-fold is-folded"><button type="button" class="ovv-timeline-toggle" data-ovv-timeline-toggle aria-expanded="false" aria-label="Seek controls"><span class="ovv-timeline-toggle-t" aria-hidden="true">Seek</span></button><div class="ovv-timelinebar"${timelineBarAttrs(clip, config.media.publicUrl)}></div></div>`}
+        : html`<div class="ovv-player-wrap"${labelsUi.attrs(labelsUi.inForce(clip), { owner: clip.username, opened: true })}><video class="ovv-player" data-ov-player${miniAttr(clip.title || 'Clip', clip.source_streamer_display_name || clip.display_name || clip.username, watchPath, fileOf(clip))} controls preload="metadata" playsinline${avatarAttr(clip.username, config.networkUrl)}${posterAttr(httpsUrl(clip.thumbnail_url))} src="${fileOf(clip) || ''}" data-ovv-video${viewsRefAttr}${nextAttr}${viewAttr}${hlsAttr}>${clipChapters.length && !ownOnly ? html`<track kind="chapters" src="/c/${id}/chapters.vtt">` : ''}</video></div><div class="ovv-timeline-fold is-folded" hidden><button type="button" class="ovv-timeline-toggle" data-ovv-timeline-toggle aria-expanded="false" aria-label="Seek controls"><span class="ovv-timeline-toggle-t" aria-hidden="true">Seek</span></button><div class="ovv-timelinebar" hidden${timelineBarAttrs(clip, config.media.publicUrl)}></div></div>`}
 <div class="ovv-head">
 ${titleLine(aiClip ? 'AI clip' : 'Clip', clip.title || 'Clip', manageable ? ownerBar('clip', id, clip, !owns(req, 'clip', clip)) : '')}
 ${momentStrip(moment)}
@@ -3531,6 +3554,12 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
                 { title: 'Start here', links: [{ title: SITE_NAME, url: `${base}/` }] },
                 { title: 'Latest recordings', links: links(vodItems, 'vod') },
                 { title: 'Latest clips', links: links(clipItems, 'clip') },
+                { title: 'Elsewhere on OpenVibe', links: [
+                    { title: 'Go live free from your browser on OpenVibe.Live', url: 'https://openvibe.live/', note: 'free live streaming with or without OBS: browser and phone streaming, free RTMP for OBS; every stream is recorded and lands here as a VOD or clip' },
+                    { title: 'Free chat rooms and group chat on OpenVibe.Chat', url: 'https://openvibe.chat/', note: 'the global chat room, servers with voice channels, group chats and calls under the same OpenVibe account' },
+                    { title: 'Public media library on OpenVibe.Media', url: 'https://openvibe.media/', note: 'where the bytes behind these watch pages are stored and served, with transcripts and timelines' },
+                    { title: 'Your files, shared on your terms', url: config.baseUrl, note: 'the private drive on the same account: upload files, share links you can revoke, back up a folder' },
+                ] },
             ],
             // llmstxt.org's "## Optional": what an agent may skip when it needs a shorter context.
             optional: [
