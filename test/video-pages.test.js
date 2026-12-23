@@ -290,6 +290,13 @@ function startLive() {
                 return json(200, { vod, clips: [clipListItem] });
             }
             if (vodDetail[1] === '102') return json(200, { vod: unlistedVod, clips: [] });
+            // Watch together's two refusals (plan 204): a private recording its owner opens, and a labelled public one.
+            if (vodDetail[1] === '131') {
+                let who = {};
+                try { who = JSON.parse(Buffer.from(String(req.headers.authorization || '').replace(/^Bearer /, '').split('.')[1] || '', 'base64url').toString('utf8')) || {}; } catch { who = {}; }
+                return who.username === 'streamer' ? json(200, { vod: { ...publicVod, id: 131, title: 'A private recording', visibility: 'private', creator_subject_id: who.subject_id, ai_transcript_json: null }, clips: [] }) : json(404, { error: 'not found' });
+            }
+            if (vodDetail[1] === '132') return json(200, { vod: { ...publicVod, id: 132, title: 'A labelled recording', content_labels: ['graphic'], ai_transcript_json: null }, clips: [] });
             if (vodDetail[1] === '104') return json(200, { vod: secondVod, clips: [] });
             if (vodDetail[1] === '106') return json(200, { vod: thinVod, clips: [] });
             if (vodDetail[1] === '105') return json(200, { vod: hlsFirstVod, clips: [] });
@@ -779,6 +786,36 @@ function countOccurrences(haystack, needle) {
             assert.strictEqual(x.file_url, undefined, 'the list names pages; the file is resolved when a party starts');
         }
         assert.ok(!items.some((x) => x.title === 'A two-second blip'), 'a two-second blip is not offered');
+    });
+
+    await check('watch together: the button only where a party may play it; a private or labelled page has none', async () => {
+        // The page and the party resolver share one rule (plan 204): a button openvibe.party then refuses is never shown.
+        const partyOf = (text) => /href="https:\/\/openvibe\.party\/new\?/.test(text);
+        assert.ok(partyOf((await getVideo('/v/101')).text), 'a public recording offers it');
+        assert.ok(partyOf((await getVideo('/v/102')).text), 'an unlisted one too: whoever has the link may watch it');
+        assert.ok(partyOf((await getVideo('/c/201')).text), 'a public clip offers it');
+        const cookie = { Cookie: t.signIn(t.network.addUser('streamer')) };
+        const own = await request(t.base, '/v/131', 'openvibe.video', { headers: cookie });
+        assert.strictEqual(own.status, 200, `the owner opens their private recording (${own.status})`);
+        assert.ok(own.text.includes('Private: only you') && own.text.includes('data-ov-ask'), 'their private page, with its More menu');
+        assert.ok(!partyOf(own.text), 'no Watch together on a private recording');
+        assert.strictEqual((await getVideo('/v/131')).status, 404, 'and nobody else sees it');
+        const ownClip = await request(t.base, '/c/203', 'openvibe.video', { headers: cookie });
+        assert.strictEqual(ownClip.status, 200, `the maker opens their private clip (${ownClip.status})`);
+        assert.ok(ownClip.text.includes('Private: only you') && !partyOf(ownClip.text), 'no Watch together on a private clip');
+        const labelled = await getVideo('/v/132');
+        assert.strictEqual(labelled.status, 200);
+        assert.ok(labelled.text.includes('data-ov-labels="graphic"') && labelled.text.includes('data-ov-ask'), 'the labelled page, with its More menu');
+        assert.ok(!partyOf(labelled.text), 'no Watch together while a content label is in force');
+        assert.strictEqual((await getVideo(`/api/v1/video/watchable?url=${encodeURIComponent('https://openvibe.video/v/132')}`)).status, 404, 'which the party resolver refuses too');
+        const { partyPlayable } = require('../server/video/pages');
+        assert.strictEqual(partyPlayable({ visibility: 'public' }), true);
+        assert.strictEqual(partyPlayable({ visibility: 'unlisted', status: 'ready', state: 'active' }), true);
+        assert.strictEqual(partyPlayable({ visibility: 'private' }), false, 'private');
+        assert.strictEqual(partyPlayable({}), false, 'an unknown audience fails closed');
+        assert.strictEqual(partyPlayable({ visibility: 'public', status: 'processing' }), false, 'not ready');
+        assert.strictEqual(partyPlayable({ visibility: 'public', status: 'ready', state: 'removed' }), false, 'removed');
+        assert.strictEqual(partyPlayable({ visibility: 'public', content_labels: ['18+'] }), false, 'labelled');
     });
 
     await check('the channel page lists recordings and clips', async () => {

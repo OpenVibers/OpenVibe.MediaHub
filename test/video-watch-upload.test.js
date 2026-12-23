@@ -123,6 +123,27 @@ const VERSE = 'Got some ashwagandha. Got me some magnesium. Got me some daba. Go
         assert.ok(!/<[^>]+\son[a-z]+="/i.test(page.text.split('<body')[1] || ''), 'no inline handlers (the CSP refuses them: script-src-attr none)');
     });
 
+    await check('Watch together: on a video anyone with the link may watch, never on a private one (plan 204)', async () => {
+        const partyOf = (text) => (/href="(https:\/\/openvibe\.party\/new\?[^"]*)"/.exec(text) || [])[1];
+        const shared = partyOf((await vreq(t.base, path, { cookie: samCookie })).text);
+        assert.ok(shared, 'an unlisted video offers it');
+        const q = new URL(shared.replace(/&amp;/g, '&')).searchParams;
+        assert.ok(/^https:\/\/openvibe\.media\//.test(q.get('media')), `the party plays the file, not the page (${q.get('media')})`);
+        assert.strictEqual(q.get('source_url'), `https://openvibe.video${path}`, 'the watch page goes with it as the source');
+        const own = await vreq(t.base, `/watch?v=${await watchOf(kimPrivate)}`, { cookie: kimCookie });
+        assert.strictEqual(own.status, 200, 'the owner opens their private video');
+        assert.ok(own.text.includes('data-ov-ask') && !partyOf(own.text), 'its More menu has no Watch together');
+        // The share row decides, not Media's copy: Specific people is not anyone with the link.
+        await db.exec("UPDATE shares SET audience = 'people' WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [String(kimOther)]);
+        try {
+            const people = await vreq(t.base, `/watch?v=${await watchOf(kimOther)}`, { cookie: kimCookie });
+            assert.strictEqual(people.status, 200);
+            assert.ok(people.text.includes('data-ov-ask') && !partyOf(people.text), 'a Specific-people video has no Watch together');
+        } finally {
+            await db.exec("UPDATE shares SET audience = 'public' WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [String(kimOther)]);
+        }
+    });
+
     await check('chapters have short names; one long segment is read as lines; the measurements are never the summary', async () => {
         const page = await vreq(t.base, path, { cookie: samCookie });
         assert.ok(/<span class="ovv-time">0:30<\/span>[\s\S]*?Got some ashwagandha</.test(page.text) && page.text.includes('Got some ashwagandha (2)'), 'short, numbered when repeated');
