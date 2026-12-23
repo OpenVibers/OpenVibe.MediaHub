@@ -1,8 +1,8 @@
 'use strict';
 /**
- * The shared timeline bar on the watch player (M24) in real headless Chrome, over a short local video:
- *   - the bar mounts under the player from the video's own metadata, bound both ways (a scrub on the
- *     bar seeks the video);
+ * The shared timeline in the watch player's controls in real Chrome, over a short local video:
+ *   - there is one accessible Seek slider; both fallbacks stay usable if either script fails;
+ *   - the sole slider seeks the video, and timeline actions stay reachable at 390px and 1280px;
  *   - hovering while paused paints the storyboard sheet tile at the resolved frame (Media thumbnails.vtt, 08:01);
  *   - hovering while playing paints the sheet tile, and the sheet loads once however often the same
  *     area is hovered (no request storm);
@@ -48,8 +48,10 @@ function findTimelineJs() {
 }
 const timelineJs = findTimelineJs();
 const timelineCss = timelineJs && path.join(path.dirname(timelineJs), 'ov-timeline.css');
-if (!playwright || !fs.existsSync(chrome) || !timelineJs) {
-    const why = !playwright ? 'no Playwright' : !fs.existsSync(chrome) ? 'no Chrome' : 'no ov-timeline.js in the openvibe-shared pin yet';
+const playerJs = timelineJs && path.join(path.dirname(timelineJs), 'player.js');
+const playerCss = timelineJs && path.join(path.dirname(timelineJs), 'player.css');
+if (!playwright || !fs.existsSync(chrome) || !timelineJs || !fs.existsSync(playerJs) || !fs.existsSync(playerCss)) {
+    const why = !playwright ? 'no Playwright' : !fs.existsSync(chrome) ? 'no Chrome' : 'no Shared timeline/player assets in the pin yet';
     if (process.env.OV_REQUIRE_BROWSER === '1') {
         process.stderr.write(`video-timeline-chrome: FAIL (not skipped): ${why}\n`);
         process.exit(1);
@@ -59,13 +61,19 @@ if (!playwright || !fs.existsSync(chrome) || !timelineJs) {
 }
 
 const fixture = (name) => fs.readFileSync(path.join(root, 'test', 'fixtures', name));
-const page0 = `<!doctype html><meta charset="utf-8"><title>Timeline bar test</title>
+// Like the watch and clip pages, the page links no ov-timeline.css: ov-timeline.js injects it at runtime,
+// so the timeline must not replace the Shared scrubber before (or unless) that stylesheet applies.
+// The markup is the pages' own (server/video/pages.js after #767): the timeline's data mount sits in a hidden
+// fold after the player wrap, not inside it; mounted, it moves into the player's bar and the fold goes away.
+const page0 = `<!doctype html><html__HTML__><meta charset="utf-8"><title>Timeline bar test</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<style>body{margin:0;background:#111;color:#eee;font:14px system-ui}.ovv-player-wrap{position:relative;width:720px;background:#000;margin:20px;border-radius:14px}
+<link rel="stylesheet" href="/player.css"><link rel="stylesheet" href="/video.css">
+<style>body{margin:0;background:#111;color:#eee;font:14px system-ui}.ovv-player-wrap{position:relative;width:min(720px,calc(100% - 40px));background:#000;margin:20px;border-radius:14px}
 .ovv-player-wrap>video{display:block;width:100%}</style>
-<div class="ovv-player-wrap"><video id="main" data-ov-player src="/main.webm" controls preload="metadata" playsinline muted></video><div class="ovv-timelinebar" data-ovv-timeline data-ovv-frames-url="__MEDIA_BASE__/v1/timelines/med_test" data-ovv-chapters='[{"at_ms":1000,"title":"Opening"},{"at_ms":4500,"title":"Late chapter"}]'></div></div>
-<script src="/ov-timeline.js"></script>
-<script src="/video-timeline.js"></script>
+<div class="ovv-player-wrap"><video id="main" class="ovv-player"__AR__ data-ov-player src="/main.webm" controls preload="metadata" playsinline muted></video></div><div class="ovv-timeline-fold is-folded" hidden><button type="button" class="ovv-timeline-toggle" data-ovv-timeline-toggle aria-expanded="false" aria-label="Seek controls"><span class="ovv-timeline-toggle-t" aria-hidden="true">Seek</span></button><div class="ovv-timelinebar" hidden data-ovv-timeline data-ovv-frames-url="__MEDIA_BASE__/v1/timelines/med_test" data-ovv-chapters='[{"at_ms":1000,"title":"Opening"},{"at_ms":4500,"title":"Late chapter"}]'></div></div>
+<script src="/ov-timeline.js" defer></script>
+<script src="/player.js" defer></script>
+<script src="/video-timeline.js" defer></script>
 <script>
 window.__hoverFrac = (frac, commit) => {
     const t = document.querySelector('.ovtl-track'); const r = t.getBoundingClientRect();
@@ -159,18 +167,24 @@ const server = http.createServer((req, res) => {
         res.end(data);
         return;
     }
-    if (p === '/ov-timeline.js' || p === '/video-timeline.js') {
+    if (p === '/ov-timeline.js' || p === '/player.js' || p === '/video-timeline.js') {
         res.writeHead(200, { 'content-type': 'application/javascript' });
-        res.end(fs.readFileSync(p === '/ov-timeline.js' ? timelineJs : path.join(root, 'public', 'js', 'video-timeline.js')));
+        res.end(fs.readFileSync(p === '/ov-timeline.js' ? timelineJs : p === '/player.js' ? playerJs : path.join(root, 'public', 'js', 'video-timeline.js')));
         return;
     }
-    if (p === '/ov-timeline.css' && timelineCss && fs.existsSync(timelineCss)) {
+    if (p === '/ov-timeline.css' || p === '/player.css' || p === '/video.css') {
         res.writeHead(200, { 'content-type': 'text/css' });
-        res.end(fs.readFileSync(timelineCss));
+        res.end(fs.readFileSync(p === '/ov-timeline.css' ? timelineCss : p === '/player.css' ? playerCss : path.join(root, 'public', 'css', 'video.css')));
         return;
     }
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-    res.end(page0.replace('__MEDIA_BASE__', mediaBase));
+    // ?ar=3.2 is the widest shape the watch page supports (video.js clamps --ovv-ar to 0.4..3.2);
+    // ?theme=light is the network's light theme variables on <html>.
+    const ar = Number(url.searchParams.get('ar')) || 0;
+    const light = url.searchParams.get('theme') === 'light';
+    res.end(page0.replace('__MEDIA_BASE__', mediaBase)
+        .replace('__AR__', ar ? ` style="--ovv-ar: ${ar}"` : '')
+        .replace('__HTML__', light ? ' data-theme-mode="light" style="--bg-card:#fff;--bg-primary:#f6f8fb;--text-primary:#0f172a;--text-secondary:#334155;--text-muted:#64748b;--border:#cbd5e1;--accent:#2563eb"' : ' data-theme-mode="dark"'));
 });
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -183,7 +197,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     const browser = await playwright.chromium.launch({
         executablePath: chrome,
         headless: true,
-        args: ['--no-sandbox', '--disable-dev-shm-usage', '--autoplay-policy=no-user-gesture-required'],
+        args: ['--no-sandbox', '--disable-dev-shm-usage', '--autoplay-policy=no-user-gesture-required', '--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'],
     });
     try {
         const page = await browser.newPage({ viewport: { width: 900, height: 620 } });
@@ -191,9 +205,17 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
         page.on('pageerror', (e) => errors.push(String(e)));
         await page.goto(base, { waitUntil: 'load' });
         await page.waitForFunction(() => document.getElementById('main').readyState >= 1, null, { timeout: 12000 });
-        await page.waitForFunction(() => !!document.querySelector('.ovtl-track'), null, { timeout: 12000 });
+        await page.waitForFunction(() => !!document.querySelector('.ov-player-bar .ovtl-track'), null, { timeout: 12000 });
         const duration = await page.evaluate(() => document.getElementById('main').duration);
         assert.ok(Number.isFinite(duration) && duration > 1, `the fixture has a duration (${duration})`);
+        assert.equal(await page.getByRole('slider', { name: 'Seek', exact: true }).count(), 1);
+        assert.equal(await page.locator('.ov-player-bar .ovtl-track').count(), 1);
+        assert.equal(await page.locator('.ov-player-scrub').count(), 0);
+        assert.equal(await page.$eval('#main', (v) => v.controls), false);
+        // The served fold (after the wrap) gave its timeline to the player: no fold, no Seek toggle, no second bar.
+        assert.equal(await page.locator('.ovv-timeline-fold, [data-ovv-timeline-toggle]').count(), 0, 'the emptied fold is removed');
+        assert.equal(await page.$eval('[data-ovv-timeline]', (host) => host.dataset.ovvTimelineState), 'on');
+        assert.ok(await page.$eval('[data-ovv-timeline]', (host) => !!host.closest('.ovv-player-wrap .ov-player-bar')), 'the timeline sits in this player');
         await wait(500); // the frames fetch lands and the timeline updates
 
         // M27: snapshot markers and the page's chapters draw on the bar; the playhead in the gap
@@ -219,7 +241,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
         holdSprite = true;
         await page.reload({ waitUntil: 'domcontentloaded' });
         await page.waitForFunction(() => document.getElementById('main').readyState >= 1, null, { timeout: 12000 });
-        await page.waitForFunction(() => !!document.querySelector('.ovtl-track'), null, { timeout: 12000 });
+        await page.waitForFunction(() => !!document.querySelector('.ov-player-bar .ovtl-track'), null, { timeout: 12000 });
         {
             const endH = Date.now() + 8000;
             while ((!hits['/v1/timelines/med_test/storyboard.vtt'] || !parkedSprites.length) && Date.now() < endH) await wait(60);
@@ -301,6 +323,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
         // seekable and a scrub click does not move the video (never a full-duration invention).
         globalThis.__emptyRanges = true;
         await page.reload();
+        await page.waitForFunction(() => !!document.querySelector('.ov-player-bar .ovtl-track'), null, { timeout: 12000 });
         await wait(700);
         const emptyState = await page.evaluate(() => ({
             ct: document.getElementById('main').currentTime,
@@ -320,7 +343,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
         const retriesStart = spriteRequests.length;
         await page.reload({ waitUntil: 'domcontentloaded' });
         await page.waitForFunction(() => document.getElementById('main').readyState >= 1, null, { timeout: 12000 });
-        await page.waitForFunction(() => !!document.querySelector('.ovtl-track'), null, { timeout: 12000 });
+        await page.waitForFunction(() => !!document.querySelector('.ov-player-bar .ovtl-track'), null, { timeout: 12000 });
         await page.evaluate(() => { const v = document.getElementById('main'); v.currentTime = 0; v.dispatchEvent(new Event('timeupdate')); });
         await page.waitForFunction(() => {
             window.__hoverFrac(4 / document.getElementById('main').duration, false);
@@ -350,7 +373,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
         signedSprite = true;
         spriteFailuresLeft = 1;
         await page.reload({ waitUntil: 'domcontentloaded' });
-        await page.waitForFunction(() => !!document.querySelector('.ovtl-track'), null, { timeout: 12000 });
+        await page.waitForFunction(() => !!document.querySelector('.ov-player-bar .ovtl-track'), null, { timeout: 12000 });
         await page.waitForFunction(() => {
             const v = document.getElementById('main');
             if (!(v.readyState >= 1)) return false;
@@ -367,7 +390,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
         spriteFailuresLeft = 99;
         await page.reload();
         await page.waitForFunction(() => document.getElementById('main').readyState >= 1, null, { timeout: 12000 });
-        await page.waitForFunction(() => !!document.querySelector('.ovtl-track'), null, { timeout: 12000 });
+        await page.waitForFunction(() => !!document.querySelector('.ov-player-bar .ovtl-track'), null, { timeout: 12000 });
         await page.evaluate(() => { const v = document.getElementById('main'); v.currentTime = 0; v.dispatchEvent(new Event('timeupdate')); });
         await wait(800);
         await page.evaluate(() => window.__hoverFrac(0.5, false));
@@ -382,6 +405,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
         globalThis.__noThumbs = true;
         const vttBefore = hits['/v1/timelines/med_test/storyboard.vtt'] || 0;
         await page.reload();
+        await page.waitForFunction(() => !!document.querySelector('.ov-player-bar .ovtl-track'), null, { timeout: 12000 });
         await wait(700);
         await page.evaluate(() => window.__hoverFrac(0.5, false));
         await wait(400);
@@ -391,7 +415,243 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
         assert.strictEqual(hits['/v1/timelines/med_test/storyboard.vtt'] || 0, vttBefore, 'no storyboard is asked for when Media sends none');
         globalThis.__noThumbs = false;
 
-        console.log('video-timeline-chrome: bar mounts, paused still, playing sheet tile once, bar scrub seeks, confirmed-empty ranges stay empty');
+        for (const width of [390, 1280]) {
+            const sized = await browser.newPage({ viewport: { width, height: 850 } });
+            try {
+                await sized.addInitScript(() => Object.defineProperty(navigator, 'clipboard', {
+                    configurable: true, value: { writeText: async (value) => { window.__copied = value; } },
+                }));
+                await sized.goto(base + '?t=0');
+                await sized.locator('.ov-player-bar .ovtl-track').waitFor();
+                await sized.locator('.ovtl-marker[data-kind="restart"]').waitFor();
+                const seek = sized.getByRole('slider', { name: 'Seek', exact: true });
+                assert.equal(await seek.count(), 1, `${width}px: exactly one accessible seek slider`);
+                assert.equal(await sized.locator('.ov-player-scrub').count(), 0);
+                await seek.press('Home');
+                const summary = sized.locator('.ovv-timeline-menu summary');
+                await summary.press('Space');
+                assert.ok(await sized.locator('.ovv-timeline-menu').evaluate((node) => node.open), `${width}px: Space opens timeline options`);
+                const menu = sized.getByRole('group', { name: 'Timeline actions' });
+                const seekAt = async (target) => sized.waitForFunction((t) => Math.abs(document.getElementById('main').currentTime - t) < 0.2, target);
+                const button = (name) => menu.getByRole('button', { name, exact: true });
+                await button('Next moment').click();
+                await seekAt(1);
+                await sized.waitForFunction(() => document.querySelector('.ovv-timeline-chapter').textContent === 'Chapter: Opening');
+                assert.match(await sized.locator('.ovv-timeline-status .ovtl-behind').textContent(), /left$/);
+                await button('Next moment').click();
+                await seekAt(3);
+                await button('Previous moment').click();
+                await seekAt(1);
+                await button('Share at this moment').click();
+                await sized.waitForFunction(() => typeof window.__copied === 'string');
+                const shared = new URL(await sized.evaluate(() => window.__copied));
+                assert.equal(shared.searchParams.get('t'), '1');
+                await button('Back 10 seconds').click();
+                await seekAt(0);
+                await button('Back 10 seconds').press('Escape');
+                assert.ok(await summary.evaluate((node) => !node.parentElement.open && node === document.activeElement),
+                    `${width}px: Escape closes options and restores keyboard focus`);
+                assert.equal(await menu.isVisible(), false);
+                const bs = await seek.boundingBox();
+                assert.ok(bs && bs.width > 200 && bs.x >= 0 && bs.x + bs.width <= width, `${width}px: the sole seek surface fits`);
+            } finally { await sized.close(); }
+        }
+
+        // Fresh paused recording on a 390px touch screen: the big Play overlay (z-index 4) must not sit above
+        // the open Timeline options or intercept a tap on Next moment before the first playback.
+        {
+            const touch = await browser.newPage({ viewport: { width: 390, height: 850 }, hasTouch: true, isMobile: true });
+            try {
+                await touch.goto(base + '?t=0');
+                await touch.locator('.ov-player-bar .ovtl-track').waitFor();
+                await touch.locator('.ov-player-big').waitFor();
+                assert.ok(await touch.locator('.ov-player').evaluate((n) => n.classList.contains('is-start')), 'fresh recording starts with the Play overlay');
+                const tsummary = touch.locator('.ovv-timeline-menu summary');
+                await tsummary.tap();
+                assert.ok(await touch.locator('.ovv-timeline-menu').evaluate((node) => node.open), 'touch opens timeline options');
+                const tnext = touch.getByRole('group', { name: 'Timeline actions' }).getByRole('button', { name: 'Next moment', exact: true });
+                const tb = await tnext.boundingBox();
+                assert.ok(tb && tb.width > 0 && tb.height > 0, 'Next moment has a tappable box');
+                const cx = tb.x + tb.width / 2, cy = tb.y + tb.height / 2;
+                const hit = await touch.evaluate(({ x, y }) => {
+                    const el = document.elementFromPoint(x, y);
+                    return { btn: !!(el && el.closest('.ovtl-btn')), cls: el ? (el.className || el.tagName) : 'none', start: document.querySelector('.ov-player').classList.contains('is-start') };
+                }, { x: cx, y: cy });
+                assert.equal(hit.start, true, 'tap happens before first playback');
+                assert.ok(hit.btn, `open Timeline options sit above the fresh Play overlay at 390px (hit ${hit.cls})`);
+                await touch.touchscreen.tap(cx, cy);
+                await touch.waitForFunction(() => Math.abs(document.getElementById('main').currentTime - 1) < 0.2);
+            } finally { await touch.close(); }
+        }
+
+        // Every enabled timeline action stays reachable inside the player's own clipping box: the normal shape and the
+        // widest supported one (3.2:1, video.js's clamp), before playback (Play overlay) and after it (replay overlay),
+        // at 390 px (touch) and 1280 px, in the dark and light themes. A short player scrolls the options; it never
+        // clips Start and Back 10 seconds above the player's top edge with nothing to scroll.
+        const reach = (b) => {
+            const r = b.getBoundingClientRect();
+            const pr = b.closest('.ov-player').getBoundingClientRect();
+            const box = b.parentElement;
+            const cs = getComputedStyle(box);
+            const x = r.left + r.width / 2, y = r.top + r.height / 2;
+            const hit = document.elementFromPoint(x, y);
+            return {
+                x, y,
+                inside: r.height > 0 && r.top >= pr.top - 0.5 && r.bottom <= pr.bottom + 0.5 && r.left >= pr.left - 0.5 && r.right <= pr.right + 0.5
+                    && r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= innerWidth,
+                hit: !!hit && hit.closest('.ovtl-btn') === b,
+                hitWhat: hit ? String(hit.className || hit.tagName) : 'none',
+                scrollPath: box.scrollHeight <= box.clientHeight + 1 || /auto|scroll/.test(cs.overflowY),
+                boxTop: box.getBoundingClientRect().top - pr.top,
+            };
+        };
+        const luminance = (rgb) => {
+            const [r, g, b] = rgb.match(/\d+(\.\d+)?/g).slice(0, 3).map(Number).map((c) => { c /= 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; });
+            return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        };
+        for (const width of [390, 1280]) {
+            for (const ar of [0, 3.2]) {
+                for (const theme of ['dark', 'light']) {
+                    const touch = width === 390;
+                    const label = `${width}px ${ar ? 'ultrawide 3.2:1' : 'normal'} ${theme}`;
+                    const pg = await browser.newPage({ viewport: { width, height: 850 }, ...(touch ? { hasTouch: true, isMobile: true } : {}) });
+                    try {
+                        await pg.goto(`${base}?t=0${ar ? `&ar=${ar}` : ''}&theme=${theme}`);
+                        await pg.locator('.ov-player-bar .ovtl-track').waitFor();
+                        await pg.locator('.ovtl-marker[data-kind="restart"]').waitFor();
+                        const seek = pg.getByRole('slider', { name: 'Seek', exact: true });
+                        assert.equal(await seek.count(), 1, `${label}: one seek slider`);
+                        const sb = await seek.boundingBox();
+                        assert.ok(sb && sb.height >= 20 && sb.width > 200, `${label}: the seek slider is a usable size (${JSON.stringify(sb)})`);
+                        if (ar) {
+                            const shape = await pg.$eval('.ov-player', (n) => n.getBoundingClientRect().width / n.getBoundingClientRect().height);
+                            assert.ok(Math.abs(shape - ar) < 0.1, `${label}: the player has the ultrawide shape (${shape.toFixed(2)})`);
+                        }
+                        const summary = pg.locator('.ovv-timeline-menu summary');
+                        const act = async (x, y) => { if (touch) await pg.touchscreen.tap(x, y); else await pg.mouse.click(x, y); };
+                        const at = (target, where) => pg.waitForFunction((t) => Math.abs(document.getElementById('main').currentTime - t) < 0.2, target, { timeout: 8000 })
+                            .catch(async (e) => { throw new Error(`${where}: the video did not reach ${target}s (at ${await pg.evaluate(() => document.getElementById('main').currentTime)}s): ${e.message}`); });
+                        for (const phase of ['before playback', 'after playback']) {
+                            if (phase === 'after playback') {
+                                await pg.evaluate(async () => {
+                                    const v = document.getElementById('main');
+                                    v.currentTime = Math.max(0, v.duration - 0.3);
+                                    await v.play();
+                                });
+                                await pg.waitForFunction(() => document.getElementById('main').ended && document.querySelector('.ov-player').classList.contains('is-ended'), null, { timeout: 8000 });
+                            } else {
+                                assert.ok(await pg.$eval('.ov-player', (n) => n.classList.contains('is-start')), `${label}: the Play overlay is up before playback`);
+                            }
+                            const where = `${label}, ${phase}`;
+                            if (touch) await summary.tap(); else await summary.click();
+                            assert.ok(await pg.$eval('.ovv-timeline-menu', (n) => n.open), `${where}: options open`);
+                            const tapOn = async (name) => {
+                                const b = pg.getByRole('group', { name: 'Timeline actions' }).getByRole('button', { name, exact: true });
+                                await b.evaluate((el) => { const c = el.parentElement; c.scrollTop = el.offsetTop - (c.clientHeight - el.offsetHeight) / 2; });
+                                const r = await b.evaluate(reach);
+                                await act(r.x, r.y);
+                            };
+                            // Away from the start, so Start and Back 10 seconds are enabled too.
+                            if (phase === 'before playback') {
+                                await tapOn('Next moment');
+                                await at(1, `${where}: Next moment`);
+                            }
+                            const buttons = pg.getByRole('group', { name: 'Timeline actions' }).getByRole('button');
+                            const names = [];
+                            for (const b of await buttons.all()) {
+                                if (!(await b.isVisible()) || await b.isDisabled()) continue;
+                                const name = await b.getAttribute('aria-label');
+                                names.push(name);
+                                // A person scrolls the options list itself; nothing else may move.
+                                await b.evaluate((el) => { const c = el.parentElement; c.scrollTop = el.offsetTop - (c.clientHeight - el.offsetHeight) / 2; });
+                                const r = await b.evaluate(reach);
+                                assert.ok(r.scrollPath, `${where}: the options list scrolls when it is taller than its room`);
+                                assert.ok(r.inside && r.hit, `${where}: "${name}" is reachable inside the player (inside=${r.inside}, hit ${r.hitWhat}, list top ${r.boxTop.toFixed(1)}px)`);
+                            }
+                            for (const need of ['Start from the beginning', 'Back 10 seconds', phase === 'before playback' ? 'Next moment' : 'Previous moment', 'Share at this moment']) {
+                                assert.ok(names.includes(need), `${where}: "${need}" is offered (${names.join(', ')})`);
+                            }
+                            if (phase === 'before playback') {
+                                await tapOn('Start from the beginning');
+                                await at(0, `${where}: Start`);
+                            } else {
+                                await tapOn('Back 10 seconds');
+                                await at(0, `${where}: Back 10 seconds`);
+                            }
+                            // The list reads in both themes: its text against its own ground.
+                            const ink = await pg.$eval('.ovv-timeline-menu .ovtl-btn', (b) => ({ fg: getComputedStyle(b).color, bg: getComputedStyle(b.parentElement).backgroundColor }));
+                            const [hi, lo] = [luminance(ink.fg), luminance(ink.bg)].sort((a, b) => b - a);
+                            assert.ok((hi + 0.05) / (lo + 0.05) >= 4.5, `${where}: options text contrast (${ink.fg} on ${ink.bg})`);
+                            await pg.$eval('.ovv-timeline-menu', (n) => { n.open = false; });
+                            const sb2 = await seek.boundingBox();
+                            assert.ok(sb2 && sb2.height >= 20, `${where}: the seek slider stays usable`);
+                        }
+                    } finally { await pg.close(); }
+                }
+            }
+        }
+        console.log('video-timeline-chrome: every timeline action reachable, normal and 3.2:1, before and after playback, 390/1280, both themes');
+
+        // Delivery failure keeps exactly one usable seek control: the Shared basic slider (timeline script or its
+        // stylesheet missing; ov-timeline.js injects that stylesheet itself), native controls (player script
+        // missing), or the timeline itself (MediaHub's video.css missing). A missing stylesheet never leaves a
+        // 0 px replacement where the basic slider was.
+        const usableSeek = async (pg, what) => {
+            const seek = pg.getByRole('slider', { name: 'Seek', exact: true });
+            assert.equal(await seek.count(), 1, `${what}: exactly one seek slider`);
+            const b = await seek.boundingBox();
+            assert.ok(b && b.height >= 10 && b.width > 200, `${what}: the seek slider has a usable size (${JSON.stringify(b)})`);
+        };
+        for (const blocked of ['ov-timeline.js', 'player.js', 'ov-timeline.css', 'video.css']) {
+            const fallback = await browser.newPage();
+            try {
+                await fallback.route((u) => u.pathname === '/' + blocked, (route) => route.abort());
+                await fallback.goto(base);
+                await fallback.waitForFunction(() => document.getElementById('main').readyState >= 1);
+                // The served fold never shows beside the native or basic scrubber: no Seek toggle, no second bar.
+                assert.equal(await fallback.locator('.ovv-timeline-fold').isVisible(), false, `${blocked} missing: the served fold stays hidden`);
+                if (blocked === 'player.js') {
+                    assert.equal(await fallback.getByRole('slider', { name: 'Seek', exact: true }).count(), 0);
+                    assert.equal(await fallback.$eval('#main', (v) => v.controls), true);
+                    assert.ok(await fallback.$eval('[data-ovv-timeline]', (host) => host.hidden));
+                    continue;
+                }
+                assert.equal(await fallback.$eval('#main', (v) => v.controls), false);
+                if (blocked === 'ov-timeline.css') {
+                    await fallback.waitForFunction(() => document.querySelector('[data-ovv-timeline]').dataset.ovvTimelineState === 'basic', null, { timeout: 8000 });
+                }
+                if (blocked === 'video.css') await fallback.locator('.ov-player-bar .ovtl-track').waitFor();
+                await usableSeek(fallback, `${blocked} missing`);
+                if (blocked !== 'video.css') {
+                    assert.equal(await fallback.locator('.ov-player-scrub').count(), 1, `${blocked} missing: the Shared basic slider stays`);
+                    assert.ok(await fallback.$eval('[data-ovv-timeline]', (host) => host.hidden), `${blocked} missing: no timeline host shows`);
+                }
+
+            } finally { await fallback.close(); }
+        }
+
+        // A slow timeline stylesheet: the basic slider serves until it applies, then the timeline takes its place.
+        {
+            const slow = await browser.newPage();
+            try {
+                let release = null;
+                const held = new Promise((ok) => { release = ok; });
+                let got = null;
+                const parked = new Promise((ok) => { got = ok; });
+                await slow.route((u) => u.pathname === '/ov-timeline.css', async (route) => { got(); await held; await route.continue(); });
+                await slow.goto(base, { waitUntil: 'domcontentloaded' });
+                await parked;
+                await slow.waitForFunction(() => document.getElementById('main').readyState >= 1);
+                await slow.waitForFunction(() => !!document.querySelector('[data-ovv-timeline] .ovtl-track'));
+                await usableSeek(slow, 'timeline stylesheet in flight');
+                assert.equal(await slow.locator('.ov-player-scrub').count(), 1, 'the basic slider serves while the timeline stylesheet loads');
+                release();
+                await slow.locator('.ov-player-bar .ovtl-track').waitFor({ timeout: 8000 });
+                assert.equal(await slow.locator('.ov-player-scrub').count(), 0);
+                await usableSeek(slow, 'timeline stylesheet applied');
+            } finally { await slow.close(); }
+        }
+        console.log('video-timeline-chrome: one seek slider, reachable timeline actions at 390/1280, native/basic/stylesheet fallback, sprite and gap behavior');
     } finally {
         await browser.close().catch(() => {});
         server.close();
