@@ -150,10 +150,21 @@ function posterAttr(url) {
  * A watch page's video may come along (openvibe-shared 4.192 mini.js): the player's picture-in-picture button takes the
  * person to the front page and the video goes on in the small player, on every page, from the same second.
  */
-function miniAttr(title, by, page, file) {
+function miniAttr(title, by, page, file, pub = false) {
     // The file is named here: the page's script gives the element its streaming playlist once it runs, and the small
     // player on another page plays the plain file (11-10: it was handed the playlist and drew nothing).
-    return html` data-ov-mini data-ov-mini-title="${String(title || 'Video')}" data-ov-mini-by="${String(by || '')}" data-ov-mini-page="${String(page || '')}"${file ? html` data-ov-mini-src="${String(file)}"` : ''}`;
+    // data-ov-mini-public (plan 216): it may also go on to another OpenVibe site the person clicks through to.
+    return html` data-ov-mini data-ov-mini-title="${String(title || 'Video')}" data-ov-mini-by="${String(by || '')}" data-ov-mini-page="${String(page || '')}"${file ? html` data-ov-mini-src="${String(file)}"` : ''}${pub ? raw(' data-ov-mini-public') : ''}`;
+}
+
+/**
+ * May this watch page's video go on to another OpenVibe site (plan 216)? Only with the switch on (config
+ * video.miniAcross), only a public item (never unlisted or private, never the owner's own view of a hidden one), and
+ * only one with no content labels in force, since the other site would show it without this page's label cover.
+ */
+function acrossOk(config, item, ownOnly) {
+    return Boolean(config.video.miniAcross && config.video.miniAcross.length) && !ownOnly && Boolean(item)
+        && item.visibility === 'public' && !labelsUi.inForce(item).length;
 }
 
 function avatarAttr(username, networkUrl) {
@@ -849,6 +860,7 @@ function createVideoRoutes(ctx) {
         viewer: req.viewer,
         private: o.private !== false && hasSessionCookie(req),
         baseUrl: base,
+        miniAcross: config.video.miniAcross,
         path: req.originalUrl,
     });
     const notFound = (req, res) => page(req, res, {
@@ -2271,7 +2283,7 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
 <div class="ovv-col ovv-col--main">
 <div class="ovv-stage">
 ${savedNotice(req)}${req.query.chapters === 'saved' ? notice('Your chapters are saved.', 'ok') : ''}${req.query.chapters === 'cleared' ? notice('Your chapters were removed; the automatic chapters are back.', 'ok') : ''}${ownOnly ? notice('Private: only you (and OpenVibe staff) can see this recording.', 'info') : ''}
-<div class="ovv-player-wrap"${labelsUi.attrs(labelsUi.inForce(vod), { owner: vod.username, opened: true })}><video class="ovv-player" data-ov-player${miniAttr(vod.title || 'Stream recording', channelName || vod.username, watchPath, fileOf(vod))} controls preload="metadata" playsinline${posterAttr(httpsUrl(vod.thumbnail_url))}${avatarAttr(vod.username, config.networkUrl)}${shapeAttr} src="${fileOf(vod) || ''}" data-ovv-video${viewsRefAttr}${nextAttr}${viewAttr}${hlsAttr}>${segs.length ? html`<track kind="captions" label="Transcript (AI)" src="/v/${id}/captions.vtt" default>` : ''}${raw(translationTracks.map((e) => html`<track kind="captions" srclang="${e.lang}" label="Captions (${langNameOf(e.lang)})" src="/v/${id}/captions.vtt?lang=${encodeURIComponent(e.lang)}">`).join(''))}${mems.length && !ownOnly ? html`<track kind="chapters" src="/v/${id}/chapters.vtt">` : ''}</video>${pipsTag(pips)}${stageTag(vod.stage_tape, config.video.botUrl)}${agentSteps ? html`<div class="ovv-agent-overlay" data-ovv-agent="${JSON.stringify(agentSteps.map((s) => ({ at: Number(s.offset_seconds), title: s.title, status: s.status, tests: s.tests, cost: s.cost_usd })))}"><strong>AI agent</strong><span class="ovv-agent-task">${agent.task || vod.title}</span><span class="ovv-agent-current" aria-live="polite">Waiting for the first step</span><span class="ovv-agent-ticks" aria-label="Step timeline"></span><span class="ovv-agent-meta"></span></div>` : ''}</div><div class="ovv-timeline-fold is-folded"><button type="button" class="ovv-timeline-toggle" data-ovv-timeline-toggle aria-expanded="false" aria-label="Seek controls"><span class="ovv-timeline-toggle-t" aria-hidden="true">Seek</span></button><div class="ovv-timelinebar"${timelineBarAttrs(vod, config.media.publicUrl, mems)}></div></div>
+<div class="ovv-player-wrap"${labelsUi.attrs(labelsUi.inForce(vod), { owner: vod.username, opened: true })}><video class="ovv-player" data-ov-player${miniAttr(vod.title || 'Stream recording', channelName || vod.username, watchPath, fileOf(vod), acrossOk(config, vod, ownOnly))} controls preload="metadata" playsinline${posterAttr(httpsUrl(vod.thumbnail_url))}${avatarAttr(vod.username, config.networkUrl)}${shapeAttr} src="${fileOf(vod) || ''}" data-ovv-video${viewsRefAttr}${nextAttr}${viewAttr}${hlsAttr}>${segs.length ? html`<track kind="captions" label="Transcript (AI)" src="/v/${id}/captions.vtt" default>` : ''}${raw(translationTracks.map((e) => html`<track kind="captions" srclang="${e.lang}" label="Captions (${langNameOf(e.lang)})" src="/v/${id}/captions.vtt?lang=${encodeURIComponent(e.lang)}">`).join(''))}${mems.length && !ownOnly ? html`<track kind="chapters" src="/v/${id}/chapters.vtt">` : ''}</video>${pipsTag(pips)}${stageTag(vod.stage_tape, config.video.botUrl)}${agentSteps ? html`<div class="ovv-agent-overlay" data-ovv-agent="${JSON.stringify(agentSteps.map((s) => ({ at: Number(s.offset_seconds), title: s.title, status: s.status, tests: s.tests, cost: s.cost_usd })))}"><strong>AI agent</strong><span class="ovv-agent-task">${agent.task || vod.title}</span><span class="ovv-agent-current" aria-live="polite">Waiting for the first step</span><span class="ovv-agent-ticks" aria-label="Step timeline"></span><span class="ovv-agent-meta"></span></div>` : ''}</div><div class="ovv-timeline-fold is-folded"><button type="button" class="ovv-timeline-toggle" data-ovv-timeline-toggle aria-expanded="false" aria-label="Seek controls"><span class="ovv-timeline-toggle-t" aria-hidden="true">Seek</span></button><div class="ovv-timelinebar"${timelineBarAttrs(vod, config.media.publicUrl, mems)}></div></div>
 <div class="ovv-head">
 ${titleLine('Stream recording', vod.title || 'Stream recording', manageable ? ownerBar('vod', id, vod, !owns(req, 'vod', vod)) : '')}
 ${momentStrip(moment)}
@@ -2544,7 +2556,7 @@ ${more || ''}
 <div class="ovv-stage">
 ${savedNotice(req)}${req.query.made === '1' ? notice('Your clip was made. It is credited to you on OpenVibe.Live and here.', 'ok') : ''}${ownOnly ? notice('Private: only you (and OpenVibe staff) can see this clip.', 'info') : ''}
 ${cutting ? html`<div class="ovv-player-wrap ovv-cutting" role="status" data-ovv-reload="8"><p><i class="ovg-fill" data-ov-icon="scissors" aria-hidden="true"></i> This clip is being cut. It plays here in a moment; the page checks again by itself.</p></div>`
-        : html`<div class="ovv-player-wrap"${labelsUi.attrs(labelsUi.inForce(clip), { owner: clip.username, opened: true })}><video class="ovv-player" data-ov-player${miniAttr(clip.title || 'Clip', clip.source_streamer_display_name || clip.display_name || clip.username, watchPath, fileOf(clip))} controls preload="metadata" playsinline${avatarAttr(clip.username, config.networkUrl)}${posterAttr(httpsUrl(clip.thumbnail_url))} src="${fileOf(clip) || ''}" data-ovv-video${viewsRefAttr}${nextAttr}${viewAttr}${hlsAttr}>${clipChapters.length && !ownOnly ? html`<track kind="chapters" src="/c/${id}/chapters.vtt">` : ''}</video></div><div class="ovv-timeline-fold is-folded"><button type="button" class="ovv-timeline-toggle" data-ovv-timeline-toggle aria-expanded="false" aria-label="Seek controls"><span class="ovv-timeline-toggle-t" aria-hidden="true">Seek</span></button><div class="ovv-timelinebar"${timelineBarAttrs(clip, config.media.publicUrl)}></div></div>`}
+        : html`<div class="ovv-player-wrap"${labelsUi.attrs(labelsUi.inForce(clip), { owner: clip.username, opened: true })}><video class="ovv-player" data-ov-player${miniAttr(clip.title || 'Clip', clip.source_streamer_display_name || clip.display_name || clip.username, watchPath, fileOf(clip), acrossOk(config, clip, ownOnly))} controls preload="metadata" playsinline${avatarAttr(clip.username, config.networkUrl)}${posterAttr(httpsUrl(clip.thumbnail_url))} src="${fileOf(clip) || ''}" data-ovv-video${viewsRefAttr}${nextAttr}${viewAttr}${hlsAttr}>${clipChapters.length && !ownOnly ? html`<track kind="chapters" src="/c/${id}/chapters.vtt">` : ''}</video></div><div class="ovv-timeline-fold is-folded"><button type="button" class="ovv-timeline-toggle" data-ovv-timeline-toggle aria-expanded="false" aria-label="Seek controls"><span class="ovv-timeline-toggle-t" aria-hidden="true">Seek</span></button><div class="ovv-timelinebar"${timelineBarAttrs(clip, config.media.publicUrl)}></div></div>`}
 <div class="ovv-head">
 ${titleLine(aiClip ? 'AI clip' : 'Clip', clip.title || 'Clip', manageable ? ownerBar('clip', id, clip, !owns(req, 'clip', clip)) : '')}
 ${momentStrip(moment)}
