@@ -95,7 +95,7 @@ function createAccount({ db, config, media, log = console, onMediaVodReady = nul
                    FROM video_playlist_items i
                    JOIN video_playlists p ON p.id = i.playlist_id
                   WHERE p.owner = $1
-                  ORDER BY i.playlist_id, i.position ASC`, [`user:${subject}`]);
+                  ORDER BY i.playlist_id, i.position ASC, i.added_at ASC, i.kind ASC, i.item_id ASC`, [`user:${subject}`]);
             const albumRows = await db.many(
                 `SELECT ai.album_id, a.slug AS album_slug, i.slug AS image_slug, ai.position, ai.added_at
                    FROM pics_album_images ai
