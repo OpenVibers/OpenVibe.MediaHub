@@ -23,7 +23,15 @@ function startLive() {
     };
     const clips = {
         201: { id: 201, vod_id: 101, title: 'Kim clip', start_time: 5, end_time: 15, duration_seconds: 10, playback_url: 'https://openvibe.media/c/201', visibility: 'public', username: 'kim', display_name: 'Kim' },
+        // Sam clipped Kim's stream: Sam made it (and names it), Kim's channel decides who can see it.
+        202: { id: 202, vod_id: 101, title: 'Sam clip of Kim', start_time: 20, end_time: 30, duration_seconds: 10, playback_url: 'https://openvibe.media/c/202', visibility: 'public', username: 'sam', display_name: 'Sam', source_streamer_username: 'kim' },
+        // Sam's clip with no channel at all: then its maker decides.
+        203: { id: 203, title: 'Sam standalone', duration_seconds: 10, playback_url: 'https://openvibe.media/c/203', visibility: 'public', username: 'sam', display_name: 'Sam' },
     };
+    // Live's rules (OpenVibe.Live media-proxy): a recording's owner changes it (vods.js PUT /:id); a clip's title is its
+    // maker's or its channel's (clips.js PUT /:id/title), its visibility the channel owner's, or the maker's only when
+    // the clip has no channel (clips.js PUT /:id/visibility). The channel is found through the stream or the recording.
+    const channelOf = (clip) => clip.source_streamer_username || (clip.vod_id && vods[clip.vod_id] ? vods[clip.vod_id].username : null);
     const calls = [];
     let down = false;
     const server = http.createServer((req, res) => {
@@ -37,19 +45,26 @@ function startLive() {
         req.on('end', () => {
             const body = raw ? JSON.parse(raw) : null;
             if (req.method !== 'GET') calls.push({ method: req.method, path: url.pathname, who, body });
-            const m = /^\/api\/(vods|clips)\/(\d+)(\/visibility)?$/.exec(url.pathname);
+            const m = /^\/api\/(vods|clips)\/(\d+)(\/visibility|\/title)?$/.exec(url.pathname);
             if (m) {
                 const store = m[1] === 'vods' ? vods : clips;
                 const item = store[m[2]];
                 if (!item) return json(404, { error: 'not found' });
                 const owns = item.creator_subject_id ? claims.subject_id === item.creator_subject_id : Boolean(who && who === item.username);
+                const channel = m[1] === 'clips' ? channelOf(item) : null;
                 if (req.method === 'GET') {
-                    if (item.visibility === 'private' && !owns) return json(404, { error: 'not found' });
+                    if (item.visibility === 'private' && !owns && !(channel && who === channel)) return json(404, { error: 'not found' });
                     return json(200, m[1] === 'vods' ? { vod: item, clips: [] } : { clip: item });
                 }
                 if (down) return json(503, { error: 'busy' });
                 if (!who) return json(401, { error: 'Authentication required' });
-                if (!owns) return json(403, { error: 'Not authorized' });
+                if (m[3] === '/title') {
+                    if (!owns && who !== channel) return json(403, { error: 'Not authorized to edit this clip' });
+                    Object.assign(item, { title: body.title });
+                    return json(200, { message: 'Clip title updated', title: body.title });
+                }
+                const may = m[1] === 'vods' ? owns : (channel ? who === channel : owns);
+                if (!may) return json(403, { error: m[1] === 'vods' ? 'Not authorized' : 'Only the streamer can change clip visibility' });
                 Object.assign(item, { visibility: body.visibility });
                 return json(200, m[1] === 'vods' ? { vod: item } : { message: 'ok' });
             }
@@ -82,6 +97,10 @@ function vreq(base, p, { method = 'GET', cookie, form, same = true } = {}) {
 
 const chipOf = (text) => {
     const m = /<details class="ovv-pop ovv-vis-menu" data-ovv-menu>[\s\S]*?<\/details>/.exec(text);
+    return m ? m[0] : null;
+};
+const staticOf = (text) => {
+    const m = /<span class="ovv-vis-static"[^>]*>[\s\S]*?<\/span><\/span>/.exec(text);
     return m ? m[0] : null;
 };
 const writes = (live, path) => live.calls.filter((c) => c.method === 'PUT' && c.path === path);
@@ -189,6 +208,72 @@ const writes = (live, path) => live.calls.filter((c) => c.method === 'PUT' && c.
         assert.strictEqual(r.headers.location, '/c/201?saved=1');
         assert.deepStrictEqual(writes(live, '/api/clips/201/visibility').map((c) => c.body), [{ visibility: 'unlisted' }]);
         assert.strictEqual(live.clips[201].visibility, 'unlisted');
+    });
+
+    await check('a clip of someone else’s stream: its maker sees a plain badge, not a menu Live would refuse, and keeps Edit', async () => {
+        // Kim's stream; Sam made the clip. On its numbered and its canonical watch page alike.
+        const resolve = t.ctx.media.watchResolve;
+        t.ctx.media.watchResolve = async (w) => (w === 'samclip2020' ? { ok: true, data: { kind: 'clip', id: 202 } } : resolve(w));
+        try {
+            for (const p of ['/c/202', '/watch?v=samclip2020']) {
+                // With a watch id the numbered page moves to the canonical one, so the id is there only for that read.
+                if (p.startsWith('/watch')) live.clips[202].watch_id = 'samclip2020'; else delete live.clips[202].watch_id;
+                const page = await vreq(t.base, p, { cookie: samCookie });
+                assert.strictEqual(page.status, 200, p);
+                assert.ok(/<div class="ovv-ownerbar"[^>]*aria-label="Your clip"/.test(page.text), `${p}: the maker still has the owner bar`);
+                assert.ok(!page.text.includes('ovv-vis-menu') && !page.text.includes('/c/202/visibility'), `${p}: no visibility menu for the maker`);
+                const badge = staticOf(page.text);
+                assert.ok(badge && /ovv-vis-badge--public/.test(badge) && /aria-label="Who can see it: Public"/.test(badge), `${p}: a plain Public badge`);
+                assert.ok(!/<(a|button|summary|form)\b/.test(badge), `${p}: the badge is not a control`);
+                assert.ok(/class="ovv-btn ovv-btn--edit"/.test(page.text) && /<form class="ovv-owner-form" method="post" action="\/c\/202\/manage">/.test(page.text), `${p}: Edit (the title) stays`);
+            }
+        } finally { t.ctx.media.watchResolve = resolve; delete live.clips[202].watch_id; }
+        // The streamer decides: Kim gets the menu on Sam's clip of her stream.
+        const kims = await vreq(t.base, '/c/202', { cookie: kimCookie });
+        assert.ok(/action="\/c\/202\/visibility"/.test(chipOf(kims.text) || ''), 'the channel owner has the menu');
+        assert.ok(!staticOf(kims.text), 'and no static badge');
+    });
+
+    await check('the maker of someone else’s clip still renames it; keeping the visibility is not refused', async () => {
+        const r = await vreq(t.base, '/c/202/manage', { method: 'POST', cookie: samCookie, form: { title: 'Sam named it', visibility: 'public' } });
+        assert.strictEqual(r.status, 303, 'saved');
+        assert.ok(/^\/c\/202\?saved=1/.test(r.headers.location));
+        assert.strictEqual(live.clips[202].title, 'Sam named it');
+        assert.deepStrictEqual(writes(live, '/api/clips/202/visibility'), [], 'no visibility write for an unchanged choice');
+    });
+
+    await check('a maker who still posts a visibility choice is refused by Live and told so; the streamer’s choice stands', async () => {
+        for (const v of ['public', 'private']) {
+            const r = await vreq(t.base, '/c/202/visibility', { method: 'POST', cookie: samCookie, form: { visibility: v } });
+            assert.strictEqual(r.status, 403, v);
+            assert.ok(/That was not saved/.test(r.text) && /Only the streamer can change clip visibility/.test(r.text), v);
+        }
+        assert.strictEqual(live.clips[202].visibility, 'public');
+        const r = await vreq(t.base, '/c/202/visibility', { method: 'POST', cookie: kimCookie, form: { visibility: 'unlisted' } });
+        assert.strictEqual(r.status, 303, 'the streamer may');
+        assert.strictEqual(live.clips[202].visibility, 'unlisted');
+        const sams = await vreq(t.base, '/c/202', { cookie: samCookie });
+        assert.ok(/ovv-vis-badge--unlisted/.test(staticOf(sams.text) || ''), 'the maker’s badge shows the streamer’s choice');
+    });
+
+    await check('a clip with no channel: its maker has the menu and Live lets them', async () => {
+        const page = await vreq(t.base, '/c/203', { cookie: samCookie });
+        assert.ok(/action="\/c\/203\/visibility"/.test(chipOf(page.text) || ''), 'the menu');
+        const r = await vreq(t.base, '/c/203/visibility', { method: 'POST', cookie: samCookie, form: { visibility: 'unlisted' } });
+        assert.strictEqual(r.status, 303);
+        assert.strictEqual(live.clips[203].visibility, 'unlisted');
+    });
+
+    await check('the current choice sent again saves the same value; a late submit after a delete is a 404, not Saved', async () => {
+        const again = await vreq(t.base, '/c/203/visibility', { method: 'POST', cookie: samCookie, form: { visibility: 'unlisted' } });
+        assert.strictEqual(again.status, 303);
+        assert.strictEqual(again.headers.location, '/c/203?saved=1');
+        assert.strictEqual(live.clips[203].visibility, 'unlisted');
+        delete live.clips[203];
+        const late = await vreq(t.base, '/c/203/visibility', { method: 'POST', cookie: samCookie, form: { visibility: 'public' } });
+        assert.strictEqual(late.status, 404);
+        assert.ok(/That was not saved/.test(late.text));
+        assert.ok(!late.headers.location, 'never sent on to Saved');
     });
 
     await done();

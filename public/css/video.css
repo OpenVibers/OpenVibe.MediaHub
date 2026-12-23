@@ -1081,7 +1081,7 @@ html[data-ov-motion=off] .ovv-stat:hover{transform: none}
 .ovv-watch .ovv-ownerbar-who:not(.is-staff) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .ovv-watch .ovv-ownerbar-who.is-staff { display: inline-flex; align-items: center; gap: 6px; font-size: .8rem; font-weight: 700; }
 .ovv-watch .ovv-ownerbar-who i { display: grid; place-items: center; width: 20px; height: 20px; font-size: 20px; color: var(--ovv-accent); }
-.ovv-watch .ovv-ownerbar .ovv-vis-link { display: inline-flex; align-items: center; min-height: 44px; }
+.ovv-watch .ovv-ownerbar .ovv-vis-link, .ovv-watch .ovv-ownerbar .ovv-vis-static { display: inline-flex; align-items: center; min-height: 44px; }
 .ovv-watch .ovv-ownerbar .ovv-vis-badge { box-sizing: border-box; min-height: 44px; padding: 0 14px; font-size: .82rem; white-space: nowrap; }
 .ovv-watch .ovv-ownerbar-tools { display: flex; align-items: center; gap: 8px; margin-left: 0; }
 .ovv-watch .ovv-ownerbar-tools > .ovv-btn, .ovv-watch .ovv-ownerbar-tools > details > summary.ovv-btn { box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-width: 44px; min-height: 44px; padding: 0 16px; border-radius: 999px; font-size: .84rem; font-weight: 800; white-space: nowrap; cursor: pointer; transition: transform .18s ease, background .18s ease, box-shadow .18s ease; }
