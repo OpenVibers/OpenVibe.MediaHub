@@ -159,12 +159,17 @@ function createUploads({ s, media, config, service, sharing, log = console }) {
             const done = await media.completeMultipart(row.object_id, row.upload_id);
             if (!done.ok) return { ok: false, code: done.code, detail: done.detail };
             const object = done.data || {};
-            file = await service.recordFile({
-                owner, objectId: row.object_id, name: row.name,
-                size: Number(object.size_bytes) || row.size, contentType: object.mime_type || row.content_type,
-                sha256: object.content_hash || null, folderId: row.folder_id,
+            // The file and the mark that the upload made it go together: a stop between them would leave a file the
+            // next try (Media answers a repeat with the same object) stores a second time.
+            file = await s.tx(async () => {
+                const made = await service.recordFile({
+                    owner, objectId: row.object_id, name: row.name,
+                    size: Number(object.size_bytes) || row.size, contentType: object.mime_type || row.content_type,
+                    sha256: object.content_hash || null, folderId: row.folder_id,
+                });
+                await store.setUploadFile(s, row.id, made.id);
+                return made;
             });
-            await store.setUploadFile(s, row.id, file.id);
         } finally {
             if (!file) await store.releaseUpload(s, row.id);
         }

@@ -22,11 +22,19 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 (async () => {
     // Media's assemble can be held (two completes at once) or fail once (Media busy), through the app's own fetch.
-    const media = { hold: null, failNext: false };
+    // With `repeat`, a complete sent again for a session Media already assembled answers that object, as the real
+    // OpenVibe.Media does (the stand-in says 409).
+    const media = { hold: null, failNext: false, repeat: false };
+    const assembled = new Map();
     const fetchImpl = async (url, o = {}) => {
-        if (/\/multipart\/[^/]+\/complete$/.test(new URL(String(url)).pathname) && (o.method || 'GET') === 'POST') {
+        const where = new URL(String(url)).pathname;
+        if (/\/multipart\/[^/]+\/complete$/.test(where) && (o.method || 'GET') === 'POST') {
             if (media.failNext) { media.failNext = false; return new Response(JSON.stringify({ code: 'media.busy', detail: 'busy' }), { status: 503, headers: { 'content-type': 'application/problem+json' } }); }
             if (media.hold) await media.hold;
+            if (media.repeat && assembled.has(where)) return new Response(assembled.get(where), { status: 200, headers: { 'content-type': 'application/json' } });
+            const res = await fetch(url, o);
+            if (res.ok) assembled.set(where, await res.clone().text());
+            return res;
         }
         return fetch(url, o);
     };
@@ -136,6 +144,28 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
         await api('/api/v1/files', { json: { name: 'next.bin', size: 10, content_type: 'application/octet-stream' } });
         assert.strictEqual(Number(await db.value('SELECT count(*) FROM mh_uploads WHERE file_id IS NOT NULL AND expires_at <= $1', [new Date(clock).toISOString()])), 0, 'the next upload clears them');
         clock -= 7 * 3600 * 1000;
+    });
+
+    await check('a stop between storing the file and marking the upload finished never leaves two files', async () => {
+        // Media answers a complete sent again with the same object (OpenVibe.Media server/objects/routes.js), so a
+        // claim taken again after a stop reaches a "ready" answer: the file must be stored once, not again.
+        const up = await sent('stopped.bin');
+        const drive = require('../server/drive/store');
+        const mark = drive.setUploadFile;
+        drive.setUploadFile = async () => { drive.setUploadFile = mark; throw new Error('connection lost'); };
+        const first = await complete(up.id);
+        assert.strictEqual(first.status, 500, first.text);
+        const objects = () => db.value('SELECT count(*)::int FROM mh_files WHERE object_id = (SELECT object_id FROM mh_uploads WHERE id = $1)', [up.id]);
+        // Past the stale-claim window too: a process that stopped there holds its claim until then.
+        clock += 11 * 60 * 1000;
+        media.repeat = true;
+        try {
+            const again = await complete(up.id);
+            assert.strictEqual(again.status, 201, again.text);
+            assert.strictEqual((await complete(up.id)).status, 200);
+        } finally { media.repeat = false; clock -= 11 * 60 * 1000; }
+        assert.strictEqual((await filesNamed('stopped.bin')).length, 1, 'one file');
+        assert.strictEqual(await objects(), 1, 'one drive row for the Media object');
     });
 
     // ── The page: the real upload.js and Shared's real engine in a DOM, speaking to this app ──
