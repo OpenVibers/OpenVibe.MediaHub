@@ -196,17 +196,18 @@ function createPlaylists({ s, config, log = console }) {
                 const n = await t.value('SELECT count(*) FROM video_playlist_items WHERE playlist_id = $1', [playlistId]).then(Number);
                 if (n >= itemsMax()) return { ok: false, code: 'playlist.items_limit', detail: `A playlist holds at most ${itemsMax()} items.` };
                 const pos = await t.value('SELECT coalesce(max(position), -1) FROM video_playlist_items WHERE playlist_id = $1', [playlistId]).then((v) => Number(v) + 1);
-                await t.query('INSERT INTO video_playlist_items (playlist_id, kind, item_id, position, added_at) VALUES ($1, $2, $3, $4, $5)',
+                // The row comes back from its own INSERT: read again after the commit, a remove (or the playlist's
+                // delete) landing in between would leave nothing, and the API would fail an add that went through.
+                const item = await t.one('INSERT INTO video_playlist_items (playlist_id, kind, item_id, position, added_at) VALUES ($1, $2, $3, $4, $5) RETURNING *',
                     [playlistId, kind, itemId, pos, nowIso()]);
                 await touch(playlistId, t);
-                return { ok: true };
+                return { ok: true, item };
             });
         } catch (err) {
             if (err && err.code === '23505') return { ok: false, code: 'playlist.item_duplicate', detail: 'That item is already in the playlist.' };
             throw err;
         }
-        if (!out.ok) return out;
-        return { ok: true, item: await getItem(playlistId, kind, itemId) };
+        return out;
     }
 
     async function removeItem(owner, playlistId, kind, id) {

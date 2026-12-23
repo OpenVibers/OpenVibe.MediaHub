@@ -100,6 +100,25 @@ const NOW = Date.parse('2026-12-23T10:00:00.000Z');
             assert.deepStrictEqual(got[got.length - 1].slice(0, 2), ['clip', 201]);
         });
 
+        await check('an add answered by the API while a remove lands right after its commit still answers 201 with the item', async () => {
+            const id = await newList('Removed at once');
+            // The other request (a second tab's Remove) commits between the add's commit and its answer: on PostgreSQL
+            // this interleaving happened about once in 30 runs of an add beside a delete. Here it is made to happen.
+            const realTx = s.db.tx;
+            s.db.tx = async (fn, opts) => {
+                s.db.tx = realTx;
+                const out = await realTx(fn, opts);
+                await s.db.exec("DELETE FROM video_playlist_items WHERE playlist_id = $1 AND kind = 'clip' AND item_id = 909", [id]);
+                return out;
+            };
+            try {
+                const res = await api(`/playlists/${id}/items`, { method: 'POST', json: { kind: 'clip', id: 909 } });
+                assert.strictEqual(res.status, 201, res.text);
+                assert.deepStrictEqual(res.json().item, { kind: 'clip', id: 909, position: 0, added_at: new Date(NOW).toISOString() });
+                assert.strictEqual(res.headers.location, `/api/v1/video/playlists/${id}/items/clip/909`);
+            } finally { s.db.tx = realTx; }
+        });
+
         await check('rows saved before this change that share a place read in one order, page and API alike', async () => {
             const id = await newList('Old ties');
             // As the old code left them: three adds at once, one position and one added_at between them.
