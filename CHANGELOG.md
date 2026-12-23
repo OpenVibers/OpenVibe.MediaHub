@@ -4,6 +4,12 @@ What changed in OpenVibe.MediaHub, newest first. Each site also publishes its pa
 
 ## Unreleased
 
+- An openvibe.pics picture page has one Ask your agent chip beside Share (plan 122, openvibe-shared `kit.askAgent`). A
+  tap opens the person's agent in the Dock with "About this picture “<name>” (<type>, <size>): " waiting in its box,
+  unsent ("my picture" for its uploader). Only the name, type and size go in: no link, description, alt text,
+  uploader or date. A picture hidden by reports or taken down has no chip. On a phone the chip takes its own row under
+  Like and Share. Test: `test/pics-ask.test.js`.
+
 - A recording's picture-in-picture plays in sync with it (2026-11-13, Maticus: "the robot PiP freezes on VODs"). The
   streams a Live recording drew over itself now each plays its own VOD over the watch page: while the main video is
   inside a span the PiP is at `offset + (main - from)`, outside it the PiP hides. It follows the main's play, pause,

@@ -32,9 +32,10 @@ function shareButton({ url = '', title = '', text = '', image = '', timeFrom = n
 
 /**
  * "Ask your agent" (openvibe-shared 4.135.0, plan Z3): one chip beside Share. A tap opens the person's Vibe in the
- * Dock with this page's context waiting in its box, unsent. text is escaped by kit.askAgent.
+ * Dock with this page's context waiting in its box, unsent. text is escaped by kit.askAgent. small: false makes it as
+ * tall as the full-size buttons beside it.
  */
-function askAgent({ text = '' }) { return kit.askAgent({ text }); }
+function askAgent({ text = '', small = true }) { return kit.askAgent({ text, small }); }
 const time = (iso) => (iso ? html`<time datetime="${iso}">${String(iso).replace('T', ' ').replace(/\.\d+Z$/, ' UTC').replace(/Z$/, ' UTC')}</time>` : '—');
 
 /** A <table> from headers and rows of cells (cells are already html or plain values). Each cell names its column
