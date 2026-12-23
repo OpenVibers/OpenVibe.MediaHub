@@ -11,8 +11,10 @@
  * - outside its span it hides (no last-frame freeze); several spans may cover the recording, and overlapping
  *   ones are all drawn;
  * - a span whose PIP VOD Live no longer has says so once, quietly, and hides;
- * - the box is openvibe-shared/ov-float.js (OVFloat.attach): drag, tuck, size, its place kept per device; a tap
- *   (or Enter) swaps it with the main view, and the box shows the main recording until the next tap.
+ * - the box is openvibe-shared/ov-float.js (OVFloat.attach): drag, tuck, size, its place kept per device; its
+ *   overlaid controls are openvibe-shared/ov-float-ui.js (OVFloatUI) with the REPLAY chip, the same chrome as every
+ *   floating player (sound, back to its page, close). A tap (or Enter) swaps it with the main view, and the box
+ *   shows the main recording until the next tap.
  *
  * The two pure functions the player's correctness rests on are exported (window.VodPip / module.exports):
  * activeSpan/ pipTimeAt/ hostTimeAt map either direction, and driftCorrection picks none/nudge/seek.
@@ -31,6 +33,10 @@
     const LOAD_AHEAD = 10;      // seconds before its span that a PIP's file is loaded
     const TAP_PX = 4;           // a press that moves less is a tap (OVFloat's own threshold)
     const HOLD_MS = 450;        // a PIP that waits this long pauses the main one too
+    const BASE = 16 / 9;        // the shape OVFloat measures a box's width for
+    const CARD_PX = 248;        // a phone card wide enough for the compact chrome to keep Close, sound, Swap and Open
+    const PHONE_FRAME_PX = 640; // OVFloat's phone-sized frame, where its minimum width applies
+    const MAX_SHAPE = 3.2;      // the widest card a narrow camera is letterboxed into
 
     const clamp = (v, lo, hi, dflt) => {
         const n = Number(v);
@@ -103,10 +109,6 @@
         } catch { return location.pathname || ''; }
     }
 
-    function glyph(name) {
-        return '<i class="ovg-fill" data-ov-icon="' + name + '" aria-hidden="true"></i>';
-    }
-
     /**
      * Put the PIPs over `main` (the page's video[data-ovv-video]).
      *   options.data        the PIP list (default: the [data-ovv-pips] JSON beside the player)
@@ -128,7 +130,10 @@
         if (!root) return null;
         const loader = typeof o.attachSource === 'function' ? o.attachSource : null;
         const state = { items: [], missing: [], swapped: null, host: null, intent: main.paused ? 'pause' : 'play',
-            bufferHold: false, swapping: false, missingShown: false, destroyed: false, timer: 0 };
+            bufferHold: false, swapping: false, swapPromise: null, swapItem: null, dismissed: new Set(),
+            missingShown: false, destroyed: false, timer: 0 };
+        const cameraKey = (p) => String(p && p.vod_id != null ? p.vod_id : (p && p.file) || '');
+        const isDismissed = (it) => !it || state.dismissed.has(cameraKey(it.p));
         const valid = spans.filter((p) => p && !p.missing && p.file && Number.isFinite(Number(p.from)) && Number(p.to) > Number(p.from)
             && Number.isFinite(Number(p.offset)));
         const missing = spans.filter((p) => p && p.missing && Number.isFinite(Number(p.from)) && Number(p.to) > Number(p.from));
@@ -137,39 +142,122 @@
         const tick = () => { if (!state.destroyed) sync(false); };
 
         function makeIt(p) {
-            const it = { p: p, box: null, video: null, name: null, mute: null, swapBtn: null, float: null,
+            const it = { p: p, box: null, video: null, chrome: null, open: { href: p.href }, float: null,
                 aspect: 16 / 9, loaded: false, waiting: false, waitTimer: 0, primed: false, needsAlign: false, started: false,
-                g: { muted: p.muted !== false } };
+                dismissed: false, g: { muted: p.muted !== false } };
             return it;
         }
 
         function paintMute(it) {
-            if (!it.mute || !it.video) return;
+            if (!it.video) return;
             const muted = !!(it.g && it.g.muted) || main.muted;
             it.video.muted = muted;
-            it.mute.innerHTML = glyph(muted ? 'mute' : 'volume');
-            const what = state.swapped === it ? 'the main recording' : it.p.title;
-            it.mute.title = (muted ? 'Turn on ' : 'Mute ') + what;
-            it.mute.setAttribute('aria-label', it.mute.title);
-            it.mute.hidden = state.swapped === it;
+            if (it.chrome) it.chrome.update({ muted: muted });
+            if (it.box) {
+                const swapped = state.swapped === it;
+                it.box.setAttribute('aria-label', (swapped ? 'Showing the main recording.' : 'Picture-in-picture: ' + it.p.title + '.') + ' Tap to swap it with the main video.');
+            }
         }
 
         function paintLabel(it) {
-            if (!it.name) return;
+            if (!it.box) return;
             const swapped = state.swapped === it;
+            const title = swapped ? (document.querySelector('.ovv-head h1') || {}).textContent || 'The main recording' : it.p.title;
             it.box.classList.toggle('is-swapped', swapped);
-            it.name.textContent = swapped ? (document.querySelector('.ovv-head h1') || {}).textContent || 'The main recording' : it.p.title;
-            it.name.href = swapped ? location.pathname + location.search : it.p.href;
-            it.box.setAttribute('aria-label', swapped
-                ? 'Showing the main recording. Tap to swap back.'
-                : 'Picture-in-picture: ' + it.p.title + '. Tap to swap it with the main video.');
-            if (it.swapBtn) it.swapBtn.title = swapped ? 'Swap back with the main video' : 'Swap with the main video';
+            it.box.title = swapped ? 'Showing the main recording. Tap or use Swap back with the main video.' : 'Tap or use Swap with the main video.';
+            it.open.href = swapped ? location.pathname + location.search : it.p.href;
+            if (it.swapBtn) {
+                const label = swapped ? 'Swap back with the main video' : 'Swap with the main video';
+                it.swapBtn.setAttribute('aria-label', label);
+                it.swapBtn.title = label;
+            }
+            if (it.chrome) it.chrome.update({ title: title });
             paintMute(it);
+            it.box.setAttribute('aria-label', (swapped ? 'Showing the main recording.' : 'Picture-in-picture: ' + it.p.title + '.') + ' Tap to swap it with the main video.');
         }
 
-        function setSource(video, file, hls, hlsLib) {
+        function clearHoldAndResume() {
+            const held = state.bufferHold;
+            state.bufferHold = false;
+            if (held && state.intent === 'play' && !state.swapped && !state.swapping) {
+                const p = main.play();
+                if (p && p.catch) p.catch(() => {});
+                playAll();
+            }
+            if (held) sync(true);
+        }
+
+        function closePip(it) {
+            if (!it) return;
+            state.dismissed.add(cameraKey(it.p));
+            it.dismissed = true;
+            it.waiting = false;
+            clearTimeout(it.waitTimer);
+            if (it.box) it.box.hidden = true;
+            if (it.video && !it.video.paused) it.video.pause();
+            if (it.float) it.float.save();
+            const after = () => {
+                if (state.destroyed) return;
+                if (state.swapped === it) restoreSwappedToHost(it, state.intent === 'play');
+                else clearHoldAndResume();
+            };
+            if (state.swapping || state.swapPromise) Promise.resolve(state.swapPromise).then(after);
+            else after();
+        }
+
+        /** Put the host recording back in the main player (close while swapped or swap back). */
+        function restoreSwappedToHost(it, playAfter) {
+            const host = state.host;
+            if (!host) { state.swapped = null; state.bufferHold = false; sync(true); return Promise.resolve(); }
+            const mapped = hostTimeAt(it && it.p, main.currentTime);
+            const hostAt = mapped != null ? mapped : Math.max(0, Number(it && it.video && it.video.currentTime) || 0);
+            state.swapped = null;
+            state.swapping = true;
+            state.swapItem = it || null;
+            state.bufferHold = false;
+            if (it) { it.waiting = false; clearTimeout(it.waitTimer); }
+            const op = setSource(main, host.file, host.hls, host.hlsLib, host.crossorigin)
+                .then(() => whenMetadata(main))
+                .then(() => {
+                    if (state.destroyed) return;
+                    seekWhenReady(main, hostAt);
+                    if (host.poster) main.setAttribute('poster', host.poster); else main.removeAttribute('poster');
+                    restoreHostTracks(host);
+                    state.host = null;
+                })
+                .catch(() => {})
+                .then(() => {
+                    state.bufferHold = false;
+                    state.swapping = false;
+                    state.swapItem = null;
+                    state.swapPromise = null;
+                    state.intent = playAfter ? 'play' : 'pause';
+                    if (state.destroyed) return;
+                    if (it) { paintLabel(it); paintMute(it); }
+                    sync(true);
+                    if (playAfter) {
+                        const p = main.play();
+                        if (p && p.catch) p.catch(() => {});
+                        playAll();
+                    }
+                });
+            state.swapPromise = op;
+            return op;
+        }
+
+        /**
+         * Give `video` a new recording. What the page's loader installed for the last one goes first: its fallback to
+         * that recording's file (video.js attachSource, native HLS) and its CORS mode. Left on, a file whose edge sends
+         * no CORS header fails in CORS mode and the old fallback puts the previous recording back (a dismissed camera
+         * returned to the main player). `crossorigin` is the new source's own mode (the host's as it was; none for a
+         * camera, whose playlist the loader sets).
+         */
+        function setSource(video, file, hls, hlsLib, crossorigin) {
             if (!video || !file) return Promise.resolve();
+            cancelSeek(video);
             if (video._ovvHls) { try { video._ovvHls.destroy(); } catch { /* gone */ } video._ovvHls = null; }
+            if (typeof video._ovvFallback === 'function') { video.removeEventListener('error', video._ovvFallback); video._ovvFallback = null; }
+            if (crossorigin) video.setAttribute('crossorigin', crossorigin); else video.removeAttribute('crossorigin');
             video.removeAttribute('data-ovv-hls');
             if (hls) {
                 video.setAttribute('data-ovv-hls', hls);
@@ -179,6 +267,27 @@
             }
             video.setAttribute('src', file);
             return loader ? Promise.resolve(loader(video)).catch(() => {}) : Promise.resolve();
+        }
+
+        /**
+         * Put `video` at `t`: now if it knows its duration, otherwise once it does. whenMetadata stops waiting after
+         * 4 s so the swap never hangs; on a slow connection the recording arrives later and must still open at the
+         * viewer's mapped second, not at zero. A new source (setSource) cancels a seek still waiting.
+         */
+        function seekWhenReady(video, t) {
+            cancelSeek(video);
+            if (!video || !Number.isFinite(t)) return;
+            const at = Math.max(0, t);
+            if (video.readyState >= 1) { video.currentTime = at; return; }
+            const apply = () => { video._ovvPipSeek = null; video.currentTime = at; };
+            video._ovvPipSeek = apply;
+            video.addEventListener('loadedmetadata', apply, { once: true });
+        }
+
+        function cancelSeek(video) {
+            if (!video || !video._ovvPipSeek) return;
+            video.removeEventListener('loadedmetadata', video._ovvPipSeek);
+            video._ovvPipSeek = null;
         }
 
         function whenMetadata(video) {
@@ -195,7 +304,36 @@
         function readShape(it, video) {
             if (!video || !video.videoWidth || !video.videoHeight) return;
             it.aspect = video.videoWidth / video.videoHeight;
-            if (it.float) it.float.setAspect(it.aspect);
+            fitShape(it);
+        }
+
+        /**
+         * The card's shape: the camera's own, unless on a phone-sized frame that makes the card narrower than CARD_PX.
+         * OVFloat's minimum is a 16:9 width that a narrow shape shrinks by area, and its height cap shrinks it again
+         * (a 9:16 camera over a 390 x 219 player came out 105 px wide, and the shared chrome dropped Open). Then the
+         * card takes the narrowest wider shape that keeps CARD_PX, and the camera is letterboxed in it (object-fit:
+         * contain). A desktop frame keeps the camera's shape at any size the viewer picks.
+         */
+        function fitShape(it) {
+            const f = it.float;
+            const cam = it.aspect > 0 ? it.aspect : BASE;
+            if (!f || typeof f.metrics !== 'function') { if (f) f.setAspect(cam); return; }
+            let phone = false;
+            const wide = (a) => {   // whether the card at shape `a` keeps CARD_PX (an unmeasured frame counts as wide)
+                f.setAspect(a);
+                const m = f.metrics();
+                if (!m || !(m.rw > 0)) return true;
+                phone = m.rw < PHONE_FRAME_PX;
+                return m.wf * m.rw >= CARD_PX - 0.5;
+            };
+            if (wide(cam) || !phone || cam >= MAX_SHAPE) return;
+            let lo = cam, hi = Math.max(cam, BASE);
+            while (hi < MAX_SHAPE && !wide(hi)) { lo = hi; hi = Math.min(MAX_SHAPE, hi * 1.5); }
+            for (let i = 0; i < 10; i++) {
+                const mid = (lo + hi) / 2;
+                if (wide(mid)) hi = mid; else lo = mid;
+            }
+            f.setAspect(hi);
         }
 
         function ensureBuilt(it) {
@@ -213,34 +351,36 @@
             video.preload = 'none';
             video.muted = true;
             video.setAttribute('aria-hidden', 'true');
-            const bar = document.createElement('div');
-            bar.className = 'ovv-pip-bar';
-            const name = document.createElement('a');
-            name.className = 'ovv-pip-name';
-            name.href = p.href;
-            name.textContent = p.title;
+            box.append(video);
+            root.appendChild(box);
+            it.box = box; it.video = video;
+            if (typeof window !== 'undefined' && typeof window.OVFloatUI === 'function') {
+                it.chrome = window.OVFloatUI(box, {
+                    title: p.title,
+                    state: 'replay',
+                    sound: {
+                        muted: it.g.muted !== false,
+                        onToggle: () => {
+                            if (!it.g) return;
+                            it.g.muted = !it.g.muted;
+                            if (it.float) it.float.set({ muted: it.g.muted }, { save: true });
+                            paintMute(it);
+                        },
+                    },
+                    open: it.open,
+                    close: { onClose: () => closePip(it) },
+                });
+            }
             const swapBtn = document.createElement('button');
             swapBtn.type = 'button';
-            swapBtn.innerHTML = glyph('arrows-h');
-            swapBtn.title = 'Swap with the main video';
-            swapBtn.setAttribute('aria-label', 'Swap ' + p.title + ' with the main video');
-            const mute = document.createElement('button');
-            mute.type = 'button';
-            mute.innerHTML = glyph('mute');
-            bar.append(name, swapBtn, mute);
-            box.append(video, bar);
-            root.appendChild(box);
-            it.box = box; it.video = video; it.name = name; it.mute = mute; it.swapBtn = swapBtn;
+            swapBtn.className = 'ovfu-btn ovv-pip-swap';
+            swapBtn.innerHTML = '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><path d="M4 8h14m0 0-3.5-3.5M18 8l-3.5 3.5M20 16H6m0 0 3.5-3.5M6 16l3.5 3.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+            swapBtn.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); swap(it); });
+            box.append(swapBtn);
+            it.swapBtn = swapBtn;
+            paintLabel(it);
 
             box.addEventListener('click', (e) => { e.stopPropagation(); });
-            swapBtn.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); swap(it); });
-            mute.addEventListener('click', (e) => {
-                e.preventDefault(); e.stopPropagation();
-                if (!it.g) return;
-                it.g.muted = !it.g.muted;
-                if (it.float) it.float.set({ muted: it.g.muted }, { save: true });
-                paintMute(it);
-            });
             video.addEventListener('loadedmetadata', () => { readShape(it, video); it.primed = false; });
             video.addEventListener('resize', () => readShape(it, video));
             video.addEventListener('waiting', () => waiting(it));
@@ -295,11 +435,12 @@
                 store: null,   // the place is this device's (localStorage), not the account's
                 defaults: { x: it.p.x, y: it.p.y, w: it.p.w, mode: 'dock', muted: it.g.muted },
                 aspect: it.aspect || 16 / 9,
-                minPx: 150,
+                minPx: CARD_PX,   // its 16:9 width on a phone; fitShape keeps a narrower camera's card as wide
                 doubleTap: false,   // a tap is the swap; the corner/pinch still sizes it
                 onChange: (geom) => { it.g = geom; paintMute(it); },
             });
             it.g = it.float.geom();
+            fitShape(it);
             paintMute(it);
             return it.float;
         }
@@ -388,16 +529,17 @@
             const wanted = new Set();
             if (state.swapped) {
                 const it = state.swapped;
-                if (inSwapped(it, t)) wanted.add(it);
+                if (!isDismissed(it) && inSwapped(it, t)) wanted.add(it);
             } else {
                 for (const it of state.items) {
+                    if (isDismissed(it)) continue;
                     if (t >= Number(it.p.from) - LOAD_AHEAD && t < Number(it.p.to)) { ensureBuilt(it); load(it); }
                     if (t >= Number(it.p.from) && t < Number(it.p.to)) wanted.add(it);
                 }
             }
             for (const it of state.items) {
                 if (!it.box) continue;
-                const on = wanted.has(it);
+                const on = wanted.has(it) && !it.dismissed && !isDismissed(it);
                 if (on) {
                     if (it.box.hidden) {
                         it.box.hidden = false;
@@ -460,12 +602,15 @@
         }
 
         function swap(it) {
-            if (!it || !it.loaded || !it.video || state.swapping || it.p.missing) return;
+            if (!it || !it.loaded || !it.video || state.swapping || it.p.missing || isDismissed(it)) return;
             const back = state.swapped === it;
             if (!back && state.swapped) return;   // swap the shown one back first
             if (back && !state.host) return;
-            const wasPlaying = !main.paused;
+            const wasPlaying = state.bufferHold ? state.intent === 'play' : !main.paused;
             state.swapping = true;
+            state.swapItem = it;
+            state.bufferHold = false;
+            for (const other of state.items) { other.waiting = false; clearTimeout(other.waitTimer); }
             const t = main.currentTime;
             main.pause();
             pauseAll();
@@ -477,48 +622,57 @@
                 const hostAt = t;
                 state.swapped = it;
                 // The floating view becomes the main recording, at the same second.
-                const hostLoad = setSource(it.video, host.file, host.hls, host.hlsLib).then(() => whenMetadata(it.video)).then(() => {
-                    if (it.video.readyState >= 1) it.video.currentTime = Math.max(0, hostAt);
+                const hostLoad = setSource(it.video, host.file, host.hls, host.hlsLib, host.crossorigin).then(() => whenMetadata(it.video)).then(() => {
+                    seekWhenReady(it.video, hostAt);
                     it.video.muted = true;
                     it.primed = false;
                 });
                 // The main player becomes the PIP's recording, at the mapped second.
                 const pipLoad = setSource(main, it.p.file, it.p.hls, host.hlsLib).then(() => whenMetadata(main)).then(() => {
-                    if (main.readyState >= 1) main.currentTime = Math.max(0, pt);
+                    seekWhenReady(main, pt);
                     restoreHostTracks({ tracks: [] });
                     main.removeAttribute('poster');
                 });
-                Promise.all([hostLoad, pipLoad]).then(() => {
+                const op = Promise.all([hostLoad, pipLoad]).then(() => {
                     state.swapping = false;
+                    state.swapItem = null;
+                    state.swapPromise = null;
                     state.intent = wasPlaying ? 'play' : 'pause';
+                    if (state.destroyed) return;
                     paintLabel(it);
                     for (const other of state.items) if (other !== it && other.box) other.box.hidden = true;
                     sync(true);
-                    if (wasPlaying) { const p = main.play(); if (p && p.catch) p.catch(() => {}); playAll(); }
-                });
+                    if (wasPlaying && !isDismissed(it)) { const p = main.play(); if (p && p.catch) p.catch(() => {}); playAll(); }
+                }).catch(() => { state.swapping = false; state.swapItem = null; state.swapPromise = null; });
+                state.swapPromise = op;
                 return;
             }
             const pt = main.currentTime;
-            const hostAt = it.video.currentTime;
+            const mappedHost = hostTimeAt(it.p, main.currentTime);
+            const hostAt = mappedHost != null ? mappedHost : it.video.currentTime;
             state.swapped = null;
-            const backMain = setSource(main, state.host.file, state.host.hls, state.host.hlsLib).then(() => whenMetadata(main)).then(() => {
-                if (main.readyState >= 1) main.currentTime = Math.max(0, hostAt);
+            const backMain = setSource(main, state.host.file, state.host.hls, state.host.hlsLib, state.host.crossorigin).then(() => whenMetadata(main)).then(() => {
+                seekWhenReady(main, hostAt);
                 if (state.host.poster) main.setAttribute('poster', state.host.poster); else main.removeAttribute('poster');
-                if (state.host.crossorigin) main.setAttribute('crossorigin', state.host.crossorigin);
                 restoreHostTracks(state.host);
             });
             const backPip = setSource(it.video, it.p.file, it.p.hls, state.host.hlsLib).then(() => whenMetadata(it.video)).then(() => {
-                if (it.video.readyState >= 1) it.video.currentTime = Math.max(0, pt);
+                seekWhenReady(it.video, pt);
                 it.primed = false;
             });
-            Promise.all([backMain, backPip]).then(() => {
+            const op = Promise.all([backMain, backPip]).then(() => {
                 state.swapping = false;
+                state.swapItem = null;
+                state.swapPromise = null;
+                state.host = null;
                 state.intent = wasPlaying ? 'play' : 'pause';
+                if (state.destroyed) return;
                 paintLabel(it);
                 paintMute(it);
                 sync(true);
                 if (wasPlaying) { const p = main.play(); if (p && p.catch) p.catch(() => {}); playAll(); }
-            });
+            }).catch(() => { state.swapping = false; state.swapItem = null; state.swapPromise = null; });
+            state.swapPromise = op;
         }
 
         /* ── wire it to the main player ─────────────────────────────────────────────────────────────────── */
@@ -548,6 +702,12 @@
         });
         main.addEventListener('ended', () => pauseAll());
 
+        // A turned phone or a player that takes a new shape changes what keeps the card wide enough: fit it again.
+        const refit = () => { if (!state.destroyed) for (const it of state.items) if (it.float) fitShape(it); };
+        const frameWatch = typeof ResizeObserver === 'function' ? new ResizeObserver(refit) : null;
+        if (frameWatch) frameWatch.observe(root);
+        if (typeof window !== 'undefined') window.addEventListener('resize', refit);
+
         state.timer = setInterval(tick, TICK_MS);
         sync(true);
 
@@ -560,8 +720,11 @@
             destroy() {
                 state.destroyed = true;
                 clearInterval(state.timer);
+                if (frameWatch) frameWatch.disconnect();
+                if (typeof window !== 'undefined') window.removeEventListener('resize', refit);
                 for (const it of state.items) {
                     clearTimeout(it.waitTimer);
+                    if (it.chrome) it.chrome.destroy();
                     if (it.float) it.float.destroy();
                     if (it.box) it.box.remove();
                 }

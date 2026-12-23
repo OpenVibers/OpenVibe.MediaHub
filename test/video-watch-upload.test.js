@@ -115,7 +115,9 @@ const VERSE = 'Got some ashwagandha. Got me some magnesium. Got me some daba. Go
         assert.ok(!page.text.includes('class="ovv-ownerbar') && !page.text.includes('id="manage"'), 'no owner tools');
         assert.ok(/class="ovv-actions"[\s\S]*?Share[\s\S]*?ovv-more-menu/.test(page.text), 'Share and More in the row');
         assert.ok(/Watch together|Ask your agent/.test(page.text), 'in More');
-        assert.ok(/@kim<\/a><span class="ovv-meta">1 video<span data-ovv-followers="kim" hidden><\/span><\/span>/.test(page.text), 'how many public videos the channel has, the followers filled in by the script');
+        const byline = page.text.match(/<div class="ovv-byline-text">([\s\S]*?)<\/div>/)?.[1] || '';
+        assert.match(byline, /<span class="ovv-channel-identity" title="@kim"><a class="ovv-channel-name" href="\/@kim"[^>]*>@kim<\/a><\/span>/, 'the channel link is grouped with the badge');
+        assert.match(byline, /<span class="ovv-meta">1 video<span data-ovv-followers="kim" hidden><\/span><\/span>/, 'how many public videos the channel has, the followers filled in by the script');
         assert.ok(page.text.includes('href="https://openvibe.live/@kim"') && page.text.includes('ovv-follow'), 'Follow');
         // 11-28 (axe on Run's check): a plain link carries no aria-pressed; the script makes it a toggle button.
         assert.ok(/<a class="ovv-btn ovv-follow"[^>]*>/.test(page.text) && !/<a class="ovv-btn ovv-follow"[^>]*aria-pressed/.test(page.text), 'Follow is a link with no aria-pressed until the script makes it a button');
