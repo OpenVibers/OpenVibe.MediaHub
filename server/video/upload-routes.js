@@ -661,7 +661,9 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
         const likes = ready && likeButton && likesOf ? await likesOf(req, 'upload', row.seq).catch(() => null) : null;
         const aiSummary = aiDone && ai.overview && !isFactsOverview(ai.overview) ? String(ai.overview).trim() : '';
         const lines = aiDone ? transcriptLines(ai.segments) : [];
-        const dlMenu = ready ? downloadMenu({ kind: 'upload', id: row.id, item: { ...row, file_size: row.size_bytes, username: row.owner_username, thumbnail_url: null }, has: { transcript: lines.length, chapters: chapterList.length } }) : '';
+        // Offered only where /u/:id/download serves: a ready, active upload. One hidden after reports still plays for
+        // its owner and staff, but its files are refused (404), so neither Download nor More's Download row leads there.
+        const dlMenu = ready && row.state === 'active' ? downloadMenu({ kind: 'upload', id: row.id, item: { ...row, file_size: row.size_bytes, username: row.owner_username, thumbnail_url: null }, has: { transcript: lines.length, chapters: chapterList.length } }) : '';
         const side = ready ? companion({ kind: 'upload', id: row.id, watchId: row.watch_id || null, chat: null, chapters: chapterList,
             transcript: lines, long: Number(row.duration_seconds) >= 3600, downloads: false,
             lineClip: viewerClip && signedIn(req) && ctx.videoCuts.sourceEligible(row) && Number.isFinite(Number(row.duration_seconds)) && Number(row.duration_seconds) > 0 ? { action: `/u/${row.id}/clip`, cap: clipCap, duration: Number(row.duration_seconds) || null } : null,
