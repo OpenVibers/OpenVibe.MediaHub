@@ -24,6 +24,7 @@ const rateLimit = require('express-rate-limit');
 const cache = require('openvibe-shared/cache-policy');
 const { sameOrigin } = require('../http/principal');
 const { html, raw, notice, askAgent } = require('../render/html');
+const { pinButton } = require('./profile-pin');
 const { markAttr } = require('../render/name-mark');
 const { companion, momentAt, momentStrip, deleteAction, actionMenu } = require('./watch-ui');
 const { draftScope, draftSavedPath } = require('./manage-draft');
@@ -741,7 +742,7 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
         if (!mayWatchNow) return notFound(req, res);
         const ownerBar = manageNow ? html`<div class="ovv-ownerbar${staffOnly ? ' is-staff' : ''}" role="group" aria-label="${staffOnly ? 'Staff tools on this video' : 'Your video'}">${staffOnly
             ? html`<span class="ovv-ownerbar-who is-staff"><i class="ovg-fill" data-ov-icon="key" aria-hidden="true"></i> As staff${channel ? html` · <span${markAttr({ username: channel })}>@${channel}</span>'s video` : ''}</span>`
-            : html`<span class="ovv-ownerbar-who"><i class="ovg-fill" data-ov-icon="user" aria-hidden="true"></i> Your video</span>`}<a class="ovv-vis-link" href="#manage" data-ovv-open="manage" title="Change who can see it">${visibilityBadge(visNow)}</a><span class="ovv-ownerbar-tools">${editButton('video')}${deleteAction({ action: `/u/${row.id}`, what: 'video' })}</span></div>` : '';
+            : html`<span class="ovv-ownerbar-who"><i class="ovg-fill" data-ov-icon="user" aria-hidden="true"></i> Your video</span>`}<a class="ovv-vis-link" href="#manage" data-ovv-open="manage" title="Change who can see it">${visibilityBadge(visNow)}</a><span class="ovv-ownerbar-tools">${ownNow && ready && ctx.config.video.profilePin ? pinButton('upload', row.seq) : ''}${editButton('video')}${deleteAction({ action: `/u/${row.id}`, what: 'video' })}</span></div>` : '';
         const studio = ownNow && ready && row.state === 'active' && studioVideoEdit ? html`<a class="ovv-btn" href="${studioEditUrl(row)}"><i class="ovg-fill" data-ov-icon="scissors" aria-hidden="true"></i> Trim and cover in Studio</a>` : '';
         const ownerPanel = manageNow ? html`<details class="ovv-panel ovv-owner" id="manage" data-ovv-draft-scope="${draftScope(req, 'upload', row.id)}"${req.query.edit === '1' ? raw(' open') : ''}><summary><h2 id="h-owner"><i class="ovg-fill" data-ov-icon="pencil" aria-hidden="true"></i> Edit this video</h2><span class="ovv-fine">Title, description, who can see it</span></summary>
 <form class="ovv-owner-form" method="post" action="/u/${row.id}/manage"><input type="hidden" name="aud_rev" value="${audRevNow}">

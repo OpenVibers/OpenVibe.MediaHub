@@ -40,6 +40,7 @@ const { sameOrigin } = require('../http/principal');
 const { html, raw, notice, askAgent } = require('../render/html');
 const { markAttr, SUBJECT_RE } = require('../render/name-mark');
 const { draftScope, draftSavedPath } = require('./manage-draft');
+const { createProfilePin, addressesOf, pinButton } = require('./profile-pin');
 
 /**
  * The comments under a video or a clip are an OpenVibe.Community thread (plan AD.43 D, the owner 12-05: "interconnected
@@ -1100,7 +1101,7 @@ function createVideoRoutes(ctx) {
             ? html`<span class="ovv-ownerbar-who is-staff"><i class="ovg-fill" data-ov-icon="key" aria-hidden="true"></i> As staff${whose ? html` · <span${markAttr({ username: whose })}>@${whose}</span>'s ${what}` : ''}</span>`
             : html`<span class="ovv-ownerbar-who"><i class="ovg-fill" data-ov-icon="user" aria-hidden="true"></i> Your ${what}</span>`;
         const vis = html`<a class="ovv-vis-link" href="#manage" data-ovv-open="manage" title="Change who can see it">${visibilityBadge(item.visibility)}</a>`;
-        return html`<div class="ovv-ownerbar${staff ? ' is-staff' : ''}" role="group" aria-label="${staff ? `Staff tools on this ${what}` : `Your ${what}`}">${who}${vis}<span class="ovv-ownerbar-tools">${editButton(what)}${deleteAction({ action: `/${kind === 'vod' ? 'v' : 'c'}/${id}`, what })}</span></div>`;
+        return html`<div class="ovv-ownerbar${staff ? ' is-staff' : ''}" role="group" aria-label="${staff ? `Staff tools on this ${what}` : `Your ${what}`}">${who}${vis}<span class="ovv-ownerbar-tools">${!staff && config.video.profilePin ? pinButton(kind, id) : ''}${editButton(what)}${deleteAction({ action: `/${kind === 'vod' ? 'v' : 'c'}/${id}`, what })}</span></div>`;
     };
     const watchFacts = (views, date, duration, visibility, watched = null, resumed = null, real = null) => {
         const count = Math.max(0, Number(views) || 0);
@@ -1538,6 +1539,59 @@ ${kind === 'vod' && showChapters ? html`<form class="ovv-owner-form" method="pos
         if (existing) await ctx.s.db.exec('DELETE FROM video_likes WHERE kind = $1 AND item_id = $2 AND owner = $3', [kind, Number(id), owner]);
         else await ctx.s.db.exec('INSERT INTO video_likes (kind, item_id, owner, created_at) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING', [kind, Number(id), owner, ctx.s.iso()]);
         res.set('Cache-Control', 'no-store').json(await likesOf(req, kind, id));
+    });
+
+    // ── Pin to profile (plan 196, server/video/profile-pin.js): the owner pins this item on their openvibe.network page ──
+    //   GET  /watch/pin?kind=vod|clip|upload&id=N    { on, pinned } (on: false = no button)
+    //   POST /watch/pin  kind, id, pin=1|0            pins or unpins through Network's setting → the same
+    // The owner's own item only (an upload by its owner, a recording or clip by owns()); Network checks it again.
+    const profilePin = createProfilePin({ config, fetchImpl: ctx.fetchImpl || globalThis.fetch });
+    async function pinAddresses(req, kind, id) {
+        if (kind === 'upload') {
+            const row = await ctx.videoUploads.bySeq(id);
+            if (!row || row.owner !== ownerOf(req) || row.state !== 'active' || row.status !== 'ready') return null;
+            return addressesOf(base, { kind, id, watchId: row.watch_id, uploadId: row.id });
+        }
+        // Live's fresh read, not its cache: an item made private a moment ago is not offered.
+        const data = await (kind === 'vod' ? live.currentVod(id) : live.currentClip(id)).catch(() => null);
+        const item = data && data[kind];
+        if (!item || !owns(req, kind, item)) return null;
+        return addressesOf(base, { kind, id, watchId: item.watch_id });
+    }
+    const pinTarget = (q) => {
+        const kind = String((q && q.kind) || '');
+        const id = String((q && q.id) || '');
+        return ['vod', 'clip', 'upload'].includes(kind) && live.isId(id) ? { kind, id } : null;
+    };
+    r.get('/watch/pin', async (req, res) => {
+        if (!config.video.profilePin) return res.status(404).json({ error: 'Not found.' });
+        res.set('Cache-Control', 'private, no-store');
+        if (!signedIn(req)) return res.json({ on: false, pinned: false });
+        const target = pinTarget(req.query);
+        if (!target) return res.status(400).json({ error: 'Invalid video.' });
+        const addresses = await pinAddresses(req, target.kind, target.id);
+        if (!addresses) return res.json({ on: false, pinned: false });
+        try {
+            const s = await asPerson(req, res, (token) => profilePin.state(token, addresses));
+            return res.json({ on: s.on, pinned: s.pinned });
+        } catch { return res.status(502).json({ error: 'Your profile can not be reached right now.' }); }
+    });
+    r.post('/watch/pin', async (req, res) => {
+        if (!config.video.profilePin) return res.status(404).json({ error: 'Not found.' });
+        if (!signedIn(req)) return res.status(401).json({ error: 'Sign in to pin it.' });
+        if (!sameSite(req, res, '/')) return undefined;
+        res.set('Cache-Control', 'private, no-store');
+        const target = pinTarget(req.body);
+        if (!target) return res.status(400).json({ error: 'Invalid video.' });
+        const addresses = await pinAddresses(req, target.kind, target.id);
+        if (!addresses) return res.status(404).json({ error: 'Video not found.' });
+        const on = String((req.body && req.body.pin) || '1') !== '0';
+        try {
+            return res.json(await asPerson(req, res, (token) => profilePin.set(token, addresses, on)));
+        } catch (err) {
+            if (err && (err.status === 409 || err.status === 400)) return res.status(409).json({ error: 'Only your own public videos and clips can be pinned.' });
+            return res.status(502).json({ error: 'Not saved. Try again.' });
+        }
     });
 
     // ── Uploads: /upload, /u/:id, /me/videos (server/video/upload-routes.js) ──

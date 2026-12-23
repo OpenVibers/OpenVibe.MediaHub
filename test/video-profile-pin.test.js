@@ -1,0 +1,216 @@
+'use strict';
+/**
+ * Pin to profile (plan 196): the owner of a public recording, clip or upload pins it as the featured item on their
+ * openvibe.network page from its watch page, through Network's own setting (GET /api/auth/profile/featured, PUT
+ * /api/auth/profile { public_page_featured }), as the person. Off by default; only the owner sees the button; Network's
+ * own spelling of the address is sent back; a second press or two at once save one value; unpin never clears another
+ * pin; Network down or the item gone from the person's choices saves nothing and never reads as "not pinned".
+ *
+ *   node test/video-profile-pin.test.js
+ */
+const assert = require('assert');
+const http = require('http');
+const { boot, check, done } = require('./helpers/boot');
+const { addressesOf, addressKey } = require('../server/video/profile-pin');
+
+function startLive() {
+    const vod = { id: 101, title: 'Kim stream', duration_seconds: 45, created_at: '2026-10-12T10:00:00.000Z', playback_url: 'https://openvibe.media/v/101', file_url: 'https://openvibe.media/v/101', visibility: 'public', username: 'kim', display_name: 'Kim' };
+    const clip = { id: 7, title: 'A clip', duration_seconds: 20, created_at: '2026-10-12T10:05:00.000Z', playback_url: 'https://openvibe.media/c/7', file_url: 'https://openvibe.media/c/7', status: 'ready', visibility: 'public', username: 'kim', display_name: 'Kim' };
+    const server = http.createServer((req, res) => {
+        const url = new URL(req.url, 'http://127.0.0.1');
+        const json = (status, body) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)); };
+        req.resume();
+        req.on('end', () => {
+            const m = /^\/api\/vods\/(\d+)$/.exec(url.pathname);
+            if (m) return Number(m[1]) === 101 ? json(200, { vod, clips: [] }) : json(404, { error: 'not found' });
+            const c = /^\/api\/clips\/(\d+)$/.exec(url.pathname);
+            if (c) return Number(c[1]) === 7 ? json(200, { clip }) : json(404, { error: 'not found' });
+            if (url.pathname === '/api/vods') return json(200, { vods: [vod], hasMore: false });
+            if (url.pathname === '/api/clips') return json(200, { clips: [] });
+            return json(404, { error: 'not found' });
+        });
+    });
+    return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({ url: `http://127.0.0.1:${server.address().port}`, vod })));
+}
+
+function vreq(base, p, { method = 'GET', cookie, form, json, body, crossSite = false } = {}) {
+    return new Promise((resolve, reject) => {
+        const u = new URL(base + p);
+        const h = { Host: 'openvibe.video' };
+        if (cookie) h.cookie = cookie;
+        if (method !== 'GET') h['sec-fetch-site'] = crossSite ? 'cross-site' : 'same-origin';
+        let data;
+        if (form) { data = Buffer.from(new URLSearchParams(form).toString()); h['content-type'] = 'application/x-www-form-urlencoded'; }
+        else if (json) { data = Buffer.from(JSON.stringify(json)); h['content-type'] = 'application/json'; }
+        else if (body) { data = body; h['content-type'] = 'application/octet-stream'; }
+        if (data) h['content-length'] = data.length;
+        const req = http.request({ hostname: u.hostname, port: u.port, path: u.pathname + u.search, method, headers: h }, (res) => {
+            const chunks = [];
+            res.on('data', (c) => chunks.push(c));
+            res.on('end', () => { const text = Buffer.concat(chunks).toString('utf8'); resolve({ status: res.statusCode, text, json: () => JSON.parse(text) }); });
+        });
+        req.on('error', reject);
+        if (data) req.write(data);
+        req.end();
+    });
+}
+
+// Network's featured-video setting (OpenVibe.Network#1646), as the person: their subject from the Bearer token.
+const net = { on: true, down: false, lostReply: false, choices: new Map(), current: new Map(), puts: [], reads: 0, slow: 0 };
+const subOf = (headers) => {
+    const auth = String((headers && (headers.Authorization || headers.authorization)) || '');
+    try { return JSON.parse(Buffer.from(auth.replace(/^Bearer /, '').split('.')[1] || '', 'base64url').toString('utf8')).subject_id || null; } catch { return null; }
+};
+const reply = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+async function fetchImpl(url, opts = {}) {
+    const u = new URL(String(url));
+    if (u.pathname === '/api/auth/profile/featured' || u.pathname === '/api/auth/profile') {
+        const sub = subOf(opts.headers);
+        if (!sub) return reply(401, { error: 'Not signed in' });
+        if (net.slow) await new Promise((r) => setTimeout(r, net.slow));
+        if (net.down) return reply(503, { error: 'down' });
+        if (u.pathname === '/api/auth/profile/featured') {
+            net.reads++;
+            return net.on ? reply(200, { on: true, current: net.current.get(sub) || null, choices: net.choices.get(sub) || [] }) : reply(200, { on: false, current: null, choices: [] });
+        }
+        const body = JSON.parse(opts.body || '{}');
+        net.puts.push({ sub, value: body.public_page_featured });
+        if (body.public_page_featured === null) net.current.delete(sub);
+        else if ((net.choices.get(sub) || []).some((c) => c.url === body.public_page_featured)) net.current.set(sub, body.public_page_featured);
+        else return reply(400, { error: 'Choose one of your own public videos or clips' });
+        return net.lostReply ? reply(504, { error: 'timed out' }) : reply(200, { user: {} });
+    }
+    return globalThis.fetch(url, opts);
+}
+
+(async () => {
+    const live = await startLive();
+    const t = await boot({ fetchImpl, env: { MEDIAHUB_VIDEO_URL: 'https://openvibe.video', MEDIAHUB_LIVE_URL: live.url, MEDIAHUB_LIVE_PUBLIC_URL: 'https://openvibe.live', MEDIAHUB_CHAT_URL: live.url } });
+    const kim = t.network.addUser('kim');
+    const sam = t.network.addUser('sam');
+    live.vod.creator_subject_id = kim.subject;
+    const kimCookie = t.signIn(kim);
+    const samCookie = t.signIn(sam);
+    const recording = 'https://openvibe.video/v/101';   // Live's videoUrl for a recording with no watch id
+    const other = 'https://openvibe.video/c/7';
+    net.choices.set(kim.subject, [{ url: other, kind: 'clip', title: 'A clip' }, { url: recording, kind: 'video', title: 'Recording: Kim stream' }]);
+    const pin = (cookie, form, opts) => vreq(t.base, '/watch/pin', { method: 'POST', cookie, form, ...opts });
+
+    await check('each address the feed may hold for an item matches it; another item\'s does not', async () => {
+        const vod = addressesOf('https://openvibe.video', { kind: 'vod', id: '101', watchId: 'AbCdEfGhIjK' });
+        for (const a of ['https://openvibe.video/v/101', 'https://www.openvibe.video/v/101/', 'https://openvibe.video/watch?v=AbCdEfGhIjK&t=30']) assert.ok(vod.has(addressKey(a)), a);
+        for (const a of ['https://openvibe.video/c/101', 'https://openvibe.video/v/1010', 'http://openvibe.video/v/101', 'https://openvibe.video/watch?v=AbCdEfGhIjX', 'not a url']) assert.ok(!vod.has(addressKey(a)), a);
+        const up = addressesOf('https://openvibe.video', { kind: 'upload', id: '3', watchId: 'ZyXwVuTsRqP', uploadId: 'med_abc' });
+        assert.ok(up.has(addressKey('https://openvibe.video/u/med_abc')) && up.has(addressKey('https://openvibe.video/watch?v=ZyXwVuTsRqP')));
+        assert.ok(!up.has(addressKey('https://openvibe.video/v/3')), 'an upload\'s number is not a recording\'s');
+    });
+
+    await check('off by default: no button on the owner\'s page, and both routes are 404', async () => {
+        assert.strictEqual(t.ctx.config.video.profilePin, false, 'MEDIAHUB_VIDEO_PROFILE_PIN unset = off');
+        const page = await vreq(t.base, '/v/101', { cookie: kimCookie });
+        assert.strictEqual(page.status, 200);
+        assert.ok(page.text.includes('class="ovv-ownerbar"'), 'the owner bar is there');
+        assert.ok(!page.text.includes('data-ovv-pin'), 'no pin button');
+        assert.strictEqual((await vreq(t.base, '/watch/pin?kind=vod&id=101', { cookie: kimCookie })).status, 404);
+        assert.strictEqual((await pin(kimCookie, { kind: 'vod', id: '101', pin: '1' })).status, 404);
+        assert.strictEqual(net.reads + net.puts.length, 0, 'Network was never asked');
+    });
+
+    t.ctx.config.video.profilePin = true;
+
+    await check('on: only the owner gets the button, hidden until Network says it may be pinned', async () => {
+        const own = await vreq(t.base, '/v/101', { cookie: kimCookie });
+        assert.match(own.text, /<button class="ovv-btn ovv-pin" type="button" data-ovv-pin="vod:101" aria-pressed="false"[^>]*hidden>/, 'the owner\'s hidden button');
+        assert.ok(!(await vreq(t.base, '/v/101', { cookie: samCookie })).text.includes('data-ovv-pin'), 'not on someone else\'s recording');
+        assert.ok(!(await vreq(t.base, '/v/101')).text.includes('data-ovv-pin'), 'not for a guest');
+    });
+
+    await check('the owner\'s state comes from Network, matched by any address the item has', async () => {
+        const s = await vreq(t.base, '/watch/pin?kind=vod&id=101', { cookie: kimCookie });
+        assert.strictEqual(s.status, 200);
+        assert.deepStrictEqual(s.json(), { on: true, pinned: false });
+        assert.deepStrictEqual((await vreq(t.base, '/watch/pin?kind=vod&id=101', { cookie: samCookie })).json(), { on: false, pinned: false }, 'someone else: no button');
+        assert.strictEqual((await pin(samCookie, { kind: 'vod', id: '101', pin: '1' })).status, 404, 'someone else cannot pin it');
+        assert.strictEqual((await pin('', { kind: 'vod', id: '101' })).status, 401);
+        assert.strictEqual((await pin(kimCookie, { kind: 'vod', id: '101' }, { crossSite: true })).status, 403, 'a post from another site');
+        assert.strictEqual((await vreq(t.base, '/watch/pin?kind=nope&id=1', { cookie: kimCookie })).status, 400);
+        assert.strictEqual(net.puts.length, 0);
+    });
+
+    await check('pin sends Network\'s own address; a second press and two presses at once save one value', async () => {
+        const on = await pin(kimCookie, { kind: 'vod', id: '101', pin: '1' });
+        assert.strictEqual(on.status, 200, on.text);
+        assert.deepStrictEqual(on.json(), { on: true, pinned: true });
+        assert.deepStrictEqual(net.puts, [{ sub: kim.subject, value: recording }], 'one save, as kim, of the feed\'s address');
+        assert.deepStrictEqual((await pin(kimCookie, { kind: 'vod', id: '101', pin: '1' })).json(), { on: true, pinned: true });
+        assert.strictEqual(net.puts.length, 1, 'a second press writes nothing');
+        net.current.delete(kim.subject); net.puts.length = 0; net.slow = 30;
+        const both = await Promise.all([pin(kimCookie, { kind: 'vod', id: '101', pin: '1' }), pin(kimCookie, { kind: 'vod', id: '101', pin: '1' })]);
+        net.slow = 0;
+        assert.deepStrictEqual(both.map((x) => x.json()), [{ on: true, pinned: true }, { on: true, pinned: true }]);
+        assert.ok(net.puts.every((p) => p.value === recording) && net.current.get(kim.subject) === recording, 'whatever lands is the same one pin');
+        assert.deepStrictEqual((await vreq(t.base, '/watch/pin?kind=vod&id=101', { cookie: kimCookie })).json(), { on: true, pinned: true });
+    });
+
+    await check('unpin clears only this item\'s pin, never another one', async () => {
+        net.current.set(kim.subject, other); net.puts.length = 0;
+        assert.deepStrictEqual((await pin(kimCookie, { kind: 'vod', id: '101', pin: '0' })).json(), { on: true, pinned: false });
+        assert.strictEqual(net.puts.length, 0, 'the clip pinned elsewhere stays');
+        assert.strictEqual(net.current.get(kim.subject), other);
+        net.current.set(kim.subject, recording);
+        assert.deepStrictEqual((await pin(kimCookie, { kind: 'vod', id: '101', pin: '0' })).json(), { on: true, pinned: false });
+        assert.deepStrictEqual(net.puts, [{ sub: kim.subject, value: null }], 'unpinned');
+    });
+
+    await check('Network down is an error, not "not pinned"; the item gone from the choices or pins off saves nothing', async () => {
+        net.puts.length = 0; net.down = true;
+        assert.strictEqual((await vreq(t.base, '/watch/pin?kind=vod&id=101', { cookie: kimCookie })).status, 502, 'unknown, so the button stays as it was');
+        assert.strictEqual((await pin(kimCookie, { kind: 'vod', id: '101', pin: '1' })).status, 502);
+        net.down = false;
+        // Made private, or left the feed, after the page was opened: the press reads again and refuses.
+        net.choices.set(kim.subject, [{ url: other, kind: 'clip' }]);
+        assert.deepStrictEqual((await vreq(t.base, '/watch/pin?kind=vod&id=101', { cookie: kimCookie })).json(), { on: false, pinned: false });
+        assert.strictEqual((await pin(kimCookie, { kind: 'vod', id: '101', pin: '1' })).status, 409);
+        // Saved, but the answer was lost: read back, it says pinned (and a retry writes nothing more).
+        net.choices.set(kim.subject, [{ url: recording, kind: 'video' }]); net.lostReply = true;
+        assert.deepStrictEqual((await pin(kimCookie, { kind: 'vod', id: '101', pin: '1' })).json(), { on: true, pinned: true }, 'Network kept it');
+        net.lostReply = false;
+        assert.deepStrictEqual((await pin(kimCookie, { kind: 'vod', id: '101', pin: '1' })).json(), { on: true, pinned: true });
+        assert.strictEqual(net.puts.length, 1, 'the retry wrote nothing');
+        net.puts.length = 0; net.current.delete(kim.subject); net.on = false;
+        assert.strictEqual((await pin(kimCookie, { kind: 'vod', id: '101', pin: '1' })).status, 409, 'Network\'s pins are off');
+        net.on = true;
+        assert.strictEqual(net.puts.length, 0, 'nothing was saved');
+    });
+
+    await check('a clip: the owner\'s button, and its /c/ address pinned', async () => {
+        const page = await vreq(t.base, '/c/7', { cookie: kimCookie });
+        assert.strictEqual(page.status, 200);
+        assert.ok(page.text.includes('data-ovv-pin="clip:7"'), 'the owner\'s button');
+        assert.ok(!(await vreq(t.base, '/c/7', { cookie: samCookie })).text.includes('data-ovv-pin'), 'not for someone else');
+        net.choices.set(kim.subject, [{ url: other, kind: 'clip' }]); net.current.delete(kim.subject); net.puts.length = 0;
+        assert.deepStrictEqual((await pin(kimCookie, { kind: 'clip', id: '7', pin: '1' })).json(), { on: true, pinned: true });
+        assert.deepStrictEqual(net.puts, [{ sub: kim.subject, value: other }]);
+    });
+
+    await check('an upload: the owner\'s button, matched by its /watch?v= address', async () => {
+        const db = t.ctx.s.db;
+        const start = await vreq(t.base, '/api/v1/videos', { method: 'POST', cookie: kimCookie, json: { title: 'Cat', size: 10, content_type: 'video/mp4', name: 'v.mp4', visibility: 'public' } });
+        const id = start.json().upload.id;
+        await vreq(t.base, `/api/v1/videos/${id}/parts/1`, { method: 'PUT', cookie: kimCookie, body: Buffer.alloc(10, 1) });
+        await vreq(t.base, `/api/v1/videos/${id}/complete`, { method: 'POST', cookie: kimCookie });
+        let row;
+        for (let i = 0; i < 60; i++) { row = await db.maybe('SELECT seq, watch_id, status FROM video_uploads WHERE id = $1', [id]); if (row && row.status === 'ready') break; await new Promise((r) => setTimeout(r, 50)); }
+        assert.strictEqual(row.status, 'ready');
+        const page = await vreq(t.base, `/watch?v=${row.watch_id}`, { cookie: kimCookie });
+        assert.ok(page.text.includes(`data-ovv-pin="upload:${row.seq}"`), 'the owner\'s button');
+        assert.ok(!(await vreq(t.base, `/watch?v=${row.watch_id}`, { cookie: samCookie })).text.includes('data-ovv-pin'), 'not for someone else');
+        const address = `https://openvibe.video/watch?v=${row.watch_id}`;   // MediaHub's feed-source spelling
+        net.choices.set(kim.subject, [{ url: address, kind: 'video' }]); net.puts.length = 0;
+        assert.deepStrictEqual((await pin(kimCookie, { kind: 'upload', id: String(row.seq), pin: '1' })).json(), { on: true, pinned: true });
+        assert.deepStrictEqual(net.puts, [{ sub: kim.subject, value: address }]);
+        assert.strictEqual((await pin(samCookie, { kind: 'upload', id: String(row.seq), pin: '1' })).status, 404, 'not someone else\'s upload');
+    });
+
+    done();
+})().catch((err) => { console.error(err); process.exit(1); });
