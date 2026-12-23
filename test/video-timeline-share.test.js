@@ -50,47 +50,52 @@ function load(extra = {}) {
     const outsideUrl = new URL(api.shareMomentUrl(href, 12000, MAP));
     assert.strictEqual(outsideUrl.searchParams.get('t'), '12', 'outside map: plain elapsed seconds');
 
-    // Mounted on a page with the copy-time map: ov-timeline receives shareUrl using wall-clock.
-    let captured = null;
-    const video = { duration: 10, readyState: 1, currentTime: 0, paused: true, addEventListener() {} };
-    const wrap = { querySelector: () => video, getAttribute: () => null, hasAttribute: () => false };
-    const bar = {
-        dataset: {}, getAttribute: () => '', classList: { toggle() {} },
-        closest: () => wrap,
-    };
-    load({
-        document: {
-            querySelectorAll: (sel) => (sel === '[data-ovv-timeline]' ? [bar] : []),
-            querySelector: (sel) => (sel === '[data-ovv-copy-time-map]' ? { getAttribute: () => MAP } : null),
-        },
-        location: { href: 'https://openvibe.video/watch?v=5', search: '' },
-        window: {
-            OpenVibeTimeline: {
-                create: (el, opts) => { captured = opts; return { position: () => 0, setTimeline() {}, bindVideo() {}, seek() {} }; },
-            },
-        },
-    });
-    assert.ok(captured && typeof captured.shareUrl === 'function', 'mount passes shareUrl to ov-timeline');
-    assert.strictEqual(new URL(captured.shareUrl(4000)).searchParams.get('t'), '2026-12-17T10:00:04.000Z');
+    // The real mount (#743's Shared player bar around the video): ov-timeline receives a shareUrl that reads the
+    // page's map when Share is pressed.
+    const node = (extra = {}) => ({ style: { setProperty() {}, removeProperty() {} }, classList: { add() {}, remove() {}, toggle() {} },
+        dataset: {}, isConnected: true, setAttribute() {}, getAttribute: () => null, addEventListener() {}, append() {}, appendChild() {},
+        prepend() {}, insertBefore() {}, replaceWith() {}, after() {}, focus() {}, querySelector: () => null, contains: () => true,
+        getBoundingClientRect: () => ({ top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0 }), ...extra });
+    function mountWith(mapQuery) {
+        let opts = null;
+        const scrub = node(), row = node();
+        const player = node({ querySelector: (k) => (k === '.ov-player-bar > .ov-player-scrub' ? scrub : k === '.ov-player-bar > .ov-player-row' ? row : null) });
+        row.closest = () => player;
+        const video = node({ duration: 10, readyState: 1, currentTime: 0, paused: true, closest: (k) => (k === '.ov-player' ? player : null) });
+        const wrap = node({ matches: () => true, hasAttribute: () => false, querySelector: (k) => (k === 'video[data-ov-player]' ? video : null) });
+        const parts = { '.ovtl-track': node(), '.ovtl-controls': node(), '.ovtl-behind': node() };
+        const bar = node({ closest: (k) => (k === '.ovv-player-wrap' ? wrap : null), querySelector: (k) => parts[k] || null });
+        load({
+            document: { readyState: 'complete', activeElement: null, createElement: () => node(), getElementById: () => null,
+                querySelectorAll: (sel) => (sel === '[data-ovv-timeline]' ? [bar] : []), querySelector: mapQuery },
+            location: { href: 'https://openvibe.video/v/5', search: '' },
+            getComputedStyle: () => ({ height: '28px' }), setTimeout() {}, MutationObserver: class { observe() {} },
+            window: { addEventListener() {}, OpenVibePlayer: {}, OpenVibeTimeline: {
+                create: (el, o) => { opts = o; return { position: () => 0, setPosition() {}, setTimeline() {}, bindVideo() {}, seek() {}, chapters: () => [], destroy() {} }; },
+            } },
+        });
+        return { opts, bar };
+    }
+    let mapAttr = MAP;
+    const withMap = mountWith((sel) => (sel === '[data-ovv-copy-time-map]' ? { getAttribute: () => mapAttr } : null));
+    assert.ok(withMap.opts && typeof withMap.opts.shareUrl === 'function', 'mount passes shareUrl to ov-timeline');
+    assert.strictEqual(new URL(withMap.opts.shareUrl(4000)).searchParams.get('t'), '2026-12-17T10:00:04.000Z');
+    mapAttr = `0:-1:${WALL + 60000}`;
+    assert.strictEqual(new URL(withMap.opts.shareUrl(4000)).searchParams.get('t'), '2026-12-17T10:01:04.000Z', 'the map is read when Share is pressed');
 
-    // An upload page without the map keeps the existing elapsed-seconds share link.
-    let uploadCaptured = null;
-    const uploadVideo = { duration: 10, readyState: 1, currentTime: 0, paused: true, addEventListener() {} };
-    const uploadWrap = { querySelector: () => uploadVideo, getAttribute: () => null, hasAttribute: () => false };
-    const uploadBar = {
-        dataset: {}, getAttribute: () => '', classList: { toggle() {} },
-        closest: () => uploadWrap,
-    };
-    load({
-        document: { querySelectorAll: (sel) => (sel === '[data-ovv-timeline]' ? [uploadBar] : []), querySelector: () => null },
-        window: {
-            OpenVibeTimeline: {
-                create: (el, opts) => { uploadCaptured = opts; return { position: () => 0, setTimeline() {}, bindVideo() {}, seek() {} }; },
-            },
-        },
-    });
-    assert.ok(uploadCaptured);
-    assert.strictEqual(new URL(uploadCaptured.shareUrl(4000)).searchParams.get('t'), '4');
+    // An upload page has no Copy link at time map: the existing elapsed-seconds share link.
+    const upload = mountWith(() => null);
+    assert.ok(upload.opts);
+    assert.strictEqual(new URL(upload.opts.shareUrl(4000)).searchParams.get('t'), '4');
+
+    // CI on b2765cd3 (watch-storyboard-gates): a lookup that answers something without getAttribute threw inside
+    // mount, so the timeline and its storyboard gates never mounted. It now means "no map", and the bar still mounts.
+    const odd = mountWith(() => ({ duration: 12 }));
+    assert.strictEqual(odd.bar.dataset.ovvTimelineMounted, '1', 'the bar still mounts');
+    assert.ok(odd.opts, 'the timeline is still created');
+    assert.strictEqual(new URL(odd.opts.shareUrl(4000)).searchParams.get('t'), '4', 'no usable map: elapsed seconds');
+    const throwing = mountWith((sel) => { if (sel === '[data-ovv-copy-time-map]') throw new Error('detached'); return null; });
+    assert.strictEqual(new URL(throwing.opts.shareUrl(4000)).searchParams.get('t'), '4', 'a failing lookup is no map either');
 
     console.log('video timeline share: wall-clock map ISO links and elapsed fallback');
 })().catch((err) => { console.error(err); process.exit(1); });

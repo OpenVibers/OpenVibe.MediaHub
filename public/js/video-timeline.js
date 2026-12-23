@@ -116,7 +116,17 @@
         u.hash = '';
         return u.toString();
     }
-    if (typeof window !== 'undefined') window.OpenVibeVideoTimeline = { parseTimeMap, wallClockAt, shareMomentUrl };
+    // The map rides the More menu's Copy link at time button (pages.js watchMore). It is read when Share is pressed,
+    // never at mount: whatever that lookup returns (no button on uploads, a node without attributes) means "no map",
+    // so the share helper can never stop the timeline -- and the storyboard gates it carries -- from mounting.
+    function copyTimeMapOf(doc) {
+        try {
+            const el = doc && typeof doc.querySelector === 'function' ? doc.querySelector('[data-ovv-copy-time-map]') : null;
+            const raw = el && typeof el.getAttribute === 'function' ? el.getAttribute('data-ovv-copy-time-map') : '';
+            return typeof raw === 'string' ? raw : '';
+        } catch { return ''; }
+    }
+    if (typeof window !== 'undefined') window.OpenVibeVideoTimeline = { parseTimeMap, wallClockAt, shareMomentUrl, copyTimeMapOf };
 
     function playerControls(video) {
         const player = video.closest('.ov-player');
@@ -227,8 +237,6 @@
         if (!video) return;
         barEl.dataset.ovvTimelineMounted = '1';
         const framesUrl = barEl.getAttribute('data-ovv-frames-url') || '';
-        const timeMapEl = document.querySelector('[data-ovv-copy-time-map]');
-        const timeMapRaw = timeMapEl ? timeMapEl.getAttribute('data-ovv-copy-time-map') || '' : '';
         let chapterList = [];
         try {
             const parsed = JSON.parse(barEl.getAttribute('data-ovv-chapters') || '[]');
@@ -355,7 +363,7 @@
                     ...(bcMatch ? { broadcastId: decodeURIComponent(bcMatch[1]) } : {}),
                     timeline: timelineObj(durationMs),
                     ...(hasT ? { position: (video.currentTime || 0) * 1000 } : {}),
-                    shareUrl: (atMs) => shareMomentUrl(location.href, atMs, timeMapRaw) || location.href,
+                    shareUrl: (atMs) => shareMomentUrl(location.href, atMs, copyTimeMapOf(document)) || location.href,
                     onGapChange: (gap) => { currentGap = gap; ensureOverlay(); paintOverlay(); },
                     onAction: (action, atMs, extra) => {
                         if (action === 'catchup') video.playbackRate = extra ? 1.1 : 1;
