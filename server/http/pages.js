@@ -1179,12 +1179,13 @@ ${suspendedDrops.length ? html`<h2>Suspended uploads without an account</h2>${su
         const suspended = drop.state === 'suspended';
         return page(req, res, {
             title: `${drop.name} · OpenVibe.Download`,
+            styles: ['kit.css'],
             noindex: true, cache: cache.htmlHeaders({ private: true }),
             crumbs: dropCrumbs(drop),
             body: html`<h1>${drop.name}</h1>
 ${suspended ? notice('This file was reported and is suspended until OpenVibe staff look at it.', 'warn') : notice('Uploaded without an account: OpenVibe does not know who sent it. Download only what you trust.', 'info')}
 ${table(['Size', 'Type', 'Uploaded', 'Downloads'], [[rules.formatBytes(Number(drop.size)), drop.content_type, time(drop.created_at), String(Number(drop.downloads) || 0)]])}
-${suspended ? '' : html`<p><a class="sc-btn sc-primary" href="/d/${drop.slug}/download" rel="nofollow">Download</a></p>`}
+${suspended ? '' : html`<p><a class="sc-btn sc-primary" href="/d/${drop.slug}/download" rel="nofollow">Download</a> ${fileAsk(drop)}</p>`}
 <p class="small muted">Kept ${drops.config.idleDays} days after its last download.</p>
 ${suspended ? '' : html`<section class="card" aria-labelledby="h-report"><h2 id="h-report">Report this</h2>
 <form method="post" action="/d/${drop.slug}/report">

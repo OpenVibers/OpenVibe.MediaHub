@@ -2,7 +2,8 @@
 /**
  * Ask your agent on every file page (plan 122): the owner's file page, the page a visitor sees for a file shared with
  * them, and a one-file share link each carry exactly one chip, and what the chip puts in the Dock's box is the file's
- * name, kind and size only — never a link, the share's address, the folder, the owner or a date.
+ * name, kind and size only — never a link, the share's address, the folder, the owner or a date. A drop's page
+ * (/d/<slug>, a file uploaded without an account) carries one too, and none while it is suspended.
  */
 const assert = require('assert');
 const { boot, check, done } = require('./helpers/boot');
@@ -59,5 +60,27 @@ function oneChip(r, want, where) {
     });
 
     await t.close();
+
+    // A drop (a file uploaded without an account, off by default) has its own file page, /d/<slug>, in the same router.
+    const d = await boot({ env: { MEDIAHUB_DOWNLOAD_ANONYMOUS: '1' } });
+    await check('a drop\'s file page: one chip, about this file, without the link or when it came; none once suspended', async () => {
+        const started = await d.get('/api/v1/drops', { json: { name: 'holiday.bin', size: 50, content_type: 'application/octet-stream' } });
+        assert.strictEqual(started.status, 201, started.text);
+        const { upload: up, token } = started.json();
+        assert.strictEqual((await d.get(`/api/v1/drops/${up.id}/parts/1`, { method: 'PUT', body: bytes(50, 'drop'), headers: { 'content-type': 'application/octet-stream', 'x-drop-token': token } })).status, 200);
+        const completed = await d.get(`/api/v1/drops/${up.id}/complete`, { json: {}, headers: { 'x-drop-token': token } });
+        assert.strictEqual(completed.status, 201, completed.text);
+        const dropSlug = completed.json().drop.slug;
+        const bob = d.network.addUser('bob');
+        for (const [who, as] of [['signed out', undefined], ['signed in', bob]]) {
+            const chip = oneChip(await d.get(`/d/${dropSlug}`, as ? { as } : {}), 'About this file “holiday.bin” (File, 50 B): ', `drop ${who}`);
+            for (const bit of [dropSlug, 'http', '/d/', 'Uploaded']) assert.ok(!chip.text.includes(bit), `drop ${who}: the chip does not carry “${bit}”: ${chip.text}`);
+        }
+        assert.strictEqual((await d.get(`/d/${dropSlug}/report`, { form: { reason: 'illegal', note: 'x' }, headers: SAME })).status, 200);
+        const held = await d.get(`/d/${dropSlug}`);
+        assert.ok(held.text.includes('suspended'), 'the drop is suspended');
+        assert.strictEqual(chips(held.text).length, 0, 'a suspended drop offers no download and no chip');
+    });
+    await d.close();
     done();
 })().catch((e) => { console.error(e); process.exit(1); });

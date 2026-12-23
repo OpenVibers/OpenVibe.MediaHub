@@ -5,7 +5,8 @@ What changed in OpenVibe.MediaHub, newest first. Each site also publishes its pa
 ## Unreleased
 
 - Ask your agent on every file page (2026-12-22, plan 122). The owner's file page had the chip; the page a visitor
-  sees for a file shared with them and a one-file share link had none. Each now carries exactly one, and what it puts
+  sees for a file shared with them, a one-file share link and a drop's page (/d/<slug>, uploaded without an account; none
+  while it is suspended) had none. Each now carries exactly one, and what it puts
   in the Dock's box (unsent) is the file's name, kind and size only: "About this file “notes.txt” (Document, 50 B): ".
   No link, share address, folder, owner or date. Test: `test/drive-file-ask.test.js`.
 
