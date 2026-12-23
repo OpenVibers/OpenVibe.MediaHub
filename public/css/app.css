@@ -14,6 +14,9 @@ h3 { font-size: 1.08rem; margin: 1.2rem 0 .4rem; }
 .muted { color: var(--text-muted, #7386a3); }
 .small { font-size: .85rem; }
 .crumbs { font-size: .9rem; color: var(--text-muted, #7386a3); margin: 0 0 10px; overflow-wrap: anywhere; }
+/* 12-23 (plan 75): on touch and on a phone a breadcrumb link is a 44 px target; "Home" on /upload was 19 px tall.
+   Drive, Video and Pics all draw their crumbs with this class. */
+@media (pointer: coarse), (max-width: 600px) { .crumbs a { display: inline-flex; align-items: center; min-width: 44px; min-height: 44px; } }
 code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .88em; }
 code { overflow-wrap: anywhere; }
 pre { background: var(--bg-secondary, #0f1729); border: 1px solid var(--border, #1f2d47); border-radius: 8px; padding: 10px 12px; overflow-x: auto; white-space: pre; }
