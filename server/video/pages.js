@@ -1826,6 +1826,9 @@ ${feedKind === 'following' ? html`<p class="muted">No videos from the channels y
     });
 
     // ── Categories: Live's recordings of one kind, from OpenVibe.Search, newest first ──
+    // Every category is listed on the empty search page (the home page has no category shelf), so links to "all
+    // categories" go there and not to a /#categories that nothing on the home page answers.
+    const CATEGORIES_HREF = '/search#categories';
     r.get('/category/:slug', async (req, res) => {
         const slug = String(req.params.slug || '');
         if (!isCategory(slug)) return notFound(req, res);
@@ -1859,7 +1862,7 @@ ${feedKind === 'following' ? html`<p class="muted">No videos from the channels y
             index: !cursor && items.length >= 4, noindex: Boolean(cursor) || items.length < 4,
             title, description,
             styles: ['kit.css'],
-            crumbs: [{ label: 'Home', href: '/' }, { label: 'Categories', href: '/#categories' }, { label: cat.label }],
+            crumbs: [{ label: 'Home', href: '/' }, { label: 'Categories', href: CATEGORIES_HREF }, { label: cat.label }],
             jsonLd: [
                 seo.jsonLd.breadcrumbs([{ name: 'OpenVibe.Video', url: `${base}/` }, { name: cat.label, url: `${base}/category/${slug}` }]),
                 seo.jsonLd.itemList(title, items.map((it) => ({ name: it.title || 'Stream recording', url: `${base}${it.watch_id ? `/watch?v=${it.watch_id}` : `/v/${it.id}`}` })), { url: `${base}/category/${slug}` }),
@@ -1897,7 +1900,7 @@ ${others.length ? html`<section class="ovv-section" aria-labelledby="h-other"><h
                 index: true, title: 'Search OpenVibe.Video', description: 'Search stream recordings and clips from OpenVibe.Live and videos people uploaded to OpenVibe.Video.',
                 crumbs: [{ label: 'Home', href: '/' }, { label: 'Search' }],
                 body: html`<h1>Search videos</h1>${searchForm()}
-${categories.length ? html`<section class="ovv-section" aria-labelledby="h-cats"><h2 id="h-cats">Or browse by category</h2><ul class="ovv-shelf" role="list">${categories.map((c) => html`<li><a class="ovv-shelf-tile" href="/category/${c.slug}"><i class="ovg-fill" data-ov-icon="${c.icon}" aria-hidden="true"></i><span class="ovv-shelf-name">${c.label}</span><span class="ovv-shelf-count">${n(c.count)} ${c.count === 1 ? 'recording' : 'recordings'}</span></a></li>`)}</ul></section>` : ''}`,
+${categories.length ? html`<section class="ovv-section" id="categories" aria-labelledby="h-cats"><h2 id="h-cats">Or browse by category</h2><ul class="ovv-shelf" role="list">${categories.map((c) => html`<li><a class="ovv-shelf-tile" href="/category/${c.slug}"><i class="ovg-fill" data-ov-icon="${c.icon}" aria-hidden="true"></i><span class="ovv-shelf-name">${c.label}</span><span class="ovv-shelf-count">${n(c.count)} ${c.count === 1 ? 'recording' : 'recordings'}</span></a></li>`)}</ul></section>` : ''}`,
             });
         }
         const kinds = kind ? [kind] : SEARCH_KINDS.map(([k]) => k);
@@ -1922,7 +1925,7 @@ ${categories.length ? html`<section class="ovv-section" aria-labelledby="h-cats"
             title: `Search: ${q}`, noindex: true, styles: ['kit.css'], crumbs: [{ label: 'Home', href: '/' }, { label: 'Search', href: '/search' }, { label: q }],
             body: html`<h1>Results for “${q}”</h1>${searchForm(q)}${tabs}
 ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv-section" aria-labelledby="h-${x.kind}"><div class="ovv-section-head"><h2 id="h-${x.kind}">${x.label}</h2>${!kind && x.next ? html`<a href="${link({ type: x.kind })}">More ${x.label.toLowerCase()}</a>` : ''}</div>${x.kind === 'vod' ? chips : ''}${grid(x.cards, { title: 'Nothing matched', text: 'No recording, clip or upload matches these words.', action: { href: '/', label: 'Browse the latest recordings', icon: 'play' } })}${kind && x.next ? html`<p class="ovv-pagination"><a class="ovv-btn" href="${link({ type: kind, category, after: x.next })}" rel="next">More results</a></p>` : ''}</section>` : ''))
-        : html`<p class="muted">Nothing matched “${q}”${category ? ' in that category' : ''}. Try fewer or other words, or <a href="/#categories">browse by category</a>.</p>`}`,
+        : html`<p class="muted">Nothing matched “${q}”${category ? ' in that category' : ''}. Try fewer or other words, or <a href="${CATEGORIES_HREF}">browse by category</a>.</p>`}`,
         });
     });
 

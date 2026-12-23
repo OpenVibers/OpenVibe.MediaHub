@@ -1456,6 +1456,26 @@ function countOccurrences(haystack, needle) {
         assert.ok(none.text.includes('Nothing matched') && !none.text.includes('<script>alert(1)'), 'nothing found, and the words are escaped');
     });
 
+    // Plan card 83 (PLATFORM-04): the "Categories" crumb on a category page and "browse by category" on an empty search
+    // pointed at /#categories, and the home page has no such section, so both landed at the top of the feed. Follow each
+    // same-site link with a #part to the page it names and check the part is there.
+    await check('the links to all categories land on a page that lists them', async () => {
+        for (const from of ['/category/gaming', '/search?q=nothing-matches-this']) {
+            const r = await getVideo(from);
+            assert.strictEqual(r.status, 200, from);
+            const links = [...r.text.matchAll(/href="(\/[^"#]*)#([A-Za-z][\w-]*)"/g)].map((m) => ({ path: m[1], part: m[2] }));
+            assert.ok(links.some((l) => l.part === 'categories'), `${from} links to the categories`);
+            for (const l of links) {
+                const to = await getVideo(l.path);
+                assert.strictEqual(to.status, 200, `${from} -> ${l.path}`);
+                assert.ok(to.text.includes(`id="${l.part}"`), `${from} -> ${l.path}#${l.part} lands on that part`);
+            }
+        }
+        const list = (await getVideo('/search')).text;
+        assert.match(list, /<section class="ovv-section" id="categories"[^>]*>.*href="\/category\/gaming"/s, 'the list holds the categories');
+        assert.ok(!(await getVideo('/category/gaming')).text.includes('/#categories'), 'no link to the home page\'s missing part');
+    });
+
     // The bar (2026-10-28): the places with icons (the phone app bar), Playlists under More, Search is the magnifier
     // (this site's search first); the page without JavaScript keeps its Search link.
     await check('the navbar names the site\'s places: Videos, Upload, Record, Your videos, and Playlists under More; Search is the magnifier', async () => {
