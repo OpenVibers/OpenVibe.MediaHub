@@ -386,12 +386,22 @@ function createMediaClient({ config, fetchImpl = globalThis.fetch, log = console
         get: (objectId, { fresh = false } = {}) => call(`/${encodeURIComponent(objectId)}`, fresh
             ? { headers: { 'Cache-Control': 'no-cache, no-store' }, timeoutMs: 1500, redirect: 'error' } : undefined),
 
-        /** Turn a stored picture a quarter (or half) clockwise, as the person who owns it. */
-        rotate: (objectId, { subject, degrees = 90 } = {}) => call(`/${encodeURIComponent(objectId)}/rotate`, {
-            method: 'POST',
-            headers: subjectHeader(subject) ? { 'X-OV-Subject': subjectHeader(subject) } : {},
-            json: { degrees },
-        }),
+        /**
+         * Turn a stored picture a quarter (or half) clockwise, as the person who owns it. `operationId`
+         * (Idempotency-Key) and `ifMatch` (the picture content_hash this click was made on) let Media
+         * tell a retry of the same click from a new click: Pics sends both from its saved row.
+         */
+        rotate: (objectId, { subject, degrees = 90, operationId = null, ifMatch = null } = {}) => {
+            const headers = {};
+            if (subjectHeader(subject)) headers['X-OV-Subject'] = subjectHeader(subject);
+            if (operationId != null) headers['Idempotency-Key'] = String(operationId);
+            if (ifMatch != null) headers['If-Match'] = String(ifMatch);
+            return call(`/${encodeURIComponent(objectId)}/rotate`, {
+                method: 'POST',
+                headers,
+                json: { degrees },
+            });
+        },
 
         remove: (objectId) => { invalidateUrl(objectId); return call(`/${encodeURIComponent(objectId)}`, { method: 'DELETE' }); },
 

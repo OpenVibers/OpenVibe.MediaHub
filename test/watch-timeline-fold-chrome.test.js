@@ -1,5 +1,10 @@
 'use strict';
 // Real mounted VOD + Clip, their shipped player/assets, and native input in the mandatory CI lane.
+// One seek control (#743): the pages serve the fold (#767) hidden after the player wrap as the timeline's data
+// mount; mounted, the timeline takes the Shared scrubber's place in the player's bar and the emptied fold is
+// removed. So this proves, on the real pages: no fold or Seek toggle is left, exactly one Seek slider, inside the
+// player; real Tab reaches it from the player's own controls; Play and Fullscreen still take real clicks; hover and
+// touch previews paint over the player; and the age and label gate still decides every storyboard frame.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -71,8 +76,9 @@ async function preflight(base) {
         const html = await res.text();
         assert.equal(res.status, 200, `${route} real app response: ${html.slice(0, 120)}`);
         assert.ok(html.includes(`ovv-watch--${kind}`) && html.includes(title) && html.includes(media + route), route);
-        assert.match(html, /<\/div><div class="ovv-timeline-fold is-folded"><button[^>]*data-ovv-timeline-toggle[^>]*aria-expanded="false"/,
-            `${route} serves the real collapsed fold after its player`);
+        assert.match(html, /<\/div><div class="ovv-timeline-fold is-folded" hidden><button[^>]*data-ovv-timeline-toggle[^>]*aria-expanded="false"/,
+            `${route} serves the real collapsed fold after its player, hidden`);
+        assert.match(html, /<div class="ovv-timelinebar" hidden data-ovv-timeline/, `${route}: its timeline mount is hidden until placed`);
     }
     for (const { route } of labelCases) {
         const res = await fetch(base + route, { redirect: 'manual' });
@@ -103,7 +109,7 @@ function fakeMedia(intercept) {
 }
 const foldSel = '.ovv-timeline-fold';
 const toggleSel = '.ovv-timeline-toggle';
-const trackSel = '.ovv-timelinebar .ovtl-track[role="slider"]';
+const trackSel = '.ovv-player-wrap .ov-player-bar .ovv-timelinebar .ovtl-track[role="slider"]';
 const previewSel = '.ovv-timelinebar .ovtl-preview';
 const thumbSel = previewSel + ' .ovtl-thumb';
 const playerSel = '.ovv-player-wrap';
@@ -117,20 +123,25 @@ async function usable(locator, label) {
     assert.ok(g.focus && g.visible, `${label}: focused and uncovered ${JSON.stringify(g)}`);
     return g;
 }
-async function keyboard(page, folded, label) {
-    const start = page.locator('.ovv-player-wrap .ov-player-full');
-    const toggle = page.locator(toggleSel);
-    await start.focus(); // Only the start is selected; the destinations must receive real Tab input.
-    assert.ok(await start.evaluate((el) => document.activeElement === el), `${label}: actual Shared Fullscreen is the starting control`);
-    await page.keyboard.press('Tab');
-    await page.waitForFunction((s) => document.activeElement?.matches(s), toggleSel);
-    const size = await usable(toggle, label + ' toggle');
-    assert.ok(size.width >= 44 && size.height >= 44, `${label}: 44px Seek toggle`);
-    assert.equal(await toggle.getAttribute('aria-expanded'), String(!folded), label);
-    await page.keyboard.press('Tab');
+async function oneSeek(page, label) {
+    const g = await page.evaluate(([fold, toggle, track]) => ({
+        folds: document.querySelectorAll(fold + ',' + toggle).length,
+        scrub: document.querySelectorAll('.ov-player-scrub').length,
+        inPlayer: !!document.querySelector(track),
+        state: document.querySelector('[data-ovv-timeline]')?.dataset.ovvTimelineState,
+    }), [foldSel, toggleSel, trackSel]);
+    g.sliders = await page.getByRole('slider', { name: 'Seek', exact: true }).count();
+    assert.deepEqual(g, { folds: 0, scrub: 0, inPlayer: true, state: 'on', sliders: 1 }, `${label}: one seek control, in the player, no fold left`);
+}
+async function keyboard(page, label) {
+    const start = page.locator('.ovv-player-wrap .ov-player-play');
+    await start.focus(); // Only the start is selected; the destination must receive real Tab input.
+    assert.ok(await start.evaluate((el) => document.activeElement === el), `${label}: actual Shared Play is the starting control`);
+    await page.keyboard.press('Shift+Tab');
     await page.waitForFunction((s) => document.activeElement?.matches(s), trackSel);
     await usable(page.locator(trackSel), label + ' seek');
-    assert.equal(await page.locator('.ovv-timelinebar .ovtl-controls').isVisible(), !folded, label);
+    await page.keyboard.press('Tab');
+    await page.waitForFunction(() => document.activeElement?.matches('.ovv-player-wrap .ov-player-play'));
 }
 async function preview(page, cdp, touch, label, frame = null) {
     const track = page.locator(trackSel);
@@ -174,14 +185,13 @@ async function preview(page, cdp, touch, label, frame = null) {
     }
     await page.waitForFunction((s) => !document.querySelector(s + '.is-show'), previewSel);
 }
-// Main unpins the Watch player (#768, app.css: phones scroll it away; wider screens never pinned it), so on a
-// normal VOD/Clip the fold can never slide over Play/Fullscreen: verify that and the controls by real clicks.
-// The old 31-layer overlap (the fold scrolling under a pinned player) is only checked where the player is pinned.
+// Main unpins the Watch player (#768, app.css: phones scroll it away; wider screens never pinned it). The seek
+// control now lives in the player's own bar, so check the unpin and the real Play and Fullscreen by real clicks.
 async function playerHits(page, width, label) {
     const play = playerSel + ' .ov-player-play', full = playerSel + ' .ov-player-full';
     const original = await page.evaluate(() => scrollY);
     try {
-        const layout = await page.locator(playerSel).evaluate(async (player, foldSel) => {
+        const layout = await page.locator(playerSel).evaluate(async (player) => {
             const position = getComputedStyle(player).position;
             const pinned = position === 'sticky' || position === 'fixed';
             const scroller = document.scrollingElement, start = scroller.scrollTop;
@@ -193,43 +203,21 @@ async function playerHits(page, width, label) {
             const moved = player.getBoundingClientRect().top - before, scrolled = scroller.scrollTop - start;
             window.scrollTo({ top: start, behavior: 'instant' });
             await new Promise(requestAnimationFrame);
-            const p = player.getBoundingClientRect(), f = document.querySelector(foldSel).getBoundingClientRect();
-            return { position, pinned, upright: player.classList.contains('is-upright'), range, moved, scrolled,
-                playerBottom: p.bottom, foldTop: f.top };
-        }, foldSel);
+            return { position, pinned, upright: player.classList.contains('is-upright'), range, moved, scrolled };
+        });
         if (width <= 600 && !layout.upright) {
             assert.equal(layout.pinned, false, label + ': main keeps the phone player unpinned ' + JSON.stringify(layout));
         }
-        if (!layout.pinned) {
-            assert.ok(layout.foldTop >= layout.playerBottom - 1, label + ': the fold sits below the player ' + JSON.stringify(layout));
-            if (Math.abs(layout.scrolled) >= 32) assert.ok(Math.abs(layout.scrolled + layout.moved) <= 2,
-                label + ': the player scrolls away with the page ' + JSON.stringify(layout));
+        if (!layout.pinned && Math.abs(layout.scrolled) >= 32) {
+            assert.ok(Math.abs(layout.scrolled + layout.moved) <= 2, label + ': the player scrolls away with the page ' + JSON.stringify(layout));
         }
         for (const sel of [play, full]) {
             await page.locator(sel).scrollIntoViewIfNeeded();
-            const point = await page.locator(sel).evaluate(async (button, [foldSel, pinned]) => {
-                const bounds = () => button.getBoundingClientRect();
-                if (!pinned) {
-                    const b = bounds();
-                    return { x: b.left + b.width / 2, y: b.top + b.height / 2, aligned: true, overlap: false };
-                }
-                const fold = document.querySelector(foldSel);
-                const settle = () => new Promise((r) => setTimeout(r, 380));
-                for (let i = 0; i < 4; i++) {
-                    const b = bounds(), f = fold.getBoundingClientRect();
-                    const y = b.top + b.height / 2;
-                    const lo = Math.max(b.left, f.left), hi = Math.min(b.right, f.right);
-                    const crosses = hi - lo > 2;
-                    const x = crosses ? (lo + hi) / 2 : b.left + b.width / 2;
-                    if (y > f.top + 1 && y < f.bottom - 1 && y > 0 && y < innerHeight) return { x, y, aligned: true, overlap: crosses };
-                    const margin = Math.min(f.height / 2, 10 + i * 7);
-                    window.scrollBy({ top: f.top - y + margin, behavior: 'instant' });
-                    await settle();
-                }
-                return { overlap: false };
-            }, [foldSel, layout.pinned]);
-            assert.equal(point.aligned, true, label + ' reaches ' + sel + ': ' + JSON.stringify(point));
-            if (layout.pinned && sel === play) assert.equal(point.overlap, true, label + ': pinned Play must be exercised through actual overlap');
+            await page.locator(playerSel).hover();
+            const point = await page.locator(sel).evaluate((button) => {
+                const b = button.getBoundingClientRect();
+                return { x: b.left + b.width / 2, y: b.top + b.height / 2 };
+            });
             await page.mouse.move(point.x, point.y);
             assert.ok(await page.locator(sel).evaluate((button, p) => {
                 const hit = document.elementFromPoint(p.x, p.y);
@@ -254,13 +242,13 @@ async function playerHits(page, width, label) {
 }
 
 async function labelMatrix(page, cdp, label, hits) {
-    const fold = page.locator(foldSel);
     const wrap = page.locator(playerSel);
     const dialog = page.locator('.ov-gate-layer .ov-gate-pop[role="dialog"]');
     const locked = () => page.waitForFunction((s) => document.querySelector(s)?.getAttribute('data-ov-gate-state') === 'locked', playerSel);
-    const noStoryboard = async (phase) => {
-        assert.equal(hits.storyboard, 0, label + ' ' + phase + ': no storyboard fetched');
-        assert.equal(hits.sprite, 0, label + ' ' + phase + ': no sprite fetched');
+    // `before`: the fetch counts already allowed (after consent, a relock may keep them but add none).
+    const noStoryboard = async (phase, before = { storyboard: 0, sprite: 0 }) => {
+        assert.equal(hits.storyboard, before.storyboard, label + ' ' + phase + ': no storyboard fetched');
+        assert.equal(hits.sprite, before.sprite, label + ' ' + phase + ': no sprite fetched');
         const g = await page.evaluate(([bar, preview, thumb]) => {
             const t = document.querySelector(thumb);
             return { covered: document.querySelector(bar).classList.contains('is-storyboard-covered'),
@@ -283,17 +271,24 @@ async function labelMatrix(page, cdp, label, hits) {
         await dialog.getByRole('button', { name, exact: typeof name === 'string' }).click();
         await page.waitForFunction(() => !document.querySelector('.ov-gate-layer'));
     };
-    const bothFolds = async (phase, frame) => {
+    const bothInputs = async (phase, frame) => {
         assert.equal(await dialog.count(), 0, label + ' ' + phase + ': input is only tried with the age dialog closed');
-        for (const folded of [true, false]) {
-            await page.locator(toggleSel).evaluate((btn, want) => {
-                if ((btn.getAttribute('aria-expanded') === 'false') !== want) { btn.focus(); btn.click(); }
-            }, folded);
-            assert.equal(await fold.evaluate((el) => el.classList.contains('is-folded')), folded);
-            await page.locator(trackSel).focus();
-            await page.evaluate((s) => document.querySelector(s).scrollIntoView({ block: 'center', behavior: 'instant' }), trackSel);
-            for (const touch of [false, true]) await preview(page, cdp, touch, label + ' ' + phase + ' ' + folded, frame);
-        }
+        await page.locator(trackSel).focus();
+        await page.evaluate((s) => document.querySelector(s).scrollIntoView({ block: 'center', behavior: 'instant' }), trackSel);
+        for (const touch of [false, true]) await preview(page, cdp, touch, label + ' ' + phase, frame);
+    };
+    // The seek slider is inside the player now, so the player's own age or label cover lies over it: nothing
+    // reaches the track to hover or drag, and no storyboard is fetched or painted behind it.
+    const covered = async (phase, cover, before) => {
+        assert.equal(await dialog.count(), 0, label + ' ' + phase + ': checked with the age dialog closed');
+        await page.evaluate((s) => document.querySelector(s).scrollIntoView({ block: 'center', behavior: 'instant' }), trackSel);
+        const hit = await page.locator(trackSel).evaluate((track, c) => {
+            const r = track.getBoundingClientRect();
+            const el = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+            return { cover: !!el?.closest(c), track: !!el && (el === track || track.contains(el)) };
+        }, cover);
+        assert.deepEqual(hit, { cover: true, track: false }, label + ' ' + phase + ': ' + cover + ' covers the seek track');
+        await noStoryboard(phase + ' (covered)', before);
     };
     await locked();
     // The real Shared scripts consume this inert session event and read an intercepted fixture.
@@ -305,7 +300,7 @@ async function labelMatrix(page, cdp, label, hits) {
     await answer('Not now');
     await locked();
     await noStoryboard('age declined');
-    await bothFolds('age not confirmed', false);
+    await covered('age not confirmed', '.ov-gate-cover');
     await noStoryboard('age not confirmed');
     await wrap.locator('.ov-gate-cover').click();
     await asking('cover tapped');
@@ -319,36 +314,21 @@ async function labelMatrix(page, cdp, label, hits) {
         const el = document.querySelector(s);
         return el?.getAttribute('data-ov-gate-state') === 'open' && el.getAttribute('data-ov-labels-state') === 'blur';
     }, playerSel);
-    await bothFolds('age confirmed but label not shown', false);
+    await covered('age confirmed but label not shown', '.ov-labels-gate');
     await noStoryboard('age confirmed but label not shown');
     await wrap.locator('.ov-labels-gate').click();
     await page.waitForFunction((s) => document.querySelector(s)?.getAttribute('data-ov-labels-state') === 'shown', playerSel);
     await page.waitForFunction((url) => performance.getEntriesByType('resource').some((e) => e.name.endsWith(url)), '/solid-fixture.svg');
     await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
     assert.ok(hits.storyboard >= 1 && hits.sprite >= 1, label + ': synthetic storyboard fetched after consent');
-    await bothFolds('age confirmed and label shown', true);
+    await bothInputs('age confirmed and label shown', true);
+    const consented = { ...hits };
     await page.evaluate(() => window.OVGate.forget('adult'));
     await locked();
     assert.equal(await page.locator('.ovv-timelinebar').evaluate((el) => el.classList.contains('is-storyboard-covered')), true,
         label + ': relocking covers the storyboard again');
-    await bothFolds('age confirmation cleared', false);
-    process.stdout.write('ok ' + label + ': age dialog dismissed first, then both input modes in both fold states match the age and label gate\n');
-}
-async function inFlow(fold, label) {
-    const g = await fold.evaluate(async (el) => {
-        const scroller = document.scrollingElement, start = scroller.scrollTop, top = el.getBoundingClientRect().top;
-        const range = scroller.scrollHeight - scroller.clientHeight;
-        const down = Math.min(range, start + 120);
-        window.scrollTo({ top: down - start >= 32 ? down : Math.max(0, start - 120), behavior: 'instant' });
-        await new Promise(requestAnimationFrame);
-        const result = { range, scroll: scroller.scrollTop - start, moved: el.getBoundingClientRect().top - top,
-            sibling: el.previousElementSibling?.matches('.ovv-player-wrap'), position: getComputedStyle(el).position };
-        window.scrollTo({ top: start, behavior: 'instant' });
-        return result;
-    });
-    assert.ok(g.sibling && !['sticky', 'fixed'].includes(g.position), label);
-    if (g.range >= 32) assert.ok(Math.abs(g.scroll) >= 32 && Math.abs(g.scroll + g.moved) <= 2,
-        `${label}: fold scrolls with the actual page: ${JSON.stringify(g)}`);
+    await covered('age confirmation cleared', '.ov-gate-cover', consented);
+    process.stdout.write('ok ' + label + ': age dialog dismissed first, then both input modes on the player\'s one seek slider match the age and label gate\n');
 }
 (async () => {
     const app = await boot({ env: {
@@ -391,17 +371,12 @@ async function inFlow(fold, label) {
                             && getComputedStyle(el).getPropertyValue('--bg-primary').trim().toLowerCase() === bg;
                     }, [theme, color]);
                     await page.waitForFunction((s) => document.querySelector('video[data-ov-player]')?.readyState >= 1 && document.querySelector(s), trackSel);
-                    const fold = page.locator(foldSel);
-                    await inFlow(fold, label);
-                    for (const folded of [true, false]) {
-                        const state = `${label} ${folded ? 'folded' : 'expanded'}`;
-                        assert.equal(await fold.evaluate((el) => el.classList.contains('is-folded')), folded, state);
-                        await keyboard(page, folded, state);
-                        await playerHits(page, width, state);
-                        for (const touch of [false, true]) await preview(page, cdp, touch, state);
-                        if (folded) await page.locator(toggleSel).press('Enter');
-                    }
-                    process.stdout.write(`ok ${label}: actual hover/touch and Fullscreen→Seek in both states\n`);
+                    await oneSeek(page, label);
+                    await keyboard(page, label);
+                    await playerHits(page, width, label);
+                    for (const touch of [false, true]) await preview(page, cdp, touch, label);
+                    await oneSeek(page, label + ' after input');
+                    process.stdout.write(`ok ${label}: one seek slider in the player, Play→Seek by Tab, Play/Fullscreen clicks, hover/touch preview\n`);
                 } finally { await ctx.close(); }
             }
         }
@@ -453,6 +428,7 @@ async function inFlow(fold, label) {
                     await page.waitForFunction(([id, bg]) => document.documentElement.getAttribute('data-theme') === id
                         && getComputedStyle(document.documentElement).getPropertyValue('--bg-primary').trim().toLowerCase() === bg, [theme, color]);
                     await page.waitForSelector(trackSel);
+                    await oneSeek(page, label);
                     await labelMatrix(page, cdp, label, hits);
                 } finally { await ctx.close(); }
             }

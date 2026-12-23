@@ -93,7 +93,7 @@ async function startMedia({ maxSingle = 256 * 1024 * 1024 } = {}) {
         const url = new URL(req.url, 'http://x');
         const raw = req.method === 'PUT' || req.method === 'POST' ? await readRaw(req) : Buffer.alloc(0);
         const path = url.pathname;
-        const entry = { method: req.method, path, query: url.search, authorization: req.headers.authorization || null, subject: req.headers['x-ov-subject'] || null, bytes: raw.length };
+        const entry = { method: req.method, path, query: url.search, authorization: req.headers.authorization || null, subject: req.headers['x-ov-subject'] || null, bytes: raw.length, idempotencyKey: req.headers['idempotency-key'] || null, ifMatch: req.headers['if-match'] || null };
         requests.push(entry);
         if (state.down) return problem(res, 503, 'media.down', 'Media is restarting');
         if (path === '/api/v1/views/counts' && req.method === 'GET' && state.viewCounts) {
@@ -372,8 +372,21 @@ async function startMedia({ maxSingle = 256 * 1024 * 1024 } = {}) {
             try { body = JSON.parse(raw.toString() || '{}'); } catch { body = {}; }
             const degrees = Number(body.degrees);
             if (![90, 180, 270].includes(degrees)) return problem(res, 422, 'media.rotate.invalid', 'a turn is 90, 180 or 270 degrees');
+            const fromHash = String(req.headers['if-match'] || body.expected_content_hash || '').trim().replace(/^W\//, '').replace(/^"(.*)"$/, '$1').toLowerCase() || null;
+            const opKey = String(req.headers['idempotency-key'] || body.operation_id || '') || null;
+            if (!obj.rotateReceipts) obj.rotateReceipts = new Map();
+            // Same explicit Idempotency-Key replay: Media returns the current object without turning again.
+            if (opKey && obj.rotateReceipts.has(opKey)) {
+                const receipt = obj.rotateReceipts.get(opKey);
+                if (receipt.degrees !== degrees) return problem(res, 409, 'media.rotate.idempotency_conflict', 'This operation id was already used for a different turn');
+                return json(res, 200, { ...publicObject(obj), rotation: Number(obj.rotation) || 0, content_hash: obj.content_hash });
+            }
+            // Without a prior receipt, an If-Match naming older bytes is a stale click, not a second turn.
+            if (fromHash && obj.content_hash && fromHash !== obj.content_hash) return problem(res, 412, 'media.rotate.stale', 'The picture changed since this turn was asked for; load it again and turn it from there');
             obj.rotation = ((Number(obj.rotation) || 0) + degrees) % 360;
             obj.content_hash = sha256(Buffer.concat([obj.bytes || Buffer.alloc(0), Buffer.from(String(obj.rotation))]));
+            obj.turnCount = (Number(obj.turnCount) || 0) + 1;
+            if (opKey) obj.rotateReceipts.set(opKey, { degrees, rotation: obj.rotation });
             return json(res, 200, { ...publicObject(obj), rotation: obj.rotation, content_hash: obj.content_hash });
         }
         // DELETE /objects/:id
