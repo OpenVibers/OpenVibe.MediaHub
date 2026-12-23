@@ -23,6 +23,17 @@ const STALE_MAX_MS = 30 * 60_000;
 const SERVE_STALE_MS = 10 * 60_000;
 const CACHE_MAX = 500;
 const USERNAME_RE = /^[A-Za-z0-9_]{1,32}$/;
+const { retryAfterOf } = require('../http/media-busy');
+
+/**
+ * Live said "busy, come back" (429, or 503: a signing Media refused for now, plan 117): the seconds it asked for in
+ * Retry-After (1-60, 5 when it named none or a date). Anything else is null: down or broken, not a timed refusal.
+ */
+function busyWait(res) {
+    if (!res || (res.status !== 429 && res.status !== 503)) return null;
+    const header = res.headers && typeof res.headers.get === 'function' ? res.headers.get('retry-after') : null;
+    return Number(retryAfterOf({ retryAfter: header }));
+}
 
 /** Positive safe integers (the kind Live uses for VOD and clip ids). */
 function isId(v) {
@@ -38,12 +49,13 @@ class LiveRefusedError extends Error {
     }
 }
 
-/** Live was down or answered nonsense: the pages turn this into a 502. */
+/** Live was down or answered nonsense: the pages turn this into a 502, or a 503 when Live named a wait (retryAfter). */
 class LiveUnavailableError extends Error {
-    constructor(message) {
+    constructor(message, retryAfter = null) {
         super(message);
         this.name = 'LiveUnavailableError';
         this.liveUnavailable = true;
+        this.retryAfter = retryAfter;
     }
 }
 
@@ -107,14 +119,14 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
         if (!entry || Date.now() - entry.at >= STALE_MAX_MS) return undefined;
         return entry.value;
     }
-    function unavailable(url, why) {
+    function unavailable(url, why, wait = null) {
         const old = stale(url);
         if (old !== undefined) {
             log.warn('[OpenVibe.Video] Live did not answer; serving its last answer', why);
             return old;
         }
         log.warn('[OpenVibe.Video] Live did not answer', why);
-        throw new LiveUnavailableError('OpenVibe.Live did not answer; try again in a minute.');
+        throw new LiveUnavailableError('OpenVibe.Live did not answer; try again in a minute.', wait);
     }
 
     function remember(key, value) {
@@ -180,8 +192,8 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
             return null;
         }
         if (!res.ok) {
-            if (fresh) throw new LiveUnavailableError(`OpenVibe.Live answered ${res.status}; try again in a minute.`);
-            return unavailable(url, `HTTP ${res.status}`);
+            if (fresh) throw new LiveUnavailableError(`OpenVibe.Live answered ${res.status}; try again in a minute.`, busyWait(res));
+            return unavailable(url, `HTTP ${res.status}`, busyWait(res));
         }
         // Some fresh reads (comments and replies) request no caching, not a media
         // authority proof. Require the producer marker only on authority methods.
@@ -234,10 +246,13 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
             Object.defineProperty(data, '_freshProof', { value: freshProofP === true, enumerable: false });
         }
         if (res.ok) return data || {};
+        // A read Live rate-limited says nothing about the item: "try again", never "not yours" or "gone". (A refused
+        // write keeps Live's own 429 words, such as making clips too fast.)
+        if (res.status === 429 && method === 'GET') throw new LiveUnavailableError('OpenVibe.Live is busy; try again in a moment.', busyWait(res));
         if (res.status >= 400 && res.status < 500) {
             throw new LiveRefusedError(res.status, (data && typeof data.error === 'string' && data.error.slice(0, 200)) || 'OpenVibe.Live refused that.');
         }
-        throw new LiveUnavailableError('OpenVibe.Live did not answer; try again in a minute.');
+        throw new LiveUnavailableError('OpenVibe.Live did not answer; try again in a minute.', busyWait(res));
     }
 
     /** After an owner's change: drop the cached reads of this item and every cached list, so pages show it at once. */
