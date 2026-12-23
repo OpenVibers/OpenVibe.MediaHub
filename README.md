@@ -228,6 +228,12 @@ pages read Live's public JSON API server-side, signed out (Live already applies 
   - `public/js/video-upload.js` sends the file in 8 MB parts, in order: `POST /api/v1/videos`, then
     `PUT /api/v1/videos/:id/parts/:n` (nginx allows 9 MB on that route only), then `POST …/complete`. Every call is
     same-origin and signed in.
+  - **The same video again** (migration `0048`): before it starts, the page hashes the file with Shared's
+    `OVUpload.preflight` (up to 128 MB, and only when hashing is quicker than sending) and asks
+    `GET /api/v1/videos/duplicate?sha256=`. The person's own finished copy shows Open it, Use that one and Upload again
+    on the file's row. `POST /api/v1/videos` carries `sha256` and checks again: a copy answers 409 `upload.duplicate`
+    with it, unless `keep_both: true`. Only the asker's own uploads match; uploads from before the column, unfinished
+    and removed ones never do.
   - Each part is appended to one **OpenVibe.Media VOD** in this tenant (`/api/v1/media-hub/vods`, the
     `media.object.upload` grant). The video therefore gets what a Live recording gets: probe, thumbnail, seekable file,
     HLS timeline and renditions.
