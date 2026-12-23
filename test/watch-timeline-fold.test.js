@@ -5,6 +5,9 @@
  * the page instead of sticking under the sticky player. The bar is a sibling after the player wrap (not
  * inside it), folded hides the button row and times but keeps the track laid out, and the toggle flips
  * aria-expanded with the fold.
+ * One seek control (#743): the fold is served hidden as the timeline's data mount. Mounted, the timeline
+ * replaces the Shared scrubber in the player's own bar and the emptied fold is removed; without that
+ * enhancement the fold stays hidden, so there is never a second seek bar beside the player's.
  *
  *   node test/watch-timeline-fold.test.js
  */
@@ -63,6 +66,9 @@ function vreq(base, p, { cookie } = {}) {
         const page = await vreq(t.base, '/v/101', { cookie: t.signIn(kim) });
         assert.strictEqual(page.status, 200, page.text.slice(0, 200));
         assert.ok(page.text.includes('class="ovv-timeline-fold is-folded"'), 'the panel starts folded');
+        assert.match(page.text, /<div class="ovv-timeline-fold is-folded" hidden><button[^>]*data-ovv-timeline-toggle/, 'the fold is served hidden');
+        assert.match(page.text, /<div class="ovv-timelinebar" hidden data-ovv-timeline/, 'its timeline mount is served hidden');
+        assert.ok(css.includes('.ovv-timeline-fold[hidden] { display: none; }'), 'hidden beats the fold\'s own display');
         assert.ok(/data-ovv-timeline-toggle[^>]*aria-expanded="false"/.test(page.text), 'the toggle starts collapsed');
         const wrapAt = page.text.indexOf('ovv-player-wrap');
         const foldAt = page.text.indexOf('ovv-timeline-fold');
@@ -71,6 +77,7 @@ function vreq(base, p, { cookie } = {}) {
         assert.ok(page.text.slice(foldAt).includes('data-ovv-timeline'), 'the seek bar still mounts in the fold');
         const js = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'video-timeline.js'), 'utf8');
         assert.ok(js.includes("btn.setAttribute('aria-expanded', String(!folded))"), 'the toggle flips aria-expanded with the fold');
+        assert.ok(js.includes('if (fold && !fold.contains(barEl)) fold.remove();'), 'the emptied fold goes once the timeline is in the player');
     });
 
     await done();
