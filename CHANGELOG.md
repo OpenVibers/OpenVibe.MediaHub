@@ -4,6 +4,14 @@ What changed in OpenVibe.MediaHub, newest first. Each site also publishes its pa
 
 ## Unreleased
 
+- Drive uploads from the page send their parts again, and a failed one can be tried again without a second copy
+  (2026-12-23, plan 154). The start answer said `missing: []`, which Shared's transfer engine (used since 12-12) reads
+  as "every part arrived": it sent no part and the complete was refused. The answer now lists every part. A finished
+  upload keeps its session row until it expires, so a complete sent again after a lost answer answers the same file
+  (200); one complete runs at a time (`finishing_at`, migration 0048), and a Media failure frees it for the next try.
+  The tray's failed row has Try again, which continues the same upload and never reads a failed check as "start
+  again". Test: `test/drive-upload-retry.test.js`.
+
 - A recording's picture-in-picture plays in sync with it (2026-11-13, Maticus: "the robot PiP freezes on VODs"). The
   streams a Live recording drew over itself now each plays its own VOD over the watch page: while the main video is
   inside a span the PiP is at `offset + (main - from)`, outside it the PiP hides. It follows the main's play, pause,

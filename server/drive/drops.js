@@ -63,7 +63,7 @@ function createDrops({ s, media, config, uploads, log = console }) {
             part_size: session.part_size, parts_expected: session.parts_expected,
             created_at: s.iso(), expires_at: new Date(s.now() + config.uploadTtlSeconds * 1000).toISOString(),
         });
-        return { ok: true, token, upload: { id: row.id, name: fileName, size: bytes, content_type: type, part_size: row.part_size, parts_expected: row.parts_expected, missing: [], expires_at: row.expires_at } };
+        return { ok: true, token, upload: { id: row.id, name: fileName, size: bytes, content_type: type, part_size: row.part_size, parts_expected: row.parts_expected, missing: Array.from({ length: row.parts_expected }, (_, i) => i + 1), expires_at: row.expires_at } };
     }
 
     const sessionOwner = (token) => (TOKEN_RE.test(String(token || '')) ? ownerOf(token) : null);

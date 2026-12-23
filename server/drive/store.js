@@ -217,6 +217,13 @@ async function insertUpload(s, row) {
 const getUpload = (s, id) => s.db.maybe(`SELECT * FROM ${UPLOADS} WHERE id = $1`, [id]);
 const setUploadFile = (s, id, fileId) => s.db.exec(`UPDATE ${UPLOADS} SET file_id = $2 WHERE id = $1`, [id, fileId]);
 const dropUpload = (s, id) => s.db.exec(`DELETE FROM ${UPLOADS} WHERE id = $1`, [id]);
+/** Claim the one complete of an upload still open; a claim older than `staleBefore` is taken again. -> 1 or 0. */
+const claimUpload = (s, id, owner, now, staleBefore) => s.db.exec(
+    `UPDATE ${UPLOADS} SET finishing_at = $3 WHERE id = $1 AND owner = $2 AND file_id IS NULL AND (finishing_at IS NULL OR finishing_at < $4)`,
+    [id, owner, now, staleBefore]);
+const releaseUpload = (s, id) => s.db.exec(`UPDATE ${UPLOADS} SET finishing_at = NULL WHERE id = $1 AND file_id IS NULL`, [id]);
+/** The person's finished uploads past their expiry: kept only for a retry, so they go when the next one starts. */
+const dropExpiredDone = (s, owner, now) => s.db.exec(`DELETE FROM ${UPLOADS} WHERE owner = $1 AND file_id IS NOT NULL AND expires_at <= $2`, [owner, now]);
 
 module.exports = {
     insertFile, getFile, listFiles, storedBytes, liveFileCount, softDeleteFile, binFile, restoreFile, updateFile,
@@ -227,5 +234,5 @@ module.exports = {
     insertAgentGrant, getAgentGrant, listAgentGrants, activeAgentGrant, revokeAgentGrant, revokeGrantsForFile,
     addReport, reportsFor, reportCount, bumpReportCount, staffQueue, staffCounts,
     bumpUploads, uploadsToday, usageFor,
-    insertUpload, getUpload, setUploadFile, dropUpload,
+    insertUpload, getUpload, setUploadFile, dropUpload, claimUpload, releaseUpload, dropExpiredDone,
 };

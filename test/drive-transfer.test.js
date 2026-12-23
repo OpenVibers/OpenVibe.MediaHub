@@ -23,7 +23,7 @@ assert.match(page({ sharedScripts: ['ov-transfer.js', 'ov-views.js'], scripts: [
 // upload.js: the engine when it is there, the old chain otherwise; the engine's contract met.
 const js = read('public/js/upload.js');
 assert.match(js, /if \(window\.OVTransfer && window\.OVTransfer\.parts\) return sendWithTransfer\(/);
-const a = js.indexOf('function sendWithTransfer(');
+const a = js.indexOf('function uploadStatus(');
 const b = js.indexOf('/** Upload one file into a folder', a);
 const calls = [];
 const ctx = {
@@ -33,7 +33,9 @@ const ctx = {
             send: (files, opts) => { calls.push({ files, opts }); return { done: Promise.resolve('done') }; },
         },
     },
-    request: (url, o) => { calls.push({ url, o }); return Promise.resolve(/uploads\/u1$/.test(url) ? { upload: { id: 'u1', status: 'open', missing: [2] } } : { upload: { id: 'u1' }, file: { id: 'f1' } }); },
+    request: (url, o) => { calls.push({ url, o }); return Promise.resolve({ upload: { id: 'u1' }, file: { id: 'f1' } }); },
+    // The resume check (uploadStatus) reads the status code itself: 404 is "start again", any other failure stops.
+    fetch: (url) => { calls.push({ url }); return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ upload: { id: 'u1', status: 'open', missing: [2] } }) }); },
     JSON, encodeURIComponent, Math, Promise,
 };
 vm.createContext(ctx);

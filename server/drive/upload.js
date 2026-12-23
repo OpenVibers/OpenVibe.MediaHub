@@ -15,11 +15,18 @@
  * A part is at most config.partBytes (8 MB by default) in memory at a time. Nothing is written to the database
  * until Media says the object is ready: an upload that dies halfway leaves a Media object and one mh_uploads row,
  * which is exactly what the resume needs and what the abort (or the expiry sweep) clears.
+ *
+ * A completed session keeps its row (file_id set) until it expires: a "complete" sent again, because its answer was
+ * lost on the way, answers the same file instead of storing a second copy, and the resume route says "complete".
+ * One complete runs at a time (finishing_at); the person's expired finished rows go when their next upload starts.
  */
 const fs = require('fs');
 const store = require('./store');
 
 /** The exact size of part n (1-based) of a session: every part but the last is part_size. */
+/** A claim older than this belongs to a process that stopped halfway: it may be taken again. */
+const FINISH_STALE_MS = 10 * 60 * 1000;
+
 const partSizeOf = (upload, n) => (n < upload.parts_expected ? upload.part_size : upload.size - upload.part_size * (upload.parts_expected - 1));
 
 /** Read [start, end) of a file into a Buffer — one part, never the whole object. */
@@ -44,6 +51,7 @@ function createUploads({ s, media, config, service, sharing, log = console }) {
         if (audience !== undefined && !['public', 'link', 'people', 'private'].includes(audience)) {
             return { ok: false, code: 'upload.audience', detail: 'Choose Everyone, Anyone with the link, Specific people, or Only me.' };
         }
+        await store.dropExpiredDone(s, owner, nowIso());
         const room = await service.uploadAllowed(owner, size, perDay ? { perDay } : {});
         if (!room.ok) return room;
         if (folderId && !await service.ownFolder(owner, folderId)) {
@@ -70,7 +78,9 @@ function createUploads({ s, media, config, service, sharing, log = console }) {
             created_at: nowIso(), expires_at: new Date(s.now() + config.uploadTtlSeconds * 1000).toISOString(),
             audience: audience || (sharing ? await sharing.defaultAudience(owner, 'download') : 'private'),
         });
-        return { ok: true, upload: publicUpload(row, []) };
+        // Every part is still to send. An empty list here read as "all arrived" to Shared's transfer engine, which
+        // then sent no part and the complete was refused (12-23).
+        return { ok: true, upload: publicUpload(row, Array.from({ length: row.parts_expected }, (_, i) => i + 1)) };
     }
 
     /** The upload as the API and the page's script see it: no Media ids beyond the object, no token. */
@@ -78,7 +88,7 @@ function createUploads({ s, media, config, service, sharing, log = console }) {
         id: row.id, name: row.name, size: row.size, content_type: row.content_type,
         folder_id: row.folder_id, part_size: row.part_size, parts_expected: row.parts_expected,
         expires_at: row.expires_at, missing, audience: row.audience,
-        status: row.file_id ? 'complete' : 'open',
+        status: row.file_id ? 'complete' : 'open', file_id: row.file_id || null,
     });
 
     /** This person's own session, still open. An expired one is abandoned here, so nothing lingers. */
@@ -87,7 +97,8 @@ function createUploads({ s, media, config, service, sharing, log = console }) {
         const row = await store.getUpload(s, String(id));
         if (!row || row.owner !== owner) return null;
         if (row.expires_at <= nowIso()) {
-            await media.abortMultipart(row.object_id, row.upload_id);
+            // A finished one's object is the file now: only the row goes.
+            if (!row.file_id) await media.abortMultipart(row.object_id, row.upload_id);
             await store.dropUpload(s, row.id);
             return null;
         }
@@ -97,6 +108,12 @@ function createUploads({ s, media, config, service, sharing, log = console }) {
     async function status(owner, id) {
         const row = await openSession(owner, id);
         if (!row) return { ok: false, code: 'upload.not_found', detail: 'No such upload.' };
+        if (row.file_id) {
+            // Finished: nothing is missing, so the next step is the complete that answers the file. A file since
+            // deleted or binned is no answer, and the upload is not found (choosing the file again starts fresh).
+            if (!await service.ownFile(owner, row.file_id)) return { ok: false, code: 'upload.not_found', detail: 'No such upload.' };
+            return { ok: true, upload: publicUpload(row, []) };
+        }
         const live = await media.multipartStatus(row.object_id, row.upload_id);
         if (!live.ok) {
             // Media has forgotten the session (purged, or the process restarted with a new one): say so plainly.
@@ -110,6 +127,7 @@ function createUploads({ s, media, config, service, sharing, log = console }) {
     async function putPart(owner, id, n, buffer) {
         const row = await openSession(owner, id);
         if (!row) return { ok: false, code: 'upload.not_found', detail: 'No such upload.' };
+        if (row.file_id) return { ok: false, code: 'upload.complete', detail: 'This upload is already finished.' };
         const part = Number(n);
         if (!Number.isInteger(part) || part < 1 || part > row.parts_expected) {
             return { ok: false, code: 'upload.bad_part', detail: `Part must be 1 to ${row.parts_expected}.` };
@@ -130,24 +148,45 @@ function createUploads({ s, media, config, service, sharing, log = console }) {
     async function complete(owner, id) {
         const row = await openSession(owner, id);
         if (!row) return { ok: false, code: 'upload.not_found', detail: 'No such upload.' };
-        const done = await media.completeMultipart(row.object_id, row.upload_id);
-        if (!done.ok) return { ok: false, code: done.code, detail: done.detail };
-        const object = done.data || {};
-        const file = await service.recordFile({
-            owner, objectId: row.object_id, name: row.name,
-            size: Number(object.size_bytes) || row.size, contentType: object.mime_type || row.content_type,
-            sha256: object.content_hash || null, folderId: row.folder_id,
-        });
+        if (row.file_id) return finished(owner, row);
+        if (!await store.claimUpload(s, row.id, owner, nowIso(), new Date(s.now() - FINISH_STALE_MS).toISOString())) {
+            const now = await store.getUpload(s, row.id);
+            if (now && now.owner === owner && now.file_id) return finished(owner, now);
+            return { ok: false, code: 'upload.finishing', detail: 'This upload is still being put together. Try again in a moment.' };
+        }
+        let file = null;
+        try {
+            const done = await media.completeMultipart(row.object_id, row.upload_id);
+            if (!done.ok) return { ok: false, code: done.code, detail: done.detail };
+            const object = done.data || {};
+            file = await service.recordFile({
+                owner, objectId: row.object_id, name: row.name,
+                size: Number(object.size_bytes) || row.size, contentType: object.mime_type || row.content_type,
+                sha256: object.content_hash || null, folderId: row.folder_id,
+            });
+            await store.setUploadFile(s, row.id, file.id);
+        } finally {
+            if (!file) await store.releaseUpload(s, row.id);
+        }
         if (sharing) await sharing.register(owner, 'download', file.id, row.audience);
-        await store.setUploadFile(s, row.id, file.id);
-        await store.dropUpload(s, row.id);
         return { ok: true, file };
+    }
+
+    /**
+     * The answer to a complete sent again: the same file, while it is still the person's and in the drive. Its sharing
+     * is registered only if the first call stopped before that (a choice made since is never undone).
+     */
+    async function finished(owner, row) {
+        const file = await service.ownFile(owner, row.file_id);
+        if (!file) return { ok: false, code: 'upload.not_found', detail: 'No such upload.' };
+        if (sharing && !await sharing.shareOf('download', file.id)) await sharing.register(owner, 'download', file.id, row.audience);
+        return { ok: true, file, again: true };
     }
 
     async function abort(owner, id) {
         const row = await openSession(owner, id);
         if (!row) return { ok: false, code: 'upload.not_found', detail: 'No such upload.' };
-        await media.abortMultipart(row.object_id, row.upload_id);
+        if (!row.file_id) await media.abortMultipart(row.object_id, row.upload_id);   // a finished one keeps its file
         await store.dropUpload(s, row.id);
         return { ok: true };
     }
