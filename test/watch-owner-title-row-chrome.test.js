@@ -382,7 +382,7 @@ function renderStatic(raw, username) {
                     assert.strictEqual(m.hasEdit, false, `${label}: no Edit`);
                     assert.strictEqual(m.hasDelete, false, `${label}: no Delete`);
                 };
-                const assertBadgeAndByline = (m, label, { kind, role, longName = false } = {}) => {
+                const assertBadgeAndByline = (m, label, { role, longName = false } = {}) => {
                     assert.ok(m.hat && m.badge && m.name, `${label}: equipped hat, Workshop badge and channel name exist`);
                     assert.strictEqual(m.hatText, '👑', `${label}: the crown/hat rendered`);
                     assert.strictEqual(m.badgeLoaded, true, `${label}: the Workshop badge image loaded`);
@@ -403,7 +403,8 @@ function renderStatic(raw, username) {
                     const sameRow = (a, b) => a.top < b.bottom - 0.5 && a.bottom > b.top + 0.5;
                     assert.ok(sameRow(m.avatar, m.name), `${label}: avatar and name share a row (avatar ${m.avatar.top}-${m.avatar.bottom}, name ${m.name.top}-${m.name.bottom})`);
                     assert.ok(m.avatar.left < m.name.left && m.name.left >= m.avatar.right - 1, `${label}: name is right of the avatar`);
-                    const followExpected = !(kind === 'upload' && role === 'owner');
+                    // The owner in this fixture is also the displayed channel for all three routes.
+                    const followExpected = role !== 'owner';
                     if (followExpected) {
                         assert.ok(m.follow, `${label}: Follow exists`);
                         assert.ok(sameRow(m.follow, m.name), `${label}: Follow and name share a row (follow ${m.follow.top}-${m.follow.bottom}, name ${m.name.top}-${m.name.bottom})`);
@@ -411,7 +412,7 @@ function renderStatic(raw, username) {
                         assert.ok(m.follow.left >= Math.max(m.hat.right, m.badge.right) - 1, `${label}: Follow is right of the name+badges`);
                         assert.ok(m.follow.right <= m.byline.right + 1, `${label}: Follow fits inside the channel row`);
                     } else {
-                        assert.strictEqual(m.follow, null, `${label}: an upload owner has no Follow button`);
+                        assert.strictEqual(m.follow, null, `${label}: the displayed channel owner has no Follow button`);
                     }
                     assert.ok(m.byline.height <= 80, `${label}: the channel row does not wrap (height ${m.byline.height})`);
                     if (m.meta) assert.ok(m.meta.left >= m.byline.left - 1 && m.meta.right <= m.byline.right + 1, `${label}: the follower line fits the row`);

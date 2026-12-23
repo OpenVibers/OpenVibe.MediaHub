@@ -144,9 +144,14 @@ body:has(> main.ovv-page) .openvibe-navbar.ovnav-top { background-color: var(--b
    still shows if the picture cannot load. */
 .ovv-avatar { position: relative; overflow: hidden; }
 .ovv-avatar img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
-.ovv-byline-text { display: grid; gap: 2px; min-width: 0; flex: 1 1 200px; }
+.ovv-byline-text { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 8px; min-width: 0; flex: 1 1 200px; }
 .ovv-channel-name { font-weight: 700; color: var(--text-primary, #e6edf7) !important; text-decoration: none; overflow-wrap: anywhere; }
 a.ovv-channel-name:hover { text-decoration: underline; }
+/* Shared Items inserts its badge/hat before the name. Treat the pair as one flex item:
+   the count can wrap, but the badge never ends up alone above a long handle. */
+.ovv-channel-identity { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; }
+.ovv-channel-identity > :is(.ov-badge, .ov-hat) { flex: none; }
+.ovv-channel-identity > .ovv-channel-name { display: block; align-content: center; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ovv-meta { font-size: .88rem; color: var(--ovv-dim); }
 .ovv-byline-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .ovv-recording { display: flex; gap: 8px; align-items: baseline; margin: 16px 0 0; padding: 10px 14px; border-radius: 10px; border: 1px solid color-mix(in srgb, var(--live-red, #ef4444) 50%, transparent); background: color-mix(in srgb, var(--live-red, #ef4444) 10%, transparent); }
@@ -675,19 +680,22 @@ html[data-ov-motion="off"] .ovv-rec-tile { transition: none; }
 }
 
 /* Picture-in-picture over a recording (public/js/vod-pip.js): the box is openvibe-shared/ov-float.js, which
-   places, moves, tucks and sizes it inside the shared player; the bar and the picture are this page's. It sits above
-   the picture and under the player's controls (z-index 3), and goes full screen with it. */
+   places, moves, tucks and sizes it inside the shared player; the picture is this page's and the overlaid chrome is
+   openvibe-shared/ov-float-ui.js (OVFloatUI, REPLAY chip). It sits above the picture and under the player's controls
+   (z-index 3), and goes full screen with it. */
 .ovv-pip { z-index: 2; border-radius: 10px; overflow: hidden; background: #000; box-shadow: 0 8px 24px rgba(0, 0, 0, .55); border: 1px solid rgba(255, 255, 255, .18); }
 .ovv-pip[hidden] { display: none; }
 .ovv-pip:focus-visible { outline: 2px solid var(--ovp-accent, #3b82f6); outline-offset: 2px; }
 /* The box takes the recording's own shape (video.js readShape), so contain shows it whole (2026-11-07). */
 .ovv-pip-video { display: block; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
-.ovv-pip-bar { position: absolute; inset: 0 0 auto 0; display: flex; align-items: center; gap: 4px; padding: 4px 6px; background: linear-gradient(rgba(0, 0, 0, .72), transparent); opacity: 0; transition: opacity .15s; }
-.ovv-pip:hover .ovv-pip-bar, .ovv-pip:focus-within .ovv-pip-bar { opacity: 1; }
-.ovv-pip-name { flex: 1; min-width: 0; overflow: hidden; color: #fff; font-size: .72rem; font-weight: 600; text-decoration: none; text-overflow: ellipsis; white-space: nowrap; }
-.ovv-pip-name:hover, .ovv-pip-name:focus-visible { text-decoration: underline; }
-.ovv-pip-bar button { width: 26px; height: 26px; border: 0; border-radius: 6px; background: rgba(0, 0, 0, .45); color: #fff; cursor: pointer; }
-@media (hover: none) { .ovv-pip-bar { opacity: 1; } }
+/* The named swap control sits in the shared chrome's bottom row, clear of its resize grip; a compact card
+   (the phone default) puts it in the free top-right corner beside the chip. It shows with the controls on hover
+   or keyboard focus, and stays visible on touch screens. */
+.ovv-pip .ovv-pip-swap { position: absolute; right: 34px; bottom: 6px; z-index: 4; opacity: 0; pointer-events: none; transition: opacity .2s ease; }
+.ovv-pip:hover .ovv-pip-swap, .ovv-pip:focus-within .ovv-pip-swap { opacity: 1; pointer-events: auto; }
+.ovv-pip:has(.ovfu[data-size="s"]) .ovv-pip-swap { top: 6px; right: 6px; bottom: auto; }
+@media (hover: none), (pointer: coarse) { .ovv-pip .ovv-pip-swap { opacity: 1; pointer-events: auto; } }
+html[data-ov-motion="off"] .ovv-pip .ovv-pip-swap { transition: none; }
 /* One quiet line, once: a span whose PiP VOD is gone (pages.js pipsOf sets missing). */
 .ovv-pip-note { margin: .5rem 0 0; font-size: .8rem; color: var(--ovv-faint); }
 
@@ -799,6 +807,11 @@ html[data-ov-motion=off] .ovv-stat:hover{transform: none}
   .ovv-tp-body { overscroll-behavior-y: auto; }
   .ovv-chapter-list, .ovv-chapters ol { max-height: none; overflow: visible; }
   .ovv-transcript-body, .ovv-chat-body { max-height: min(60vh, 26rem); max-height: min(60svh, 26rem); }
+  /* #762/#763: the caps further down (the pinned player's fixed height, the upload's max-height) and, without
+     JavaScript (every panel shown, no --tabs), the 22rem per-panel cap above clipped a long chapter list. While the
+     chapters panel shows, the companion grows with it; chat and transcript keep the bounded boxes on the line above. */
+  .ovv-watch .ovv-companion:has(.ovv-tp:not([hidden]) > .ovv-chapter-list) { height: auto; max-height: none; overflow: visible; }
+  .ovv-companion:not(.ovv-companion--tabs) .ovv-tp-body.ovv-chapter-list { max-height: none; }
 }
 /* A sign-in prompt: the sentence, then the button under it (phone sweep, 2026-11-01). */
 .notice.signin-prompt { display: grid; gap: 12px; justify-items: start; }
@@ -868,7 +881,7 @@ html[data-ov-motion=off] .ovv-stat:hover{transform: none}
 .ovv-watch .ovv-head-row { display: flex; align-items: center; flex-wrap: wrap; gap: 12px 16px; min-width: 0; }
 .ovv-watch .ovv-head .ovv-byline { flex: 0 0 auto; gap: 9px; min-width: 0; }
 /* The channel's Workshop badge and equipped hat (openvibe-shared items.js inserts them before the name) ride inline
-   after the name on the same line, each in its own grid cell so both stay visible and never overlap; the follower line
+   after the name on the same line without overlapping; the follower line
    drops under them. The avatar, name+badges and Follow stay one row at 390 px: the name truncates instead of wrapping
    to a separate line or overflowing. */
 .ovv-watch .ovv-byline-text { display: grid; grid-template-columns: minmax(0, 1fr) max-content max-content; align-items: center; justify-content: start; column-gap: 0; row-gap: 2px; flex: 0 1 auto; min-width: 0; }
@@ -876,7 +889,7 @@ html[data-ov-motion=off] .ovv-stat:hover{transform: none}
 .ovv-watch .ovv-byline-text > .ov-badge { grid-column: 2; grid-row: 1; margin: 0 0 0 4px; }
 .ovv-watch .ovv-byline-text > .ov-hat { grid-column: 3; grid-row: 1; margin: 0 0 0 4px; }
 .ovv-watch .ovv-byline-text > .ovv-meta { grid-column: 1 / -1; grid-row: 2; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ovv-watch .ovv-channel-identity { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; }
+.ovv-watch .ovv-channel-identity { grid-column: 1 / -1; grid-row: 1; display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; }
 .ovv-watch .ovv-channel-identity > .ovv-channel-name { order: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ovv-watch .ovv-channel-identity > :is(.ov-hat, .ov-badge) { order: 2; flex: none; margin: 0; }
 @media (pointer: coarse) {
@@ -1012,6 +1025,13 @@ html[data-ov-motion=off] .ovv-stat:hover{transform: none}
   .ovv-watch .ovv-player-wrap:not(.is-upright) { position: relative; top: auto; box-shadow: none; }
   html:has(.openvibe-navbar.ovnav-hide) .ovv-watch .ovv-player-wrap:not(.is-upright) { top: auto; }
   .ovv-watch:has(.ovv-player-wrap:not(.is-upright)) :is(.ovv-companion--tabs, .ovv-companion--one) { height: auto; min-height: 320px; }
+}
+
+/* Tall phones only (the sticky zone above): tabbing to the fold toggle or a seek control parks it
+   below the pinned player instead of focusing it behind/under the player. The panel itself still
+   scrolls away with the page — this pins nothing. */
+@media (max-width: 600px) and (min-height: 641px) {
+  .ovv-timeline-fold, .ovv-timeline-fold :is(button, input, [role="slider"]) { scroll-margin-top: calc(var(--ovnav-real-h, 52px) + 56.25vw + 16px); }
 }
 
 /* 11-14: the More tab (video.js moreTab) on a phone: the channel's videos and the stream's clips, as rows. */
@@ -1238,3 +1258,19 @@ html[data-ov-motion=off] .ovv-follow--pop { animation: none; }
 .ov-player:has(.ovv-timeline-menu[open]) .ov-player-bar { z-index: 7; }
 .ov-player.is-idle:has(.ovv-timeline-menu[open], .ovv-timelinebar .ovtl.is-scrubbing) .ov-player-bar,
 .ov-player.is-idle:has(.ovv-timeline-menu[open], .ovv-timelinebar .ovtl.is-scrubbing) .ov-player-bar > * { opacity: 1; pointer-events: auto; transform: none; }
+.ovv-timeline-fold[hidden] { display: none; }
+/* Polish V1+V2 (#767): the served home of the bar, hidden until video-timeline.js moves the timeline into the
+   player's bar (then the fold is removed). The panel folds into its button (collapsed by default, slim row) and, as a sibling after
+   the sticky player wrap, scrolls away with the page. Folded hides the button row and times; the track
+   stays laid out so ov-timeline still measures it. */
+.ovv-timeline-fold { display: flex; align-items: flex-start; gap: 2px; margin-top: 6px; }
+.ovv-timeline-fold .ovv-timelinebar { flex: 1; min-width: 0; padding: 2px 8px 4px; }
+.ovv-timeline-toggle { flex: none; width: 44px; height: 44px; margin-top: 1px; border-radius: 50%; border: 1px solid var(--ovv-line); background: var(--ovv-card); color: var(--text-primary); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
+.ovv-timeline-toggle-t { font-size: 0; width: 10px; height: 10px; border-right: 2px solid currentColor; border-bottom: 2px solid currentColor; transform: rotate(-45deg); transition: transform .18s ease; }
+.ovv-timeline-fold:not(.is-folded) .ovv-timeline-toggle-t { transform: rotate(135deg); }
+.ovv-timeline-fold.is-folded .ovtl-controls, .ovv-timeline-fold.is-folded .ovtl-times { display: none; }
+.ovv-timeline-fold.is-folded .ovtl-trackwrap { padding-top: 10px; }
+/* Keep the row in the flow and below the pinned player. Only the non-interactive
+   preview paints above it, without catching taps meant for the playback controls. */
+.ovv-timelinebar .ovtl-preview { z-index: 31; pointer-events: none; }
+.ovv-timelinebar.is-storyboard-covered .ovtl-thumb { background-image: none !important; }

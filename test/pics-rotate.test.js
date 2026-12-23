@@ -53,6 +53,7 @@ const photo = () => sharp({ create: { width: 300, height: 200, channels: 3, back
         });
 
         await check('a right turn turns the picture and its thumbnail in Media, as the owner', async () => {
+            const preTurnRow = await t.ctx.s.db.maybe('SELECT * FROM pics_images WHERE slug = $1', [slug]);
             const before = t.media.requests.length;
             const r = await t.get(`/i/${slug}/rotate`, { as: kim, method: 'POST', form: { direction: 'right' }, headers: SAME });
             assert.strictEqual(r.status, 303, r.text);
@@ -61,12 +62,60 @@ const photo = () => sharp({ create: { width: 300, height: 200, channels: 3, back
             assert.strictEqual(calls.length, 2, 'the picture and its stored thumbnail both turn');
             assert.ok(calls.every((c) => c.subject === kim.subject), 'Media sees the owner, never the service alone');
             assert.ok(calls.every((c) => c.authorization === 'Bearer svc-media'), 'and the service token');
+            const base = `pics-rotate:${preTurnRow.id}:${preTurnRow.sha256}:90`;
+            assert.deepStrictEqual(calls.map((c) => c.idempotencyKey), [`${base}:main`, `${base}:thumb`],
+                'each turn names the click by picture row content hash, angle and target');
+            assert.deepStrictEqual(calls.map((c) => c.ifMatch), [preTurnRow.sha256, null],
+                'the main picture names the content hash the click was made on; the thumbnail has no stored hash');
             const row = await t.ctx.s.db.maybe('SELECT width, height, sha256 FROM pics_images WHERE slug = $1', [slug]);
             assert.deepStrictEqual([Number(row.width), Number(row.height)], [200, 300], 'the page size follows the turn');
             const objects = [...t.media.objects.values()].filter((o) => o.rotation === 90);
             assert.ok(objects.length >= 2, 'the stand-in Media recorded a 90-degree turn on both objects');
+            const mainObj = t.media.objects.get(preTurnRow.object_id);
+            const thumbObj = t.media.objects.get(preTurnRow.thumb_object_id);
+            assert.deepStrictEqual([mainObj.turnCount, thumbObj.turnCount], [1, 1], 'one actual turn on each object');
+            assert.strictEqual(row.sha256, mainObj.content_hash, 'Pics records the turned content hash Media returned');
             const page = await t.get(`/i/${slug}?turned=1`, { headers: PICS, as: kim });
             assert.ok(page.text.includes('Turned a quarter.'), 'the page says what happened');
+
+            // Same click retried (as after a lost reply, with the pre-turn row Pics still held): the same
+            // Idempotency-Key is answered from Media's receipt, so neither object turns a second time.
+            const replayBefore = t.media.requests.length;
+            const replay = await t.ctx.pics.rotate(preTurnRow, 90, { requester: preTurnRow.owner });
+            assert.strictEqual(replay.ok, true, JSON.stringify(replay));
+            const replayCalls = t.media.requests.slice(replayBefore).filter((x) => /\/rotate$/.test(x.path));
+            assert.deepStrictEqual(replayCalls.map((c) => c.idempotencyKey), [`${base}:main`, `${base}:thumb`],
+                'a retry of the same click carries the same operation ids');
+            assert.deepStrictEqual([mainObj.turnCount, thumbObj.turnCount], [1, 1],
+                'a same-click retry is one turn, not two, on the picture and its thumbnail');
+            let afterReplay = await t.ctx.s.db.maybe('SELECT * FROM pics_images WHERE slug = $1', [slug]);
+            assert.deepStrictEqual([Number(afterReplay.width), Number(afterReplay.height), afterReplay.sha256],
+                [200, 300, row.sha256], 'the retried click leaves the committed row unchanged');
+
+            // A new click after the first turn is made on the turned row: new content hash -> new operation id,
+            // and it turns again as a separate intent.
+            const newClickRow = afterReplay;
+            const freshBase = `pics-rotate:${newClickRow.id}:${newClickRow.sha256}:90`;
+            assert.notStrictEqual(freshBase, base, 'the new click derives a different operation identity');
+            const nextBefore = t.media.requests.length;
+            const next = await t.ctx.pics.rotate(newClickRow, 90, { requester: newClickRow.owner });
+            assert.strictEqual(next.ok, true, JSON.stringify(next));
+            const nextCalls = t.media.requests.slice(nextBefore).filter((x) => /\/rotate$/.test(x.path));
+            assert.deepStrictEqual(nextCalls.map((c) => c.idempotencyKey), [`${freshBase}:main`, `${freshBase}:thumb`]);
+            assert.strictEqual(nextCalls[0].ifMatch, newClickRow.sha256, 'the new click matches the current turned content hash');
+            assert.deepStrictEqual([mainObj.turnCount, thumbObj.turnCount], [2, 2], 'a distinct click is its own turn');
+            afterReplay = await t.ctx.s.db.maybe('SELECT width, height, sha256 FROM pics_images WHERE slug = $1', [slug]);
+            assert.deepStrictEqual([Number(afterReplay.width), Number(afterReplay.height)], [300, 200], 'the new click turns again');
+            assert.strictEqual(afterReplay.sha256, mainObj.content_hash);
+
+            // An older click on the previous content with another direction is stale (no receipt exists for that
+            // operation id, and If-Match names the older bytes): Media refuses it and nothing turns.
+            const staleBefore = t.media.requests.length;
+            const stale = await t.ctx.pics.rotate(preTurnRow, 270, { requester: preTurnRow.owner });
+            assert.deepStrictEqual([stale.ok, stale.status, stale.code], [false, 412, 'media.rotate.stale']);
+            assert.deepStrictEqual([mainObj.turnCount, thumbObj.turnCount], [2, 2], 'a stale click turns nothing');
+            assert.strictEqual(t.media.requests.slice(staleBefore).filter((x) => /\/rotate$/.test(x.path)).length, 1,
+                'the stale main click is refused before the thumbnail is asked');
         });
 
         await check('someone else cannot turn it', async () => {

@@ -6,7 +6,7 @@ const path = require('path');
 const read = (f) => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
 const pages = read('server/video/pages.js');
 const js = read('public/js/video.js');
-assert.ok(pages.includes('sharedScripts: [\'ov-views.js\', \'ov-float.js\', \'ov-thread.js\', ...PREFS_SHARED, ...TIMELINE_SHARED]'), 'the VOD watch page loads ov-views.js and (once pinned) player prefs and the timeline bar');
+assert.ok(pages.includes('sharedScripts: [\'ov-views.js\', \'ov-float.js\', \'ov-float-ui.js\', \'ov-thread.js\', ...PREFS_SHARED, ...TIMELINE_SHARED]'), 'the VOD watch page loads ov-views.js, the float engine and its shared chrome, and (once pinned) player prefs and the timeline bar');
 assert.ok(pages.includes('sharedScripts: [\'ov-views.js\', \'ov-thread.js\', ...PREFS_SHARED, ...TIMELINE_SHARED]'), 'the clip watch page loads ov-views.js and (once pinned) player prefs and the timeline bar');
 assert.ok(pages.includes("ovServe.url(n)") && pages.includes("'player-prefs.js', 'ov-captions.js'"), 'player-prefs and ov-captions join only when the pin carries them');
 assert.ok(pages.includes("ovServe.url('ov-timeline.js')"), 'ov-timeline.js joins only when the pin carries it');

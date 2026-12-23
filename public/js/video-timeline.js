@@ -162,9 +162,31 @@
         };
     }
 
+    // The fold scrolls outside the player, but the player still decides whether to show its frames.
+    // A missing decision for labelled media is not permission, including before Shared starts.
+    function mayShowStoryboard(wrap) {
+        const gate = wrap?.getAttribute('data-ov-gate-state');
+        if (gate === 'locked') return false;
+        const labels = wrap?.getAttribute('data-ov-labels');
+        if (!labels) return true;
+        const state = wrap.getAttribute('data-ov-labels-state');
+        if (state !== 'show' && state !== 'shown') return false;
+        if (!labels.split(',').map((x) => x.trim()).includes('18+') || gate === 'open') return true;
+        // Shared does not add an age gate to the maker's own media.
+        const owner = wrap.getAttribute('data-ov-labels-owner');
+        const user = window.OpenVibeNavbar?.session?.user;
+        const subject = user && (user.subject_id || user.subject);
+        const name = user?.username && '@' + String(user.username).toLowerCase();
+        return Boolean(!wrap.hasAttribute('data-ov-gate') && owner
+            && ((subject && owner === subject) || (name && owner.toLowerCase() === name)));
+    }
+
     function mount(barEl) {
         if (barEl.dataset.ovvTimelineMounted || !window.OpenVibeTimeline || !window.OpenVibePlayer) return;
-        const wrap = barEl.closest('.ovv-player-wrap');
+        // Served in a hidden fold after the player wrap (#767), or inside the wrap; either way only this player's video.
+        const fold = barEl.closest('.ovv-timeline-fold');
+        const sibling = fold?.previousElementSibling;
+        const wrap = barEl.closest('.ovv-player-wrap') || (sibling?.matches('.ovv-player-wrap') ? sibling : null);
         const video = wrap && wrap.querySelector('video[data-ov-player]');
         if (!video) return;
         barEl.dataset.ovvTimelineMounted = '1';
@@ -176,6 +198,7 @@
         } catch { chapterList = []; }
         let tl = null;
         let framesCache = null;
+        let storyboardUrl = null, storyboardLoad = null;
         let serverRanges = null;
         let serverGaps = null;
         let serverMarkers = null;
@@ -229,7 +252,7 @@
             ...(serverBroadcast ? { broadcast: serverBroadcast } : {}),
             markers: serverMarkers || [],
             ...(chapterList.length ? { chapters: chapterList } : {}),
-            ...(framesCache ? { frames: framesCache } : {}),
+            ...(framesCache && mayShowStoryboard(wrap) ? { frames: framesCache } : {}),
         });
 
         // Without the timeline's stylesheet (or the Shared player's bar) the Shared scrubber stays the seek control.
@@ -260,6 +283,8 @@
             const slot = playerControls(video);
             showChapter = slot && placeTimeline(barEl, slot);
             if (!showChapter) { keepBasic(); return false; }
+            // The timeline left its served fold for the player's bar: the empty fold (and its toggle) goes too.
+            if (fold && !fold.contains(barEl)) fold.remove();
             placed = true;
             barEl.dataset.ovvTimelineState = 'on';
             const durationMs = video.duration * 1000;
@@ -318,7 +343,7 @@
         // been measured (08:49) -- installing guessed dimensions first let the wrong crop
         // reach the already-open hover, which a bar redraw does not repaint. Until decode
         // the preview stays on its placeholder (the time on the quiet glyph).
-        function measureSheets(frames, storyboard, done) {
+        function measureSheets(frames, storyboard, allowed, done) {
             const sheets = (frames && frames.sheets) || [];
             let pending = sheets.length;
             const settled = () => { if (--pending <= 0) done(frames); };
@@ -327,9 +352,11 @@
                 const original = sh.url;
                 let attempt = 0;
                 const tryLoad = () => {
+                    if (!allowed()) return;
                     const src = sheetRetryUrl(original, storyboard, framesUrl, attempt);
                     const im = new Image();
                     im.onload = () => {
+                        if (!allowed()) return;
                         const cols = Math.round(im.naturalWidth / sh.tile_w);
                         const rows = Math.round(im.naturalHeight / sh.tile_h);
                         if (cols >= 1 && rows >= 1) {
@@ -350,6 +377,52 @@
                 };
                 tryLoad();
             }
+        }
+
+        function stopStoryboard() {
+            if (storyboardLoad) storyboardLoad.abort();
+            storyboardLoad = null;
+        }
+
+        function loadStoryboard() {
+            if (!storyboardUrl || framesCache || storyboardLoad || !mayShowStoryboard(wrap)) return;
+            const request = new AbortController();
+            storyboardLoad = request;
+            const url = storyboardUrl;
+            const allowed = () => storyboardLoad === request && barEl.isConnected && mayShowStoryboard(wrap);
+            const finish = () => { if (storyboardLoad === request) storyboardLoad = null; };
+            fetch(url, { credentials: 'same-origin', signal: request.signal })
+                .then((r) => (r.ok && allowed() ? r.text() : ''))
+                .then((txt) => {
+                    if (!allowed()) { finish(); return; }
+                    const synth = storyboardFrames(txt, url);
+                    if (!synth) { finish(); return; }
+                    measureSheets(synth, url, allowed, (fr) => {
+                        if (allowed()) {
+                            const verified = (fr.sheets || []).filter((sh) => sh.verified);
+                            if (verified.length) { fr.sheets = verified; framesCache = fr; }
+                            ensureTl();
+                        }
+                        finish();
+                    });
+                })
+                .catch(finish); // only preview media failed; the bar still seeks
+        }
+
+        let previewAllowed;
+        function syncStoryboardGate() {
+            const allowed = mayShowStoryboard(wrap);
+            if (allowed === previewAllowed) return;
+            previewAllowed = allowed;
+            barEl.classList.toggle('is-storyboard-covered', !allowed);
+            if (allowed) loadStoryboard();
+            else {
+                stopStoryboard();
+                // setTimeline controls the next gesture, not an already-open preview.
+                const thumb = barEl.querySelector('.ovtl-thumb');
+                if (thumb) { thumb.style.removeProperty('background-image'); thumb.classList.add('is-empty'); }
+            }
+            ensureTl();
         }
 
         function loadFrames(retryPending) {
@@ -375,25 +448,13 @@
                             .map((m) => ({ at_ms: +m.at_ms, ...(m.kind ? { kind: String(m.kind) } : {}), ...(m.label || m.title ? { label: String(m.label || m.title) } : {}), ...(m.id ? { id: String(m.id) } : {}) }));
                     }
                     if (body.broadcast && typeof body.broadcast === 'object') serverBroadcast = body.broadcast;
-                    if (frames) framesCache = absolutize(frames, framesUrl);
-                    else if (body.thumbnails && body.thumbnails.vtt_url) {
-                        // Media's actual preview shape (08:01): a WebVTT storyboard under
-                        // thumbnails, not a frames index. Synthesize Shared's sheets from its
-                        // cues (one sheet per sprite image, tiles in cue order).
-                        // Against the MEDIA origin that served this snapshot (framesUrl), never
-                        // the watch page's own: vtt_url is root-relative to Media (08:26).
-                        const vttUrl = new URL(body.thumbnails.vtt_url, framesUrl).toString();
-                        fetch(vttUrl, { credentials: 'same-origin' })
-                            .then((r) => (r.ok ? r.text() : ''))
-                            .then((txt) => {
-                                const synth = storyboardFrames(txt, vttUrl);
-                                if (synth) measureSheets(synth, vttUrl, (fr) => {
-                                    const verified = (fr.sheets || []).filter((sh) => sh.verified);
-                                    if (verified.length) { fr.sheets = verified; framesCache = fr; }
-                                    ensureTl();
-                                });
-                            })
-                            .catch(() => { /* storyboard unreadable: the bar stays, previews show the time */ });
+                    if (frames) {
+                        stopStoryboard();
+                        storyboardUrl = null;
+                        framesCache = absolutize(frames, framesUrl);
+                    } else if (body.thumbnails && body.thumbnails.vtt_url) {
+                        storyboardUrl = new URL(body.thumbnails.vtt_url, framesUrl).toString();
+                        loadStoryboard();
                     }
                     ensureTl();
                     if (retryPending && framesCache && framesCache.status === 'pending') {
@@ -405,11 +466,29 @@
 
         video.addEventListener('loadedmetadata', ensureTl);
         video.addEventListener('durationchange', ensureTl);
-        if (video.readyState >= 1) ensureTl();
+        syncStoryboardGate();
+        if (wrap && typeof MutationObserver === 'function') {
+            new MutationObserver(syncStoryboardGate).observe(wrap, { attributes: true, attributeFilter: [
+                'data-ov-labels', 'data-ov-labels-state', 'data-ov-gate', 'data-ov-gate-state',
+            ] });
+        }
         loadFrames(true);
     }
 
-    const mountAll = () => document.querySelectorAll('[data-ovv-timeline]').forEach(mount);
+    // Polish V1: the fold's button (collapsed by default in the markup). The fold is served hidden and only
+    // carries the timeline until it takes the Shared scrubber's place, so this toggles nothing a person sees today.
+    const bindFolds = () => document.querySelectorAll('[data-ovv-timeline-toggle]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            const fold = btn.closest('.ovv-timeline-fold');
+            if (!fold) return;
+            const folded = fold.classList.toggle('is-folded');
+            btn.setAttribute('aria-expanded', String(!folded));
+        });
+    });
+    const mountAll = () => {
+        bindFolds();
+        document.querySelectorAll('[data-ovv-timeline]').forEach(mount);
+    };
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mountAll, { once: true });
     else mountAll();
 })();

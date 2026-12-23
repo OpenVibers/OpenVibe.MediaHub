@@ -63,12 +63,14 @@ if (!playwright || !fs.existsSync(chrome) || !timelineJs || !fs.existsSync(playe
 const fixture = (name) => fs.readFileSync(path.join(root, 'test', 'fixtures', name));
 // Like the watch and clip pages, the page links no ov-timeline.css: ov-timeline.js injects it at runtime,
 // so the timeline must not replace the Shared scrubber before (or unless) that stylesheet applies.
+// The markup is the pages' own (server/video/pages.js after #767): the timeline's data mount sits in a hidden
+// fold after the player wrap, not inside it; mounted, it moves into the player's bar and the fold goes away.
 const page0 = `<!doctype html><html__HTML__><meta charset="utf-8"><title>Timeline bar test</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="stylesheet" href="/player.css"><link rel="stylesheet" href="/video.css">
 <style>body{margin:0;background:#111;color:#eee;font:14px system-ui}.ovv-player-wrap{position:relative;width:min(720px,calc(100% - 40px));background:#000;margin:20px;border-radius:14px}
 .ovv-player-wrap>video{display:block;width:100%}</style>
-<div class="ovv-player-wrap"><video id="main" class="ovv-player"__AR__ data-ov-player src="/main.webm" controls preload="metadata" playsinline muted></video><div class="ovv-timelinebar" hidden data-ovv-timeline data-ovv-frames-url="__MEDIA_BASE__/v1/timelines/med_test" data-ovv-chapters='[{"at_ms":1000,"title":"Opening"},{"at_ms":4500,"title":"Late chapter"}]'></div></div>
+<div class="ovv-player-wrap"><video id="main" class="ovv-player"__AR__ data-ov-player src="/main.webm" controls preload="metadata" playsinline muted></video></div><div class="ovv-timeline-fold is-folded" hidden><button type="button" class="ovv-timeline-toggle" data-ovv-timeline-toggle aria-expanded="false" aria-label="Seek controls"><span class="ovv-timeline-toggle-t" aria-hidden="true">Seek</span></button><div class="ovv-timelinebar" hidden data-ovv-timeline data-ovv-frames-url="__MEDIA_BASE__/v1/timelines/med_test" data-ovv-chapters='[{"at_ms":1000,"title":"Opening"},{"at_ms":4500,"title":"Late chapter"}]'></div></div>
 <script src="/ov-timeline.js" defer></script>
 <script src="/player.js" defer></script>
 <script src="/video-timeline.js" defer></script>
@@ -210,6 +212,10 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
         assert.equal(await page.locator('.ov-player-bar .ovtl-track').count(), 1);
         assert.equal(await page.locator('.ov-player-scrub').count(), 0);
         assert.equal(await page.$eval('#main', (v) => v.controls), false);
+        // The served fold (after the wrap) gave its timeline to the player: no fold, no Seek toggle, no second bar.
+        assert.equal(await page.locator('.ovv-timeline-fold, [data-ovv-timeline-toggle]').count(), 0, 'the emptied fold is removed');
+        assert.equal(await page.$eval('[data-ovv-timeline]', (host) => host.dataset.ovvTimelineState), 'on');
+        assert.ok(await page.$eval('[data-ovv-timeline]', (host) => !!host.closest('.ovv-player-wrap .ov-player-bar')), 'the timeline sits in this player');
         await wait(500); // the frames fetch lands and the timeline updates
 
         // M27: snapshot markers and the page's chapters draw on the bar; the playhead in the gap
@@ -602,6 +608,8 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
                 await fallback.route((u) => u.pathname === '/' + blocked, (route) => route.abort());
                 await fallback.goto(base);
                 await fallback.waitForFunction(() => document.getElementById('main').readyState >= 1);
+                // The served fold never shows beside the native or basic scrubber: no Seek toggle, no second bar.
+                assert.equal(await fallback.locator('.ovv-timeline-fold').isVisible(), false, `${blocked} missing: the served fold stays hidden`);
                 if (blocked === 'player.js') {
                     assert.equal(await fallback.getByRole('slider', { name: 'Seek', exact: true }).count(), 0);
                     assert.equal(await fallback.$eval('#main', (v) => v.controls), true);
@@ -618,6 +626,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
                     assert.equal(await fallback.locator('.ov-player-scrub').count(), 1, `${blocked} missing: the Shared basic slider stays`);
                     assert.ok(await fallback.$eval('[data-ovv-timeline]', (host) => host.hidden), `${blocked} missing: no timeline host shows`);
                 }
+
             } finally { await fallback.close(); }
         }
 
