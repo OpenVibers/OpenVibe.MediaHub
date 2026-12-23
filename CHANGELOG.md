@@ -4,6 +4,11 @@ What changed in OpenVibe.MediaHub, newest first. Each site also publishes its pa
 
 ## Unreleased
 
+- Ask your agent on every file page (2026-12-22, plan 122). The owner's file page had the chip; the page a visitor
+  sees for a file shared with them and a one-file share link had none. Each now carries exactly one, and what it puts
+  in the Dock's box (unsent) is the file's name, kind and size only: "About this file “notes.txt” (Document, 50 B): ".
+  No link, share address, folder, owner or date. Test: `test/drive-file-ask.test.js`.
+
 - A recording's picture-in-picture plays in sync with it (2026-11-13, Maticus: "the robot PiP freezes on VODs"). The
   streams a Live recording drew over itself now each plays its own VOD over the watch page: while the main video is
   inside a span the PiP is at `offset + (main - from)`, outside it the PiP hides. It follows the main's play, pause,

@@ -99,6 +99,9 @@ function createPageRoutes(ctx) {
     // ── Small pieces ─────────────────────────────────────────
     const signInPrompt = (what, next) => html`<div class="notice">${what} <a href="/auth/login?next=${encodeURIComponent(next)}">Sign in with OpenVibe</a>.</div>`;
     const fileSize = (row) => rules.formatBytes(row.size);
+    /** The one Ask your agent chip on a file page (plan 122): the file's name, its kind and its size, and nothing else —
+     *  no link, folder, owner, date or share. The owner asks about "my file"; anyone it is shared with, "this file". */
+    const fileAsk = (row, { mine = false } = {}) => raw(askAgent({ text: `About ${mine ? 'my' : 'this'} file “${row.name}” (${ui.kindWord(row)}, ${fileSize(row)}): ` }));
 
     /** The usage bar. A <progress> element: it means what it says without a stylesheet and without JavaScript. */
     const usageBar = (u) => html`<div class="usage">
@@ -509,8 +512,9 @@ ${files.length ? html`<ul class="dr-files" data-items>${files.map((row) => ui.fi
             const trackFile = await fileDetailViews(row);
             return page(req, res, {
                 title: row.name,
+                styles: ['kit.css'],
                 ...(trackFile ? { sharedScripts: ['ov-views.js'], scripts: ['js/upload.js'] } : {}),
-                body: html`<div class="fv-visitor"${trackFile ? html` data-ov-page-open="media:object:${row.object_id}"` : ''}><h1>${row.name}</h1><p>${fileSize(row)} · ${row.content_type}${trackFile && row.views != null ? html` · ${fileViewCount(row)}` : ''}</p><p><a class="ovk-btn ovk-btn--primary" href="/files/${row.id}/download">Download</a> ${raw(shareButton({ url: `${config.baseUrl}/files/${row.id}`, title: row.name }))}</p></div>`,
+                body: html`<div class="fv-visitor"${trackFile ? html` data-ov-page-open="media:object:${row.object_id}"` : ''}><h1>${row.name}</h1><p>${fileSize(row)} · ${row.content_type}${trackFile && row.views != null ? html` · ${fileViewCount(row)}` : ''}</p><p><a class="ovk-btn ovk-btn--primary" href="/files/${row.id}/download">Download</a> ${raw(shareButton({ url: `${config.baseUrl}/files/${row.id}`, title: row.name }))} ${fileAsk(row)}</p></div>`,
             });
         }
         const owner = requesterOf(req);
@@ -543,7 +547,7 @@ ${pathBar(path, row.name)}
 <div class="fv-side">
 <h1 class="fv-name">${row.name}</h1>
 <p class="fv-sub"><span class="fv-kind" data-kind="${kind}">${ui.icon(ui.KINDS[kind].icon)}${ui.kindWord(row)}</span><span>${fileSize(row)}</span><span>Added ${ui.when(row.created_at)}</span>${trackFile && row.views != null ? fileViewCount(row) : ''}</p>
-<div class="fv-actions"><a class="dr-btn is-primary" href="/files/${row.id}/download">${ui.icon('download')}Download</a>${raw(shareButton({ url: `${config.baseUrl}/files/${row.id}`, title: row.name, text: `${row.name} — a file on ${SITE_NAME}.`, image: pic ? `${config.baseUrl}/files/${row.id}/preview?w=640` : '', cls: 'dr-btn', kind: 'download', id: row.id }))}${raw(askAgent({ text: `About my file “${row.name}” (${ui.kindWord(row)}, ${fileSize(row)}): ` }))}</div>
+<div class="fv-actions"><a class="dr-btn is-primary" href="/files/${row.id}/download">${ui.icon('download')}Download</a>${raw(shareButton({ url: `${config.baseUrl}/files/${row.id}`, title: row.name, text: `${row.name} — a file on ${SITE_NAME}.`, image: pic ? `${config.baseUrl}/files/${row.id}/preview?w=640` : '', cls: 'dr-btn', kind: 'download', id: row.id }))}${fileAsk(row, { mine: true })}</div>
 ${/^audio\/(mpeg|mp4|ogg|webm|wav|flac)$/.test(row.content_type) ? html`<section class="fv-card"><h2>OpenVibe Radio</h2>${radioTrack
     ? html`<p>This music is published for listening parties.</p><a class="dr-btn" href="/radio/tracks/${radioTrack.id}">Open in Radio</a>`
     : html`<p>Mark this audio file as music and choose a licence before anyone can listen in a party.</p><a class="dr-btn" href="/radio/publish?file=${row.id}">Publish as music</a>`}</section>` : ''}
@@ -965,7 +969,7 @@ ${agentGrants.length ? html`<h3 class="fv-h3">Agent grants for this file</h3><ul
 ${notice(share.owner_username ? html`Shared ${share.public ? 'publicly' : 'with you'} by <span${markAttr({ username: share.owner_username })}>@${share.owner_username}</span>.` : `Shared ${share.public ? 'publicly' : 'with you'} by an OpenVibe member.`, 'info')}
 ${rules.isPreviewable(file.content_type) ? html`<figure class="file-preview"><img src="/s/${share.slug}/preview?w=640" alt="${file.name}" decoding="async"></figure>` : ''}
 ${table(['Size', 'Type', 'Expires', 'Downloads'], [[fileSize(file), file.content_type, time(share.expires_at), String(Number(share.downloads) || 0)]])}
-<p><a class="sc-btn sc-primary" href="/s/${share.slug}/download">Download</a> ${raw(shareButton({ url: `${config.baseUrl}/s/${share.slug}`, title: file.name, text: `${file.name} — shared by ${share.owner_username ? `@${share.owner_username}` : 'an OpenVibe member'} on ${SITE_NAME}.`, image: rules.isPreviewable(file.content_type) ? `${config.baseUrl}/s/${share.slug}/preview?w=640` : '' }))}</p>
+<p><a class="sc-btn sc-primary" href="/s/${share.slug}/download">Download</a> ${raw(shareButton({ url: `${config.baseUrl}/s/${share.slug}`, title: file.name, text: `${file.name} — shared by ${share.owner_username ? `@${share.owner_username}` : 'an OpenVibe member'} on ${SITE_NAME}.`, image: rules.isPreviewable(file.content_type) ? `${config.baseUrl}/s/${share.slug}/preview?w=640` : '' }))} ${fileAsk(file, { mine })}</p>
 ${mine ? '' : reportForm(share)}
 <p class="small muted">${REPORT_NOTE}</p>`,
             });
