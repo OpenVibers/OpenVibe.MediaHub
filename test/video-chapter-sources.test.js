@@ -8,6 +8,8 @@
 const assert = require('assert');
 const http = require('http');
 const { boot, check, done } = require('./helpers/boot');
+const { createLiveClient } = require('../server/video/live-client');
+const { createChatClient } = require('../server/video/chat-client');
 
 function request(base, path, host) {
     return new Promise((resolve, reject) => {
@@ -58,6 +60,9 @@ const vod = {
     const clip605 = { ...clip601, id: 605, vod_id: 505, title: 'A clip across the switch', start_time: 5, end_time: 30, duration_seconds: 25,
         playback_url: 'https://openvibe.media/c/605', file_url: 'https://openvibe.media/c/605' };
     state.switched505 = false;
+    // warm-then-down: 506 has an AI moment, a Rundown topic and a stream event; then Live and Chat answer 503.
+    const vod6 = { ...vod, id: 506, stream_id: 2006, title: 'A stream whose sources went down after a warm read' };
+    state.down506 = false;
     const realFetch = globalThis.fetch;
     const fetchImpl = async (url, opts) => {
         const u = new URL(String(url));
@@ -81,6 +86,11 @@ const vod = {
             }
             if (p === '/api/chat/2005/events') return jsonResponse({ stream_id: 2005, events: state.switched505 ? [{ id: 7, kind: 'orientation', orientation: 'portrait', timestamp: '2026-10-12T09:32:00Z' }] : [] });
             if (p === '/api/chat/2005/replay') return jsonResponse({ messages: [] });
+            if (p === '/api/vods/506') return jsonResponse({ vod: vod6, clips: [] }, 200, u.searchParams.get('fresh') === '1' && !state.proofMissing);
+            if (p === '/api/vods/506/memories') return state.down506 ? jsonResponse({ error: 'down' }, 503) : jsonResponse({ memories: [{ offset_seconds: 20, description: 'AI opening of 506' }] }, 200, u.searchParams.get('fresh') === '1');
+            if (p === '/api/rundown/e/2006') return state.down506 ? jsonResponse({ error: 'down' }, 503) : jsonResponse({ episode: { stream_id: 2006, chapters: [{ sec: 70, title: 'Rundown topic of 506' }] } }, 200, u.searchParams.get('fresh') === '1');
+            if (p === '/api/chat/2006/events') return state.down506 ? jsonResponse({ error: 'down' }, 503) : jsonResponse({ stream_id: 2006, events: [{ id: 5, kind: 'orientation', orientation: 'portrait', timestamp: '2026-10-12T09:32:00Z' }] });
+            if (p === '/api/chat/2006/replay') return jsonResponse({ messages: [] });
             if (p === '/api/vods/503') return jsonResponse({ vod: vod3, clips: [] }, 200, u.searchParams.get('fresh') === '1' && !state.proofMissing);
             if (p === '/api/vods/503/memories') return jsonResponse({ memories: [{ offset_seconds: 25, description: 'AI fallback moment' }] }, 200, u.searchParams.get('fresh') === '1' && !state.proofMissing);
             if (p === '/api/vods/503/agent-steps') return jsonResponse({ task: 'Fix checkout', steps: [
@@ -269,6 +279,82 @@ const vod = {
             assert.strictEqual(vtt.status, 200);
             assert.ok(vtt.text.includes('Only AI chapter'));
         });
+        await check('warm-then-down: Live and Chat failing after a warm read keep the last chapters on page, track and export', async () => {
+            const label = (text) => {
+                const m = /<span class="ovv-dl-label">Chapters<\/span><span class="ovv-dl-about">([^<]*)<\/span>/.exec(text);
+                return m ? m[1] : null;
+            };
+            const expected = [[20, 'AI opening of 506'], [70, 'Rundown topic of 506'], [120, 'Turned portrait']];
+            const warm = await getVideo('/v/506');
+            assert.strictEqual(warm.status, 200, warm.text.slice(0, 300));
+            assert.strictEqual(label(warm.text), '3 chapters, from AI moments, Rundown topics, stream events');
+            // A Live restart or a Media stall: every chapter source answers 503 for the next views.
+            state.down506 = true;
+            try {
+                const page = await getVideo('/v/506');
+                assert.strictEqual(page.status, 200, page.text.slice(0, 300));
+                assert.strictEqual(label(page.text), '3 chapters, from AI moments, Rundown topics, stream events', 'a failed read is not "no chapters"');
+                assert.ok(page.text.includes('<track kind="chapters" src="/v/506/chapters.vtt">'), 'the player keeps its chapters track');
+                const vtt = await getVideo('/v/506/chapters.vtt');
+                assert.strictEqual(vtt.status, 200, 'the chapters track is not a 404 while Live is down');
+                assert.ok(expected.every(([, title]) => vtt.text.includes(title)), vtt.text);
+                const json = await getVideo('/v/506/download/chapters.json');
+                assert.strictEqual(json.status, 200, 'the chapter download is not a 404 while Live is down');
+                assert.deepStrictEqual(JSON.parse(json.text).chapters.map((c) => [c.start, c.title]), expected);
+            } finally { state.down506 = false; }
+        });
+
+        await check('chapter Now reads: one request per URL at a time, a 404 drops the last answer, an owner edit detaches', async () => {
+            const held = [];
+            const fetchHeld = (url) => new Promise((resolve) => held.push({ url: String(url), answer: (body, status = 200) => resolve(new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })) }));
+            const client = createLiveClient({ config: { video: { liveUrl: 'http://live.test' } }, fetchImpl: fetchHeld, log: { warn() {} } });
+
+            // Ten viewers at once: one fresh request, ten answers.
+            const ten = Array.from({ length: 10 }, () => client.vodMemoriesNow(77));
+            assert.strictEqual(held.length, 1, 'concurrent chapter reads share one request');
+            assert.ok(held[0].url.endsWith('/api/vods/77/memories?fresh=1'), held[0].url);
+            held[0].answer({ memories: [{ offset_seconds: 3, description: 'first' }] });
+            const got = await Promise.all(ten);
+            assert.ok(got.every((g) => g.memories[0].description === 'first'));
+            assert.strictEqual(got[0]._freshProof, undefined, 'a display answer carries no authority proof');
+            // The next view after it answered reads again (fresh), and Live failing then serves the last good answer.
+            const next = client.vodMemoriesNow(77);
+            assert.strictEqual(held.length, 2, 'a later view reads again');
+            held[1].answer({ error: 'down' }, 503);
+            assert.strictEqual((await next).memories[0].description, 'first', 'Live failing serves the last good answer');
+            // The recording is made private (Live answers 404): the old answer is gone, even when Live then fails.
+            const gone = client.vodMemoriesNow(77);
+            held[2].answer({ error: 'not found' }, 404);
+            assert.strictEqual(await gone, null);
+            const after = client.vodMemoriesNow(77).then((v) => v, (e) => e);
+            held[3].answer({ error: 'down' }, 503);
+            assert.ok((await after) instanceof Error, 'a withdrawn recording does not come back from the old answer');
+
+            // An owner edit while a read is in flight: the old read neither serves the next viewer nor becomes the cache.
+            const before = client.vodMemoriesNow(78);
+            client.forget('vod', 78);
+            const fresh = client.vodMemoriesNow(78);
+            assert.strictEqual(held.length, 6, 'a read after the edit is a new request');
+            held[5].answer({ memories: [{ offset_seconds: 4, description: 'edited' }] });
+            assert.strictEqual((await fresh).memories[0].description, 'edited');
+            held[4].answer({ memories: [{ offset_seconds: 4, description: 'before the edit' }] });
+            assert.strictEqual((await before).memories[0].description, 'before the edit');
+            const later = client.vodMemoriesNow(78);
+            held[6].answer({ error: 'down' }, 503);
+            assert.strictEqual((await later).memories[0].description, 'edited', 'the read from before the edit did not overwrite the cache');
+
+            // Chat: concurrent fresh event reads share one request; Chat failing serves the answer still in its minute.
+            const chatHeld = [];
+            const chat = createChatClient({ config: { video: { chatUrl: 'http://chat.test' } }, fetchImpl: (url) => new Promise((resolve) => chatHeld.push({ url: String(url), answer: (body, status = 200) => resolve(new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })) })), log: { warn() {} } });
+            const two = [chat.streamEventsFresh(9), chat.streamEventsFresh(9)];
+            assert.strictEqual(chatHeld.length, 1, 'concurrent event reads share one request');
+            chatHeld[0].answer({ events: [{ id: 1 }] });
+            assert.deepStrictEqual((await Promise.all(two)).map((e) => e.events.length), [1, 1]);
+            const down = chat.streamEventsFresh(9);
+            chatHeld[1].answer({ error: 'down' }, 503);
+            assert.deepStrictEqual((await down).events, [{ id: 1 }], 'Chat failing serves its last answer, not "no events"');
+        });
+
         await check('without the producer proof header, fresh-gated chapter downloads refuse (01:55)', async () => {
             state.proofMissing = true;
             try {

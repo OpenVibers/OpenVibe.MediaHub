@@ -36,15 +36,31 @@ function createChatClient({ config, fetchImpl = globalThis.fetch, log = console 
         return value;
     }
 
+    // Fresh reads of one URL at once share one request (chapter surfaces read the stream's events on every view).
+    const freshInFlight = new Map();
+
     /** Any public Chat read for a stream, or null when it cannot be read (never throws). */
     async function readStream(streamId, leaf, { fresh = false } = {}) {
         if (!isId(streamId)) return null;
 
         const url = `${base}/api/chat/${streamId}/${leaf}`;
-        // A fresh read skips the cached answer (it still refreshes it for the next ordinary read).
-        const cached = fresh ? undefined : hit(url);
+        // A fresh read skips the cached answer (it still refreshes it for the next ordinary read); when Chat does not
+        // answer, the answer still inside its minute is served, as the ordinary read would, never "no events".
+        if (fresh) {
+            const current = freshInFlight.get(url);
+            if (current) return current;
+            const request = fetchStream(url).then((value) => (value === null ? (hit(url) ?? null) : value)).finally(() => {
+                if (freshInFlight.get(url) === request) freshInFlight.delete(url);
+            });
+            freshInFlight.set(url, request);
+            return request;
+        }
+        const cached = hit(url);
         if (cached !== undefined) return cached;
+        return fetchStream(url);
+    }
 
+    async function fetchStream(url) {
         let res;
         try {
             res = await fetchImpl(url, {
