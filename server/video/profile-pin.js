@@ -51,9 +51,12 @@ function createProfilePin({ config, fetchImpl }) {
         if (!res.ok) throw fail(res.status);
         const j = await res.json();
         if (!j || typeof j !== 'object' || typeof j.on !== 'boolean' || !Array.isArray(j.choices)) throw fail('a shape it does not know');
-        const mine = j.on ? j.choices.find((c) => c && addresses.has(addressKey(c.url))) : null;
-        if (!mine) return { on: false, pinned: false, url: null };
-        return { on: true, pinned: addresses.has(addressKey(j.current)), url: String(mine.url) };
+        if (!j.on) return { on: false, pinned: false, url: null };
+        const mine = j.choices.find((c) => c && addresses.has(addressKey(c.url)));
+        // The pin now counts even when it is no longer among the newest choices: it can still be unpinned here.
+        const pinned = addresses.has(addressKey(j.current));
+        if (!mine && !pinned) return { on: false, pinned: false, url: null };
+        return { on: true, pinned, url: mine ? String(mine.url) : null };
     }
 
     async function save(token, value) {
@@ -68,6 +71,7 @@ function createProfilePin({ config, fetchImpl }) {
         const now = await state(token, addresses);
         if (!now.on) throw fail(409);
         if (now.pinned === on) return { on: true, pinned: on };
+        if (on && !now.url) throw fail(409);
         try { await save(token, on ? now.url : null); }
         catch (err) {
             const after = await state(token, addresses).catch(() => null);

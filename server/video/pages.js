@@ -1545,17 +1545,22 @@ ${kind === 'vod' && showChapters ? html`<form class="ovv-owner-form" method="pos
     //   GET  /watch/pin?kind=vod|clip|upload&id=N    { on, pinned } (on: false = no button)
     //   POST /watch/pin  kind, id, pin=1|0            pins or unpins through Network's setting → the same
     // The owner's own item only (an upload by its owner, a recording or clip by owns()); Network checks it again.
+    // Public now, by this server's own answer: Network's choices come from its feed, read on a timer, so they can still
+    // list an item made link-only or private a moment ago. A lookup that fails throws (502), never "not yours".
     const profilePin = createProfilePin({ config, fetchImpl: ctx.fetchImpl || globalThis.fetch });
     async function pinAddresses(req, kind, id) {
         if (kind === 'upload') {
             const row = await ctx.videoUploads.bySeq(id);
             if (!row || row.owner !== ownerOf(req) || row.state !== 'active' || row.status !== 'ready') return null;
+            // The Shares row decides the audience; the legacy column only when there is none (the feed's own rule).
+            const share = ctx.sharing ? await ctx.s.db.maybe('SELECT audience FROM shares WHERE service = $1 AND kind = $2 AND resource_id = $3', [ctx.sharing.SERVICE || 'mediahub', 'video', String(row.id)]) : null;
+            if ((share ? share.audience : row.visibility) !== 'public') return null;
             return addressesOf(base, { kind, id, watchId: row.watch_id, uploadId: row.id });
         }
-        // Live's fresh read, not its cache: an item made private a moment ago is not offered.
-        const data = await (kind === 'vod' ? live.currentVod(id) : live.currentClip(id)).catch(() => null);
+        // Live's fresh read, not its cache: an item made link-only or private a moment ago is not offered.
+        const data = await (kind === 'vod' ? live.currentVod(id) : live.currentClip(id));
         const item = data && data[kind];
-        if (!item || !owns(req, kind, item)) return null;
+        if (!item || item.visibility !== 'public' || !owns(req, kind, item)) return null;
         return addressesOf(base, { kind, id, watchId: item.watch_id });
     }
     const pinTarget = (q) => {
@@ -1569,7 +1574,8 @@ ${kind === 'vod' && showChapters ? html`<form class="ovv-owner-form" method="pos
         if (!signedIn(req)) return res.json({ on: false, pinned: false });
         const target = pinTarget(req.query);
         if (!target) return res.status(400).json({ error: 'Invalid video.' });
-        const addresses = await pinAddresses(req, target.kind, target.id);
+        let addresses;
+        try { addresses = await pinAddresses(req, target.kind, target.id); } catch { return res.status(502).json({ error: 'This video can not be checked right now.' }); }
         if (!addresses) return res.json({ on: false, pinned: false });
         try {
             const s = await asPerson(req, res, (token) => profilePin.state(token, addresses));
@@ -1583,7 +1589,8 @@ ${kind === 'vod' && showChapters ? html`<form class="ovv-owner-form" method="pos
         res.set('Cache-Control', 'private, no-store');
         const target = pinTarget(req.body);
         if (!target) return res.status(400).json({ error: 'Invalid video.' });
-        const addresses = await pinAddresses(req, target.kind, target.id);
+        let addresses;
+        try { addresses = await pinAddresses(req, target.kind, target.id); } catch { return res.status(502).json({ error: 'Not saved. Try again.' }); }
         if (!addresses) return res.status(404).json({ error: 'Video not found.' });
         const on = String((req.body && req.body.pin) || '1') !== '0';
         try {
