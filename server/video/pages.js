@@ -1895,12 +1895,15 @@ ${others.length ? html`<section class="ovv-section" aria-labelledby="h-other"><h
         const link = (o) => `/search?${new URLSearchParams(Object.entries({ q, ...o }).filter(([, v]) => v))}`;
         if (!q) {
             const shelf = await settle(shelves.shelves());
-            const categories = (shelf && shelf.categories) || [];
+            // The "Categories" links land here (#categories): when Search gives no counts (unreadable, or none yet), the
+            // list is still every category this site knows, without counts.
+            const counted = (shelf && shelf.categories) || [];
+            const categories = counted.length ? counted : Object.entries(CATEGORIES).map(([slug, c]) => ({ slug, ...c, count: null }));
             return page(req, res, {
                 index: true, title: 'Search OpenVibe.Video', description: 'Search stream recordings and clips from OpenVibe.Live and videos people uploaded to OpenVibe.Video.',
                 crumbs: [{ label: 'Home', href: '/' }, { label: 'Search' }],
                 body: html`<h1>Search videos</h1>${searchForm()}
-${categories.length ? html`<section class="ovv-section" id="categories" aria-labelledby="h-cats"><h2 id="h-cats">Or browse by category</h2><ul class="ovv-shelf" role="list">${categories.map((c) => html`<li><a class="ovv-shelf-tile" href="/category/${c.slug}"><i class="ovg-fill" data-ov-icon="${c.icon}" aria-hidden="true"></i><span class="ovv-shelf-name">${c.label}</span><span class="ovv-shelf-count">${n(c.count)} ${c.count === 1 ? 'recording' : 'recordings'}</span></a></li>`)}</ul></section>` : ''}`,
+${categories.length ? html`<section class="ovv-section" id="categories" aria-labelledby="h-cats"><h2 id="h-cats">Or browse by category</h2><ul class="ovv-shelf" role="list">${categories.map((c) => html`<li><a class="ovv-shelf-tile" href="/category/${c.slug}"><i class="ovg-fill" data-ov-icon="${c.icon}" aria-hidden="true"></i><span class="ovv-shelf-name">${c.label}</span>${c.count == null ? '' : html`<span class="ovv-shelf-count">${n(c.count)} ${c.count === 1 ? 'recording' : 'recordings'}</span>`}</a></li>`)}</ul></section>` : ''}`,
             });
         }
         const kinds = kind ? [kind] : SEARCH_KINDS.map(([k]) => k);

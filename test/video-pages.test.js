@@ -2288,6 +2288,33 @@ function countOccurrences(haystack, needle) {
         } finally { live.setVod101Private(false); }
     });
 
+    // PR #808: the "Categories" crumb and "browse by category" go to /search#categories, and that list was drawn only from
+    // Search's category counts. A process whose Search read of the counts fails (5xx, a timeout) or answers no categories
+    // still drew the category page with the crumb, but /search had no #categories part. The categories are this site's
+    // own list, so /search names every one of them then, without counts.
+    for (const [why, answer] of [['answers 503 for the counts', () => new Response('{}', { status: 503 })],
+        ['answers no category counts', () => Response.json({ results: [], next_cursor: null, facets: { category: [], channel: [] } })]]) {
+        await check(`/search#categories lists every category when Search ${why}`, async () => {
+            const shelvesRead = (u) => u.pathname === '/api/v1/search' && u.searchParams.get('facets') === 'category,channel';
+            const t2 = await boot({
+                env: { MEDIAHUB_VIDEO_URL: 'https://openvibe.video', MEDIAHUB_LIVE_URL: live.url, MEDIAHUB_LIVE_PUBLIC_URL: 'https://openvibe.live',
+                    MEDIAHUB_CHAT_URL: live.url, MEDIAHUB_SEARCH_URL: live.url, MEDIAHUB_VIDEO_SEARCH: 'off' },
+                fetchImpl: (url, o) => (shelvesRead(new URL(String(url))) ? Promise.resolve(answer()) : fetch(url, o)),
+            });
+            try {
+                const cat = await request(t2.base, '/category/gaming', 'openvibe.video');
+                assert.strictEqual(cat.status, 200, cat.text);
+                assert.ok(cat.text.includes('href="/search#categories"'), 'the crumb goes to the list');
+                const list = await request(t2.base, '/search', 'openvibe.video');
+                assert.strictEqual(list.status, 200);
+                const part = /<section class="ovv-section" id="categories"[^>]*>(.*?)<\/section>/s.exec(list.text);
+                assert.ok(part, '/search has the #categories part');
+                for (const slug of ['gaming', 'irl', 'music', 'other']) assert.ok(part[1].includes(`href="/category/${slug}"`), `it lists ${slug}`);
+                assert.ok(!/ovv-shelf-count/.test(part[1]), 'no made-up counts');
+            } finally { await t2.close(); }
+        });
+    }
+
     await t.close();
     await live.close();
     done();
