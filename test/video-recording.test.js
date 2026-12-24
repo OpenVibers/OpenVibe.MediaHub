@@ -12,6 +12,41 @@
 const assert = require('assert');
 const http = require('http');
 const { boot, check, done } = require('./helpers/boot');
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+
+// The watch page's own timeline script, mounted on an inert player bar: returns the shareUrl it hands ov-timeline,
+// with the Copy link at time map taken from the served page exactly as the browser would find it.
+const timelineJs = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'video-timeline.js'), 'utf8');
+function timelineShareOf(pageHtml, href) {
+    const map = (/<button[^>]*data-ovv-copy-time="[^"]*"[^>]*data-ovv-copy-time-map="([^"]+)"/.exec(pageHtml) || [])[1];
+    const node = (extra = {}) => ({ style: { setProperty() {}, removeProperty() {} }, classList: { add() {}, remove() {}, toggle() {} },
+        dataset: {}, isConnected: true, setAttribute() {}, getAttribute: () => null, addEventListener() {}, append() {}, appendChild() {},
+        prepend() {}, insertBefore() {}, replaceWith() {}, after() {}, focus() {}, querySelector: () => null, contains: () => true,
+        getBoundingClientRect: () => ({ top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0 }), ...extra });
+    const scrub = node(), row = node();
+    const player = node({ querySelector: (k) => (k === '.ov-player-bar > .ov-player-scrub' ? scrub : k === '.ov-player-bar > .ov-player-row' ? row : null) });
+    row.closest = () => player;
+    const video = node({ duration: 1899, readyState: 1, currentTime: 0, closest: (k) => (k === '.ov-player' ? player : null) });
+    const wrap = node({ matches: () => true, hasAttribute: () => false, querySelector: (k) => (k === 'video[data-ov-player]' ? video : null) });
+    const parts = { '.ovtl-track': node(), '.ovtl-controls': node(), '.ovtl-behind': node() };
+    const bar = node({ closest: (k) => (k === '.ovv-player-wrap' ? wrap : null), querySelector: (k) => parts[k] || null });
+    let opts = null;
+    const u = new URL(href);
+    vm.runInNewContext(timelineJs, {
+        URL, Date, Number, String, JSON, Math, setTimeout() {}, getComputedStyle: () => ({ height: '28px' }), MutationObserver: class { observe() {} },
+        location: { href, search: u.search, origin: u.origin },
+        document: { readyState: 'complete', activeElement: null, createElement: () => node(), getElementById: () => null,
+            querySelectorAll: (sel) => (sel === '[data-ovv-timeline]' ? [bar] : []),
+            querySelector: (sel) => (sel === '[data-ovv-copy-time-map]' && map ? { getAttribute: (k) => (k === 'data-ovv-copy-time-map' ? map : null) } : null) },
+        window: { addEventListener() {}, OpenVibePlayer: {}, OpenVibeTimeline: {
+            create: (_el, o) => { opts = o; return { position: () => 0, setPosition() {}, setTimeline() {}, bindVideo() {}, seek() {}, chapters: () => [], destroy() {} }; },
+        } },
+    });
+    assert.ok(opts && typeof opts.shareUrl === 'function', 'the timeline mounted with a Share link');
+    return (atMs) => new URL(opts.shareUrl(atMs));
+}
 
 const usernameOf = (auth) => {
     const tok = String(auth || '').replace(/^Bearer /, '');
@@ -365,6 +400,44 @@ function vreq(base, path, { method = 'GET', cookie, form } = {}) {
         assert.ok(partial.includes('href="/v/6037?t=678.5"'), 'a fractional part start is linked exactly, never floored (re-check)');
         const notJoined = (await vreq(t.base, '/v/6026')).text;
         assert.ok(!notJoined.includes('ovv-about-parts'), 'a part page whose recording names another VOD lists no parts');
+    });
+
+    await check('the timeline bar\'s Share at this moment copies the page\'s wall-clock link, and reopening it lands on the same second (#751)', async () => {
+        const reopen = async (link) => vreq(t.base, link.pathname + link.search);
+        const joinedPage = (await vreq(t.base, '/v/6025')).text;
+        assert.ok(joinedPage.includes('data-ovv-timeline'), 'the joined recording serves the timeline bar');
+        const joined = timelineShareOf(joinedPage, 'https://openvibe.video/v/6025');
+        const inPart2 = joined(778000);
+        assert.strictEqual(inPart2.searchParams.get('t'), '2026-10-26T21:07:08.000Z', '100 s into part 2: its own verified offset (709 s), not a flat clock');
+        assert.ok(inPart2.href.includes('t=2026-10-26T21:07:08.000Z'), 'the copied link keeps readable colons');
+        let r = await reopen(inPart2);
+        assert.strictEqual(r.status, 302);
+        assert.strictEqual(r.headers.location, '/v/6025?t=778', 'reopening the shared link lands where Share was pressed');
+        const inPart1 = joined(100000);
+        assert.strictEqual(inPart1.searchParams.get('t'), '2026-10-26T20:55:47.000Z');
+        r = await reopen(inPart1);
+        assert.strictEqual(r.headers.location, '/v/6025?t=100');
+        const listed = timelineShareOf(joinedPage, 'https://openvibe.video/v/6025?list=pl_1#chat')(778000);
+        assert.strictEqual(listed.searchParams.get('list'), 'pl_1', 'the playlist rides along');
+        assert.strictEqual(listed.hash, '');
+        r = await reopen(listed);
+        const back = new URL(r.headers.location, 'https://openvibe.video');
+        assert.deepStrictEqual([back.pathname, back.searchParams.get('t'), back.searchParams.get('list')], ['/v/6025', '778', 'pl_1']);
+
+        const splitPage = (await vreq(t.base, '/v/6043')).text;
+        const split = timelineShareOf(splitPage, 'https://openvibe.video/v/6043')(100000);
+        assert.strictEqual(split.searchParams.get('t'), '2026-10-26T21:07:08.000Z', 'a split part copies through its 709 s stream offset');
+        r = await reopen(split);
+        assert.strictEqual(r.headers.location, '/v/6043?t=100', 'and reopens on the part-local second');
+        const pastPart = timelineShareOf(splitPage, 'https://openvibe.video/v/6043')(1221000);
+        assert.strictEqual(pastPart.searchParams.get('t'), '1221', 'past the bounded part: elapsed seconds, never extrapolated');
+
+        const unverifiedPage = (await vreq(t.base, '/v/6041')).text;
+        assert.ok(!/data-ovv-copy-time-map=/.test(unverifiedPage));
+        const unverified = timelineShareOf(unverifiedPage, 'https://openvibe.video/v/6041')(100000);
+        assert.strictEqual(unverified.searchParams.get('t'), '100', 'no verified map: plain elapsed seconds, never an invented wall clock');
+        r = await reopen(unverified);
+        assert.strictEqual(r.status, 200, 'and that link opens the page at its offset');
     });
 
     await t.close();
