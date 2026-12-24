@@ -6,6 +6,7 @@
  *   off    the picture page, its album and its files say noai, noimageai; the page stays index, follow
  *   on     nothing changes
  *   files  use only the answer already kept: never a wait, at most one check per person, off until known
+ *   304    a copy kept while the person was on, revalidated after they turn off, gets noai, noimageai
  *   events an off applies at once with no call; a repeated or older event is stale
  *   down   Network not answering is off; the clock moved past the recheck keeps the files' last answer
  *   switch off, nothing changes and Network is never asked
@@ -58,6 +59,7 @@ async function publishedPicture(t, get, user, color, title) {
     const on = net.addUser('trainingok');
     const later = net.addUser('latecomer');
     const quiet = net.addUser('networkdown');
+    const kept = net.addUser('keptcopy');
     net.setAiTraining(off.subject, false, 2);
     const checks = () => net.aiTrainingChecks.length;
     const asked = (subject) => net.aiTrainingChecks.filter((batch) => batch.includes(subject)).length;
@@ -70,6 +72,7 @@ async function publishedPicture(t, get, user, color, title) {
         const onPic = await publishedPicture(t, get, on, '#456', 'Meadow');
         const latePic = await publishedPicture(t, get, later, '#789', 'Dunes');
         const quietPic = await publishedPicture(t, get, quiet, '#9ab', 'Ridge');
+        const keptPic = await publishedPicture(t, get, kept, '#cde', 'Cliffs');
 
         await check('the person is off: the page says noai in its header and meta, and stays public and searchable', async () => {
             const page = await get(`/i/${offPic.slug}`);
@@ -152,6 +155,20 @@ async function publishedPicture(t, get, user, color, title) {
             net.setAiTraining(on.subject, false, 5);
         });
 
+        await check('a copy kept while the person was on: after they turn off, its revalidation (304) says noai, noimageai', async () => {
+            assert.equal((await get(`/i/${keptPic.slug}`)).status, 200);
+            const first = await get(`/i/${keptPic.slug}.png`);
+            assert.equal(first.headers['x-robots-tag'], 'noindex');
+            assert.ok(first.headers.etag, 'the file has a tag');
+            const before = checks();
+            assert.equal((await deliver({ subject_id: kept.subject, use_for_training: false, revision: 3 })).json().outcome, 'applied');
+            const again = await get(`/i/${keptPic.slug}.png`, { headers: { 'if-none-match': first.headers.etag } });
+            assert.equal(again.status, 304);
+            assert.equal(again.headers['x-robots-tag'], 'noindex, noai, noimageai', 'the kept copy learns the person said no');
+            assert.equal(checks(), before, 'no Network call');
+            net.setAiTraining(kept.subject, false, 3);
+        });
+
         await check('Network not answering: the page says no', async () => {
             net.setAiTrainingDown(true);
             const page = await get(`/i/${quietPic.slug}`);
@@ -200,6 +217,10 @@ async function publishedPicture(t, get, user, color, title) {
             assert.ok(!page.headers['x-robots-tag']);
             assert.equal(robotsMeta(page.text), 'index, follow');
             assert.equal((await get2(`/i/${pic.slug}.png`)).headers['x-robots-tag'], 'noindex');
+            const tag = (await get2(`/i/${pic.slug}.png`)).headers.etag;
+            const again = await get2(`/i/${pic.slug}.png`, { headers: { 'if-none-match': tag } });
+            assert.equal(again.status, 304);
+            assert.ok(!again.headers['x-robots-tag'], `the 304 is as before: ${again.headers['x-robots-tag']}`);
             assert.equal(t2.network.aiTrainingChecks.length, 0);
         });
     } finally {

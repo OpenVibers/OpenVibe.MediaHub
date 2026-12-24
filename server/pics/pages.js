@@ -218,7 +218,12 @@ function createPicsRoutes(ctx) {
         req.params.slug = req.params[0];
         const { row, status } = await picture(req, res);
         if (!row || status !== 200 || row.ext !== req.params[1]) return res.status(status === 410 ? 410 : 404).set('Cache-Control', 'public, max-age=60').type('text/plain').send(status === 410 ? 'Taken down' : 'Not found');
-        if (req.get('if-none-match') === `"${row.sha256.slice(0, 32)}"` && row.state === 'active') return res.status(304).set('Cache-Control', cacheFor(row)).end();
+        if (req.get('if-none-match') === `"${row.sha256.slice(0, 32)}"` && row.state === 'active') {
+            // The tag is the bytes', so it stays when the uploader turns AI training off: the 304 carries their word as it
+            // is now, and a cache that kept the copy updates its X-Robots-Tag (RFC 9111 §4.3.4). From the kept answer only.
+            if (aiTraining.enabled) res.set('X-Robots-Tag', filesRobots('noindex', await aiTraining.mayTrain(row.owner, { wait: false })));
+            return res.status(304).set('Cache-Control', cacheFor(row)).end();
+        }
         return serveObject(req, res, row, row.object_id, row.mime_type);
     });
 
