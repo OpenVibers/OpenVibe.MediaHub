@@ -26,7 +26,7 @@ function pick(name) {
 
 function run(typed, fileName) {
     const form = { elements: { title: { value: typed } } };
-    const env = { state: {}, form, meterEl: {}, button: {}, meter: { update() {} }, start() {}, say() {} };
+    const env = { state: {}, form, meterEl: {}, button: {}, meter: { update() {} }, start() {}, say() {}, check: () => Promise.resolve(null), lookup: null };
     // eslint-disable-next-line no-new-func
     new Function(...Object.keys(env), `${pick('titleOf')}\n${pick('choose')}\nchoose({ name: ${JSON.stringify(fileName)}, size: 10 });`)(...Object.values(env));
     return form.elements.title.value;

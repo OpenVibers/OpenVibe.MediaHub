@@ -21,7 +21,13 @@ assert.ok(pages.includes('channelRow(req, vod.username, channelName, vod.followe
 assert.ok(pages.includes('channelRow(req, clip.source_streamer_username || clip.username,') && pages.includes('clip.channel_subject_id'), 'clip byline uses the record channel subject, never a handle lookup');
 assert.ok(pages.includes('channelSubject'), 'channel head carries the resolved subject');
 assert.ok(!pages.includes("/\\/@([A-Za-z0-9_]{1,32})$/.exec(String(u.loc"), 'sitemap fallback never parses a person out of loc');
-assert.ok(uploads.includes('/avatar/u/${ownerSubject}'), 'upload byline prefers the subject form');
+assert.ok(uploads.includes('/avatar/u/${ownerFaceSubject}'), 'upload byline prefers the subject form');
+// ...and the face's subject never hides main's AI training import of the same name, which the same upload
+// page calls for its robots meta (a local `ownerSubject` made every upload watch page a 500 after merging #836).
+assert.ok(uploads.includes("const { ownerSubject } = require('../ai-training');"), 'the upload page reads the owner with main\'s helper');
+assert.ok(!/\b(const|let|var)\s+ownerSubject\b/.test(uploads), 'no local ownerSubject shadows that helper');
+// main's #836: a later /@name page signed out asks Network nothing, so the channel head face never looks the name up.
+assert.ok(!pages.includes('channelSubject = await subjectOf(username)'), 'the channel head face never looks a name up');
 // Merging main must keep main's identity safeguards next to the subject faces (review of
 // c7682458): the byline decides own-channel Follow by subject, and groups the name with its
 // subject-based badge.

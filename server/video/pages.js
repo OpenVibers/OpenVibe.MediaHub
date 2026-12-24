@@ -854,6 +854,18 @@ function createVideoRoutes(ctx) {
         return entry;
     }
     async function subjectOf(username, opts) { return (await identityOf(username, opts)).subject; }
+    /** The subject kept for a name, without waiting on Network (a miss is looked up behind the page): null until known. */
+    function keptSubjectOf(username) {
+        const hit = subjects.get(username.toLowerCase());
+        if (hit && Date.now() - hit.at < hit.ttl) return hit.subject;
+        identityOf(username).catch(() => {});
+        return null;
+    }
+    /** The subject kept for a name, or null: never asks Network (keptSubjectOf looks a miss up behind the page). */
+    function cachedSubjectOf(username) {
+        const hit = subjects.get(String(username).toLowerCase());
+        return hit && Date.now() - hit.at < hit.ttl ? hit.subject : null;
+    }
     const live = createLiveClient({ config, fetchImpl: ctx.fetchImpl || globalThis.fetch, log });
     const chat = createChatClient({ config, fetchImpl: ctx.fetchImpl || globalThis.fetch, log });
     const shelves = createSearchReads({ config, fetchImpl: ctx.fetchImpl || globalThis.fetch, log });
@@ -879,8 +891,13 @@ function createVideoRoutes(ctx) {
     };
 
     const hasSessionCookie = (req) => Boolean(req.cookies && (req.cookies[ACCESS_COOKIE] || req.cookies[REFRESH_COOKIE]));
-    const page = (req, res, o, status = 200) => send(res, status, {
+    // `people`: the Network subjects a page is about (its owner; a clip's maker and the streamer). Their AI training
+    // switch decides `train` (server/ai-training.js): from the answer kept here, never waiting on Network; off unless
+    // MEDIAHUB_AI_TRAINING_SIGNALS is on. A page that names nobody is unchanged.
+    const trainFor = (people) => (people === undefined || !ctx.aiTraining ? undefined : ctx.aiTraining.trainNow(people));
+    const page = (req, res, { people, ...o }, status = 200) => send(res, status, {
         ...o,
+        train: trainFor(people),
         viewer: req.viewer,
         private: o.private !== false && hasSessionCookie(req),
         baseUrl: base,
@@ -1104,6 +1121,13 @@ function createVideoRoutes(ctx) {
     // The Follow target is the account shown in the byline, not the edit owner. A clip can
     // belong to its maker while its byline follows the streamer. Names may lag after a rename.
     const knownSubject = (value) => typeof value === 'string' && SUBJECT_RE.test(value) ? value : null;
+    // An older record Live sent without creator_subject_id: whose AI training switch counts is found by name, as
+    // before; only while MEDIAHUB_AI_TRAINING_SIGNALS is on, and only for that switch. A face or a player subject
+    // never comes from a name; a failed or unknown lookup is null (no training).
+    const trainSubjectByName = async (username) => {
+        if (!(ctx.aiTraining && ctx.aiTraining.enabled) || !username || !live.isUsername(username)) return null;
+        try { return knownSubject(await subjectOf(username)); } catch { return null; }
+    };
     const isOwnChannel = (req, username, subject) => signedIn(req)
         && (knownSubject(subject) ? req.viewer.subject === subject : sameName(req.viewer.username, username));
     const channelRow = (req, username, name, followers, subject) => {
@@ -2282,6 +2306,7 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         }
         const pageTitle = watchTitle(vod.title || 'Stream recording', vod.username, vod.created_at);
         return page(req, res, {
+            people: [creatorSubject || await trainSubjectByName(vod.username)],
             index: !unlisted && !ownOnly && !thin,
             noindex: unlisted || ownOnly || thin,
             ...(ownOnly ? { cache: cache.htmlHeaders({ private: true }) } : {}),
@@ -2424,6 +2449,8 @@ ${more || ''}
         // The byline shows the source streamer when there is one, else the clipper.
         const clipChannelSubject = !clip.source_streamer_username ? creatorSubject
             : knownSubject(clip.channel_subject_id) || (clip.source_streamer_username === clip.username ? creatorSubject : null);
+        const creatorSubjectName = clip.username;
+        const creatorByName = creatorSubject ? null : await trainSubjectByName(creatorSubjectName);
         const viewsRefAttr = html` data-ovv-kind="clip" data-ovv-id="${id}"${creatorSubject ? html` data-ovv-subject="${creatorSubject}"` : ''}`;
         let hlsAttr = hlsAttrs(clip);
         let segs = transcriptSegments(clip);
@@ -2550,7 +2577,18 @@ ${more || ''}
         // description or strip from the entry-time copy.
         if (moment && identityChanged) moment = momentAt(clipChapters, req.query.t, segs);
         const side = companion({ kind: 'clip', id, watchId: clip.watch_id || null, chat: null, chapters: clipChapters, transcript: segs, long: false, downloads: !cutting && downloadsOk });
+        // Whose AI training switch counts: the clip's maker and, for a clip of someone's stream, that streamer. Read from
+        // the final clip; a name looked up for an earlier copy counts only while it is still the clip's name. The streamer
+        // counts whenever the clip names a channel or a source recording, by its channel subject and the recording's
+        // owner, each on its own, never only by the streamer's name. A streamer who cannot be found is null: no training.
+        const maker = knownSubject(clip.creator_subject_id) || (sameName(creatorSubjectName, clip.username) ? creatorSubject || creatorByName : null);
+        const hasStreamer = Boolean(clip.source_streamer_username || clip.channel_subject_id || clip.vod_id);
+        const sourceOwner = finalSource ? knownSubject(finalSource.creator_subject_id) : null;
+        const streamerName = clip.source_streamer_username || (finalSource && finalSource.username) || null;
+        const streamers = [...new Set([knownSubject(clip.channel_subject_id), sourceOwner].filter(Boolean))];
+        if (hasStreamer && !streamers.length) streamers.push(streamerName && sameName(streamerName, clip.username) ? maker : null);
         return page(req, res, {
+            people: hasStreamer ? [maker, ...streamers] : [maker],
             index: !finalUnlisted && !ownOnly && !aiClip,
             noindex: finalUnlisted || ownOnly || aiClip,
             ...(ownOnly || finalUnlisted ? { cache: cache.htmlHeaders({ private: true }) } : {}),
@@ -2832,11 +2870,16 @@ ${more || ''}
             return notFound(req, res);
         }
 
-        let channelSubject = knownSubject(subject);
-        if (!channelSubject) { try { channelSubject = await subjectOf(username); } catch { channelSubject = null; } }
-        if (channelSubject && !/^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(channelSubject))) channelSubject = null;
+        // The head's face by subject: the one read above, else (a later page signed out, which asks Network nothing)
+        // only the subject kept here. Never a new lookup for the face; the name's face is the fallback.
+        const channelSubject = knownSubject(subject) || knownSubject(identity?.cachedPublicSubject)
+            || (identity ? null : knownSubject(cachedSubjectOf(username)));
 
         return page(req, res, {
+            // The person's own page: their switch, by the subject read above (page 1) or the one kept from it (later pages).
+            // Only while the switch is on: keptSubjectOf looks a cold name up, which a later page did not do before.
+            people: ctx.aiTraining && ctx.aiTraining.enabled
+                ? [identity ? identity.subject || identity.cachedPublicSubject || null : keptSubjectOf(username)] : undefined,
             index: true,
             title: `@${username}`,
             styles: ['kit.css'],
@@ -3581,7 +3624,11 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
         ]);
         const vodItems = (vods && vods.items) || [];
         const clipItems = (clips && clips.items) || [];
-        const links = (items, kind) => items.map((it) => ({ title: it.title || (kind === 'vod' ? 'Recording' : 'Clip'), url: `${base}${it.watch_id ? `/watch?v=${it.watch_id}` : `/${kind === 'vod' ? 'v' : 'c'}/${it.id}`}`, note: String(it.description || it.ai_summary || it.summary || '').replace(/\s+/g, ' ').trim().slice(0, 600) }));
+        // `people`: whose AI training switch counts for /llms-full.txt (server/ai-training.js): a recording's streamer; a
+        // clip's maker and the streamer it was cut from (an AI clip: the streamer). A missing id stays null: left out.
+        const peopleOf = (it, kind) => (kind === 'vod' ? [it.creator_subject_id]
+            : it.ai ? [it.channel_subject_id] : [it.creator_subject_id, it.channel_subject_id]).map((x) => (typeof x === 'string' ? x : null));
+        const links = (items, kind) => items.map((it) => ({ title: it.title || (kind === 'vod' ? 'Recording' : 'Clip'), url: `${base}${it.watch_id ? `/watch?v=${it.watch_id}` : `/${kind === 'vod' ? 'v' : 'c'}/${it.id}`}`, note: String(it.description || it.ai_summary || it.summary || '').replace(/\s+/g, ' ').trim().slice(0, 600), people: peopleOf(it, kind) }));
         return {
             name: SITE_NAME,
             // AGT-5: each of Video's own pages is linked at its Markdown twin (openvibe-shared 4.108.0 leaves files and
@@ -3614,7 +3661,7 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
     r.get('/llms.txt', async (req, res) => {
         const d = await llmsSite();
         // llms.txt stays a list of links: the notes are for /llms-full.txt.
-        const brief = { ...d, sections: d.sections.map((x) => ({ ...x, links: x.links.map(({ note, ...l }) => l) })) };
+        const brief = { ...d, sections: d.sections.map((x) => ({ ...x, links: x.links.map(({ note, people, ...l }) => l) })) };
         const txt = seo.llmsTxt(brief);
         const block = commandLineBlock();
         const optionalAt = txt.indexOf('\n## Optional\n');
@@ -3624,6 +3671,13 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
     // The same, in full (SEO-33): what the site is, then every recording and clip with what it holds.
     r.get('/llms-full.txt', async (req, res) => {
         const d = await llmsSite();
+        // A person who turned off "Use my public posts for AI training" is left out of this feed for language models
+        // (Contracts: open feeds leave them out), asked again right now; only while MEDIAHUB_AI_TRAINING_SIGNALS is on.
+        if (ctx.aiTraining && ctx.aiTraining.enabled) {
+            const about = d.sections.flatMap((x) => x.links.flatMap((l) => l.people || []));
+            const yes = about.length ? await ctx.aiTraining.trainable(about) : new Set();
+            d.sections = d.sections.map((x) => ({ ...x, links: x.links.filter((l) => !l.people || l.people.every((s) => s && yes.has(s))) }));
+        }
         const block = commandLineBlock();
         const full = seo.llmsFull({
             site: d.name, summary: d.summary, base: `${base}/`,
