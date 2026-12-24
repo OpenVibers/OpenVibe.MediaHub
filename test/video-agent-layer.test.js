@@ -98,6 +98,15 @@ function vreq(base, path, { method = 'GET', cookie, host = 'openvibe.video', acc
         assert.strictEqual(dd.site, 'openvibe.download');
     });
 
+    await check('neither manifest names a search address its host answers with a 404', async () => {
+        for (const host of ['openvibe.video', 'openvibe.download']) {
+            const d = JSON.parse((await vreq(t.base, '/.well-known/agent.json', { host })).text);
+            const served = (await vreq(t.base, '/.well-known/search?q=kim', { host })).status;
+            assert.ok(!('search' in d) || served !== 404, `${host}: the manifest names ${d.search}, which answers ${served}`);
+            assert.ok(!('search' in d), `${host}: no /.well-known/search is routed on this host, so the manifest names none`);
+        }
+    });
+
     await check('a recording\'s twin is the page\'s own render', async () => {
         const r = await vreq(t.base, '/v/101.md');
         assert.strictEqual(r.status, 200);
