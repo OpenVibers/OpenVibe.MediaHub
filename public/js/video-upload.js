@@ -7,9 +7,12 @@
     var status = form.querySelector('[role=status]');
     var button = form.querySelector('button[type=submit]');
     var sheet = document.querySelector('[data-upload-rules-sheet]');
-    var state = { file: null, upload: null, sent: 0, sending: false, saved: false, complete: null, cancelled: false };
+    var state = { file: null, row: null, upload: null, sent: 0, sending: false, starting: null, saved: false, complete: null, cancelled: false, sha256: null, keepBoth: false };
+    // Shared's preflight hashes in memory, so only up to this size (and not when hashing would be slower than sending).
+    var HASH_LIMIT = 128 * 1024 * 1024;
     var meterEl = form.querySelector('[data-ov-upload-progress]');
-    var meter = kit.progress(meterEl, { onRetry: function () { if (state.file) send(); } });
+    // Retry starts again when the start itself failed: send() alone has no upload to continue.
+    var meter = kit.progress(meterEl, { onRetry: function () { if (!state.file) return; if (state.upload) send(); else start(); } });
     var picker = kit.picker(form.querySelector('[data-ov-upload-picker]'), {
         label: 'Choose a video', accept: 'video/mp4,video/quicktime,video/x-m4v,video/webm,video/x-matroska,.mp4,.mov,.m4v,.webm,.mkv',
         onFile: choose, onRemove: remove
@@ -22,7 +25,7 @@
             if (response.ok) return response.status === 204 ? null : response.json();
             return response.json().catch(function () { return {}; }).then(function (body) {
                 var error = new Error(body.detail || 'The upload could not continue (' + response.status + ').');
-                error.status = response.status; throw error;
+                error.status = response.status; error.body = body; throw error;
             });
         });
     }
@@ -58,9 +61,9 @@
         }).catch(function () { return null; });
     }
     function snapshot() { return stored(state.file && state.upload ? { file: state.file, upload: state.upload, title: form.elements.title.value, description: form.elements.description.value, audience: form.elements.audience.value, saved: state.saved } : null); }
-    function choose(file) {
+    function choose(file, row) {
         if (state.file) { say('Remove this video before choosing another.'); return; }
-        state.file = file; state.cancelled = false; state.saved = false; state.complete = null;
+        state.file = file; state.row = row || null; state.cancelled = false; state.saved = false; state.complete = null; state.sha256 = null; state.keepBoth = false;
         meterEl.hidden = false;
         // A title typed before the file was chosen is the person's: keep it (12-08, the config agent's walk: it was
         // replaced by the file's name). Only an empty box takes the name.
@@ -68,7 +71,27 @@
         // UI note #185 (12-08): the button says what it does once there is a video (it read "Save details" before one).
         button.disabled = false; button.textContent = (button.getAttribute && button.getAttribute('data-save-label')) || 'Save title and sharing';
         meter.update({ state: 'waiting', done: 0, total: file.size, message: '' });
-        start();
+        // A lookup that fails is not "no copy": start() sends the hash and the server asks again.
+        check(file, lookup).catch(function () { return null; }).then(function (existing) {
+            if (!existing && file === state.file && !state.cancelled) start();
+        });
+    }
+    function lookup(file, hash) {
+        if (file === state.file) state.sha256 = hash;
+        return request('/api/v1/videos/duplicate?sha256=' + encodeURIComponent(hash)).then(function (out) { return out && out.duplicate ? out : null; });
+    }
+    /** Shared's duplicate prompt on the picked file's row: Open it, Use that one (edit), Upload again (keep both). */
+    function check(file, find, known) {
+        if (!kit.preflight || !state.row) return Promise.resolve(null);
+        say('Checking your videos…');
+        // A copy already known (the server's 409) is shown without hashing the file again: Shared's sha256 skips files
+        // it measures as slower to hash than to send, so a second hash of the same file can come back empty, and the
+        // person would get only "failed" and a Retry into the same 409. An empty slice hashes at once; find answers.
+        return kit.preflight(known ? file.slice(0, 0, file.type) : file, find, state.row, {
+            onDuplicate: function () { if (file === state.file) { meterEl.hidden = true; say('You already uploaded this video. Open it, use that one, or upload it again.'); } },
+            onUse: function (existing) { if (file === state.file) window.location.assign(existing.edit_url || existing.url); },
+            onAgain: function () { if (file === state.file && !state.cancelled) { state.keepBoth = true; meterEl.hidden = false; start(); } }
+        }, HASH_LIMIT);
     }
     function remove(file) {
         if (file !== state.file) return;
@@ -82,12 +105,23 @@
     }
     function start() {
         var file = state.file;
-        if (!file) return;
+        // One start per file at a time (a double click on Upload again or Retry); a removed file's start does not block the next.
+        if (!file || state.upload || state.starting === file) return;
+        state.starting = file;
         say('Starting your upload…');
-        json('POST', '/api/v1/videos', { title: form.elements.title.value, description: '', visibility: 'private', size: file.size, content_type: file.type || '', name: file.name }).then(function (out) {
+        json('POST', '/api/v1/videos', { title: form.elements.title.value, description: '', visibility: 'private', size: file.size, content_type: file.type || '', name: file.name, sha256: state.sha256 || undefined, keep_both: state.keepBoth || undefined }).then(function (out) {
+            if (state.starting === file) state.starting = null;
             if (state.cancelled || file !== state.file) { request('/api/v1/videos/' + out.upload.id, { method: 'DELETE' }).catch(function () {}); return; }
             state.upload = out.upload; snapshot(); send();
-        }).catch(fail);
+        }).catch(function (err) {
+            if (state.starting === file) state.starting = null;
+            if (file !== state.file || state.cancelled) return;
+            if (err.status === 409 && err.body && err.body.duplicate) {
+                check(file, function () { return Promise.resolve(err.body); }, true).then(function (shown) { if (!shown) fail(err); }, function () { fail(err); });
+                return;
+            }
+            fail(err);
+        });
     }
     function putPart(id, number, blob, onProgress) {
         return new Promise(function (resolve, reject) {
@@ -167,7 +201,7 @@
     function fail(err) { meter.update({ state: 'failed', message: err && err.message || 'The upload did not go through.' }); say('Upload paused. You can retry.'); }
     form.addEventListener('submit', function (event) {
         event.preventDefault();
-        if (!state.upload || !state.file) { say('Choose a video first.'); return; }
+        if (!state.upload || !state.file) { say(state.file ? 'Your video has not started uploading yet.' : 'Choose a video first.'); return; }
         button.disabled = true;
         json('PATCH', '/api/v1/videos/' + encodeURIComponent(state.upload.id), { title: form.elements.title.value, description: form.elements.description.value, audience: form.elements.audience.value }).then(function () {
             state.saved = true; snapshot(); button.disabled = false; button.textContent = 'Details saved';

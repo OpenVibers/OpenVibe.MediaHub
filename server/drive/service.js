@@ -290,6 +290,15 @@ function createService({ s, media, identity, config, membership = null, log = co
         return clean ? store.searchFiles(s, owner, clean, opts) : Promise.resolve([]);
     };
 
+    /**
+     * The person's own live file with these bytes, so an uploader can offer Open it, Use that one or Upload again
+     * before sending them twice. The digest is 64 hex characters (any case); anything else answers null.
+     */
+    const ownFileBySha = (owner, sha) => {
+        const hex = String(sha || '').toLowerCase();
+        return /^[a-f0-9]{64}$/.test(hex) ? store.ownedBySha(s, owner, hex) : Promise.resolve(null);
+    };
+
     // ── Folders ─────────────────────────────────────────────
 
     /** A folder of this person's, or null. */
@@ -487,7 +496,7 @@ function createService({ s, media, identity, config, membership = null, log = co
     return {
         uploadAllowed, shareAllowed, usage, dayOf,
         recordFile, ownFile, ownBinnedFile, deleteFile, restoreFile, purgeFile, purgeDue, emptyBin, updateFile,
-        renameFile, moveFile, searchFiles,
+        renameFile, moveFile, searchFiles, ownFileBySha,
         listFiles, listSourceFiles, listBinned, binCount, listFolders, listShares, usageDays, shareBySlug, reportsFor,
         ownFolder, createFolder, renameFolder, deleteFolder, folderPath,
         createShare, ownShare, revokeShare,

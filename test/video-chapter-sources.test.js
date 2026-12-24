@@ -306,7 +306,11 @@ const vod = {
 
         await check('chapter Now reads: one request per URL at a time, a 404 drops the last answer, an owner edit detaches', async () => {
             const held = [];
-            const fetchHeld = (url) => new Promise((resolve) => held.push({ url: String(url), answer: (body, status = 200) => resolve(new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })) }));
+            const fetchHeld = (url) => new Promise((resolve) => {
+                const answer = (body, status = 200) => resolve(new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } }));
+                answer.raw = resolve;
+                held.push({ url: String(url), answer });
+            });
             const client = createLiveClient({ config: { video: { liveUrl: 'http://live.test' } }, fetchImpl: fetchHeld, log: { warn() {} } });
 
             // Ten viewers at once: one fresh request, ten answers.
@@ -329,6 +333,13 @@ const vod = {
             const after = client.vodMemoriesNow(77).then((v) => v, (e) => e);
             held[3].answer({ error: 'down' }, 503);
             assert.ok((await after) instanceof Error, 'a withdrawn recording does not come back from the old answer');
+            // Live busy with a named wait and nothing kept (main's #822 rule): the error carries Live's Retry-After.
+            const busy = client.vodMemoriesNow(79).then((v) => v, (e) => e);
+            held[4].answer.raw(new Response(JSON.stringify({ error: 'busy' }), { status: 503, headers: { 'content-type': 'application/json', 'retry-after': '7' } }));
+            const busyErr = await busy;
+            assert.ok(busyErr instanceof Error && busyErr.liveUnavailable, 'a busy Live with no last answer is "unavailable"');
+            assert.strictEqual(busyErr.retryAfter, 7, 'a chapter Now read keeps the wait Live named');
+            held.splice(4, 1);
 
             // An owner edit while a read is in flight: the old read neither serves the next viewer nor becomes the cache.
             const before = client.vodMemoriesNow(78);

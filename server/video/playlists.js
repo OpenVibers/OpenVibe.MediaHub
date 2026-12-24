@@ -163,13 +163,23 @@ function createPlaylists({ s, config, log = console }) {
         return { ok: true };
     }
 
-    const items = (playlistId) => s.db.many(
-        'SELECT * FROM video_playlist_items WHERE playlist_id = $1 ORDER BY position ASC, added_at ASC', [playlistId]);
+    /**
+     * The items in play order. Position decides; rows that share one (two adds at once before 12-23 both took max + 1,
+     * on the same clock tick) fall back to when they were added and then to kind and number, so the playlist page,
+     * "Play all", up next, the API and the move buttons all read one order, whatever mix of recordings, clips and
+     * uploads the playlist holds.
+     */
+    const ORDER = 'position ASC, added_at ASC, kind ASC, item_id ASC';
+    const items = (playlistId, db = s.db) => db.many(
+        `SELECT * FROM video_playlist_items WHERE playlist_id = $1 ORDER BY ${ORDER}`, [playlistId]);
+
+    /** The playlist row, locked until the transaction ends, so adds and reorders on one playlist take turns. */
+    const lockOwn = (t, owner, playlistId) => t.maybe('SELECT id FROM video_playlists WHERE id = $1 AND owner = $2 FOR UPDATE', [playlistId, owner]);
 
     const getItem = (playlistId, kind, itemId) => s.db.maybe(
         'SELECT * FROM video_playlist_items WHERE playlist_id = $1 AND kind = $2 AND item_id = $3', [playlistId, kind, itemId]);
 
-    const touch = (playlistId) => s.db.exec('UPDATE video_playlists SET updated_at = $2 WHERE id = $1', [playlistId, nowIso()]);
+    const touch = (playlistId, db = s.db) => db.exec('UPDATE video_playlists SET updated_at = $2 WHERE id = $1', [playlistId, nowIso()]);
 
     async function addItem(owner, playlistId, { kind, id }) {
         const row = await own(owner, playlistId);
@@ -177,18 +187,27 @@ function createPlaylists({ s, config, log = console }) {
         if (!KINDS.includes(kind)) return { ok: false, code: 'playlist.invalid_kind', detail: 'kind is vod, clip or upload.' };
         if (!isItemId(id)) return { ok: false, code: 'playlist.invalid_item', detail: 'item id must be a positive whole number.' };
         const itemId = Number(id);
-        const n = await s.db.value('SELECT count(*) FROM video_playlist_items WHERE playlist_id = $1', [playlistId]).then(Number);
-        if (n >= itemsMax()) return { ok: false, code: 'playlist.items_limit', detail: `A playlist holds at most ${itemsMax()} items.` };
-        const pos = await s.db.value('SELECT coalesce(max(position), -1) FROM video_playlist_items WHERE playlist_id = $1', [playlistId]).then((v) => Number(v) + 1);
+        // The count, the next position and the insert happen under the playlist's lock: two adds at once (two tabs, an
+        // app and the page) each get their own place at the end instead of sharing one, and never pass the limit.
+        let out;
         try {
-            await s.db.query('INSERT INTO video_playlist_items (playlist_id, kind, item_id, position, added_at) VALUES ($1, $2, $3, $4, $5)',
-                [playlistId, kind, itemId, pos, nowIso()]);
+            out = await s.db.tx(async (t) => {
+                if (!await lockOwn(t, owner, playlistId)) return { ok: false, code: 'playlist.not_found', detail: 'No such playlist.' };
+                const n = await t.value('SELECT count(*) FROM video_playlist_items WHERE playlist_id = $1', [playlistId]).then(Number);
+                if (n >= itemsMax()) return { ok: false, code: 'playlist.items_limit', detail: `A playlist holds at most ${itemsMax()} items.` };
+                const pos = await t.value('SELECT coalesce(max(position), -1) FROM video_playlist_items WHERE playlist_id = $1', [playlistId]).then((v) => Number(v) + 1);
+                // The row comes back from its own INSERT: read again after the commit, a remove (or the playlist's
+                // delete) landing in between would leave nothing, and the API would fail an add that went through.
+                const item = await t.one('INSERT INTO video_playlist_items (playlist_id, kind, item_id, position, added_at) VALUES ($1, $2, $3, $4, $5) RETURNING *',
+                    [playlistId, kind, itemId, pos, nowIso()]);
+                await touch(playlistId, t);
+                return { ok: true, item };
+            });
         } catch (err) {
             if (err && err.code === '23505') return { ok: false, code: 'playlist.item_duplicate', detail: 'That item is already in the playlist.' };
             throw err;
         }
-        await touch(playlistId);
-        return { ok: true, item: await getItem(playlistId, kind, itemId) };
+        return out;
     }
 
     async function removeItem(owner, playlistId, kind, id) {
@@ -215,17 +234,21 @@ function createPlaylists({ s, config, log = console }) {
         const key = (x) => `${x.kind}:${x.id}`;
         const wantKeys = new Set(wanted.map(key));
         if (wantKeys.size !== wanted.length) return { ok: false, code: 'playlist.invalid_items', detail: 'items must not repeat.' };
-        const existing = await items(playlistId);
-        if (wantKeys.size !== existing.length || existing.some((x) => !wantKeys.has(key({ kind: x.kind, id: Number(x.item_id) })))) {
-            return { ok: false, code: 'playlist.invalid_items', detail: 'items must be exactly the playlist items, in a new order.' };
-        }
-        await s.db.tx(async (t) => {
+        // Checked against the items under the same lock as the write: an add that lands meanwhile waits, then goes last.
+        const out = await s.db.tx(async (t) => {
+            if (!await lockOwn(t, owner, playlistId)) return { ok: false, code: 'playlist.not_found', detail: 'No such playlist.' };
+            const existing = await items(playlistId, t);
+            if (wantKeys.size !== existing.length || existing.some((x) => !wantKeys.has(key({ kind: x.kind, id: Number(x.item_id) })))) {
+                return { ok: false, code: 'playlist.invalid_items', detail: 'items must be exactly the playlist items, in a new order.' };
+            }
             for (const w of wanted) {
                 await t.exec('UPDATE video_playlist_items SET position = $3 WHERE playlist_id = $1 AND kind = $2 AND item_id = $4',
                     [playlistId, w.kind, w.position, w.id]);
             }
+            await touch(playlistId, t);
+            return { ok: true };
         });
-        await touch(playlistId);
+        if (!out.ok) return out;
         return { ok: true, items: await items(playlistId) };
     }
 

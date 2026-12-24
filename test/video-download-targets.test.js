@@ -104,7 +104,9 @@ assert.ok(uploads.includes("chapterSource: chaptersOwn ? 'set by the creator' : 
 
 // No audio-description track is offered that is not there.
 for (const f of ['pages.js', 'upload-routes.js', 'watch-ui.js']) {
-    const src = fs.readFileSync(path.join(root, 'server', 'video', f), 'utf8');
+    // The code, not its comments: a comment may name audio description (pages.js's sound-cue note) without offering it.
+    const src = fs.readFileSync(path.join(root, 'server', 'video', f), 'utf8')
+        .replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
     assert.ok(!/kind="descriptions"|audio description/i.test(src), `${f} offers no audio-description track`);
 }
 const player = fs.readFileSync(path.join(root, 'node_modules', 'openvibe-shared', 'player.js'), 'utf8');

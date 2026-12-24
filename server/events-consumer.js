@@ -16,11 +16,18 @@ const { TOPICS: ACCOUNT_TOPICS } = require('openvibe-sdk/account-data');
 // Beside account export and deletion: Media's ready VODs, for the recordings of OpenRestream's record-only streams
 // (server/video/uploads.js importRecording; plan 2026-10-22 §3 D1).
 const TOPICS = Object.freeze([...ACCOUNT_TOPICS, 'media.vod.ready']);
+/**
+ * The topics to hold: TOPICS, and network.ai_training.changed while Pics' (MEDIAHUB_PICS_AI_TRAINING_SIGNALS) or Video's
+ * (MEDIAHUB_AI_TRAINING_SIGNALS) AI training signals are on. Checked at each start, so a process made before this topic
+ * existed subscribes to it once either is switched on.
+ */
+const topicsFor = (config) => [...TOPICS, ...((config.pics && config.pics.aiTrainingSignals) || config.aiTrainingSignals ? ['network.ai_training.changed'] : [])];
 
 /** Create any missing subscription for TOPICS at Events (idempotent; retried in the background at boot). */
 function startSubscriptions({ config, port, secret, eventsUrl = config.events.url, fetchImpl = globalThis.fetch, log = console }) {
     if (!eventsUrl || !secret || !config.oauth.clientSecret || process.env.MEDIAHUB_EVENTS_SUBSCRIBE === '0') return null;
     const base = String(eventsUrl).replace(/\/+$/, '');
+    const topics = topicsFor(config);
     const endpoint = config.events.endpoint || `http://127.0.0.1:${port}/internal/events`;
     const tokens = serviceAuth.createTokenClient({ tokenUrl: `${config.networkInternalUrl}/oauth/token`, clientId: config.oauth.clientId, clientSecret: config.oauth.clientSecret, audience: 'openvibe.events', scope: 'events.subscription.manage', fetchImpl });
     const call = async (method, path, body) => {
@@ -32,7 +39,7 @@ function startSubscriptions({ config, port, secret, eventsUrl = config.events.ur
         const listed = await call('GET', '/api/v1/subscriptions');
         if (!listed.ok) throw new Error(`listing subscriptions: ${listed.status}`);
         const mine = (listed.body.subscriptions || []).filter((s) => s.endpoint === endpoint);
-        for (const topic of TOPICS) {
+        for (const topic of topics) {
             if (mine.some((s) => s.topic_pattern === topic)) continue;
             const r = await call('POST', '/api/v1/subscriptions', { topic_pattern: topic, endpoint, secret });
             if (!r.ok && r.status !== 409) throw new Error(`subscribing to ${topic}: ${r.status} ${r.body.code || ''}`);
@@ -49,7 +56,7 @@ function startSubscriptions({ config, port, secret, eventsUrl = config.events.ur
     }); };
     timer = setTimeout(run, delays[0]); if (timer.unref) timer.unref();
     // Graceful stop: no further attempts (they run again at the next start).
-    return { topics: TOPICS, endpoint, stop() { stopped = true; if (timer) clearTimeout(timer); timer = null; } };
+    return { topics, endpoint, stop() { stopped = true; if (timer) clearTimeout(timer); timer = null; } };
 }
 
-module.exports = { startSubscriptions, TOPICS };
+module.exports = { startSubscriptions, topicsFor, TOPICS };

@@ -72,8 +72,13 @@ async function createApp(opts = {}) {
     const identity = createIdentity({ config, fetchImpl, log });
     const membership = require('./billing/membership').createMembership({ config, fetchImpl, log });
     const drive = createService({ s, media, identity, config, membership, log });
-    // videoUploads is made below; the account consumer only calls it when an event arrives.
-    const account = createAccount({ db: s.db, config, media, log, onMediaVodReady: (vod) => videoUploads.importRecording(vod) });
+    // A Pics uploader's "Use my public posts for AI training" (server/pics/ai-training.js): off unless switched on.
+    const picsAiTraining = require('./pics/ai-training').createPicsAiTraining({ config, fetchImpl, log, now: s.now });
+    // The same switch on Video's pages about a person (server/ai-training.js); off unless switched on.
+    const aiTraining = opts.aiTraining || require('./ai-training').createAiTrainingSignals({ config, fetchImpl, log, enabled: config.aiTrainingSignals });
+    // videoUploads is made below; the account consumer only calls it when an event arrives. An AI training event goes to
+    // each reader that is on.
+    const account = createAccount({ db: s.db, config, media, log, onMediaVodReady: (vod) => videoUploads.importRecording(vod), aiTraining: require('./ai-training').eachAiTraining(picsAiTraining, aiTraining) });
     const playlists = createPlaylists({ s, config, log });
     // MediaHub's own events (server/events-outbox.js): written with the change, relayed to OpenVibe.Events.
     const eventsOutbox = require('./events-outbox').createEventsOutbox({ s, config, log, fetchImpl: opts.fetchImpl || null });
@@ -108,7 +113,7 @@ async function createApp(opts = {}) {
     const drops = createDrops({ s, media, config, uploads, log });
     const videoSearch = require('./video/search-index').createVideoSearchIndex({ s, config, videoAi, videoCuts, fetchImpl, log });
     if (sharing.onChanged) sharing.onChanged((ref) => { if (ref.kind === 'video' && videoSearch) videoSearch.kick(); });
-    const ctx = { config, s, store, keys, sso, principal, media, identity, drive, uploads, account, playlists, pics, picsDescribe, picsFindLater, eventsOutbox, videoUploads, videoAi, videoCuts, videoStudio, syncKeys, drops, videoSearch, mediaViews, fetchImpl, log, sharing };
+    const ctx = { config, s, store, keys, sso, principal, media, identity, drive, uploads, account, playlists, pics, picsDescribe, picsFindLater, picsAiTraining, eventsOutbox, videoUploads, videoAi, videoCuts, videoStudio, syncKeys, drops, videoSearch, mediaViews, fetchImpl, log, sharing, aiTraining };
     ctx.indexnow = indexnow;
 
     const app = express();
@@ -129,6 +134,9 @@ async function createApp(opts = {}) {
     ctx.limits = createCallerLimits({ config, now: opts.limitsNow || (() => Date.now()), registry: metrics.registry, log, enabled: opts.callerLimits !== false, valkey });
 
     app.use(contracts.http.middleware());
+    // Public streaming capability discovery for OpenVibe.Video (Streaming Core order step 8): anonymous metadata
+    // on the video host only, before the credentialed API and page routes.
+    require('./http/streaming-capabilities').mountPublicCapabilities(app, { config, contracts });
     const MEDIA_ORIGINS = ['https://openvibe.media', 'https://edge.openvibe.media', 'https://*.r2.cloudflarestorage.com', 'https://*.backblazeb2.com'];
     const liveOrigin = (() => { try { return new URL(config.video.livePublicUrl).origin; } catch { return 'https://openvibe.live'; } })();
     const picsOrigin = (() => { try { return new URL(config.pics.url).origin; } catch { return 'https://openvibe.pics'; } })();
