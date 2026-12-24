@@ -4,7 +4,9 @@
  * Uploads on openvibe.video (server/video/uploads.js): the pages and the part API.
  *
  *   GET  /upload                     the form (title, description, visibility, the file); public/js/video-upload.js sends it
- *   POST /api/v1/videos              start: { title, description, visibility, size, content_type, name } → { upload }
+ *   GET  /api/v1/videos/duplicate?sha256=  the person's own finished copy of these bytes → { duplicate, object }
+ *   POST /api/v1/videos              start: { title, description, visibility, size, content_type, name, sha256, keep_both }
+ *                                    → { upload }, or 409 upload.duplicate with the same { duplicate, object }
  *   PUT  /api/v1/videos/:id/parts/:n one 8 MB part, in order (application/octet-stream)
  *   POST /api/v1/videos/:id/complete close the file; Media finishes it in the background → { video: { id, url } }
  *   GET  /u/:id                      the watch page (processing: it says so and reloads itself)
@@ -23,6 +25,7 @@ const express = require('express');
 const rateLimit = require('express-rate-limit');
 const cache = require('openvibe-shared/cache-policy');
 const { sameOrigin } = require('../http/principal');
+const { ownerSubject } = require('../ai-training');
 const { html, raw, notice, askAgent } = require('../render/html');
 const { markAttr } = require('../render/name-mark');
 const { companion, momentAt, momentStrip, deleteAction, actionMenu } = require('./watch-ui');
@@ -119,13 +122,31 @@ function createUploadApi({ ctx, config }) {
         return row;
     };
 
+    // The duplicate answer Shared's OVUpload.preflight reads (object.date, object.address): the asker's own video only.
+    const duplicateWire = (row) => {
+        const url = row.watch_id ? `/watch?v=${row.watch_id}` : `/u/${row.id}`;
+        return { duplicate: true, object: { id: row.id, name: row.title, date: row.created_at, address: url, url, edit_url: studioEditUrl(row) || url } };
+    };
+    r.get('/duplicate', async (req, res) => {
+        if (!guard(req, res)) return undefined;
+        const hash = String(req.query.sha256 || '');
+        if (!/^[0-9a-f]{64}$/i.test(hash)) return problem(res, new UploadError(422, 'upload.sha256', 'The file check did not look right. Choose the video again.'));
+        const row = await up.duplicateOf(who(req).requester, hash);
+        return res.json(row ? duplicateWire(row) : { duplicate: false });
+    });
+
     r.post('/', express.json({ limit: '16kb' }), async (req, res) => {
         if (!guard(req, res)) return undefined;
         try {
             const b = req.body || {};
-            const row = await up.start(who(req), { title: b.title, description: b.description, visibility: b.visibility, audience: b.audience, size: b.size, contentType: b.content_type, name: b.name });
+            const row = await up.start(who(req), { title: b.title, description: b.description, visibility: b.visibility, audience: b.audience, size: b.size, contentType: b.content_type, name: b.name, sha256: b.sha256, keepBoth: b.keep_both === true });
             return res.status(201).json({ upload: { id: row.id, part_size: row.part_size, parts_expected: row.parts_expected } });
-        } catch (err) { return problem(res, err); }
+        } catch (err) {
+            if (err instanceof UploadError && err.code === 'upload.duplicate' && err.existing) {
+                return res.status(409).type('application/problem+json').json({ type: 'about:blank', status: 409, code: err.code, detail: err.detail, ...duplicateWire(err.existing) });
+            }
+            return problem(res, err);
+        }
     });
 
     r.get('/:id/status', async (req, res) => {
@@ -343,7 +364,7 @@ ${cuts.length ? html`<ul class="ovv-cuts">${cuts.map(cutLine)}</ul>` : ''}
 <noscript><p class="ovv-fine">Uploading needs JavaScript: a video goes up in parts so a big file and a dropped connection both work.</p></noscript>
 </form>
 <dialog class="ovv-rules" data-upload-rules-sheet aria-label="Upload rules"><h2>Before you upload</h2><p>MP4, MOV, WebM or MKV, up to ${Math.round(cfg.maxBytes / GB)} GB each and ${Math.round(cfg.quotaBytes / GB)} GB total. You may upload ${cfg.perDay} videos a day. Upload only what you made or have permission to share. Reported videos are hidden while staff review them.</p><form method="dialog"><button class="ovv-btn ovv-btn--primary">Got it</button></form></dialog>
-<p><a href="/record">Record from your camera or screen instead</a> · <a href="/me/videos">Your videos</a></p>`,
+<p class="ovv-upload-also"><a href="/record">Record from your camera or screen instead</a> · <a href="/me/videos">Your videos</a></p>`,
     }));
 
     r.get('/record', mustSignIn('/record', 'Recordings belong to your OpenVibe account: sign in to record a video.', { open: true }), async (req, res) => page(req, res, {
@@ -758,6 +779,8 @@ ${cutsOn && ownNow ? cutPanel(row, cuts, cutBusy, reel) : ''}
 </details>` : '';
         const moment = listedNow ? momentAt(chapterList, req.query.t, lines) : null;
         return page(req, res, {
+            // The uploader's AI training switch (server/ai-training.js): their row's owner, user:usr_….
+            people: [ownerSubject(row.owner)],
             index: listedNow, noindex: !listedNow,
             ...(listedNow ? {} : { cache: cache.htmlHeaders({ private: true }) }),
             title: moment ? `${moment.title} — ${row.title}` : row.title,

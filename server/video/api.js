@@ -25,6 +25,7 @@ const contracts = require('openvibe-contracts');
 const { asyncRouter } = require('../http/router');
 const { sameOrigin } = require('../http/principal');
 const { USERNAME_RE, isId, LiveRefusedError } = require('./live-client');
+const { retryAfterOf } = require('../http/media-busy');
 
 function createVideoApiRoutes(ctx) {
     const { config, playlists, principal, limits, identity, live } = ctx;
@@ -51,8 +52,16 @@ function createVideoApiRoutes(ctx) {
         if (!sameOrigin(req, config.video.url)) { problem(req, res, 403, 'request.cross_site', 'Post from openvibe.video'); return null; }
         return req.viewer.token;
     };
-    const commentError = (req, res, err) => problem(req, res, err instanceof LiveRefusedError ? err.status : 502,
-        'video.comment.unavailable', err instanceof LiveRefusedError ? err.message : 'Comments are unavailable right now');
+    const commentError = (req, res, err) => {
+        // Live said "busy, come back in N s" (a rate-limited read, or a 503 with Retry-After): 503 with that wait, so a
+        // client tries again then; never a 502 "broken", which a read Live only rate-limited is not.
+        if (err && err.liveUnavailable && err.retryAfter) {
+            res.set({ 'Retry-After': retryAfterOf({ retryAfter: err.retryAfter }), 'Cache-Control': 'no-store' });
+            return problem(req, res, 503, 'video.comment.unavailable', 'Comments are busy right now; try again shortly');
+        }
+        return problem(req, res, err instanceof LiveRefusedError ? err.status : 502,
+            'video.comment.unavailable', err instanceof LiveRefusedError ? err.message : 'Comments are unavailable right now');
+    };
 
     r.get('/comments/:kind/:id', async (req, res) => {
         const target = commentTarget(req, res);

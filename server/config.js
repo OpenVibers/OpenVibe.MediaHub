@@ -10,6 +10,8 @@ require('dotenv').config();
 const trim = (s) => String(s || '').replace(/\/+$/, '');
 const int = (v, def) => (Number.isFinite(parseInt(v, 10)) ? parseInt(v, 10) : def);
 const size = (v, def) => (Number.isFinite(Number(v)) && Number(v) >= 0 ? Math.floor(Number(v)) : def);
+// OpenVibe hosts named in a list (spaces or commas): openvibe.<word> only, lower case, each once. Anything else is dropped.
+const ovHosts = (v) => [...new Set(String(v || '').toLowerCase().split(/[\s,]+/).filter((h) => /^openvibe\.[a-z]{2,24}$/.test(h)))];
 
 // The per-person numbers of a private drive (bytes, files, uploads, shares). Every one of them comes from the
 // environment: they are the product's policy, not a constant somebody has to edit to change.
@@ -78,6 +80,10 @@ function load(env = process.env) {
             // IndexNow (server/video/indexnow.js): with a key, new watch pages are sent to search engines and the key
             // is served at https://openvibe.video/<key>.txt. Unset: off.
             indexnowKey: String(env.INDEXNOW_KEY || '').trim(),
+            // The small player across sites (openvibe-shared mini.js, plan 216): the OpenVibe sites a public video may go
+            // on to after a click there, named on the mini.js tag as data-across, and the watch pages' public videos
+            // marked data-ov-mini-public. Unset: off, nothing named and nothing marked, until the owner decides.
+            miniAcross: ovHosts(env.MEDIAHUB_VIDEO_MINI_ACROSS),
         },
 
         // Drops (server/drive/drops.js): files uploaded to openvibe.download without an account (the owner's Q10), each
@@ -145,6 +151,9 @@ function load(env = process.env) {
             // OV_VISION_INTERNAL_URL.
             findLater: env.MEDIAHUB_PICS_FIND_LATER !== 'off',
             aiPerDay: size(env.MEDIAHUB_PICS_AI_PER_DAY, 300),
+            // "Use my public posts for AI training" off on Network: noai, noimageai on that person's picture pages and
+            // files (server/pics/ai-training.js; grant media-hub network.ai_training.read). Off unless this is 1.
+            aiTrainingSignals: env.MEDIAHUB_PICS_AI_TRAINING_SIGNALS === '1',
         },
 
         // What one person may keep and do here. Media's own quotas are per tenant (this whole service is one
@@ -186,6 +195,9 @@ function load(env = process.env) {
         billingInternalUrl: trim(env.OV_BILLING_INTERNAL_URL || 'http://127.0.0.1:4600'),
         // OpenVibe.Search's owner API (server/video/search-index.js): public uploads become Search documents. Unset: off.
         search: { url: trim(env.MEDIAHUB_SEARCH_URL || ''), videoOff: env.MEDIAHUB_VIDEO_SEARCH === 'off' },
+        // A person's "Use my public posts for AI training" switch on Video's pages about them (server/ai-training.js):
+        // MEDIAHUB_AI_TRAINING_SIGNALS=on. Unset (the default): pages stay as they are and Network is never asked.
+        aiTrainingSignals: String(env.MEDIAHUB_AI_TRAINING_SIGNALS || '').trim().toLowerCase() === 'on',
         networkIssuer: trim(env.OV_NETWORK_ISSUER || networkUrl),
         // The audience this service's app, agent and service tokens carry.
         audience: env.MEDIAHUB_AUDIENCE || 'openvibe.download',

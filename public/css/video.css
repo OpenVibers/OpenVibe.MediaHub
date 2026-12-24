@@ -553,6 +553,8 @@ a.ovv-channel-name:hover { text-decoration: underline; }
 .ovv-upload { display: grid; gap: 18px; max-width: 1040px; }
 .ovv-upload-pick, .ovv-upload-details { display: grid; gap: 12px; align-content: start; min-width: 0; }
 .ovv-upload ov-progress[hidden] { display: none; }
+/* Shared's duplicate prompt sits in the picked file's three-column row: it takes the whole width. */
+[data-video-upload] .ov-upload__duplicate-actions { grid-column: 1 / -1; min-width: 0; }
 @media (min-width: 900px) {
   .ovv-upload { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 24px; align-items: start; }
   .ovv-upload-pick { position: sticky; top: calc(var(--ovnav-h, 56px) + 16px); }
@@ -663,6 +665,8 @@ a.ovv-channel-name:hover { text-decoration: underline; }
 .ovv-rec-chip input:checked + span { border-color: var(--ovv-accent, #2dd4bf); color: var(--text-primary, #e8ecf3); background: color-mix(in srgb, var(--ovv-accent, #2dd4bf) 14%, transparent); }
 .ovv-rec-chip input:focus-visible + span { outline: 2px solid var(--ovv-accent, #2dd4bf); outline-offset: 2px; }
 .ovv-rec-also { margin-top: 4px; }
+/* 12-23 (plan 75): the links under the Upload and Record forms are 44 px targets on touch and on a phone (they were 22 px). */
+@media (pointer: coarse), (max-width: 600px) { .ovv-upload-also a, .ovv-rec-also a { display: inline-flex; align-items: center; min-height: 44px; } }
 @media (max-width: 420px) { .ovv-rec-tile { min-height: 132px; padding: 14px; } .ovv-rec-tile span { font-size: .86rem; } }
 html[data-ov-motion="off"] .ovv-rec-tile { transition: none; }
 
@@ -1081,7 +1085,7 @@ html[data-ov-motion=off] .ovv-stat:hover{transform: none}
 .ovv-watch .ovv-ownerbar-who:not(.is-staff) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .ovv-watch .ovv-ownerbar-who.is-staff { display: inline-flex; align-items: center; gap: 6px; font-size: .8rem; font-weight: 700; }
 .ovv-watch .ovv-ownerbar-who i { display: grid; place-items: center; width: 20px; height: 20px; font-size: 20px; color: var(--ovv-accent); }
-.ovv-watch .ovv-ownerbar .ovv-vis-link { display: inline-flex; align-items: center; min-height: 44px; }
+.ovv-watch .ovv-ownerbar .ovv-vis-link, .ovv-watch .ovv-ownerbar .ovv-vis-static { display: inline-flex; align-items: center; min-height: 44px; }
 .ovv-watch .ovv-ownerbar .ovv-vis-badge { box-sizing: border-box; min-height: 44px; padding: 0 14px; font-size: .82rem; white-space: nowrap; }
 .ovv-watch .ovv-ownerbar-tools { display: flex; align-items: center; gap: 8px; margin-left: 0; }
 .ovv-watch .ovv-ownerbar-tools > .ovv-btn, .ovv-watch .ovv-ownerbar-tools > details > summary.ovv-btn { box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-width: 44px; min-height: 44px; padding: 0 16px; border-radius: 999px; font-size: .84rem; font-weight: 800; white-space: nowrap; cursor: pointer; transition: transform .18s ease, background .18s ease, box-shadow .18s ease; }
@@ -1112,6 +1116,17 @@ html[data-ov-motion=off] .ovv-watch .ovv-ownerbar { animation: none; }
   .ovv-watch .ovv-ownerbar-tools > .ovv-btn, .ovv-watch .ovv-ownerbar-tools > details > summary.ovv-btn { width: 44px; min-width: 44px; min-height: 44px; padding: 0; gap: 0; font-size: 0; }
   .ovv-watch .ovv-ownerbar .ovv-vis-badge { padding: 0 12px; }
 }
+
+/* Ask 37 (owner 12-20): the visibility chip opens three 44 px choices that save at once, the current one marked. On a
+   phone the panel is the shared bottom sheet; on a wider screen it opens from the chip's right edge, inside the page. */
+.ovv-vis-picks { display: grid; gap: 6px; margin: 0; }
+.ovv-vis-pick { box-sizing: border-box; display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 8px 12px; border: 1px solid var(--ovv-line); border-radius: 10px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.ovv-vis-pick:hover, .ovv-vis-pick:focus-visible { background: var(--bg-hover, #1c2a44); }
+.ovv-vis-pick[aria-pressed="true"] { border-color: var(--ovv-accent); box-shadow: inset 0 0 0 1px var(--ovv-accent); }
+.ovv-vis-pick i { display: grid; place-items: center; flex: none; width: 20px; height: 20px; font-size: 20px; color: var(--ovv-accent); }
+.ovv-vis-pick > span { display: grid; gap: 2px; min-width: 0; }
+.ovv-vis-pick small { color: var(--ovv-faint); font-size: .8rem; }
+@media (min-width: 601px) { .ovv-vis-menu .ovv-pop-panel { left: auto; right: 0; width: min(300px, calc(100vw - 32px)); } }
 
 /* A stream recorded in parts: the parts under the title, each with its length. */
 .ovv-watch .ovv-parts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 10px 0 0; }

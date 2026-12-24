@@ -90,7 +90,7 @@ function vreq(base, p, { cookie } = {}) {
         const mine = await vreq(t.base, '/v/101', { cookie: kimCookie });
         assert.strictEqual(mine.status, 200);
         assert.ok(/<div class="ovv-title-line"><div class="ovv-title-main"><span class="ovv-kind">Stream recording<\/span><h1 class="ovv-title">Kim stream<\/h1><\/div><div class="ovv-ownerbar" role="group" aria-label="Your recording">/.test(mine.text), 'the owner controls are inside the title row');
-        assert.ok(/<div class="ovv-ownerbar"[^>]*aria-label="Your recording"[\s\S]*?<a class="ovv-vis-link" href="#manage" data-ovv-open="manage" title="Change who can see it"><span class="ovv-vis-badge ovv-vis-badge--public"/.test(mine.text), 'the Public chip is a control (a link to Edit)');
+        assert.ok(/<div class="ovv-ownerbar"[^>]*aria-label="Your recording"[\s\S]*?<details class="ovv-pop ovv-vis-menu" data-ovv-menu><summary class="ovv-vis-link" title="Change who can see it"[^>]*><span class="ovv-vis-badge ovv-vis-badge--public"/.test(mine.text), 'the Public chip is a control (its own menu, Ask 37)');
         assert.ok(/class="ovv-ownerbar"[^>]*aria-label="Your recording"[\s\S]*?ovv-vis-badge--public[\s\S]*?class="ovv-btn ovv-btn--edit"[^>]*title="Edit this recording[\s\S]*?class="ovv-pop ovv-deleter"[\s\S]*?title="Delete this recording"/.test(mine.text), 'Public chip, Edit and Delete, in order');
         assert.ok((mine.text.match(/class="ovv-ownerbar(?:\s|")/g) || []).length === 1, 'one owner control group, not a second boxed row');
         const headStart = mine.text.indexOf('<div class="ovv-head">');

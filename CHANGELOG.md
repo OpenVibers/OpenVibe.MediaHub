@@ -4,6 +4,25 @@ What changed in OpenVibe.MediaHub, newest first. Each site also publishes its pa
 
 ## Unreleased
 
+- An openvibe.pics picture page has one Ask your agent chip beside Share (plan 122, openvibe-shared `kit.askAgent`). A
+  tap opens the person's agent in the Dock with "About this picture “<name>” (<type>, <size>): " waiting in its box,
+  unsent ("my picture" for its uploader). Only the name, type and size go in: no link, description, alt text,
+  uploader or date. A picture hidden by reports or taken down has no chip. On a phone the chip takes its own row under
+  Like and Share. Test: `test/pics-ask.test.js`.
+
+- OpenVibe.Pics says no to AI training for a person who turned it off (2026-12-24, behind
+  `MEDIAHUB_PICS_AI_TRAINING_SIGNALS`, off). Their picture's page, its Markdown copy, their albums and the picture's
+  files send `noai, noimageai`; the page stays `index, follow`. Grant: `media-hub` `network.ai_training.read`. Test:
+  `test/pics-ai-training.test.js`.
+
+- The drive can tell you that you already have a file (2026-12-23, plan 154: an uploader's duplicate offers the
+  person's real file, with Open it, Use that one and Upload again). `GET /api/v1/files/duplicate?sha256=` answers
+  the caller's own newest live file with those bytes, or `duplicate: false`. It never names another person's file
+  (shared with everyone or not), one in the bin, one deleted, or a file stored before Media gave a sha256, and the
+  answer carries no audience or share. A bad digest is 422 `file.hash_invalid`; a failed lookup is an error, never
+  "no duplicate". A sync key may ask for its owner. Nothing is refused: uploading again stays allowed. The upload
+  tray will use it next. No migration. Test: `test/drive-duplicate.test.js`.
+
 - Ask your agent on every file page (2026-12-22, plan 122). The owner's file page had the chip; the page a visitor
   sees for a file shared with them, a one-file share link and a drop's page (/d/<slug>, uploaded without an account; none
   while it is suspended) had none. Each now carries exactly one, and what it puts

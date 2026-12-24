@@ -17,6 +17,7 @@ const ovServe = require('openvibe-shared/serve');
 const shell = require('openvibe-shared/shell');
 const cache = require('openvibe-shared/cache-policy');
 const seo = require('openvibe-shared/seo');
+const agentLayer = require('openvibe-shared/agent-layer');
 const { isTwinPath } = require('./agent-pages');
 const { html, raw, esc, render } = require('../render/html');
 const { markAttr } = require('../render/name-mark');
@@ -47,10 +48,17 @@ const hasTwin = isTwinPath;
 
 /** o: title, description, body (html), config, path, index, noindex, viewer, private, crumbs [{label, href}], scripts [rel],
  *     player (true: the network's video player, openvibe-shared player.js/css, on video[data-ov-player]),
- *     jsonLd (structured data for the page), image (its share image, an https URL), ogType */
+ *     jsonLd (structured data for the page), image (its share image, an https URL), ogType,
+ *     train (undefined: the default; true: the person said yes; anything else: noai, noimageai) */
 function oneGraph(nodes) {
     if (!nodes || ![].concat(nodes).length) return undefined;
     return { '@context': 'https://schema.org', '@graph': [].concat(nodes).map(({ '@context': _context, ...node }) => node) };
+}
+
+/** The sites a public video may go on to (openvibe-shared mini.js data-across, plan 216): none unless config names them. */
+function miniAcrossAttr(hosts) {
+    const list = (Array.isArray(hosts) ? hosts : []).filter((h) => /^openvibe\.[a-z]{2,24}$/.test(String(h)));
+    return list.length ? ` data-across="${list.join(' ')}"` : '';
 }
 
 function renderPage(o) {
@@ -79,14 +87,17 @@ function renderPage(o) {
         seo.feedLinkTags({ rss: '/feed.xml', title: `${SITE_NAME}: newest videos (RSS)` }),
         seo.feedLinkTags({ atom: '/feed.atom', title: `${SITE_NAME}: newest videos (Atom)` }),
     ].join('\n');
-    const head = `<meta name="referrer" content="strict-origin-when-cross-origin">
+    // A "busy, try again" page (pages.js busyPage) reloads itself after Live's Retry-After; it works without JavaScript.
+    const refresh = o.refresh && Number.isSafeInteger(o.refresh.seconds) && /^\/(?!\/)/.test(String(o.refresh.url || ''))
+        ? `<meta http-equiv="refresh" content="${o.refresh.seconds};url=${esc(o.refresh.url)}">\n` : '';
+    const head = `${refresh}<meta name="referrer" content="strict-origin-when-cross-origin">
 ${appIcon.headTags({ site: 'media-hub' })}
 ${feedLinks}
 <link rel="stylesheet" href="${asset('css/app.css')}">
 <link rel="stylesheet" href="${asset('css/video.css')}">
 ${(o.styles || []).map((name) => `<link rel="stylesheet" href="${ovServe.url(name)}">`).join('\n')}
 ${(o.sharedScripts || []).map((name) => `<script src="${ovServe.url(name)}" defer></script>`).join('\n')}
-${(o.localStyles || []).map((rel) => `<link rel="stylesheet" href="${asset(rel)}">\n`).join('')}<script src="${ovServe.url('mini.js')}" defer></script>
+${(o.localStyles || []).map((rel) => `<link rel="stylesheet" href="${asset(rel)}">\n`).join('')}<script src="${ovServe.url('mini.js')}"${miniAcrossAttr(o.miniAcross)} defer></script>
 ${o.player ? `<link rel="stylesheet" href="${ovServe.url('player.css')}">\n<script src="${ovServe.url('player.js')}" defer></script>\n` : ''}${o.path === '/record' ? `<script src="${CAM_KIT_URL}" integrity="${CAM_KIT_SRI}" crossorigin="anonymous" defer></script>\n` : ''}${(o.scripts || []).map((rel) => `<script src="${asset(rel)}" defer></script>`).join('\n')}`;
     const account = signedIn
         ? html`Signed in as <strong${markAttr({ subject: viewer.subject, username: viewer.username })}>${viewer.displayName || viewer.username || 'you'}</strong> · <a href="/auth/logout?next=${encodeURIComponent(pathNow)}">Sign out</a>`
@@ -107,6 +118,9 @@ ${render(o.body)}
         description: o.description || `${SITE_NAME} — ${TAGLINE}`,
         canonical,
         robots: o.noindex ? 'noindex' : (o.index ? 'index, follow' : 'noindex, nofollow'),
+        // The person this page is about turned AI training off, or could not be read (server/ai-training.js): noai,
+        // noimageai join the robots meta. Only a page that was asked passes it; undefined keeps the default.
+        ...(o.train !== undefined ? { train: o.train === true } : {}),
         ...(jsonLdNodes ? { jsonLd: oneGraph(jsonLdNodes) } : {}),
         ...(o.image ? { image: o.image, imageAlt: title } : {}),
         ...(o.ogType ? { type: o.ogType } : {}),
@@ -159,6 +173,8 @@ const GUEST_HTML = 'public, max-age=0, must-revalidate';
 function send(res, status, o) {
     if (!res.get('Cache-Control')) res.set('Cache-Control', o.cache || (o.private ? cache.htmlHeaders({ private: true }) : GUEST_HTML));
     res.set('Vary', 'Host');
+    // The same no as the robots meta, in the header (after the route's own X-Robots-Tag, which stays).
+    if (o.train !== undefined && o.train !== true) agentLayer.noTraining(res);
     // A page with a twin names it in the Link header, the same way the twin names the page. Use the page's own
     // canonical (a /watch?v=<id> page and its ?t= moment carry their query), not just the URL path.
     if (hasTwin(o.path)) {

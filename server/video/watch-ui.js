@@ -119,7 +119,7 @@ function actionMenu({ icon, label, title = null, body, cls = '', iconOnly = fals
 /** The owner's Delete in the action row: one tap opens the question, one more deletes (the route checks confirm=1). */
 function deleteAction({ action, what }) {
     return actionMenu({ icon: 'trash', label: 'Delete', title: `Delete this ${what}`, cls: 'ovv-deleter', body: html`<p class="ovv-pop-title"><i class="ovg-fill" data-ov-icon="trash" aria-hidden="true"></i> Delete this ${what}?</p>
-<p class="ovv-fine">It goes for good: nobody can watch it again, and it cannot be brought back.</p>
+<p class="ovv-fine">Nobody can watch it again. You can't undo this.</p>
 <form method="post" action="${action}/delete"><input type="hidden" name="confirm" value="1"><button class="ovv-btn ovv-btn--danger" type="submit"><i class="ovg-fill" data-ov-icon="trash" aria-hidden="true"></i> Delete for good</button></form>` });
 }
 

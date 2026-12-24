@@ -10,6 +10,8 @@ module.exports = {
     home: 'https://openvibe.pics',
     site: 'openvibe.pics',
     openapi: '/openapi.json',
+    // No /.well-known/search here (the host routes none to the agent layer): openvibe-shared names it unless told not to.
+    search: false,
     policy: {
         auth: ['none', 'Network OIDC'],
     },
