@@ -32,7 +32,7 @@ const { asyncRouter } = require('../http/router');
 const { sameOrigin } = require('../http/principal');
 const { boundaryOf, readFormData } = require('../http/form-upload');
 const { formatBytes } = require('../drive/rules');
-const { html, raw, esc, notice, time, shareButton } = require('../render/html');
+const { html, raw, esc, notice, time, shareButton, askAgent } = require('../render/html');
 const labelsUi = require('../render/labels-ui');
 const { ACCESS_COOKIE, REFRESH_COOKIE } = require('../auth/sso');
 const { send, assetVersion, SITE_NAME, NAV_LINKS } = require('./layout');
@@ -73,6 +73,17 @@ const FILE_CACHE = 'public, max-age=600, s-maxage=60';
 /** Only Everyone and link pictures may sit in a shared cache; anything narrower is private to each answer. */
 const cacheFor = (row) => (row.state === 'active' && (row.audience === 'public' || row.audience === 'link' || row.audience === undefined) ? FILE_CACHE : 'private, no-store');
 const KIND = { jpg: 'JPEG', png: 'PNG', gif: 'GIF', webp: 'WebP', avif: 'AVIF' };
+
+/**
+ * The Ask your agent chip's words for a picture page (plan 122): its name, type and size only. No link, slug,
+ * description, alt text, AI caption, tags, album, uploader or date goes in, so the unsent question in the Dock says
+ * no more than the person can read in the line under the picture.
+ */
+function pictureAsk(row, mine) {
+    const name = String(row.title || '').trim();
+    const type = KIND[row.ext] || String(row.ext || '').toUpperCase() || 'Picture';
+    return `About ${mine ? 'my' : 'this'} picture${name ? ` “${name}”` : ''} (${type}, ${formatBytes(row.bytes)}): `;
+}
 
 const { DESCRIPTION } = require('./summary');
 
@@ -542,7 +553,7 @@ ${(() => {
     const who = row.author_name || 'OpenVibe member';
     const share = raw(shareButton({ url: L.page, title, text: row.description || `${title}: a picture on ${SITE_NAME}.`, image: L.direct, kind: 'picture', id: row.id }));
     return html`<div class="ovp-pic-bar">${pub ? html`<div class="ovp-pic-who"><span class="ovp-pic-av" aria-hidden="true">${who.trim().charAt(0).toUpperCase() || 'O'}</span><span class="ovp-pic-who-txt"><b>${who}</b><small${ownerViews ? html` data-ov-view-count data-ov-views="${shownViews}" data-ov-views-real='${JSON.stringify(ownerViews)}'` : ''}>${shownViews} ${shownViews === 1 ? 'view' : 'views'}</small></span></div>` : ''}
-<div class="ovp-pic-acts">${pub ? html`<button type="button" class="ovk-btn ovk-btn--quiet ovp-like" data-like="${row.slug}" aria-pressed="false">${glyph('heart', 18)}<span data-like-word>Like</span><span class="ovp-like-n" data-like-count>${n.likes}</span></button>` : ''}${share}</div></div>
+<div class="ovp-pic-acts">${pub ? html`<button type="button" class="ovk-btn ovk-btn--quiet ovp-like" data-like="${row.slug}" aria-pressed="false">${glyph('heart', 18)}<span data-like-word>Like</span><span class="ovp-like-n" data-like-count>${n.likes}</span></button>` : ''}${share}${hidden ? '' : raw(askAgent({ text: pictureAsk(row, owner), small: false }))}</div></div>
 ${pub ? html`<p class="ovp-pic-status" role="status" data-like-status></p>` : ''}
 ${!hidden ? html`<nav class="ovp-pic-make" aria-label="Make something with this picture"><a class="ovk-btn ovk-btn--quiet" href="https://openvibe.studio/image-tools?picture=${row.slug}">${glyph('spark', 17)}<span>Edit with AI</span></a><a class="ovk-btn ovk-btn--quiet" href="https://openvibe.meme/make?picture=${row.slug}">${glyph('laugh', 17)}<span>Make a meme</span></a><a class="ovk-btn ovk-btn--quiet" href="https://openvibe.cam/">${glyph('camera', 17)}<span>Take a photo</span></a></nav>` : ''}`;
 })()}
