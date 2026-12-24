@@ -1105,6 +1105,10 @@ html[data-ov-motion=off] .ovv-stat:hover{transform: none}
 .ovv-watch .ovv-ownerbar-tools > .ovv-btn:active, .ovv-watch .ovv-ownerbar-tools > details > summary.ovv-btn:active { transform: scale(.97); }
 @keyframes ovv-ownerbar-in { from { opacity: 0; transform: translateY(calc(6px * var(--ov-move, 1))); } }
 html[data-ov-motion=off] .ovv-watch .ovv-ownerbar { animation: none; }
+/* Pin to profile (plan 196): hidden until Network says it may be pinned; pressed, it wears the accent. */
+.ovv-watch .ovv-ownerbar-tools > .ovv-pin[hidden] { display: none; }
+.ovv-watch .ovv-ownerbar .ovv-pin i { color: var(--ovv-accent); }
+.ovv-watch .ovv-ownerbar .ovv-pin.is-on { border-color: var(--ovv-accent); background: color-mix(in srgb, var(--ovv-accent) 14%, transparent); }
 /* V3 (owner phone notes, 12-20): on a phone the owner actions are one small compact group on the title row —
    the visibility chip and two 44 px icon buttons — not a block that stretches edge to edge. "Your recording"
    stays for screen readers; a staff bar keeps whose it is on screen. The words stay in the DOM, only their size
