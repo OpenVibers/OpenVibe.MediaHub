@@ -20,7 +20,8 @@
  * client-credentials token for audience openvibe.network with Network's grant network.ai_training.read (OAuth client
  * media-hub). Without OV_OAUTH_CLIENT_SECRET, or while Network does not answer, everybody it does not know is off.
  *
- * `kept` holds what the last finished read said per person; a page says yes only when it said yes. An event that
+ * `kept` holds what the last finished read said per person; a page says yes only when it said yes and the reader's
+ * newest answer (shared with /llms-full.txt and the events) is still on. An event that
  * changed something drops the person's kept answer at once (so an "off" wins on the next page) and asks the reader
  * again, so an "on" is believed only once the reader itself answers it. A read that was on its way when the event
  * came reads the reader's newest answer only after Network replied, so it cannot bring the older one back.
@@ -38,7 +39,7 @@ const enabledIn = (env) => String((env || {}).MEDIAHUB_AI_TRAINING_SIGNALS || ''
 function createAiTrainingSignals({ config, fetchImpl = globalThis.fetch, log = console, enabled = false, reader: given = null, now } = {}) {
     let reader = given;
     const kept = new Map();      // subject → boolean, oldest first
-    const reading = new Set();   // subjects with a read on its way
+    const reading = new Map();   // subject → its read on its way
 
     function getReader() {
         if (reader) return reader;
@@ -64,12 +65,26 @@ function createAiTrainingSignals({ config, fetchImpl = globalThis.fetch, log = c
     /** Ask the reader behind the page (it calls Network only when it has to); one read per person at a time. */
     function refresh(subject) {
         if (reading.has(subject)) return;
-        reading.add(subject);
-        Promise.resolve().then(() => getReader().allowed(subject)).then((on) => {
+        const read = Promise.resolve().then(() => getReader().allowed(subject)).then((on) => {
             kept.delete(subject);
             kept.set(subject, on === true);
             while (kept.size > MAX_KEPT) kept.delete(kept.keys().next().value);
         }, () => { kept.delete(subject); }).finally(() => reading.delete(subject));
+        reading.set(subject, read);
+    }
+
+    /** Resolves once the reads behind the pages that are on their way now are done (tests wait on it, not a clock). */
+    const idle = () => Promise.all([...reading.values()]).then(() => undefined);
+
+    /**
+     * A kept "yes" counts only while the reader's newest answer for the person is still on: the reader is shared with
+     * /llms-full.txt and the events, so a "no" it learned anywhere (a feed refresh, then a same-revision event that is
+     * 'stale') wins on the next page at once. A reader that no longer knows the person: no.
+     */
+    function newestOn(subject) {
+        if (kept.get(subject) !== true) return false;
+        const had = getReader().known(subject);
+        return !!had && had.useForTraining === true;
     }
 
     function trainNow(subjects) {
@@ -77,7 +92,7 @@ function createAiTrainingSignals({ config, fetchImpl = globalThis.fetch, log = c
         const list = [].concat(subjects);
         if (!list.length || !list.every((s) => typeof s === 'string' && SUBJECT_RE.test(s))) return false;
         for (const subject of list) refresh(subject);
-        return list.every((subject) => kept.get(subject) === true);
+        return list.every((subject) => newestOn(subject));
     }
 
     /**
@@ -88,7 +103,11 @@ function createAiTrainingSignals({ config, fetchImpl = globalThis.fetch, log = c
     async function trainable(subjects) {
         const list = [...new Set([].concat(subjects).filter((s) => typeof s === 'string' && SUBJECT_RE.test(s)))];
         if (!enabled || !list.length) return new Set();
-        try { return new Set(await getReader().filter(list, { refresh: true })); } catch { return new Set(); }
+        let yes;
+        try { yes = new Set(await getReader().filter(list, { refresh: true })); } catch { return new Set(); }
+        // The pages share what the feed just learned: a person it left out loses a kept "yes" now.
+        for (const subject of list) if (!yes.has(subject)) kept.delete(subject);
+        return yes;
     }
 
     /** → 'applied' | 'stale' | 'invalid' | 'ignored:off' */
@@ -100,7 +119,7 @@ function createAiTrainingSignals({ config, fetchImpl = globalThis.fetch, log = c
         return out;
     }
 
-    return { enabled, trainNow, trainable, onEvent };
+    return { enabled, trainNow, trainable, onEvent, idle };
 }
 
 /** A video upload's owner column (`user:usr_…`) → its Network subject, or null. */

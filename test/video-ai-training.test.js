@@ -31,11 +31,16 @@ function startLive(subjects) {
         // Nobody on Network has this name, and Live sent no id: the owner cannot be found.
         [706, { ...long, id: 706, stream_id: 96, title: 'Ghost streams', username: 'ghost', display_name: 'Ghost' }],
         [705, { ...long, id: 705, stream_id: 95, title: 'Ola streams', username: 'ola', display_name: 'Ola', creator_subject_id: subjects.ola }],
+        [707, { ...long, id: 707, stream_id: 97, title: 'Pia streams', username: 'pia', display_name: 'Pia', creator_subject_id: subjects.pia }],
     ]);
     const clip = { duration_seconds: 30, created_at: '2026-12-01T11:00:00.000Z', visibility: 'public', status: 'ready', file_url: 'https://openvibe.media/c/x.mp4', playback_url: 'https://openvibe.media/c/x.mp4' };
     const clipsNow = () => new Map([
         [801, { ...clip, id: 801, stream_id: 91, title: 'Sam cut Kim', username: 'sam', source_streamer_username: 'kim', creator_subject_id: subjects.sam, channel_subject_id: subjects.kim }],
         [802, { ...clip, id: 802, stream_id: 92, title: 'Sam cut Sam', username: 'sam', creator_subject_id: subjects.sam }],
+        // Cut from a recording, with no source_streamer_username: the streamer is the channel subject / the recording's owner.
+        [803, { ...clip, id: 803, stream_id: 91, vod_id: 701, start_time: 60, end_time: 90, title: 'Sam cut Kim unnamed', username: 'sam', creator_subject_id: subjects.sam, channel_subject_id: subjects.kim }],
+        [804, { ...clip, id: 804, stream_id: 96, vod_id: 706, start_time: 60, end_time: 90, title: 'Sam cut Ghost', username: 'sam', creator_subject_id: subjects.sam }],
+        [805, { ...clip, id: 805, stream_id: 92, vod_id: 702, start_time: 60, end_time: 90, title: 'Sam recut Sam', username: 'sam', creator_subject_id: subjects.sam }],
     ]);
     const server = http.createServer((req, res) => {
         const url = new URL(req.url, 'http://127.0.0.1');
@@ -183,6 +188,18 @@ function assertTwinNo(r, what) {
             assertYes(await vget(t, '/c/802'), 'sam\'s clip of sam\'s stream');
         });
 
+        await check('a clip of a recording with no streamer name: the channel subject and the recording\'s owner still count', async () => {
+            const idle = () => t.ctx.aiTraining.idle();
+            await vget(t, '/c/803'); await idle();
+            assertNo(await vget(t, '/c/803'), 'sam\'s clip of kim\'s recording, no source_streamer_username');
+            assertTwinNo(await vget(t, '/c/803.md'), 'its twin');
+            await vget(t, '/c/804'); await idle();
+            assertNo(await vget(t, '/c/804'), 'a clip of a recording whose owner cannot be found');
+            assertTwinNo(await vget(t, '/c/804.md'), 'its twin');
+            await vget(t, '/c/805'); await idle();
+            assertYes(await vget(t, '/c/805'), 'sam\'s clip of sam\'s own recording');
+        });
+
         await check('an upload follows its uploader', async () => {
             await vget(t, '/u/vup_01J0000000000000000000000K'); await settle();
             assertNo(await vget(t, '/u/vup_01J0000000000000000000000K'), 'kim\'s upload');
@@ -269,6 +286,21 @@ function assertTwinNo(r, what) {
             await settle();
             assertNo(await vget(t, '/v/705'), 'ola stays off');
             assertTwinNo(await vget(t, '/v/705.md'), 'ola\'s twin');
+        });
+
+        await check('a feed refresh learns a "no", then the same revision as an event: the page says no at once', async () => {
+            const pia = t.network.addUser('pia');
+            people.pia = pia.subject;
+            st.use.set(pia.subject, true); st.revision.set(pia.subject, 1);
+            await vget(t, '/v/707'); await t.ctx.aiTraining.idle();
+            assertYes(await vget(t, '/v/707'), 'pia, read on');
+            // Pia turns off; the feed asks Network right then and leaves her out.
+            st.use.set(pia.subject, false); st.revision.set(pia.subject, 2);
+            assert.ok(!(await vget(t, '/llms-full.txt')).text.includes('Pia streams'), 'the feed leaves pia out');
+            // The event for that change comes after: the reader already holds revision 2, so it is stale.
+            assert.strictEqual((await deliver({ subject_id: pia.subject, use_for_training: false, revision: 2 })).json().outcome, 'stale');
+            assertNo(await vget(t, '/v/707'), 'pia\'s recording after the feed and the stale event');
+            assertTwinNo(await vget(t, '/v/707.md'), 'its twin');
         });
 
         await check('/llms-full.txt leaves out a recording or clip of a person who said no, asked again right then', async () => {

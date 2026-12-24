@@ -2544,12 +2544,17 @@ ${more || ''}
         if (moment && identityChanged) moment = momentAt(clipChapters, req.query.t, segs);
         const side = companion({ kind: 'clip', id, watchId: clip.watch_id || null, chat: null, chapters: clipChapters, transcript: segs, long: false, downloads: !cutting && downloadsOk });
         // Whose AI training switch counts: the clip's maker and, for a clip of someone's stream, that streamer. Read from
-        // the final clip; a name looked up for an earlier copy counts only while it is still the clip's name.
+        // the final clip; a name looked up for an earlier copy counts only while it is still the clip's name. The streamer
+        // counts whenever the clip names a channel or a source recording, by its channel subject and the recording's
+        // owner, each on its own, never only by the streamer's name. A streamer who cannot be found is null: no training.
         const maker = knownSubject(clip.creator_subject_id) || (sameName(creatorSubjectName, clip.username) ? creatorSubject : null);
-        const streamer = clip.source_streamer_username
-            ? knownSubject(clip.channel_subject_id) || (sameName(clip.source_streamer_username, clip.username) ? maker : null) : undefined;
+        const hasStreamer = Boolean(clip.source_streamer_username || clip.channel_subject_id || clip.vod_id);
+        const sourceOwner = finalSource ? knownSubject(finalSource.creator_subject_id) : null;
+        const streamerName = clip.source_streamer_username || (finalSource && finalSource.username) || null;
+        const streamers = [...new Set([knownSubject(clip.channel_subject_id), sourceOwner].filter(Boolean))];
+        if (hasStreamer && !streamers.length) streamers.push(streamerName && sameName(streamerName, clip.username) ? maker : null);
         return page(req, res, {
-            people: streamer === undefined ? [maker] : [maker, streamer],
+            people: hasStreamer ? [maker, ...streamers] : [maker],
             index: !finalUnlisted && !ownOnly && !aiClip,
             noindex: finalUnlisted || ownOnly || aiClip,
             ...(ownOnly || finalUnlisted ? { cache: cache.htmlHeaders({ private: true }) } : {}),
