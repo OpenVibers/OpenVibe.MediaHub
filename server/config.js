@@ -74,6 +74,9 @@ function load(env = process.env) {
             // "Edit" action that only previews a video is a promise the page does not keep.
             studioUrl: trim(env.MEDIAHUB_STUDIO_URL || 'https://openvibe.studio'),
             studioVideoEdit: env.MEDIAHUB_STUDIO_VIDEO_EDIT !== 'off',
+            // Pin to profile (plan 196, server/video/profile-pin.js): the owner's button that pins a public video or clip
+            // as the featured item on their openvibe.network page, through Network's own setting. Off unless =1.
+            profilePin: env.MEDIAHUB_VIDEO_PROFILE_PIN === '1',
             // Playlists (step C): the per-person caps the pages and the API enforce together.
             playlistsMax: size(env.MEDIAHUB_VIDEO_PLAYLISTS_MAX, 100),
             playlistItemsMax: size(env.MEDIAHUB_VIDEO_PLAYLIST_ITEMS_MAX, 500),
