@@ -665,6 +665,8 @@ a.ovv-channel-name:hover { text-decoration: underline; }
 .ovv-rec-chip input:checked + span { border-color: var(--ovv-accent, #2dd4bf); color: var(--text-primary, #e8ecf3); background: color-mix(in srgb, var(--ovv-accent, #2dd4bf) 14%, transparent); }
 .ovv-rec-chip input:focus-visible + span { outline: 2px solid var(--ovv-accent, #2dd4bf); outline-offset: 2px; }
 .ovv-rec-also { margin-top: 4px; }
+/* 12-23 (plan 75): the links under the Upload and Record forms are 44 px targets on touch and on a phone (they were 22 px). */
+@media (pointer: coarse), (max-width: 600px) { .ovv-upload-also a, .ovv-rec-also a { display: inline-flex; align-items: center; min-height: 44px; } }
 @media (max-width: 420px) { .ovv-rec-tile { min-height: 132px; padding: 14px; } .ovv-rec-tile span { font-size: .86rem; } }
 html[data-ov-motion="off"] .ovv-rec-tile { transition: none; }
 
