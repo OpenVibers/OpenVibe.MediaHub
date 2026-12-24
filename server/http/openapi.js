@@ -103,6 +103,14 @@ route('post', '/files', {
     } }),
     responses: { 201: json('The upload session and what is still missing', { type: 'object', properties: { upload: { type: 'object' }, note: str() } }), ...errors() },
 });
+route('get', '/files/duplicate', {
+    operationId: 'findDuplicateFile', summary: 'Your own file with the same bytes, if you have one', tags: ['files'], security: PERSON,
+    description: 'Ask before uploading: send the SHA-256 of the file. The answer names only your own live file (newest first), never a file of somebody else\'s, one in the bin or one deleted, and says nothing about who it is shared with. A sync key may ask for its owner. Uploading again is always allowed.',
+    parameters: [query('sha256', str({ pattern: '^[A-Fa-f0-9]{64}$' }), 'The SHA-256 of the file, 64 hex characters')],
+    responses: { 200: json('Whether you already have it, and which file', { type: 'object', properties: {
+        duplicate: { type: 'boolean' }, file: ref('File'), links: { type: 'object', properties: { page: str() } },
+    } }), ...errors([401, 403, 422, 429]) },
+});
 route('get', '/files/{id}', {
     operationId: 'getFile', summary: 'One of your files and its share links', tags: ['files'], security: PERSON,
     parameters: [path('id', str())],
