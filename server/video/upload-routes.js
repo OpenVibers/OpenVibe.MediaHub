@@ -25,6 +25,7 @@ const express = require('express');
 const rateLimit = require('express-rate-limit');
 const cache = require('openvibe-shared/cache-policy');
 const { sameOrigin } = require('../http/principal');
+const { ownerSubject } = require('../ai-training');
 const { html, raw, notice, askAgent } = require('../render/html');
 const { markAttr } = require('../render/name-mark');
 const { companion, momentAt, momentStrip, deleteAction, actionMenu } = require('./watch-ui');
@@ -778,6 +779,8 @@ ${cutsOn && ownNow ? cutPanel(row, cuts, cutBusy, reel) : ''}
 </details>` : '';
         const moment = listedNow ? momentAt(chapterList, req.query.t, lines) : null;
         return page(req, res, {
+            // The uploader's AI training switch (server/ai-training.js): their row's owner, user:usr_….
+            people: [ownerSubject(row.owner)],
             index: listedNow, noindex: !listedNow,
             ...(listedNow ? {} : { cache: cache.htmlHeaders({ private: true }) }),
             title: moment ? `${moment.title} — ${row.title}` : row.title,

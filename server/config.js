@@ -189,6 +189,9 @@ function load(env = process.env) {
         billingInternalUrl: trim(env.OV_BILLING_INTERNAL_URL || 'http://127.0.0.1:4600'),
         // OpenVibe.Search's owner API (server/video/search-index.js): public uploads become Search documents. Unset: off.
         search: { url: trim(env.MEDIAHUB_SEARCH_URL || ''), videoOff: env.MEDIAHUB_VIDEO_SEARCH === 'off' },
+        // A person's "Use my public posts for AI training" switch on Video's pages about them (server/ai-training.js):
+        // MEDIAHUB_AI_TRAINING_SIGNALS=on. Unset (the default): pages stay as they are and Network is never asked.
+        aiTrainingSignals: String(env.MEDIAHUB_AI_TRAINING_SIGNALS || '').trim().toLowerCase() === 'on',
         networkIssuer: trim(env.OV_NETWORK_ISSUER || networkUrl),
         // The audience this service's app, agent and service tokens carry.
         audience: env.MEDIAHUB_AUDIENCE || 'openvibe.download',
