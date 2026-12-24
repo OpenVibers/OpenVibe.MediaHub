@@ -81,10 +81,13 @@
         return request('/api/v1/videos/duplicate?sha256=' + encodeURIComponent(hash)).then(function (out) { return out && out.duplicate ? out : null; });
     }
     /** Shared's duplicate prompt on the picked file's row: Open it, Use that one (edit), Upload again (keep both). */
-    function check(file, find) {
+    function check(file, find, known) {
         if (!kit.preflight || !state.row) return Promise.resolve(null);
         say('Checking your videos…');
-        return kit.preflight(file, find, state.row, {
+        // A copy already known (the server's 409) is shown without hashing the file again: Shared's sha256 skips files
+        // it measures as slower to hash than to send, so a second hash of the same file can come back empty, and the
+        // person would get only "failed" and a Retry into the same 409. An empty slice hashes at once; find answers.
+        return kit.preflight(known ? file.slice(0, 0, file.type) : file, find, state.row, {
             onDuplicate: function () { if (file === state.file) { meterEl.hidden = true; say('You already uploaded this video. Open it, use that one, or upload it again.'); } },
             onUse: function (existing) { if (file === state.file) window.location.assign(existing.edit_url || existing.url); },
             onAgain: function () { if (file === state.file && !state.cancelled) { state.keepBoth = true; meterEl.hidden = false; start(); } }
@@ -114,7 +117,7 @@
             if (state.starting === file) state.starting = null;
             if (file !== state.file || state.cancelled) return;
             if (err.status === 409 && err.body && err.body.duplicate) {
-                check(file, function () { return Promise.resolve(err.body); }).then(function (shown) { if (!shown) fail(err); }, function () { fail(err); });
+                check(file, function () { return Promise.resolve(err.body); }, true).then(function (shown) { if (!shown) fail(err); }, function () { fail(err); });
                 return;
             }
             fail(err);

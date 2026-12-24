@@ -5,7 +5,8 @@
  *   - the picked file is hashed and looked up before anything starts; the owner's copy shows Open it / Use that one /
  *     Upload again on the file's row, and nothing is uploaded;
  *   - Upload again (pressed twice) starts once, with keep_both and the hash; Use that one opens the copy to edit;
- *   - a lookup that fails is not "no copy": the start sends the hash, and the server's 409 shows the same prompt;
+ *   - a lookup that fails is not "no copy": the start sends the hash, and the server's 409 shows the same prompt,
+ *     without hashing the file a second time (that hash can be skipped on a slower run);
  *   - a file removed while it is checked never starts; Retry after a failed start starts again.
  *
  *   node test/video-upload-duplicate-page.test.js
@@ -41,7 +42,7 @@ const button = (row, text) => all(row).find((n) => n.tagName === 'BUTTON' && n.t
 const settle = async () => { for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 10)); };
 
 /** One page load. `answer(method, path, body)` returns { status, body } or throws (a dropped connection). */
-function page(answer) {
+function page(answer, { clock = performance } = {}) {
     const calls = [], puts = [], assigned = [];
     const status = el('p'), submit = el('button'), meterEl = el('ov-progress'), pickerRoot = el('div'), rules = el('button');
     submit.getAttribute = () => 'Save title and sharing';
@@ -51,7 +52,7 @@ function page(answer) {
         addEventListener(type, fn) { form.on[type] = fn; },
     };
     const sandbox = {
-        console, setTimeout, clearTimeout, setInterval, clearInterval, crypto: globalThis.crypto, performance, navigator: { onLine: true },
+        console, setTimeout, clearTimeout, setInterval, clearInterval, crypto: globalThis.crypto, performance: clock, navigator: { onLine: true },
         CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init && init.detail; } },
         location: { assign(url) { assigned.push(url); } },
         addEventListener() {},
@@ -150,6 +151,29 @@ function server(over) {
     assert.strictEqual(p.starts()[0].body.keep_both, undefined);
     assert.ok(button(p.row, 'Upload again'), 'the 409 shows the same prompt');
     assert.deepStrictEqual(p.puts, [], 'nothing uploaded');
+
+    // The 409 already carries the copy: the prompt must not depend on hashing the file a second time. Shared's sha256
+    // skips the hash when it measures hashing as slower than sending, so a device that is slower the second time (a
+    // background tab, a busy CPU: the clock moves on 10 s during the sample) used to get no prompt, only "failed",
+    // and every Retry sent the same start into the same 409, with no way to Upload again.
+    let slow = false, now = 0;
+    const clock = { now: () => (now += slow ? 10000 : 1) };
+    p = page(server((method, url, body) => {
+        if (url.startsWith('/api/v1/videos/duplicate')) { slow = true; throw new TypeError('Failed to fetch'); }
+        if (method === 'POST' && url === '/api/v1/videos' && !body.keep_both) return { status: 409, body: { code: 'upload.duplicate', detail: 'You already uploaded this video.', ...COPY } };
+        return null;
+    }), { clock });
+    p.choose();
+    await settle();
+    assert.strictEqual(p.starts().length, 1);
+    assert.strictEqual(p.starts()[0].body.sha256, HASH, 'the first hash went with the start');
+    assert.ok(button(p.row, 'Upload again'), 'the 409 shows the prompt without hashing again');
+    assert.ok(!p.updates.some((u) => u.state === 'failed'), 'a copy is a choice, not a failure');
+    button(p.row, 'Upload again').click();
+    await settle();
+    assert.strictEqual(p.starts().length, 2);
+    assert.strictEqual(p.starts()[1].body.keep_both, true, 'Upload again keeps both');
+    assert.strictEqual(p.puts.length, 1, 'and the bytes go up');
 
     // No copy: it starts with the hash at once.
     p = page(server());
