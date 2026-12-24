@@ -82,6 +82,52 @@
         } catch { return src; }
     }
 
+    // Plan-dvr §1/§4: Share at this moment copies a wall-clock ?t=<ISO> link when the page carries the verified
+    // copy-time map (M71's "mediaFromMs:mediaToMs:wallBaseMs[, …]" triples); outside every bounded range or with
+    // no map (uploads, unknown stream start) it keeps the plain elapsed-seconds link, never inventing a 1970 time.
+    function parseTimeMap(raw) {
+        if (typeof raw !== 'string' || !raw.trim()) return [];
+        const out = [];
+        for (const seg of raw.split(',')) {
+            const parts = seg.split(':').map(Number);
+            if (parts.length === 3 && parts.every(Number.isFinite)) out.push(parts);
+        }
+        return out;
+    }
+    function wallClockAt(raw, elapsedMs) {
+        const ms = Number(elapsedMs);
+        if (!Number.isFinite(ms)) return null;
+        const seg = parseTimeMap(raw).find((pr) => pr[0] <= ms && (pr[1] < 0 || ms < pr[1]));
+        if (!seg) return null;
+        const wall = new Date(seg[2] + (ms - seg[0]));
+        return Number.isFinite(wall.getTime()) ? wall.toISOString() : null;
+    }
+    function shareMomentUrl(href, elapsedMs, mapRaw) {
+        let u;
+        try { u = new URL(String(href)); } catch { return null; }
+        const iso = wallClockAt(mapRaw, elapsedMs);
+        if (iso) {
+            u.searchParams.set('t', iso);
+            // Keep the ISO colons readable in the copied link (?t=2026-12-17T07:40:12Z), as plan-dvr §1 writes it.
+            u.search = u.search.replace(/%3A/gi, ':');
+        } else {
+            u.searchParams.set('t', String(Math.round((Number(elapsedMs) || 0) / 1000)));
+        }
+        u.hash = '';
+        return u.toString();
+    }
+    // The map rides the More menu's Copy link at time button (pages.js watchMore). It is read when Share is pressed,
+    // never at mount: whatever that lookup returns (no button on uploads, a node without attributes) means "no map",
+    // so the share helper can never stop the timeline -- and the storyboard gates it carries -- from mounting.
+    function copyTimeMapOf(doc) {
+        try {
+            const el = doc && typeof doc.querySelector === 'function' ? doc.querySelector('[data-ovv-copy-time-map]') : null;
+            const raw = el && typeof el.getAttribute === 'function' ? el.getAttribute('data-ovv-copy-time-map') : '';
+            return typeof raw === 'string' ? raw : '';
+        } catch { return ''; }
+    }
+    if (typeof window !== 'undefined') window.OpenVibeVideoTimeline = { parseTimeMap, wallClockAt, shareMomentUrl, copyTimeMapOf };
+
     function playerControls(video) {
         const player = video.closest('.ov-player');
         const basic = player && player.querySelector('.ov-player-bar > .ov-player-scrub');
@@ -317,12 +363,7 @@
                     ...(bcMatch ? { broadcastId: decodeURIComponent(bcMatch[1]) } : {}),
                     timeline: timelineObj(durationMs),
                     ...(hasT ? { position: (video.currentTime || 0) * 1000 } : {}),
-                    shareUrl: (atMs) => {
-                        const u = new URL(location.href);
-                        u.searchParams.set('t', String(Math.round(atMs / 1000)));
-                        u.hash = '';
-                        return u.toString();
-                    },
+                    shareUrl: (atMs) => shareMomentUrl(location.href, atMs, copyTimeMapOf(document)) || location.href,
                     onGapChange: (gap) => { currentGap = gap; ensureOverlay(); paintOverlay(); },
                     onAction: (action, atMs, extra) => {
                         if (action === 'catchup') video.playbackRate = extra ? 1.1 : 1;
