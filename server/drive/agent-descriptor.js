@@ -11,6 +11,8 @@ module.exports = {
     site: 'openvibe.download',
     api: '/api/v1',
     openapi: '/openapi.json',
+    // No /.well-known/search here (the host routes none to the agent layer): openvibe-shared names it unless told not to.
+    search: false,
     policy: {
         auth: ['Network OIDC'],
         rateLimit: 'The public pages are not limited per address; the API answers a signed-in caller and is bounded by the project\'s quotas, published at /limits.json',

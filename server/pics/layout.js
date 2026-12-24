@@ -36,7 +36,9 @@ const asset = (rel) => `/${rel}?v=${assetVersion(rel)}`;
 
 /** o: title, description, body (html), baseUrl, path, index, noindex, viewer, private, crumbs [{label, href}], scripts [rel],
  *     styles [shared file], sharedScripts [shared file], jsonLd (structured data for the page), image (its share image, an
- *     https URL), ogType */
+ *     https URL), ogType,
+ *     train (false: the person whose pictures these are said no to AI training: noai, noimageai in the robots meta and
+ *     the X-Robots-Tag header; server/pics/ai-training.js) */
 // A page names its Markdown twin (server/pics/agent-pages.js) when it has one: a public page, answered 200, drawn for
 // someone who is not signed in, without a query.
 function hasTwin(o) {
@@ -83,6 +85,7 @@ ${render(o.body)}
         canonical,
         ...(hasTwin(o) ? { agentLayer: true, llms: '/llms.txt' } : {}),
         robots: o.noindex ? 'noindex' : (o.index ? 'index, follow' : 'noindex, nofollow'),
+        ...(o.train === false ? { train: false } : {}),
         ...(o.jsonLd ? { jsonLd: o.jsonLd } : {}),
         ...(o.image ? { image: o.image, imageAlt: title } : {}),
         ...(o.ogType ? { type: o.ogType } : {}),
@@ -116,6 +119,7 @@ const GUEST_HTML = 'public, max-age=0, must-revalidate';
 function send(res, status, o) {
     if (!res.get('Cache-Control')) res.set('Cache-Control', o.cache || (o.private ? cache.htmlHeaders({ private: true }) : GUEST_HTML));
     res.set('Vary', 'Host');
+    if (o.train === false) require('openvibe-shared/agent-layer').noTraining(res);
     if (hasTwin({ ...o, status })) {
         const canonical = `${String(o.baseUrl).replace(/\/+$/, '')}${String(o.path || '/')}`;
         res.set('Link', require('openvibe-shared/agent-layer').linkHeaderTags(canonical, '/llms.txt').header);
