@@ -958,8 +958,8 @@ function createVideoRoutes(ctx) {
     const cleanVodLang = (v) => (ctx.videoAi && ctx.videoAi.canonicalTag ? ctx.videoAi.canonicalTag(v) : (/^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$/.test(String(v || '')) ? String(v) : null));
     const langNameOf = (tag) => { try { return new Intl.DisplayNames(['en'], { type: 'language' }).of(tag); } catch { return String(tag).split('-')[0].toUpperCase(); } };
 
-    /** Stored caption languages for a VOD (M35): resolve the Media object authoritatively by
-     *  legacy ref, then read AI's track inventory. Any failure = no translations (source only). */
+    /** Stored caption languages for a VOD (M35) or a clip (M36): the Media object from the
+     *  authorized payload, then AI's track inventory. Any failure = no translations (source only). */
     async function vodCaptionLangs(vod, token = null) {
         try {
             if (!ctx.videoAi || !ctx.videoAi.objectCaptionLangs) return { entries: [], sourceBase: null, sourceLang: null };
@@ -2199,6 +2199,136 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         return decided.serve ? sendVtt(res, renderCaptionsVtt(withSounds(segs, sounds)), !decided.cacheable) : notFoundVtt(req, res);
     });
 
+    /** Clip-track authority re-read AFTER the bytes were fetched (21:52): downstream reads
+     *  (the translation inventory and track) take long enough for a revocation to land, and
+     *  the entry-time decision must not be the one that ships. Both objects are rechecked
+     *  fresh; borrowed-source authority binds the owner view too -- the maker keeps a track
+     *  from a non-public source only while they may still read that source themselves.
+     *  Cacheable (revalidating, never fresh) only for an anonymous read of a clip and source
+     *  that are both public right now; every other served track is private, no-store. */
+    /** The revision a track fetch is bound to: the clip's source, its playback window and
+     *  the CLIP's own stamp -- Live's clip detail source_revision (Live #1544), bound to
+     *  the clip id, its exact window, the verified clip object and the source recording's
+     *  verified revision. It is never the source recording's (VOD) stamp: a VOD stamp says
+     *  nothing about which clip window produced a track. The final decision must approve
+     *  THIS revision -- a clip re-pointed, trimmed or replaced during the fetch, or a track
+     *  generated against an older clip revision, must not ship. */
+    const clipRevisionOf = (clip) => (clip && typeof clip.source_revision === 'string' && /^[0-9a-f]{64}$/.test(clip.source_revision) ? clip.source_revision : null);
+    const clipExpectOf = (clip) => {
+        const w = clipWindowOf(clip);
+        return { vodId: clip && clip.vod_id, updatedAt: (clip && clip.updated_at) || null, start: w ? w.start : null, stop: w ? w.stop : null, clipRevision: clipRevisionOf(clip) };
+    };
+    const clipBound = (clip, expect) => {
+        if (!expect || !clip) return false;
+        // The fresh clip read must present the very clip stamp the entry read did: an
+        // unstamped answer, or any other stamp, approves nothing.
+        if (!expect.clipRevision || clipRevisionOf(clip) !== expect.clipRevision) return false;
+        if (Number(clip.vod_id) !== Number(expect.vodId)) return false;
+        if (expect.updatedAt != null && String(clip.updated_at || '') !== String(expect.updatedAt)) return false;
+        if (expect.start == null) return true;
+        const w = clipWindowOf(clip);
+        return Boolean(w && w.start === expect.start && w.stop === expect.stop);
+    };
+    async function clipTrackDecision(req, res, id, expect) {
+        // Viewer-aware first (22:03): an anonymous 404 (a private clip, a private source)
+        // must not deny the signed-in owner -- ownView answers for them. Both objects are
+        // rechecked: the clip in the viewer's view AND its source (public, or the viewer's
+        // own authorized view of it). Borrowed-source authority binds every viewer.
+        const srcVodOf = async (vodId) => {
+            if (!vodId || !live.isId(String(vodId))) return null;
+            const d = await live.currentVod(Number(vodId)).catch(() => null);
+            return d && d.vod && d.vod.visibility === 'public' ? { vod: d.vod, proof: d._freshProof === true } : null;
+        };
+        // Revision binding is the clip stamp's job (clipBound): it already carries the
+        // source recording's verified revision, so a source edit mid-fetch moves it. The
+        // source reads below are current-ACCESS checks only (public now, or the viewer's
+        // own fresh view), each on its own fresh-proven response.
+        if (signedIn(req)) {
+            const ownClip = await ownView(req, res, 'clip', id).catch(() => null);
+            // Proof on the exact responses (01:09): the owner read and the source read must
+            // each carry their own freshness proof -- a client-wide marker proves neither.
+            if (ownClip && ownClip.clip && clipBound(ownClip.clip, expect) && ownClip._freshProof === true) {
+                const srcPublic = await srcVodOf(ownClip.clip.vod_id);
+                let srcOk = Boolean(srcPublic && srcPublic.proof);
+                if (!srcOk && ownClip.clip.vod_id) {
+                    const srcOwn = await ownView(req, res, 'vod', String(ownClip.clip.vod_id)).catch(() => null);
+                    srcOk = Boolean(srcOwn && srcOwn.vod && srcOwn._freshProof === true);
+                }
+                return { serve: srcOk, cacheable: false };
+            }
+        }
+        const again = await live.currentClip(id).catch(() => null);
+        const clip = again && again.clip;
+        if (!clip || clip.visibility !== 'public' || !live.isId(String(clip.vod_id)) || !clipBound(clip, expect) || again._freshProof !== true) return { serve: false, cacheable: false };
+        const srcPublic = await srcVodOf(clip.vod_id);
+        if (srcPublic && srcPublic.proof) return { serve: true, cacheable: !signedIn(req) };
+        if (signedIn(req)) {
+            const srcOwn = await ownView(req, res, 'vod', String(clip.vod_id)).catch(() => null);
+            if (srcOwn && srcOwn.vod && srcOwn._freshProof === true) return { serve: true, cacheable: false };
+        }
+        return { serve: false, cacheable: false };
+    }
+
+    r.get('/c/:id/captions.vtt', async (req, res) => {
+        const id = String(req.params.id || '');
+        if (!live.isId(id)) return notFoundVtt(req, res);
+        let data = await live.currentClip(id);
+        let ownerRead = false;
+        if (!data || !data.clip || data.clip.visibility !== 'public') {
+            data = await ownView(req, res, 'clip', id);
+            ownerRead = Boolean(data && data.clip);
+        }
+        if (!data || !data.clip) return notFoundVtt(req, res);
+        // The recording fresh too (20:53): a public clip whose source went private serves no tracks;
+        // the maker's own read (ownerRead) is the only exception, and it is never shared-cached.
+        const sourceData = data.clip.vod_id && live.isId(String(data.clip.vod_id)) ? await live.currentVod(Number(data.clip.vod_id)).catch(() => null) : null;
+        const sourcePublic = Boolean(sourceData && sourceData.vod && sourceData.vod.visibility === 'public');
+        // The source owner passes the entry gate too (22:03): their own authorized view of
+        // the recording counts as source authority, never shared-cached.
+        let sourceRead = sourcePublic;
+        if (!sourceRead && signedIn(req) && data.clip.vod_id) {
+            const srcOwn0 = await ownView(req, res, 'vod', String(data.clip.vod_id)).catch(() => null);
+            sourceRead = Boolean(srcOwn0 && srcOwn0.vod);
+        }
+        if (!ownerRead && !(data.clip.visibility === 'public' && sourceRead)) return notFoundVtt(req, res);
+        // The revision this request's bytes are bound to: the clip's own stamp from this
+        // fresh clip read (Live #1544). Unstamped (Live's proof timed out, or a Live without
+        // #1544) serves no track at all -- missing stays off.
+        const expect = clipExpectOf(data.clip);
+        if (!expect.clipRevision) return notFoundVtt(req, res);
+        // A translation language proxies Media's stored clip track (M36); the source language
+        // (or no ask) serves Live's clip transcript below. Unknown languages 404 — a track is
+        // never relabelled, and an invalid tag is rejected, not answered with source text.
+        const langAsk = req.query && req.query.lang != null && String(req.query.lang) !== '';
+        const reqLang = langAsk ? cleanVodLang(req.query.lang) : null;
+        if (langAsk && !reqLang) return notFoundVtt(req, res);
+        if (reqLang) {
+            // The VOD sibling's source rule (05:45), from the same inventory reader: only an
+            // exact canonical source-tag ask falls through to the clip transcript. A stored
+            // same-base variant (en-GB beside an en source, zh-Hant-TW beside zh-Hans)
+            // proxies its own track; an unstored variant 404s instead of relabelling.
+            const { entries, sourceLang } = await vodCaptionLangs(data.clip, await viewerTokenFor(req, res));
+            const isSource = sourceLang && reqLang === sourceLang;
+            if (!isSource) {
+                if (!entries.some((e) => cleanVodLang(e.lang) === reqLang) || !ctx.media || !ctx.media.clipCaptionsTrack) return notFoundVtt(req, res);
+                const track = await ctx.media.clipCaptionsTrack(id, reqLang, await viewerTokenFor(req, res));
+                if (!track || !track.text) return notFoundVtt(req, res);
+                // The delivered track must carry the CLIP stamp it was generated against
+                // (Live #1546 captures it; AI stores it; Media sends it as x-ov-caption-rev):
+                // the source recording's stamp, a missing stamp, or an older clip stamp
+                // (another window, object or source revision) refuses delivery.
+                if (track.revision == null || String(track.revision) !== expect.clipRevision) return notFoundVtt(req, res);
+                const text = track.text;
+                const decided = await clipTrackDecision(req, res, id, expect);
+                return decided.serve ? sendVtt(res, text, !decided.cacheable) : notFoundVtt(req, res);
+            }
+        }
+        const segs = transcriptSegments(data.clip);
+        if (!segs.length) return notFoundVtt(req, res);
+        const decided = await clipTrackDecision(req, res, id, expect);
+        return decided.serve ? sendVtt(res, renderCaptionsVtt(segs), !decided.cacheable) : notFoundVtt(req, res);
+    });
+
     r.get('/c/:id/chapters.vtt', async (req, res) => {
         const id = String(req.params.id || '');
         if (!live.isId(id)) return notFoundVtt(req, res);
@@ -2589,6 +2719,12 @@ ${more || ''}
         let hlsAttr = hlsAttrs(clip);
         let segs = transcriptSegments(clip);
         let translations = downloadsOk && segs.length ? await translationEntriesFor({ media: ctx.media, videoAi: ctx.videoAi }, 'clip', clip, await viewerTokenFor(req, res)) : [];
+        // The player's translation tracks follow the captions route's own source rule
+        // (vodCaptionLangs, exact canonical tag), as on the recording page: a same-base
+        // variant is its own track, and the track the route treats as the source is not
+        // offered twice.
+        const clipCaptionLangs = downloadsOk && segs.length ? await vodCaptionLangs(clip, await viewerTokenFor(req, res)) : { entries: [], sourceLang: null };
+        let translationTracks = clipCaptionLangs.entries.filter((e) => !clipCaptionLangs.sourceLang || cleanVodLang(e.lang) !== clipCaptionLangs.sourceLang);
         const moreItems = [];
         if (clip.source_streamer_username) moreItems.push({ href: `${livePublic}/@${clip.source_streamer_username}`, icon: 'live', label: 'Channel on OpenVibe.Live', hint: 'Live streams and chat' });
         if (threadUrl) moreItems.push({ href: threadUrl, icon: 'chat', label: 'Discuss on OpenVibe.Community' });
@@ -2682,6 +2818,16 @@ ${more || ''}
         watchPath = clip.watch_id ? `/watch?v=${clip.watch_id}` : `/c/${id}`;
         const facts = watchFacts(publicViewsOf(clip), clip.created_at, clip.duration_seconds != null ? clip.duration_seconds : clip.duration, clip.visibility, watchedOf(finalReal), null, finalReal);
         if (!finalSourcePublicNow && entryVodId) downloadsOk = false;
+        // Caption tracks are offered only when /c/:id/captions.vtt would serve them to this
+        // viewer (clipTrackDecision): the final clip carries Live's clip stamp, is still
+        // bound to its source, both reads are freshness-proven, the clip is public or the
+        // viewer's to manage, and the source is public or the viewer's to manage. An
+        // unstamped clip, a standalone or detached clip, or a source the viewer can no
+        // longer read gets no track rather than one that 404s.
+        const clipTracksOk = Boolean(clipRevisionOf(finalClip) && !repointed && finalClip.vod_id && live.isId(String(finalClip.vod_id))
+            && finalClip._freshProof === true && (finalClip.visibility === 'public' || mayManage(req, 'clip', finalClip))
+            && finalSource && finalSource._freshProof === true && (finalSource.visibility === 'public' || mayManage(req, 'vod', finalSource)));
+        if (!clipTracksOk) translationTracks = [];
         // Identity, not only the MP4 (10:56): a stable file can hide a changed HLS URL,
         // transcript or caption inventory. Any identity change rebuilds the derived
         // pieces from the final row and discards the prior version's translations
@@ -2693,6 +2839,7 @@ ${more || ''}
             hlsAttr = hlsAttrs(clip);
             segs = finalSegs;
             translations = [];
+            translationTracks = [];
         }
         // Both recording actions and the About credit share the final source URL and start.
         // Never reuse the entry-time credit if the source was detached, rebound or denied.
@@ -2751,7 +2898,7 @@ ${more || ''}
 <div class="ovv-stage">
 ${savedNotice(req)}${req.query.made === '1' ? notice('Your clip was made. It is credited to you on OpenVibe.Live and here.', 'ok') : ''}${ownOnly ? notice('Private: only you (and OpenVibe staff) can see this clip.', 'info') : ''}
 ${cutting ? html`<div class="ovv-player-wrap ovv-cutting" role="status" data-ovv-reload="8"><p><i class="ovg-fill" data-ov-icon="scissors" aria-hidden="true"></i> This clip is being cut. It plays here in a moment; the page checks again by itself.</p></div>`
-        : html`<div class="ovv-player-wrap"${labelsUi.attrs(labelsUi.inForce(clip), { owner: clip.username, opened: true })}><video class="ovv-player" data-ov-player${miniAttr(clip.title || 'Clip', clip.source_streamer_display_name || clip.display_name || clip.username, watchPath, fileOf(clip), acrossOk(config, clip, ownOnly))} controls preload="metadata" playsinline${avatarAttr(clip.username, config.networkUrl)}${posterAttr(httpsUrl(clip.thumbnail_url))} src="${fileOf(clip) || ''}" data-ovv-video${viewsRefAttr}${nextAttr}${viewAttr}${hlsAttr}>${clipChapters.length && !ownOnly ? html`<track kind="chapters" src="/c/${id}/chapters.vtt">` : ''}</video></div><div class="ovv-timeline-fold is-folded" hidden><button type="button" class="ovv-timeline-toggle" data-ovv-timeline-toggle aria-expanded="false" aria-label="Seek controls"><span class="ovv-timeline-toggle-t" aria-hidden="true">Seek</span></button><div class="ovv-timelinebar" hidden${timelineBarAttrs(clip, config.media.publicUrl)}></div></div>`}
+        : html`<div class="ovv-player-wrap"${labelsUi.attrs(labelsUi.inForce(clip), { owner: clip.username, opened: true })}><video class="ovv-player" data-ov-player${miniAttr(clip.title || 'Clip', clip.source_streamer_display_name || clip.display_name || clip.username, watchPath, fileOf(clip), acrossOk(config, clip, ownOnly))} controls preload="metadata" playsinline${avatarAttr(clip.username, config.networkUrl)}${posterAttr(httpsUrl(clip.thumbnail_url))} src="${fileOf(clip) || ''}" data-ovv-video${viewsRefAttr}${nextAttr}${viewAttr}${hlsAttr}>${segs.length && clipTracksOk ? html`<track kind="captions" label="Transcript (AI)" src="/c/${id}/captions.vtt" default>` : ''}${raw(translationTracks.map((e) => html`<track kind="captions" srclang="${e.lang}" label="Captions (${langNameOf(e.lang)})" src="/c/${id}/captions.vtt?lang=${encodeURIComponent(e.lang)}">`).join(''))}${clipChapters.length && !ownOnly ? html`<track kind="chapters" src="/c/${id}/chapters.vtt">` : ''}</video></div><div class="ovv-timeline-fold is-folded" hidden><button type="button" class="ovv-timeline-toggle" data-ovv-timeline-toggle aria-expanded="false" aria-label="Seek controls"><span class="ovv-timeline-toggle-t" aria-hidden="true">Seek</span></button><div class="ovv-timelinebar" hidden${timelineBarAttrs(clip, config.media.publicUrl)}></div></div>`}
 <div class="ovv-head">
 ${titleLine(aiClip ? 'AI clip' : 'Clip', clip.title || 'Clip', manageable ? ownerBar('clip', id, clip, !owns(req, 'clip', clip), mayChangeVisibility(req, 'clip', clip, currentSource && currentSource.username)) : '')}
 ${momentStrip(moment)}
