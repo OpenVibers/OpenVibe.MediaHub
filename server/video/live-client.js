@@ -26,12 +26,14 @@ const USERNAME_RE = /^[A-Za-z0-9_]{1,32}$/;
 const { retryAfterOf } = require('../http/media-busy');
 
 /**
- * Live said "busy, come back" (429, or 503: a signing Media refused for now, plan 117): the seconds it asked for in
- * Retry-After (1-60, 5 when it named none or a date). Anything else is null: down or broken, not a timed refusal.
+ * Live said "busy, come back" (429, or 503 with Retry-After: a signing Media refused for now, plan 117): the seconds it
+ * asked for in Retry-After (1-60; 5 when a 429 named none, or either named a date). A 503 with no Retry-After is Live
+ * down, not a timed refusal, and anything else is broken: null, the "did not answer" page.
  */
 function busyWait(res) {
     if (!res || (res.status !== 429 && res.status !== 503)) return null;
     const header = res.headers && typeof res.headers.get === 'function' ? res.headers.get('retry-after') : null;
+    if (res.status === 503 && (header == null || String(header).trim() === '')) return null;
     return Number(retryAfterOf({ retryAfter: header }));
 }
 

@@ -136,6 +136,15 @@ const refreshOf = (text) => {
         assert.strictEqual(r.headers['retry-after'], undefined);
     });
 
+    await check('a 503 with no Retry-After is Live down too: "did not answer" (502), no reload', async () => {
+        live.state.busy = { status: 503, retryAfter: null };
+        const r = await vget(t.base, '/c/301', kimCookie);
+        assert.strictEqual(r.status, 502, 'a bare 503 names no wait, so it is not the busy page');
+        assert.ok(r.text.includes('OpenVibe.Live did not answer') && !r.text.includes('No page here'));
+        assert.strictEqual(r.headers['retry-after'], undefined);
+        assert.strictEqual(refreshOf(r.text), null, 'no reload without a wait Live named');
+    });
+
     await check('someone who may not see it still gets the plain 404, busy or not', async () => {
         live.state.busy = { status: 503, retryAfter: 7 };
         for (const cookie of [samCookie, undefined]) {
