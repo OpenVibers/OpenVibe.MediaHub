@@ -275,7 +275,6 @@ html[data-ov-motion=off] .ovp-gallery-card:hover .ovp-gc-pic img{transform: none
   .ovp-gc-pic { border-radius: 12px; }
   .ovp-gc-title { font-size: 14px; }
   .ovp-gc-meta { gap: 8px; font-size: 12px; }
-  .ovp-gc-meta .ovp-gc-n:last-child { display: none; }
   .ovp-gallery-bar { gap: 10px; }
   .ovp-gallery-search { flex-basis: 100%; }
   .ovp-gallery-tabs { width: 100%; }
@@ -327,8 +326,10 @@ html[data-ov-motion=off] .ovp-gallery-card:hover .ovp-gc-pic img{transform: none
 .ovp-comments-list { margin-top: 12px; display: grid; gap: 8px; }
 .ovp-comments-list p { margin: 0; padding: 10px 12px; border-radius: 12px; background: color-mix(in srgb, var(--text-primary, #e6edf7) 5%, transparent); overflow-wrap: anywhere; }
 @media (max-width: 560px) {
-  .ovp-pic-acts { margin-left: 0; width: 100%; }
+  .ovp-pic-acts { flex-wrap: wrap; margin-left: 0; width: 100%; }
   .ovp-pic-acts > * { flex: 1; justify-content: center; }
+  /* Ask your agent (plan 122) takes a row of its own under Like and Share, so none of the three is squeezed at 390 px. */
+  .ovp-pic-acts > .ovk-ask { flex-basis: 100%; }
   .ovp-pic-make .ovk-btn { flex: 1 1 auto; justify-content: center; }
 }
 /* Design rule 201: the intro is one line on a computer, at most two on a phone. */

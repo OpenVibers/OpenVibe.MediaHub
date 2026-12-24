@@ -290,6 +290,13 @@ function startLive() {
                 return json(200, { vod, clips: [clipListItem] });
             }
             if (vodDetail[1] === '102') return json(200, { vod: unlistedVod, clips: [] });
+            // Watch together's two refusals (plan 204): a private recording its owner opens, and a labelled public one.
+            if (vodDetail[1] === '131') {
+                let who = {};
+                try { who = JSON.parse(Buffer.from(String(req.headers.authorization || '').replace(/^Bearer /, '').split('.')[1] || '', 'base64url').toString('utf8')) || {}; } catch { who = {}; }
+                return who.username === 'streamer' ? json(200, { vod: { ...publicVod, id: 131, title: 'A private recording', visibility: 'private', creator_subject_id: who.subject_id, ai_transcript_json: null }, clips: [] }) : json(404, { error: 'not found' });
+            }
+            if (vodDetail[1] === '132') return json(200, { vod: { ...publicVod, id: 132, title: 'A labelled recording', content_labels: ['graphic'], ai_transcript_json: null }, clips: [] });
             if (vodDetail[1] === '104') return json(200, { vod: secondVod, clips: [] });
             if (vodDetail[1] === '106') return json(200, { vod: thinVod, clips: [] });
             if (vodDetail[1] === '105') return json(200, { vod: hlsFirstVod, clips: [] });
@@ -779,6 +786,36 @@ function countOccurrences(haystack, needle) {
             assert.strictEqual(x.file_url, undefined, 'the list names pages; the file is resolved when a party starts');
         }
         assert.ok(!items.some((x) => x.title === 'A two-second blip'), 'a two-second blip is not offered');
+    });
+
+    await check('watch together: the button only where a party may play it; a private or labelled page has none', async () => {
+        // The page and the party resolver share one rule (plan 204): a button openvibe.party then refuses is never shown.
+        const partyOf = (text) => /href="https:\/\/openvibe\.party\/new\?/.test(text);
+        assert.ok(partyOf((await getVideo('/v/101')).text), 'a public recording offers it');
+        assert.ok(partyOf((await getVideo('/v/102')).text), 'an unlisted one too: whoever has the link may watch it');
+        assert.ok(partyOf((await getVideo('/c/201')).text), 'a public clip offers it');
+        const cookie = { Cookie: t.signIn(t.network.addUser('streamer')) };
+        const own = await request(t.base, '/v/131', 'openvibe.video', { headers: cookie });
+        assert.strictEqual(own.status, 200, `the owner opens their private recording (${own.status})`);
+        assert.ok(own.text.includes('Private: only you') && own.text.includes('data-ov-ask'), 'their private page, with its More menu');
+        assert.ok(!partyOf(own.text), 'no Watch together on a private recording');
+        assert.strictEqual((await getVideo('/v/131')).status, 404, 'and nobody else sees it');
+        const ownClip = await request(t.base, '/c/203', 'openvibe.video', { headers: cookie });
+        assert.strictEqual(ownClip.status, 200, `the maker opens their private clip (${ownClip.status})`);
+        assert.ok(ownClip.text.includes('Private: only you') && !partyOf(ownClip.text), 'no Watch together on a private clip');
+        const labelled = await getVideo('/v/132');
+        assert.strictEqual(labelled.status, 200);
+        assert.ok(labelled.text.includes('data-ov-labels="graphic"') && labelled.text.includes('data-ov-ask'), 'the labelled page, with its More menu');
+        assert.ok(!partyOf(labelled.text), 'no Watch together while a content label is in force');
+        assert.strictEqual((await getVideo(`/api/v1/video/watchable?url=${encodeURIComponent('https://openvibe.video/v/132')}`)).status, 404, 'which the party resolver refuses too');
+        const { partyPlayable } = require('../server/video/pages');
+        assert.strictEqual(partyPlayable({ visibility: 'public' }), true);
+        assert.strictEqual(partyPlayable({ visibility: 'unlisted', status: 'ready', state: 'active' }), true);
+        assert.strictEqual(partyPlayable({ visibility: 'private' }), false, 'private');
+        assert.strictEqual(partyPlayable({}), false, 'an unknown audience fails closed');
+        assert.strictEqual(partyPlayable({ visibility: 'public', status: 'processing' }), false, 'not ready');
+        assert.strictEqual(partyPlayable({ visibility: 'public', status: 'ready', state: 'removed' }), false, 'removed');
+        assert.strictEqual(partyPlayable({ visibility: 'public', content_labels: ['18+'] }), false, 'labelled');
     });
 
     await check('the channel page lists recordings and clips', async () => {
@@ -1454,6 +1491,26 @@ function countOccurrences(haystack, needle) {
         assert.ok(one.text.includes('after=page2') && one.text.includes('More results'), 'the next page');
         const none = await getVideo('/search?q=%3Cscript%3Ealert(1)%3C%2Fscript%3E');
         assert.ok(none.text.includes('Nothing matched') && !none.text.includes('<script>alert(1)'), 'nothing found, and the words are escaped');
+    });
+
+    // Plan card 83 (PLATFORM-04): the "Categories" crumb on a category page and "browse by category" on an empty search
+    // pointed at /#categories, and the home page has no such section, so both landed at the top of the feed. Follow each
+    // same-site link with a #part to the page it names and check the part is there.
+    await check('the links to all categories land on a page that lists them', async () => {
+        for (const from of ['/category/gaming', '/search?q=nothing-matches-this']) {
+            const r = await getVideo(from);
+            assert.strictEqual(r.status, 200, from);
+            const links = [...r.text.matchAll(/href="(\/[^"#]*)#([A-Za-z][\w-]*)"/g)].map((m) => ({ path: m[1], part: m[2] }));
+            assert.ok(links.some((l) => l.part === 'categories'), `${from} links to the categories`);
+            for (const l of links) {
+                const to = await getVideo(l.path);
+                assert.strictEqual(to.status, 200, `${from} -> ${l.path}`);
+                assert.ok(to.text.includes(`id="${l.part}"`), `${from} -> ${l.path}#${l.part} lands on that part`);
+            }
+        }
+        const list = (await getVideo('/search')).text;
+        assert.match(list, /<section class="ovv-section" id="categories"[^>]*>.*href="\/category\/gaming"/s, 'the list holds the categories');
+        assert.ok(!(await getVideo('/category/gaming')).text.includes('/#categories'), 'no link to the home page\'s missing part');
     });
 
     // The bar (2026-10-28): the places with icons (the phone app bar), Playlists under More, Search is the magnifier
@@ -2267,6 +2324,33 @@ function countOccurrences(haystack, needle) {
             assert.ok(!page.text.includes('ovv-more-dl'), 'and its More-menu download entry');
         } finally { live.setVod101Private(false); }
     });
+
+    // PR #808: the "Categories" crumb and "browse by category" go to /search#categories, and that list was drawn only from
+    // Search's category counts. A process whose Search read of the counts fails (5xx, a timeout) or answers no categories
+    // still drew the category page with the crumb, but /search had no #categories part. The categories are this site's
+    // own list, so /search names every one of them then, without counts.
+    for (const [why, answer] of [['answers 503 for the counts', () => new Response('{}', { status: 503 })],
+        ['answers no category counts', () => Response.json({ results: [], next_cursor: null, facets: { category: [], channel: [] } })]]) {
+        await check(`/search#categories lists every category when Search ${why}`, async () => {
+            const shelvesRead = (u) => u.pathname === '/api/v1/search' && u.searchParams.get('facets') === 'category,channel';
+            const t2 = await boot({
+                env: { MEDIAHUB_VIDEO_URL: 'https://openvibe.video', MEDIAHUB_LIVE_URL: live.url, MEDIAHUB_LIVE_PUBLIC_URL: 'https://openvibe.live',
+                    MEDIAHUB_CHAT_URL: live.url, MEDIAHUB_SEARCH_URL: live.url, MEDIAHUB_VIDEO_SEARCH: 'off' },
+                fetchImpl: (url, o) => (shelvesRead(new URL(String(url))) ? Promise.resolve(answer()) : fetch(url, o)),
+            });
+            try {
+                const cat = await request(t2.base, '/category/gaming', 'openvibe.video');
+                assert.strictEqual(cat.status, 200, cat.text);
+                assert.ok(cat.text.includes('href="/search#categories"'), 'the crumb goes to the list');
+                const list = await request(t2.base, '/search', 'openvibe.video');
+                assert.strictEqual(list.status, 200);
+                const part = /<section class="ovv-section" id="categories"[^>]*>(.*?)<\/section>/s.exec(list.text);
+                assert.ok(part, '/search has the #categories part');
+                for (const slug of ['gaming', 'irl', 'music', 'other']) assert.ok(part[1].includes(`href="/category/${slug}"`), `it lists ${slug}`);
+                assert.ok(!/ovv-shelf-count/.test(part[1]), 'no made-up counts');
+            } finally { await t2.close(); }
+        });
+    }
 
     await t.close();
     await live.close();
