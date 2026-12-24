@@ -79,6 +79,28 @@ const FILES = ['video', 'transcript.txt', 'chapters.vtt', 'info.json', 'all.zip'
         });
     }
 
+    // Hidden while the page renders: the entry read saw it active, the fresh read right before the page goes out sees it
+    // hidden. The menu follows the fresh read, as the route does, so its owner is not offered files that all answer 404.
+    await check('an upload hidden while its page renders offers its owner no download', async () => {
+        const racing = await make('Hidden mid-render');
+        await db.query(`INSERT INTO video_upload_ai (upload_id, status, attempts, overview, chapters, segments, highlights, language, updated_at)
+                        VALUES ($1, 'done', 1, '', '[]', '[{"start":1,"end":2,"text":"the words"}]', '[]', 'en', '2026-01-01T00:00:00.000Z')`, [racing]);
+        const ai = t.ctx.videoAi;
+        const forUpload = ai.forUpload;
+        ai.forUpload = async (row) => {
+            if (row && row.id === racing) await db.query("UPDATE video_uploads SET state = 'hidden' WHERE id = $1", [racing]);
+            return forUpload.call(ai, row);
+        };
+        try {
+            const page = await vreq(t.base, await pathOf(racing), { cookie: kimCookie });
+            assert.strictEqual(page.status, 200, 'its owner still sees the page');
+            assert.strictEqual((await db.maybe('SELECT state FROM video_uploads WHERE id = $1', [racing])).state, 'hidden', 'it was hidden mid-render');
+            assert.ok(!page.text.includes(`/u/${racing}/download/`), 'no download link on the page');
+            assert.ok(!page.text.includes('data-ovv-more-dl'), 'no Download row in More');
+        } finally { ai.forUpload = forUpload; }
+        for (const f of FILES) assert.strictEqual((await vreq(t.base, `/u/${racing}/download/${f}`, { cookie: kimCookie })).status, 404, `${f} is refused`);
+    });
+
     await live.close();
     await done(t);
 })();
