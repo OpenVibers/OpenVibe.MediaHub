@@ -654,6 +654,24 @@ function soundCues(list) {
     }).filter(Boolean).slice(0, 5000);
 }
 
+/**
+ * The sound cues for a VOD's captions, fitted between its spoken lines (`?fit=speech`): "[laughter]" waits for a
+ * silence, as the audio description does, instead of covering what someone says. Live's answer says which it is:
+ * - `fit: "speech"`: fitted; a sound with no silence near it is left out (the spoken line carries that moment).
+ * - `fit: "unknown"` (or any other word): Live cannot place the speech yet (still recording, a read failed). Then the
+ *   cues as heard, as before, never fitted as if nobody spoke.
+ * - no `fit`: a Live without the option (or a VOD with no stream) answered the cues as heard; they are used as they are.
+ * Live down or refusing: speech only, and it is not asked a second time.
+ */
+async function vodSoundCues(live, id) {
+    let out;
+    try { out = await live.vodSounds(id, { fit: 'speech' }); } catch { return []; }
+    if (out && typeof out === 'object' && out.fit !== undefined && out.fit !== 'speech') {
+        try { out = await live.vodSounds(id); } catch { return []; }
+    }
+    return soundCues(out && out.cues);
+}
+
 /** The spoken lines and the sounds, in time order: a sound's cue shows beside the line it falls in. */
 function withSounds(segs, sounds) {
     return [...segs, ...sounds].sort((a, b) => a.start - b.start || a.end - b.end);
@@ -892,6 +910,33 @@ function createVideoRoutes(ctx) {
         }))}`,
         styles: ['kit.css'],
     }, 404);
+    /**
+     * Live said "busy, come back in N s" (429/503 + Retry-After, such as a private clip whose signing Media refused for
+     * now): 503 with that Retry-After, never the not-found page. A page read loads itself again after the wait, at most
+     * BUSY_TRIES times (?retry=1..3 counts them), then leaves it to the person's Try again.
+     */
+    const BUSY_TRIES = 3;
+    function busyPage(req, res, wait) {
+        const seconds = Math.min(60, Math.max(1, Math.ceil(Number(wait) || 5)));
+        const reading = req.method === 'GET' || req.method === 'HEAD';
+        const u = new URL(String(req.originalUrl || '/'), 'http://x');
+        const tried = Math.min(BUSY_TRIES, Math.max(0, parseInt(u.searchParams.get('retry'), 10) || 0));
+        u.searchParams.set('retry', String(tried + 1));
+        const again = `/${u.pathname.replace(/^\/+/, '')}${u.search}`;
+        const auto = reading && tried < BUSY_TRIES;
+        res.set('Retry-After', String(seconds));
+        return page(req, res, {
+            title: 'Busy for a moment',
+            cache: 'no-store',
+            refresh: auto ? { seconds, url: again } : null,
+            body: raw(kit.gone({
+                status: 503, title: 'Busy for a moment', icon: 'retry',
+                text: auto ? `OpenVibe.Live is busy right now. This page tries again in ${seconds} seconds.` : 'OpenVibe.Live is still busy. Try again in a minute.',
+                actions: reading ? [{ href: again, label: 'Try again now', icon: 'retry' }] : [{ href: '/', label: 'Open OpenVibe.Video', icon: 'play' }],
+            })),
+            styles: ['kit.css'],
+        }, 503);
+    }
     const notFoundVtt = (_req, res) => res.status(404).set('Content-Type', 'text/plain; charset=utf-8').send('Not found');
     // Public tracks revalidate on every serve (re-check 11:24): max-age=0 with no stale window, so a
     // shared cache can never keep serving a track after its item went private. Restricted is no-store.
@@ -1055,9 +1100,11 @@ function createVideoRoutes(ctx) {
      * (never cached), else a fresh public read — no stale-revalidate cache, so a warmed public answer
      * cannot serve bytes after the item went private. A private recording additionally passes the
      * immutable-subject editor gate (a private clip the manage gate); public/unlisted pass as Live
-     * answers. Null = no access, gone, or Live unreachable (byte routes fail closed).
+     * answers. Null = no access, gone, or Live unreachable (byte routes fail closed). A watch page passes
+     * { busy: true }: Live being down or busy then throws (LiveUnavailableError, 502/503 page) instead of
+     * reading as "not found" (plan 117: a private clip whose signing Media refused for now is 503 + Retry-After).
      */
-    async function currentItem(req, res, kind, id) {
+    async function currentItem(req, res, kind, id, { busy = false } = {}) {
         try {
             const data = signedIn(req)
                 ? await asPerson(req, res, (token) => (kind === 'vod' ? live.vodAs(token, id) : live.clipAs(token, id)))
@@ -1078,7 +1125,10 @@ function createVideoRoutes(ctx) {
                 if (kind === 'clip' && !mayManage(req, 'clip', item)) return null;
             }
             return item;
-        } catch { return null; }
+        } catch (err) {
+            if (busy && err && err.liveUnavailable) throw err;
+            return null;
+        }
     }
     /** Bytes were authorized per viewer (or the item is not public): never shared-cached. */
     const restrictedBytes = (req, ...items) => signedIn(req) || items.some((i) => !i || i.visibility !== 'public');
@@ -2127,9 +2177,8 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         }
         const segs = transcriptSegments(data.vod);
         if (!segs.length) return notFoundVtt(req, res);
-        // What was heard rides along: "[laughter]", "[applause]", "[music]". Live down or an older Live: speech only.
-        let sounds = [];
-        try { const out = await live.vodSounds(id); sounds = soundCues(out && out.cues); } catch { sounds = []; }
+        // What was heard rides along, in the silences between the lines: "[laughter]", "[applause]", "[music]".
+        const sounds = await vodSoundCues(live, id);
         const decided = await vodTrackDecision(req, res, id);
         return decided.serve ? sendVtt(res, renderCaptionsVtt(withSounds(segs, sounds)), !decided.cacheable) : notFoundVtt(req, res);
     });
@@ -2426,7 +2475,7 @@ ${more || ''}
     r.get('/c/:id', async (req, res) => {
         const id = String(req.params.id || '');
         if (!live.isId(id)) return notFound(req, res);
-        const clip = await currentItem(req, res, 'clip', id);
+        const clip = await currentItem(req, res, 'clip', id, { busy: true });
         if (!clip) return notFound(req, res);
         if (!clip.watch_id) return renderClip(req, res, id, clip);
         res.set('Cache-Control', cache.htmlHeaders({ private: true }));
@@ -2440,7 +2489,7 @@ ${more || ''}
 
         // Playback, the transcript companion, and the menu must refer to one authorized
         // object. Never use a warmed catalog clip if the current item is gone or unreadable.
-        let clip = authorizedClip || await currentItem(req, res, 'clip', id);
+        let clip = authorizedClip || await currentItem(req, res, 'clip', id, { busy: true });
         if (!clip) return notFound(req, res);
         const ownOnly = clip.visibility === 'private';
         let watchPath = clip.watch_id ? `/watch?v=${clip.watch_id}` : `/c/${id}`;
@@ -3784,6 +3833,7 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
     r.use((err, req, res, _next) => {
         log.error('[OpenVibe.Video]', err && err.message ? err.message.slice(0, 300) : err);
         if (res.headersSent) return undefined;
+        if (err && err.liveUnavailable && err.retryAfter) return busyPage(req, res, err.retryAfter);
         if (err && err.liveUnavailable) {
             return page(req, res, {
                 title: 'OpenVibe.Live did not answer',

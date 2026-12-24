@@ -81,7 +81,10 @@ function renderPage(o) {
         seo.feedLinkTags({ rss: '/feed.xml', title: `${SITE_NAME}: newest videos (RSS)` }),
         seo.feedLinkTags({ atom: '/feed.atom', title: `${SITE_NAME}: newest videos (Atom)` }),
     ].join('\n');
-    const head = `<meta name="referrer" content="strict-origin-when-cross-origin">
+    // A "busy, try again" page (pages.js busyPage) reloads itself after Live's Retry-After; it works without JavaScript.
+    const refresh = o.refresh && Number.isSafeInteger(o.refresh.seconds) && /^\/(?!\/)/.test(String(o.refresh.url || ''))
+        ? `<meta http-equiv="refresh" content="${o.refresh.seconds};url=${esc(o.refresh.url)}">\n` : '';
+    const head = `${refresh}<meta name="referrer" content="strict-origin-when-cross-origin">
 ${appIcon.headTags({ site: 'media-hub' })}
 ${feedLinks}
 <link rel="stylesheet" href="${asset('css/app.css')}">

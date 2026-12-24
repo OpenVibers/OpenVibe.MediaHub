@@ -134,6 +134,9 @@ async function createApp(opts = {}) {
     ctx.limits = createCallerLimits({ config, now: opts.limitsNow || (() => Date.now()), registry: metrics.registry, log, enabled: opts.callerLimits !== false, valkey });
 
     app.use(contracts.http.middleware());
+    // Public streaming capability discovery for OpenVibe.Video (Streaming Core order step 8): anonymous metadata
+    // on the video host only, before the credentialed API and page routes.
+    require('./http/streaming-capabilities').mountPublicCapabilities(app, { config, contracts });
     const MEDIA_ORIGINS = ['https://openvibe.media', 'https://edge.openvibe.media', 'https://*.r2.cloudflarestorage.com', 'https://*.backblazeb2.com'];
     const liveOrigin = (() => { try { return new URL(config.video.livePublicUrl).origin; } catch { return 'https://openvibe.live'; } })();
     const picsOrigin = (() => { try { return new URL(config.pics.url).origin; } catch { return 'https://openvibe.pics'; } })();
