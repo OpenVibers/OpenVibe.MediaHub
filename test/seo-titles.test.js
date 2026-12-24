@@ -19,10 +19,10 @@ const decode = (s) => s.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&g
 const titleOf = (html) => decode((html.match(/<title>([^<]*)<\/title>/) || [])[1] || '');
 const metaOf = (html, name) => decode((html.match(new RegExp(`<meta (?:name|property)="${name}" content="([^"]*)"`)) || [])[1] || '');
 
-function hostGet(t, p) {
+function hostGet(t, p, headers = {}) {
     return new Promise((resolve, reject) => {
         const u = new URL(t.base + p);
-        const req = http.request({ hostname: u.hostname, port: u.port, path: u.pathname, method: 'GET', headers: { Host: 'openvibe.pics' }, agent: false }, (res) => {
+        const req = http.request({ hostname: u.hostname, port: u.port, path: u.pathname + u.search, method: 'GET', headers: { ...headers, Host: 'openvibe.pics' }, agent: false }, (res) => {
             const chunks = [];
             res.on('data', (c) => chunks.push(c));
             res.on('end', () => resolve({ status: res.statusCode, text: Buffer.concat(chunks).toString('utf8') }));
@@ -78,7 +78,13 @@ function hostGet(t, p) {
             assert.strictEqual(res.status, 200);
             const manifest = JSON.parse(res.text);
             assert.strictEqual(manifest.purpose, SHARED, 'served manifest purpose is the shared summary');
-            assert.strictEqual(Object.keys(manifest).length, 11, 'served manifest key count');
+            // 12 since openvibe-shared 4.492.0 (#946): `search` names the per-site /.well-known/search facade.
+            assert.strictEqual(Object.keys(manifest).length, 12, 'served manifest key count');
+            assert.strictEqual(manifest.search, 'https://openvibe.pics/.well-known/search', 'served manifest names the site search');
+            // The facade answers in Markdown only, so ask the way an agent reads the layer.
+            const search = await hostGet(t, '/.well-known/search?q=cat', { Accept: 'text/markdown' });
+            assert.notStrictEqual(search.status, 404, 'the search the manifest names is served on openvibe.pics');
+            assert.ok(/^# Search/.test(search.text), `the search facade answers: ${search.text.slice(0, 80)}`);
             assert.deepStrictEqual(manifest.policy.auth, ['none', 'Network OIDC'], 'served manifest auth methods');
         });
 
