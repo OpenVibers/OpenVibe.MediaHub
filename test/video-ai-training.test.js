@@ -379,12 +379,47 @@ function assertTwinNo(r, what) {
             assert.deepStrictEqual(off.st.calls, []);
             const body = Buffer.from(JSON.stringify({ event: { event_id: 'evt_off', event_type: 'network.ai_training.changed', source: 'network', version: 1, at: new Date().toISOString(), payload: { subject_id: kim.subject, use_for_training: false, revision: 9 } } }));
             const r = await t2.get('/internal/events', { method: 'POST', body, headers: { 'content-type': 'application/json', ...signDeliveryHeaders(body, SECRET) } });
-            assert.strictEqual(r.json().outcome, 'ignored:off');
+            assert.strictEqual(r.json().outcome, 'off', 'no reader on: the outcome main\'s Pics reader gives while off');
             assertYes(await vget(t2, '/v/701'), 'after the event');
         });
     } finally {
         await t2.close();
     }
+
+    // Beside OpenVibe.Pics' reader (server/pics/ai-training.js, MEDIAHUB_PICS_AI_TRAINING_SIGNALS): one event, both told.
+    await check('one AI training event reaches both readers that are on, and either switch subscribes to it', async () => {
+        const { eachAiTraining } = require('../server/ai-training');
+        const said = (out) => ({ enabled: true, applyEvent: () => out });
+        assert.strictEqual(eachAiTraining().applyEvent({}), 'off');
+        assert.strictEqual(eachAiTraining({ enabled: false, applyEvent: () => 'applied' }).applyEvent({}), 'off', 'a reader that is off is not asked');
+        assert.strictEqual(eachAiTraining(said('stale'), said('applied')).applyEvent({}), 'applied');
+        assert.strictEqual(eachAiTraining(said('invalid'), said('stale')).applyEvent({}), 'stale');
+        assert.strictEqual(eachAiTraining(said('invalid'), said('invalid')).applyEvent({}), 'invalid');
+
+        const { topicsFor } = require('../server/events-consumer');
+        const has = (config) => topicsFor(config).includes('network.ai_training.changed');
+        assert.ok(has({ pics: { aiTrainingSignals: false }, aiTrainingSignals: true }), 'Video\'s switch alone subscribes');
+        assert.ok(has({ pics: { aiTrainingSignals: true }, aiTrainingSignals: false }), 'Pics\' switch alone subscribes');
+        assert.ok(!has({ pics: { aiTrainingSignals: false }, aiTrainingSignals: false }), 'both off: no subscription');
+
+        const both = stubCheck();
+        const t3 = await boot({ fetchImpl: both.fetchImpl, env: { ...env(true), MEDIAHUB_PICS_AI_TRAINING_SIGNALS: '1' } });
+        try {
+            const ana = t3.network.addUser('ana');
+            both.st.use.set(ana.subject, true);
+            // Both readers know ana is on.
+            assert.strictEqual(await t3.ctx.picsAiTraining.mayTrain(`user:${ana.subject}`), true, 'Pics: on');
+            t3.ctx.aiTraining.trainNow([ana.subject]); await t3.ctx.aiTraining.idle();
+            assert.strictEqual(t3.ctx.aiTraining.trainNow([ana.subject]), true, 'Video: on');
+            const body = Buffer.from(JSON.stringify({ event: { event_id: 'evt_both', event_type: 'network.ai_training.changed', source: 'network', version: 1, at: new Date().toISOString(), payload: { subject_id: ana.subject, use_for_training: false, revision: 5 } } }));
+            const r = await t3.get('/internal/events', { method: 'POST', body, headers: { 'content-type': 'application/json', ...signDeliveryHeaders(body, SECRET) } });
+            assert.strictEqual(r.json().outcome, 'applied');
+            assert.strictEqual(t3.ctx.aiTraining.trainNow([ana.subject]), false, 'Video heard the off');
+            assert.strictEqual(await t3.ctx.picsAiTraining.mayTrain(`user:${ana.subject}`, { wait: false }), false, 'Pics heard the off');
+        } finally {
+            await t3.close();
+        }
+    });
     await live.close();
     done();
 })().catch((err) => { console.error(err); process.exit(1); });

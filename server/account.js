@@ -6,6 +6,8 @@
  *   network.account.export_requested   the person's files, folders, shares, reports and upload counts, playlists, and
  *                                      their OpenVibe.Pics pictures, albums, reports and upload counts, as JSON
  *   network.account.deleted            the same rows erased, and every Media object they held deleted
+ *   network.ai_training.changed        a person's AI training switch, kept for Pics (server/pics/ai-training.js) and
+ *                                      Video (server/ai-training.js)
  *
  * The events arrive signed on POST /internal/events (loopback only). `apply` is wrapped here for one reason: an
  * erasure has to tell OpenVibe.Media to delete each object, and the object ids only exist *before* the rows are
@@ -79,7 +81,7 @@ async function shareErase(t, subjects) {
     }
 }
 
-function createAccount({ db, config, media, log = console, onMediaVodReady = null, onAiTraining = null }) {
+function createAccount({ db, config, media, log = console, onMediaVodReady = null, aiTraining = null }) {
     /** The object ids of a deletion, read before the rows go (extraErase runs after them). */
     let pendingObjects = [];
     let pendingVods = [];
@@ -143,11 +145,12 @@ function createAccount({ db, config, media, log = console, onMediaVodReady = nul
             const row = await onMediaVodReady(ev.payload && typeof ev.payload === 'object' ? ev.payload : {});
             return row ? 'filed' : 'ignored:not_record_only';
         }
-        // A person turned "Use my public posts for AI training" on or off (server/ai-training.js; the SDK keeps the
-        // newest revision, so a late or repeated event is 'stale'). Off here (MEDIAHUB_AI_TRAINING_SIGNALS unset): ignored.
+        // A person turned "Use my public posts for AI training" on or off (server/pics/ai-training.js and
+        // server/ai-training.js, joined by eachAiTraining): kept at once, the newest revision wins, so a late or repeated
+        // delivery changes nothing. No reader on: 'off'.
         if (ev && ev.event_type === 'network.ai_training.changed') {
-            if (ev.source !== 'network' || !onAiTraining) return 'ignored:source';
-            return onAiTraining(ev);
+            if (ev.source !== 'network') return 'ignored:source';
+            return aiTraining ? aiTraining.applyEvent(ev) : 'off';
         }
         if (ev && ev.event_type === 'network.account.deleted' && ev.source === 'network') {
             const payload = ev.payload && typeof ev.payload === 'object' ? ev.payload : {};

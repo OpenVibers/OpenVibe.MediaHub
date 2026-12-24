@@ -16,11 +16,18 @@ const { TOPICS: ACCOUNT_TOPICS } = require('openvibe-sdk/account-data');
 // Beside account export and deletion: Media's ready VODs, for the recordings of OpenRestream's record-only streams
 // (server/video/uploads.js importRecording; plan 2026-10-22 §3 D1).
 const TOPICS = Object.freeze([...ACCOUNT_TOPICS, 'media.vod.ready']);
+/**
+ * The topics to hold: TOPICS, and network.ai_training.changed while Pics' (MEDIAHUB_PICS_AI_TRAINING_SIGNALS) or Video's
+ * (MEDIAHUB_AI_TRAINING_SIGNALS) AI training signals are on. Checked at each start, so a process made before this topic
+ * existed subscribes to it once either is switched on.
+ */
+const topicsFor = (config) => [...TOPICS, ...((config.pics && config.pics.aiTrainingSignals) || config.aiTrainingSignals ? ['network.ai_training.changed'] : [])];
 
 /** Create any missing subscription for TOPICS at Events (idempotent; retried in the background at boot). */
 function startSubscriptions({ config, port, secret, eventsUrl = config.events.url, fetchImpl = globalThis.fetch, log = console }) {
     if (!eventsUrl || !secret || !config.oauth.clientSecret || process.env.MEDIAHUB_EVENTS_SUBSCRIBE === '0') return null;
     const base = String(eventsUrl).replace(/\/+$/, '');
+    const topics = topicsFor(config);
     const endpoint = config.events.endpoint || `http://127.0.0.1:${port}/internal/events`;
     const tokens = serviceAuth.createTokenClient({ tokenUrl: `${config.networkInternalUrl}/oauth/token`, clientId: config.oauth.clientId, clientSecret: config.oauth.clientSecret, audience: 'openvibe.events', scope: 'events.subscription.manage', fetchImpl });
     const call = async (method, path, body) => {
@@ -28,9 +35,6 @@ function startSubscriptions({ config, port, secret, eventsUrl = config.events.ur
         const json = await res.json().catch(() => ({}));
         return { status: res.status, ok: res.ok, body: json };
     };
-    // network.ai_training.changed only while MEDIAHUB_AI_TRAINING_SIGNALS is on (server/ai-training.js). Checked at each
-    // start, so a process made before this topic existed subscribes to it once it is switched on.
-    const topics = config.aiTrainingSignals ? [...TOPICS, 'network.ai_training.changed'] : TOPICS;
     const attempt = async () => {
         const listed = await call('GET', '/api/v1/subscriptions');
         if (!listed.ok) throw new Error(`listing subscriptions: ${listed.status}`);
@@ -55,4 +59,4 @@ function startSubscriptions({ config, port, secret, eventsUrl = config.events.ur
     return { topics, endpoint, stop() { stopped = true; if (timer) clearTimeout(timer); timer = null; } };
 }
 
-module.exports = { startSubscriptions, TOPICS };
+module.exports = { startSubscriptions, topicsFor, TOPICS };

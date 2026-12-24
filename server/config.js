@@ -145,6 +145,9 @@ function load(env = process.env) {
             // OV_VISION_INTERNAL_URL.
             findLater: env.MEDIAHUB_PICS_FIND_LATER !== 'off',
             aiPerDay: size(env.MEDIAHUB_PICS_AI_PER_DAY, 300),
+            // "Use my public posts for AI training" off on Network: noai, noimageai on that person's picture pages and
+            // files (server/pics/ai-training.js; grant media-hub network.ai_training.read). Off unless this is 1.
+            aiTrainingSignals: env.MEDIAHUB_PICS_AI_TRAINING_SIGNALS === '1',
         },
 
         // What one person may keep and do here. Media's own quotas are per tenant (this whole service is one

@@ -13,7 +13,8 @@
  *                         with no Network subject) is off too.
  *   trainable(subjects) → a Set of the people who may be trained on, asked again right now; /llms-full.txt leaves out
  *                         every recording or clip with a person not in it (the contract: open feeds leave them out).
- *   onEvent(event)      network.ai_training.changed@1 from POST /internal/events (server/account.js apply)
+ *   onEvent(event)      network.ai_training.changed@1 from POST /internal/events (server/account.js apply, beside Pics'
+ *                       reader through eachAiTraining)
  *
  * The reader is openvibe-sdk/ai-training (its header is the guide): the newest revision wins, so a late or repeated
  * event changes nothing; a failed read keeps what it knew; a person it cannot read is off. Its token is this service's
@@ -110,16 +111,34 @@ function createAiTrainingSignals({ config, fetchImpl = globalThis.fetch, log = c
         return yes;
     }
 
-    /** → 'applied' | 'stale' | 'invalid' | 'ignored:off' */
+    /** → 'applied' | 'stale' | 'invalid' | 'off' (the outcome server/pics/ai-training.js gives while it is off) */
     function onEvent(event) {
-        if (!enabled) return 'ignored:off';
+        if (!enabled) return 'off';
         const out = getReader().onEvent(event);
         const subject = event && event.payload && event.payload.subject_id;
         if (out === 'applied' && typeof subject === 'string' && SUBJECT_RE.test(subject)) { kept.delete(subject); refresh(subject); }
         return out;
     }
 
-    return { enabled, trainNow, trainable, onEvent, idle };
+    return { enabled, trainNow, trainable, onEvent, applyEvent: onEvent, idle };
+}
+
+/**
+ * One network.ai_training.changed for every reader that is on (Video's here, Pics' in server/pics/ai-training.js); each
+ * keeps its own newest revision, so each is told. This is the `aiTraining` server/account.js takes.
+ * → 'off' when none is on; else 'applied' when any applied it, 'stale' when any already had it, else what the first said.
+ */
+function eachAiTraining(...readers) {
+    const on = readers.filter((r) => r && r.enabled);
+    return {
+        enabled: on.length > 0,
+        applyEvent(event) {
+            const outs = on.map((r) => r.applyEvent(event));
+            if (!outs.length) return 'off';
+            for (const o of ['applied', 'stale']) if (outs.includes(o)) return o;
+            return outs[0];
+        },
+    };
 }
 
 /** A video upload's owner column (`user:usr_…`) → its Network subject, or null. */
@@ -128,4 +147,4 @@ const ownerSubject = (owner) => {
     return s.startsWith('user:') && SUBJECT_RE.test(s.slice(5)) ? s.slice(5) : null;
 };
 
-module.exports = { createAiTrainingSignals, enabledIn, ownerSubject, EVENT_TYPE };
+module.exports = { createAiTrainingSignals, eachAiTraining, enabledIn, ownerSubject, EVENT_TYPE };
