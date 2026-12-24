@@ -2833,7 +2833,9 @@ ${more || ''}
 
         return page(req, res, {
             // The person's own page: their switch, by the subject read above (page 1) or the one kept from it (later pages).
-            people: [identity ? identity.subject || identity.cachedPublicSubject || null : keptSubjectOf(username)],
+            // Only while the switch is on: keptSubjectOf looks a cold name up, which a later page did not do before.
+            people: ctx.aiTraining && ctx.aiTraining.enabled
+                ? [identity ? identity.subject || identity.cachedPublicSubject || null : keptSubjectOf(username)] : undefined,
             index: true,
             title: `@${username}`,
             styles: ['kit.css'],
@@ -3576,7 +3578,11 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
         ]);
         const vodItems = (vods && vods.items) || [];
         const clipItems = (clips && clips.items) || [];
-        const links = (items, kind) => items.map((it) => ({ title: it.title || (kind === 'vod' ? 'Recording' : 'Clip'), url: `${base}${it.watch_id ? `/watch?v=${it.watch_id}` : `/${kind === 'vod' ? 'v' : 'c'}/${it.id}`}`, note: String(it.description || it.ai_summary || it.summary || '').replace(/\s+/g, ' ').trim().slice(0, 600) }));
+        // `people`: whose AI training switch counts for /llms-full.txt (server/ai-training.js): a recording's streamer; a
+        // clip's maker and the streamer it was cut from (an AI clip: the streamer). A missing id stays null: left out.
+        const peopleOf = (it, kind) => (kind === 'vod' ? [it.creator_subject_id]
+            : it.ai ? [it.channel_subject_id] : [it.creator_subject_id, it.channel_subject_id]).map((x) => (typeof x === 'string' ? x : null));
+        const links = (items, kind) => items.map((it) => ({ title: it.title || (kind === 'vod' ? 'Recording' : 'Clip'), url: `${base}${it.watch_id ? `/watch?v=${it.watch_id}` : `/${kind === 'vod' ? 'v' : 'c'}/${it.id}`}`, note: String(it.description || it.ai_summary || it.summary || '').replace(/\s+/g, ' ').trim().slice(0, 600), people: peopleOf(it, kind) }));
         return {
             name: SITE_NAME,
             // AGT-5: each of Video's own pages is linked at its Markdown twin (openvibe-shared 4.108.0 leaves files and
@@ -3609,7 +3615,7 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
     r.get('/llms.txt', async (req, res) => {
         const d = await llmsSite();
         // llms.txt stays a list of links: the notes are for /llms-full.txt.
-        const brief = { ...d, sections: d.sections.map((x) => ({ ...x, links: x.links.map(({ note, ...l }) => l) })) };
+        const brief = { ...d, sections: d.sections.map((x) => ({ ...x, links: x.links.map(({ note, people, ...l }) => l) })) };
         const txt = seo.llmsTxt(brief);
         const block = commandLineBlock();
         const optionalAt = txt.indexOf('\n## Optional\n');
@@ -3619,6 +3625,13 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
     // The same, in full (SEO-33): what the site is, then every recording and clip with what it holds.
     r.get('/llms-full.txt', async (req, res) => {
         const d = await llmsSite();
+        // A person who turned off "Use my public posts for AI training" is left out of this feed for language models
+        // (Contracts: open feeds leave them out), asked again right now; only while MEDIAHUB_AI_TRAINING_SIGNALS is on.
+        if (ctx.aiTraining && ctx.aiTraining.enabled) {
+            const about = d.sections.flatMap((x) => x.links.flatMap((l) => l.people || []));
+            const yes = about.length ? await ctx.aiTraining.trainable(about) : new Set();
+            d.sections = d.sections.map((x) => ({ ...x, links: x.links.filter((l) => !l.people || l.people.every((s) => s && yes.has(s))) }));
+        }
         const block = commandLineBlock();
         const full = seo.llmsFull({
             site: d.name, summary: d.summary, base: `${base}/`,

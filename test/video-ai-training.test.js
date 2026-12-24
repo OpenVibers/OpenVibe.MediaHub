@@ -51,6 +51,12 @@ function startLive(subjects) {
                 return json(200, { vods: [...vodsNow().values()].filter((r) => r.username === who), hasMore: who === 'kim' });
             }
             if (url.pathname === '/api/clips') return json(200, { clips: [] });
+            // Live's content feed (/llms-full.txt): its items name the streamer, and for a clip its maker too.
+            if (url.pathname === '/api/content/feed') {
+                const item = (kind, r) => ({ kind, id: r.id, title: r.title, description: `${r.title}: what was said.`, creator_subject_id: r.creator_subject_id || null,
+                    ...(kind === 'clip' ? { channel_subject_id: r.channel_subject_id || r.creator_subject_id || null, ai: false } : {}) });
+                return json(200, { items: url.searchParams.get('type') === 'clips' ? [...clipsNow().values()].map((r) => item('clip', r)) : [...vodsNow().values()].map((r) => item('vod', r)), next: null });
+            }
             return json(404, { error: 'not found' });
         });
     });
@@ -59,10 +65,11 @@ function startLive(subjects) {
 
 /** Network's /internal/ai-training/check at fetch: `use` per subject, `down` answers 503, `hold` keeps it waiting. */
 function stubCheck() {
-    const st = { use: new Map(), revision: new Map(), down: false, hold: null, calls: [], tokens: [] };
+    const st = { use: new Map(), revision: new Map(), down: false, hold: null, calls: [], tokens: [], names: [] };
     const fetchImpl = async (url, init = {}) => {
         const u = new URL(String(url));
         if (u.pathname === '/oauth/token') st.tokens.push(String(init.body || ''));
+        if (u.pathname === '/internal/identity/resolve') st.names.push(u.searchParams.get('username'));
         if (u.pathname !== '/internal/ai-training/check') return globalThis.fetch(url, init);
         const body = JSON.parse(String(init.body || '{}'));
         st.calls.push(body.subjects);
@@ -264,6 +271,29 @@ function assertTwinNo(r, what) {
             assertTwinNo(await vget(t, '/v/705.md'), 'ola\'s twin');
         });
 
+        await check('/llms-full.txt leaves out a recording or clip of a person who said no, asked again right then', async () => {
+            const full = (await vget(t, '/llms-full.txt')).text;
+            for (const title of ['Sam streams', 'Sam cut Sam', 'Nia streams']) assert.ok(full.includes(`### ${title}`), `${title} is listed`);
+            // kim and ola said no; sam's clip of kim's stream is kim's too; lee's and the ghost's rows name nobody Live knows.
+            for (const title of ['Kim streams', 'Sam cut Kim', 'Ola streams', 'Lee streams', 'Ghost streams']) assert.ok(!full.includes(title), `${title} is left out`);
+            assert.ok(!full.includes('Kim streams: what was said.'), 'and so is what they said');
+            // Asked now, not from a page's kept answer: sam turns off and the next build leaves sam out.
+            st.use.set(sam.subject, false); st.revision.set(sam.subject, 7);
+            const again = (await vget(t, '/llms-full.txt')).text;
+            assert.ok(!again.includes('Sam streams') && !again.includes('Sam cut Sam'), 'sam left out on the next build');
+            // Network down: what the reader last knew stands (sam off at 7, nia on); a failed read is never a yes.
+            st.use.set(sam.subject, true); st.revision.set(sam.subject, 8);
+            st.down = true;
+            const down = (await vget(t, '/llms-full.txt')).text;
+            st.down = false;
+            assert.ok(!down.includes('Sam streams') && !down.includes('Kim streams'), 'a failed check turns nobody on');
+            assert.ok(down.includes('### Nia streams') && down.includes('OpenVibe.Live'), 'the last answers and the site links stay');
+            assert.ok((await vget(t, '/llms-full.txt')).text.includes('### Sam streams'), 'sam on again once Network answers');
+            // llms.txt stays a list of links, without the people it was filtered by.
+            const brief = (await vget(t, '/llms.txt')).text;
+            assert.ok(!/usr_/.test(brief), 'no subject ids in llms.txt');
+        });
+
         await check('the token asks Network for network.ai_training.read', async () => {
             assert.ok(st.tokens.some((b) => /audience=openvibe\.network/.test(b) && /scope=network\.ai_training\.read/.test(b)), st.tokens.join('\n'));
         });
@@ -301,6 +331,14 @@ function assertTwinNo(r, what) {
         t2.network.addUser('lee');
         Object.assign(people, { kim: kim.subject, sam: sam.subject });
         off.st.use.set(kim.subject, false);
+        await check('switched off: a later page of /@name asks Network nothing, as before', async () => {
+            assertYes(await vget(t2, '/@sam?page=2'), 'sam\'s page 2');
+            await settle();
+            assert.deepStrictEqual(off.st.names, [], 'no identity lookup for a later page');
+            const full = (await vget(t2, '/llms-full.txt')).text;
+            assert.ok(full.includes('Kim streams'), 'llms-full.txt as before');
+        });
+
         await check('switched off: an owner who said no gets the page as before, and Network is not asked', async () => {
             for (const p of ['/v/701', '/c/801', '/@kim']) assertYes(await vget(t2, p), p);
             const twin = await vget(t2, '/v/701.md');

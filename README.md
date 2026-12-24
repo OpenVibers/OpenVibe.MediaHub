@@ -96,7 +96,8 @@ On other services it calls:
 - OpenVibe.Network `network.ai_training.read` (audience `openvibe.network`, `POST /internal/ai-training/check`) — only
   with `MEDIAHUB_AI_TRAINING_SIGNALS=on` (off by default): a watch page of a recording, clip or upload, its Markdown
   twin and the person's own page `/@name` say `noai, noimageai` (and the twin `ai-train=no`) when that person turned off
-  "Use my public posts for AI training". The pages stay indexed. `server/ai-training.js` reads it with
+  "Use my public posts for AI training". The pages stay indexed. `/llms-full.txt` leaves out their recordings and
+  clips (a clip counts its maker and the streamer), asked again right before each build. `server/ai-training.js` reads it with
   `openvibe-sdk/ai-training` and takes `network.ai_training.changed` on `/internal/events`; it fails closed, so without
   this grant every such page says no.
 - OpenVibe.Events `events.subscription.manage` — to create its account export/deletion subscriptions at boot.

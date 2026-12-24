@@ -11,6 +11,8 @@
  *                         here: a page never waits on Network. A person not known yet is off and is asked in the
  *                         background, one read per person at a time. No person (an owner lookup that failed, a row
  *                         with no Network subject) is off too.
+ *   trainable(subjects) → a Set of the people who may be trained on, asked again right now; /llms-full.txt leaves out
+ *                         every recording or clip with a person not in it (the contract: open feeds leave them out).
  *   onEvent(event)      network.ai_training.changed@1 from POST /internal/events (server/account.js apply)
  *
  * The reader is openvibe-sdk/ai-training (its header is the guide): the newest revision wins, so a late or repeated
@@ -78,6 +80,17 @@ function createAiTrainingSignals({ config, fetchImpl = globalThis.fetch, log = c
         return list.every((subject) => kept.get(subject) === true);
     }
 
+    /**
+     * Right before an open feed for language models is built (/llms-full.txt): of these people, the ones who may be
+     * trained on, asked again now ({ refresh: true }). → a Set. Every doubt (a failed read, a reader that throws, a
+     * subject that is not a Network user id) leaves the person out. Callers ask only while `enabled`.
+     */
+    async function trainable(subjects) {
+        const list = [...new Set([].concat(subjects).filter((s) => typeof s === 'string' && SUBJECT_RE.test(s)))];
+        if (!enabled || !list.length) return new Set();
+        try { return new Set(await getReader().filter(list, { refresh: true })); } catch { return new Set(); }
+    }
+
     /** → 'applied' | 'stale' | 'invalid' | 'ignored:off' */
     function onEvent(event) {
         if (!enabled) return 'ignored:off';
@@ -87,7 +100,7 @@ function createAiTrainingSignals({ config, fetchImpl = globalThis.fetch, log = c
         return out;
     }
 
-    return { enabled, trainNow, onEvent };
+    return { enabled, trainNow, trainable, onEvent };
 }
 
 /** A video upload's owner column (`user:usr_…`) → its Network subject, or null. */
