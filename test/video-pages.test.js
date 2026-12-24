@@ -167,6 +167,7 @@ function startLive() {
             ...(state.clip201AltHls ? { hls_url: 'https://openvibe.media/o/med_201new/master.m3u8' } : {}),
             ...(state.clip201ObjectId ? { object_id: state.clip201ObjectId } : {}),
             ...(state.clip201AltTranscript ? { ai_transcript_json: [{ start: 4, end: 8, text: 'CURRENT-TEXT' }] } : {}),
+            ...(state.clip201Subjects || {}),
         };
         if (state.clip201Revision === '') return clip;
         clip.source_revision = state.clip201Revision != null ? state.clip201Revision
@@ -435,6 +436,7 @@ function startLive() {
             setWithRevokedClip: (v) => { state.withRevokedClip = v; },
             setClip201Thumb: (v) => { state.clip201Thumb = v; },
             setClip201VodId: (v) => { state.clip201VodId = v; },
+            setClip201Subjects: (v) => { state.clip201Subjects = v; },
             setClip201Start: (v) => { state.clip201Start = v; },
             setClip201Auto: (v) => { state.clip201Auto = v; },
             setClip201WatchId: (v) => { state.clip201WatchId = v; },
@@ -2461,6 +2463,21 @@ function countOccurrences(haystack, needle) {
         } finally {
             live.setVod101Private(false);
         }
+    });
+
+    await check('a clip\'s byline and player face are the final clip\'s subjects, as main reads them (#734)', async () => {
+        const S3 = 'usr_01KZK5GRQ088Y3CW1TMEF4Z4RP';
+        const S4 = 'usr_01KZK5GRQ088Y3CW1TMEF4Z4RQ';
+        // The clip's streamer and clipper subjects change after the entry reads: the byline (its face and its
+        // Follow decision) and the player's face follow the final clip that names them, never the entry copy.
+        try {
+            const page = (await getDuringClipRender('/c/201', () => live.setClip201Subjects({ channel_subject_id: S3, creator_subject_id: S4 }))).text;
+            assert.match(page, new RegExp(`class="ovv-avatar" href="https://openvibe[.]live/@streamer"[^>]*>S<img src="[^"]*/avatar/u/${S3}"`), 'the byline face is the final streamer subject');
+            assert.match(page, new RegExp(`class="ovv-channel-name"[^>]*data-ov-subject="${S3}"[^>]*>@streamer</a>`), 'the byline name carries the same subject');
+            const player = page.match(/<video class="ovv-player"[^>]*>/)?.[0] || '';
+            assert.match(player, new RegExp(`data-ov-avatar="[^"]*/avatar/u/${S4}"`), 'the player face is the final clipper subject');
+            assert.ok(!page.includes(`/avatar/u/${S1}"`), 'no face of the entry copy\'s streamer');
+        } finally { live.setClip201Subjects(null); }
     });
 
     await check('a clip made unlisted or re-windowed during rendering loses its moment and borrowed chapters (10:06)', async () => {

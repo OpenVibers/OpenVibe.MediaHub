@@ -17,7 +17,15 @@ assert.ok(pages.includes('/avatar/u/${o.subject}'), 'card faces prefer the subje
 assert.ok(pages.includes('const faceLinked'), 'card avatar links only when the face matches the destination');
 assert.ok(pages.includes('<span class="ovv-card-avatar" aria-hidden="true">'), 'a mismatched or destination-less face renders decorative, never a wrong link');
 assert.ok(pages.includes('channelSubject:'), 'feedCard carries the channel subject for the match');
-assert.ok(pages.includes('channelRow(req, vod.username, channelName, vod.follower_count, creatorSubject)'), 'vod byline is built with the resolved subject');
+assert.ok(pages.includes('channelRow(req, vod.username, channelName, vod.follower_count, playerSubject)'), 'vod byline is built with the record\'s own subject');
+assert.ok(pages.includes('const playerSubject = knownSubject(vod.creator_subject_id);') && pages.includes('const playerSubject = knownSubject(clip.creator_subject_id);'), 'the player and byline subject is the record\'s, never a name\'s');
+// main's #836 (AI training) stays as main wrote it: whose switch counts is the record's subject, else the name's
+// (only while the switch is on); the faces above never take that name-found subject.
+assert.ok(pages.includes('people: [knownSubject(vod.creator_subject_id) || creatorSubject],'), 'the recording page counts main\'s people');
+assert.ok(pages.includes('const maker = knownSubject(clip.creator_subject_id) || (sameName(creatorSubjectName, clip.username) ? creatorSubject : null);'), 'the clip page counts main\'s maker');
+assert.ok(pages.includes('const creatorSubject = knownSubject(vod.creator_subject_id) || await trainSubjectByName(vod.username);'), 'an older recording is still read by name for the switch');
+assert.ok(pages.includes('const creatorSubject = knownSubject(clip.creator_subject_id) || await trainSubjectByName(clip.username);'), 'an older clip is still read by name for the switch');
+assert.ok(!/data-ovv-subject="\$\{creatorSubject\}"|avatarAttr\([^)]*creatorSubject\)|follower_count, creatorSubject\)/.test(pages), 'no face, byline or views subject takes the name-found creatorSubject');
 assert.ok(pages.includes('channelRow(req, clip.source_streamer_username || clip.username,') && pages.includes('clip.channel_subject_id'), 'clip byline uses the record channel subject, never a handle lookup');
 assert.ok(pages.includes('channelSubject'), 'channel head carries the resolved subject');
 assert.ok(!pages.includes("/\\/@([A-Za-z0-9_]{1,32})$/.exec(String(u.loc"), 'sitemap fallback never parses a person out of loc');
