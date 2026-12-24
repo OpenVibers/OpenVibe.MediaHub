@@ -10,6 +10,11 @@ What changed in OpenVibe.MediaHub, newest first. Each site also publishes its pa
   uploader or date. A picture hidden by reports or taken down has no chip. On a phone the chip takes its own row under
   Like and Share. Test: `test/pics-ask.test.js`.
 
+- OpenVibe.Pics says no to AI training for a person who turned it off (2026-12-24, behind
+  `MEDIAHUB_PICS_AI_TRAINING_SIGNALS`, off). Their picture's page, its Markdown copy, their albums and the picture's
+  files send `noai, noimageai`; the page stays `index, follow`. Grant: `media-hub` `network.ai_training.read`. Test:
+  `test/pics-ai-training.test.js`.
+
 - The drive can tell you that you already have a file (2026-12-23, plan 154: an uploader's duplicate offers the
   person's real file, with Open it, Use that one and Upload again). `GET /api/v1/files/duplicate?sha256=` answers
   the caller's own newest live file with those bytes, or `duplicate: false`. It never names another person's file

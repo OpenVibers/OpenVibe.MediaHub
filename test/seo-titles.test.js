@@ -80,6 +80,9 @@ function hostGet(t, p) {
             assert.strictEqual(manifest.purpose, SHARED, 'served manifest purpose is the shared summary');
             assert.strictEqual(Object.keys(manifest).length, 11, 'served manifest key count');
             assert.deepStrictEqual(manifest.policy.auth, ['none', 'Network OIDC'], 'served manifest auth methods');
+            // Every field is something the Pics host serves: it routes no /.well-known/search, so the manifest names none.
+            assert.ok(!('search' in manifest), `served manifest names ${manifest.search}`);
+            assert.strictEqual((await hostGet(t, '/.well-known/search?q=cat')).status, 404, 'the Pics host serves no /.well-known/search');
         });
 
         await check('served llms.txt summary is the shared summary', async () => {
