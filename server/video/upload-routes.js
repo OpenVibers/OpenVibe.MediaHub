@@ -4,7 +4,9 @@
  * Uploads on openvibe.video (server/video/uploads.js): the pages and the part API.
  *
  *   GET  /upload                     the form (title, description, visibility, the file); public/js/video-upload.js sends it
- *   POST /api/v1/videos              start: { title, description, visibility, size, content_type, name } → { upload }
+ *   GET  /api/v1/videos/duplicate?sha256=  the person's own finished copy of these bytes → { duplicate, object }
+ *   POST /api/v1/videos              start: { title, description, visibility, size, content_type, name, sha256, keep_both }
+ *                                    → { upload }, or 409 upload.duplicate with the same { duplicate, object }
  *   PUT  /api/v1/videos/:id/parts/:n one 8 MB part, in order (application/octet-stream)
  *   POST /api/v1/videos/:id/complete close the file; Media finishes it in the background → { video: { id, url } }
  *   GET  /u/:id                      the watch page (processing: it says so and reloads itself)
@@ -119,13 +121,31 @@ function createUploadApi({ ctx, config }) {
         return row;
     };
 
+    // The duplicate answer Shared's OVUpload.preflight reads (object.date, object.address): the asker's own video only.
+    const duplicateWire = (row) => {
+        const url = row.watch_id ? `/watch?v=${row.watch_id}` : `/u/${row.id}`;
+        return { duplicate: true, object: { id: row.id, name: row.title, date: row.created_at, address: url, url, edit_url: studioEditUrl(row) || url } };
+    };
+    r.get('/duplicate', async (req, res) => {
+        if (!guard(req, res)) return undefined;
+        const hash = String(req.query.sha256 || '');
+        if (!/^[0-9a-f]{64}$/i.test(hash)) return problem(res, new UploadError(422, 'upload.sha256', 'The file check did not look right. Choose the video again.'));
+        const row = await up.duplicateOf(who(req).requester, hash);
+        return res.json(row ? duplicateWire(row) : { duplicate: false });
+    });
+
     r.post('/', express.json({ limit: '16kb' }), async (req, res) => {
         if (!guard(req, res)) return undefined;
         try {
             const b = req.body || {};
-            const row = await up.start(who(req), { title: b.title, description: b.description, visibility: b.visibility, audience: b.audience, size: b.size, contentType: b.content_type, name: b.name });
+            const row = await up.start(who(req), { title: b.title, description: b.description, visibility: b.visibility, audience: b.audience, size: b.size, contentType: b.content_type, name: b.name, sha256: b.sha256, keepBoth: b.keep_both === true });
             return res.status(201).json({ upload: { id: row.id, part_size: row.part_size, parts_expected: row.parts_expected } });
-        } catch (err) { return problem(res, err); }
+        } catch (err) {
+            if (err instanceof UploadError && err.code === 'upload.duplicate' && err.existing) {
+                return res.status(409).type('application/problem+json').json({ type: 'about:blank', status: 409, code: err.code, detail: err.detail, ...duplicateWire(err.existing) });
+            }
+            return problem(res, err);
+        }
     });
 
     r.get('/:id/status', async (req, res) => {

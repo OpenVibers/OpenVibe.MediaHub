@@ -553,6 +553,8 @@ a.ovv-channel-name:hover { text-decoration: underline; }
 .ovv-upload { display: grid; gap: 18px; max-width: 1040px; }
 .ovv-upload-pick, .ovv-upload-details { display: grid; gap: 12px; align-content: start; min-width: 0; }
 .ovv-upload ov-progress[hidden] { display: none; }
+/* Shared's duplicate prompt sits in the picked file's three-column row: it takes the whole width. */
+[data-video-upload] .ov-upload__duplicate-actions { grid-column: 1 / -1; min-width: 0; }
 @media (min-width: 900px) {
   .ovv-upload { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 24px; align-items: start; }
   .ovv-upload-pick { position: sticky; top: calc(var(--ovnav-h, 56px) + 16px); }

@@ -5,7 +5,10 @@
  * so it gets what a Live recording gets (probe, thumbnail, seekable file, HLS timeline), and a watch page at
  * /watch?v=<watch id> (its /u/<id> answers 301 there).
  *
- *   start(who, { title, description, visibility, size, contentType })   → the row, and Media's VOD created for it
+ *   start(who, { title, description, visibility, size, contentType, sha256, keepBoth })   → the row, and Media's VOD
+ *                              created for it; the same person's finished copy of the same sha256 is refused (409
+ *                              upload.duplicate, err.existing) unless keepBoth
+ *   duplicateOf(owner, sha256) that person's own finished, not removed upload of those bytes, or null
  *   part(row, n, buffer)       the n-th part, in order (Media appends it to one continuous file)
  *   complete(row)              closes the file; Media finalizes in the background, the row goes processing → ready
  *   refresh(row)               reads Media again for a row still processing (after a restart it is how it finishes)
@@ -32,6 +35,7 @@ const visibilityOf = (audience) => audience === 'public' ? 'public' : audience =
 const audienceOf = (visibility) => visibility === 'public' ? 'public' : visibility === 'unlisted' ? 'link' : 'private';
 const REASONS = ['child_safety', 'violence', 'harassment', 'sexual', 'copyright', 'spam', 'other'];
 const PART_SIZE = 8 * 1024 * 1024;
+const SHA256_RE = /^[0-9a-f]{64}$/;
 const HIDE_AFTER = 3;
 
 const cleanLine = (v, max) => String(v == null ? '' : v).replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
@@ -119,8 +123,21 @@ function createUploads({ s, media, config, log = console, events = null, sharing
         return row.state === 'active' && row.status === 'ready' && row.visibility !== 'private';
     }
 
+    /**
+     * The same person's own earlier copy of these bytes (upload-dedupe): only a finished upload (processing or ready)
+     * that is not removed, and only ever the asking owner's. The hash is the browser's: it can mislead only its owner.
+     */
+    async function duplicateOf(owner, sha256) {
+        const hash = String(sha256 || '').toLowerCase();
+        if (!owner || !SHA256_RE.test(hash)) return null;
+        return await s.db.maybe(`SELECT * FROM video_uploads WHERE owner = $1 AND source_sha256 = $2 AND state <> 'removed' AND status IN ('processing', 'ready')
+                                 ORDER BY created_at DESC, id DESC LIMIT 1`, [owner, hash]);
+    }
+
     async function start(who, input) {
         if (!who || !who.requester) throw new UploadError(401, 'auth.required', 'Sign in to upload a video.');
+        const sha256 = input.sha256 == null || input.sha256 === '' ? null : String(input.sha256).toLowerCase();
+        if (sha256 !== null && !SHA256_RE.test(sha256)) throw new UploadError(422, 'upload.sha256', 'The file check did not look right. Choose the video again.');
         const title = cleanLine(input.title, 120);
         if (!title) throw new UploadError(422, 'upload.title_required', 'Give the video a title.');
         const description = cleanText(input.description, 5000);
@@ -132,6 +149,9 @@ function createUploads({ s, media, config, log = console, events = null, sharing
         if (!kind) throw new UploadError(415, 'upload.type', 'Upload an MP4, MOV, WebM or MKV video.');
         if (!Number.isInteger(size) || size < 1) throw new UploadError(422, 'upload.size', 'The file is empty.');
         if (size > cfg.maxBytes) throw new UploadError(413, 'upload.too_big', `A video can be at most ${Math.round(cfg.maxBytes / 1024 ** 3)} GB.`);
+        // Checked again here, not only by the page's lookup: a lookup that failed, or a copy finished since, still asks.
+        const same = sha256 && input.keepBoth !== true ? await duplicateOf(who.requester, sha256) : null;
+        if (same) throw Object.assign(new UploadError(409, 'upload.duplicate', 'You already uploaded this video.'), { existing: same });
         const today = s.iso().slice(0, 10);
         const usage = await s.db.maybe(`SELECT count(*) FILTER (WHERE created_at >= $2)::int AS today, coalesce(sum(size_bytes) FILTER (WHERE state <> 'removed'), 0)::bigint AS bytes
                                           FROM video_uploads WHERE owner = $1`, [who.requester, today]);
@@ -142,9 +162,9 @@ function createUploads({ s, media, config, log = console, events = null, sharing
         const id = s.newId('vup');
         const now = s.iso();
         const watchId = await watchIdAfterCreate(vod.data.id);
-        await s.db.query(`INSERT INTO video_uploads (id, owner, owner_username, title, description, visibility, media_vod_id, content_type, size_bytes, part_size, parts_expected, created_at, updated_at, watch_id)
-                          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $12, $13)`,
-        [id, who.requester, who.username || null, title, description, visibility, Number(vod.data.id), kind, size, PART_SIZE, Math.ceil(size / PART_SIZE), now, watchId]);
+        await s.db.query(`INSERT INTO video_uploads (id, owner, owner_username, title, description, visibility, media_vod_id, content_type, size_bytes, part_size, parts_expected, created_at, updated_at, watch_id, source_sha256)
+                          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $12, $13, $14)`,
+        [id, who.requester, who.username || null, title, description, visibility, Number(vod.data.id), kind, size, PART_SIZE, Math.ceil(size / PART_SIZE), now, watchId, sha256]);
         if (sharing) await sharing.register(who.requester, 'video', id, audience);
         return await byId(id);
     }
@@ -403,7 +423,7 @@ function createUploads({ s, media, config, log = console, events = null, sharing
 
     return {
         PART_SIZE, REASONS, UploadError, kindOf, addressId, canSee,
-        byId, bySeq, byMediaVod, byWatchId, start, part, complete, refresh, update, remove, report, startRecording, chunk, importRecording, fillUsername, ensureWatchId, backfillWatchIds,
+        byId, bySeq, byMediaVod, byWatchId, duplicateOf, start, part, complete, refresh, update, remove, report, startRecording, chunk, importRecording, fillUsername, ensureWatchId, backfillWatchIds,
         mine: (owner, limit = 60) => s.db.many("SELECT * FROM video_uploads WHERE owner = $1 AND state <> 'removed' ORDER BY id DESC LIMIT $2", [owner, limit]),
         latest: (limit = 12, offset = 0) => s.db.many("SELECT * FROM video_uploads WHERE visibility = 'public' AND status = 'ready' AND state = 'active' ORDER BY id DESC LIMIT $1 OFFSET $2", [limit, Math.max(0, Math.min(100000, Number(offset) || 0))]),
         channel: (username, limit = 48) => s.db.many("SELECT * FROM video_uploads WHERE lower(owner_username) = lower($1) AND visibility = 'public' AND status = 'ready' AND state = 'active' ORDER BY id DESC LIMIT $2", [String(username), limit]),
