@@ -58,7 +58,10 @@ function vreq(base, p, { method = 'GET', cookie, form, json, body, crossSite = f
 }
 
 // Network's featured-video setting (OpenVibe.Network#1646), as the person: their subject from the Bearer token.
-const net = { on: true, down: false, lostReply: false, choices: new Map(), current: new Map(), puts: [], reads: 0, slow: 0 };
+// cas: Network takes the compare-and-clear (conditional_clear: true on GET; a clear naming public_page_featured_was
+// clears only while the pin is still that one, else 409). cas false is #1646 at 1e5484e8: no such field, it is ignored.
+// afterRead: Network's own account hub writing the same setting just after a read was answered (run once).
+const net = { on: true, down: false, lostReply: false, cas: true, afterRead: null, choices: new Map(), current: new Map(), puts: [], reads: 0, slow: 0 };
 const subOf = (headers) => {
     const auth = String((headers && (headers.Authorization || headers.authorization)) || '');
     try { return JSON.parse(Buffer.from(auth.replace(/^Bearer /, '').split('.')[1] || '', 'base64url').toString('utf8')).subject_id || null; } catch { return null; }
@@ -73,10 +76,16 @@ async function fetchImpl(url, opts = {}) {
         if (net.down) return reply(503, { error: 'down' });
         if (u.pathname === '/api/auth/profile/featured') {
             net.reads++;
-            return net.on ? reply(200, { on: true, current: net.current.get(sub) || null, choices: net.choices.get(sub) || [] }) : reply(200, { on: false, current: null, choices: [] });
+            const answer = net.on ? reply(200, { on: true, current: net.current.get(sub) || null, choices: net.choices.get(sub) || [], conditional_clear: net.cas }) : reply(200, { on: false, current: null, choices: [] });
+            const hub = net.afterRead; net.afterRead = null;
+            if (hub) hub(sub);
+            return answer;
         }
         const body = JSON.parse(opts.body || '{}');
         net.puts.push({ sub, value: body.public_page_featured });
+        if (body.public_page_featured === null && net.cas && body.public_page_featured_was !== undefined && (net.current.get(sub) || null) !== body.public_page_featured_was) {
+            return reply(409, { error: 'Your featured video changed', current: net.current.get(sub) || null });
+        }
         if (body.public_page_featured === null) net.current.delete(sub);
         else if ((net.choices.get(sub) || []).some((c) => c.url === body.public_page_featured)) net.current.set(sub, body.public_page_featured);
         else return reply(400, { error: 'Choose one of your own public videos or clips' });
@@ -117,7 +126,9 @@ async function fetchImpl(url, opts = {}) {
         let bLanded; const bPut = new Promise((r) => { bLanded = r; });
         const stub = async (url, opts = {}) => {
             if (opts.method === 'PUT') {
-                const value = JSON.parse(opts.body).public_page_featured;
+                const sent = JSON.parse(opts.body);
+                const value = sent.public_page_featured;
+                if (value === null && sent.public_page_featured_was !== net2.current) return reply(409, { error: 'changed' });
                 net2.puts.push(value); net2.current = value;
                 if (value === B) bLanded();
                 return reply(200, { user: {} });
@@ -128,7 +139,7 @@ async function fetchImpl(url, opts = {}) {
                 await new Promise((r) => setImmediate(r));   // one turn of the loop, no clock: did tab 2 reach Network too?
                 if (net2.reads.length > 1) await bPut;
             }
-            return reply(200, { on: true, current: seen, choices: [{ url: A, kind: 'video' }, { url: B, kind: 'clip' }] });
+            return reply(200, { on: true, current: seen, choices: [{ url: A, kind: 'video' }, { url: B, kind: 'clip' }], conditional_clear: true });
         };
         const p = createProfilePin({ config: { networkUrl: 'https://openvibe.network' }, fetchImpl: stub });
         const a = addressesOf('https://openvibe.video', { kind: 'vod', id: '101' });
@@ -147,6 +158,48 @@ async function fetchImpl(url, opts = {}) {
         assert.deepStrictEqual(await slow.set('fast', a, true, 'user:sam'), { on: true, pinned: true }, 'sam is not queued behind kim');
         free();
         assert.deepStrictEqual(await first, { on: true, pinned: true });
+    });
+
+    // cross-surface-unpin: the same account, two surfaces. The watch page unpins A and reads "A is pinned"; the person's
+    // account hub on Network pins B right after that read was answered, before the clear arrives. Network is one row and
+    // one UPDATE, as in #1646; with the compare-and-clear the UPDATE has "AND public_page_featured = <was>".
+    await check('cross-surface-unpin: an unpin never clears a pin B made on Network\'s account hub after its read', async () => {
+        const A = 'https://openvibe.video/v/101';
+        const B = 'https://openvibe.video/c/7';
+        const a = addressesOf('https://openvibe.video', { kind: 'vod', id: '101' });
+        const network = (cas) => {
+            const row = { current: A, puts: [], hubPinned: false };
+            const stub = async (url, opts = {}) => {
+                if (opts.method === 'PUT') {
+                    const sent = JSON.parse(opts.body);
+                    row.puts.push(sent);
+                    const cond = cas && sent.public_page_featured_was !== undefined;
+                    if (sent.public_page_featured === null) {
+                        if (cond && row.current !== sent.public_page_featured_was) return reply(409, { error: 'Your featured video changed' });
+                        row.current = null;
+                    } else row.current = sent.public_page_featured;
+                    return reply(200, { user: {} });
+                }
+                const answer = reply(200, { on: true, current: row.current, choices: [{ url: A, kind: 'video' }, { url: B, kind: 'clip' }], ...(cas ? { conditional_clear: true } : {}) });
+                if (!row.hubPinned) { row.hubPinned = true; row.current = B; }   // the account hub's save lands now
+                return answer;
+            };
+            return { row, p: createProfilePin({ config: { networkUrl: 'https://openvibe.network' }, fetchImpl: stub }) };
+        };
+        // Network with the compare-and-clear: the clear names A, finds B, changes nothing; the answer is Network's truth.
+        const withCas = network(true);
+        assert.deepStrictEqual(await withCas.p.set('tok', a, false, 'user:kim'), { on: true, pinned: false }, 'A is not pinned');
+        assert.strictEqual(withCas.row.current, B, `B stays pinned (writes: ${JSON.stringify(withCas.row.puts)})`);
+        assert.deepStrictEqual(withCas.row.puts, [{ public_page_featured: null, public_page_featured_was: A }], 'one clear, naming the pin it read');
+        // Network without it (#1646 at 1e5484e8 ignores the field and clears whatever is there): nothing is sent at all.
+        const without = network(false);
+        await assert.rejects(without.p.set('tok', a, false, 'user:kim'), (err) => err.status === 428, 'refused, not a blind clear');
+        assert.deepStrictEqual(without.row.puts, [], 'no clear sent');
+        assert.strictEqual(without.row.current, B, 'B stays pinned');
+        // The state says so, so the page offers no unpin it could not do.
+        const plain = createProfilePin({ config: { networkUrl: 'https://openvibe.network' }, fetchImpl: async () => reply(200, { on: true, current: A, choices: [{ url: A, kind: 'video' }] }) });
+        assert.strictEqual((await plain.state('tok', a)).conditionalClear, false);
+        assert.strictEqual((await withCas.p.state('tok', addressesOf('https://openvibe.video', { kind: 'clip', id: '7' }))).conditionalClear, true);
     });
 
     await check('off by default: no button on the owner\'s page, and both routes are 404', async () => {
@@ -204,6 +257,32 @@ async function fetchImpl(url, opts = {}) {
         net.current.set(kim.subject, recording);
         assert.deepStrictEqual((await pin(kimCookie, { kind: 'vod', id: '101', pin: '0' })).json(), { on: true, pinned: false });
         assert.deepStrictEqual(net.puts, [{ sub: kim.subject, value: null }], 'unpinned');
+    });
+
+    await check('cross-surface-unpin through the route: a pin made on the account hub after the read stays; without Network\'s compare-and-clear no unpin is offered or sent', async () => {
+        net.current.set(kim.subject, recording); net.puts.length = 0;
+        net.afterRead = (sub) => net.current.set(sub, other);   // the account hub pins the clip just after the read
+        const r = await pin(kimCookie, { kind: 'vod', id: '101', pin: '0' });
+        assert.strictEqual(r.status, 200, r.text);
+        assert.deepStrictEqual(r.json(), { on: true, pinned: false }, 'the recording is not pinned: Network says so');
+        assert.strictEqual(net.current.get(kim.subject), other, 'the newer pin stays');
+        assert.deepStrictEqual(net.puts, [{ sub: kim.subject, value: null }], 'one conditional clear, refused by Network');
+        // The clear landed but its answer was lost: read back, it is unpinned; a second press writes nothing more.
+        net.current.set(kim.subject, recording); net.puts.length = 0; net.lostReply = true;
+        try { assert.deepStrictEqual((await pin(kimCookie, { kind: 'vod', id: '101', pin: '0' })).json(), { on: true, pinned: false }, 'Network cleared it'); } finally { net.lostReply = false; }
+        assert.deepStrictEqual((await pin(kimCookie, { kind: 'vod', id: '101', pin: '0' })).json(), { on: true, pinned: false });
+        assert.strictEqual(net.puts.length, 1, 'the retry wrote nothing');
+        assert.strictEqual(net.current.get(kim.subject), undefined);
+        net.cas = false; net.current.set(kim.subject, recording); net.puts.length = 0;
+        try {
+            assert.deepStrictEqual((await vreq(t.base, '/watch/pin?kind=vod&id=101', { cookie: kimCookie })).json(), { on: true, pinned: true, unpin: false }, 'pinned, no unpin here');
+            const refused = await pin(kimCookie, { kind: 'vod', id: '101', pin: '0' });
+            assert.strictEqual(refused.status, 409);
+            assert.match(refused.json().error, /account hub on OpenVibe\.Network/);
+            assert.strictEqual(refused.json().unpin, false);
+            assert.strictEqual(net.puts.length, 0, 'no blind clear sent');
+            assert.strictEqual(net.current.get(kim.subject), recording, 'the pin is as it was');
+        } finally { net.cas = true; net.current.delete(kim.subject); net.puts.length = 0; }
     });
 
     await check('Network down is an error, not "not pinned"; the item gone from the choices or pins off saves nothing', async () => {

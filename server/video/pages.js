@@ -1660,7 +1660,8 @@ ${kind === 'vod' && showChapters ? html`<form class="ovv-owner-form" method="pos
     });
 
     // ── Pin to profile (plan 196, server/video/profile-pin.js): the owner pins this item on their openvibe.network page ──
-    //   GET  /watch/pin?kind=vod|clip|upload&id=N    { on, pinned } (on: false = no button)
+    //   GET  /watch/pin?kind=vod|clip|upload&id=N    { on, pinned[, unpin: false] } (on: false = no button; unpin: false =
+    //                                                 pinned, but Network has no compare-and-clear, so no unpin here)
     //   POST /watch/pin  kind, id, pin=1|0            pins or unpins through Network's setting → the same
     // The owner's own item only (an upload by its owner, a recording or clip by owns()); Network checks it again.
     // Public now, by this server's own answer: Network's choices come from its feed, read on a timer, so they can still
@@ -1697,7 +1698,8 @@ ${kind === 'vod' && showChapters ? html`<form class="ovv-owner-form" method="pos
         if (!addresses) return res.json({ on: false, pinned: false });
         try {
             const s = await asPerson(req, res, (token) => profilePin.state(token, addresses));
-            return res.json({ on: s.on, pinned: s.pinned });
+            // Pinned, but Network can not clear it only-if-still-this-one: no unpin here (the account hub can).
+            return res.json(s.pinned && !s.conditionalClear ? { on: s.on, pinned: true, unpin: false } : { on: s.on, pinned: s.pinned });
         } catch { return res.status(502).json({ error: 'Your profile can not be reached right now.' }); }
     });
     r.post('/watch/pin', async (req, res) => {
@@ -1714,6 +1716,7 @@ ${kind === 'vod' && showChapters ? html`<form class="ovv-owner-form" method="pos
         try {
             return res.json(await asPerson(req, res, (token) => profilePin.set(token, addresses, on, ownerOf(req))));
         } catch (err) {
+            if (err && err.status === 428) return res.status(409).json({ error: 'Unpin it in your account hub on OpenVibe.Network: this page can not unpin it yet.', on: true, pinned: true, unpin: false });
             if (err && (err.status === 409 || err.status === 400)) return res.status(409).json({ error: 'Only your own public videos and clips can be pinned.' });
             return res.status(502).json({ error: 'Not saved. Try again.' });
         }

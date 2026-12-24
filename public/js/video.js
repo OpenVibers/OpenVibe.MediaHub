@@ -295,7 +295,10 @@
                 button.setAttribute('aria-pressed', String(!!s.pinned));
                 button.classList.toggle('is-on', !!s.pinned);
                 if (word) word.textContent = s.pinned ? 'Pinned' : 'Pin to profile';
-                button.title = s.pinned ? 'Shown first on your profile. Press to unpin it.' : 'Show it first on your profile';
+                // unpin: false: Network can not clear only this pin yet, so the account hub unpins it, not this page.
+                const locked = !!s.pinned && s.unpin === false;
+                if (locked) button.setAttribute('aria-disabled', 'true'); else button.removeAttribute('aria-disabled');
+                button.title = locked ? 'Shown first on your profile. Unpin it in your account hub on OpenVibe.Network.' : s.pinned ? 'Shown first on your profile. Press to unpin it.' : 'Show it first on your profile';
                 button.setAttribute('aria-label', s.pinned ? 'Pinned to your profile' : 'Pin to your profile');
             };
             fetch('/watch/pin?kind=' + encodeURIComponent(ref[0]) + '&id=' + encodeURIComponent(ref[1]), { credentials: 'same-origin', headers: { Accept: 'application/json' } })
@@ -303,13 +306,14 @@
                 .then(function (s) { if (s) paint(s); })
                 .catch(function () { /* stays hidden */ });
             button.addEventListener('click', async function () {
-                if (button.dataset.busy) return;
+                if (button.dataset.busy || button.getAttribute('aria-disabled') === 'true') return;
                 button.dataset.busy = '1';
                 try {
                     const on = button.getAttribute('aria-pressed') !== 'true';
                     const r = await fetch('/watch/pin', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' }, body: new URLSearchParams({ kind: ref[0], id: ref[1], pin: on ? '1' : '0' }) });
                     if (r.status === 401) { location.href = '/auth/login?next=' + encodeURIComponent(location.pathname + location.search); return; }
                     const s = await r.json().catch(function () { return null; });
+                    if (!r.ok && s && s.unpin === false) { paint(s); button.title = s.error; return; }
                     if (!r.ok || !s) throw new Error((s && s.error) || 'Not saved. Try again.');
                     paint(s);
                 } catch (e) { button.title = e.message || 'Not saved. Try again.'; if (word) word.textContent = 'Not saved'; }
