@@ -150,10 +150,22 @@ function posterAttr(url) {
  * A watch page's video may come along (openvibe-shared 4.192 mini.js): the player's picture-in-picture button takes the
  * person to the front page and the video goes on in the small player, on every page, from the same second.
  */
-function miniAttr(title, by, page, file) {
+function miniAttr(title, by, page, file, pub = false) {
     // The file is named here: the page's script gives the element its streaming playlist once it runs, and the small
     // player on another page plays the plain file (11-10: it was handed the playlist and drew nothing).
-    return html` data-ov-mini data-ov-mini-title="${String(title || 'Video')}" data-ov-mini-by="${String(by || '')}" data-ov-mini-page="${String(page || '')}"${file ? html` data-ov-mini-src="${String(file)}"` : ''}`;
+    // data-ov-mini-public (plan 216): it may also go on to another OpenVibe site the person clicks through to.
+    return html` data-ov-mini data-ov-mini-title="${String(title || 'Video')}" data-ov-mini-by="${String(by || '')}" data-ov-mini-page="${String(page || '')}"${file ? html` data-ov-mini-src="${String(file)}"` : ''}${pub ? raw(' data-ov-mini-public') : ''}`;
+}
+
+/**
+ * May this watch page's video go on to another OpenVibe site (plan 216)? Only with the switch on (config
+ * video.miniAcross), never the owner's own view of a hidden one, and only what a watch party may play
+ * (partyPlayable: ready, not removed, no content labels in force, since the other site would show it without this
+ * page's label cover), narrowed to public: an unlisted item stays on this site.
+ */
+function acrossOk(config, item, ownOnly) {
+    return Boolean(config.video.miniAcross && config.video.miniAcross.length) && !ownOnly
+        && partyPlayable(item) && item.visibility === 'public';
 }
 
 function avatarAttr(username, networkUrl, subject) {
@@ -656,6 +668,24 @@ function soundCues(list) {
     }).filter(Boolean).slice(0, 5000);
 }
 
+/**
+ * The sound cues for a VOD's captions, fitted between its spoken lines (`?fit=speech`): "[laughter]" waits for a
+ * silence, as the audio description does, instead of covering what someone says. Live's answer says which it is:
+ * - `fit: "speech"`: fitted; a sound with no silence near it is left out (the spoken line carries that moment).
+ * - `fit: "unknown"` (or any other word): Live cannot place the speech yet (still recording, a read failed). Then the
+ *   cues as heard, as before, never fitted as if nobody spoke.
+ * - no `fit`: a Live without the option (or a VOD with no stream) answered the cues as heard; they are used as they are.
+ * Live down or refusing: speech only, and it is not asked a second time.
+ */
+async function vodSoundCues(live, id) {
+    let out;
+    try { out = await live.vodSounds(id, { fit: 'speech' }); } catch { return []; }
+    if (out && typeof out === 'object' && out.fit !== undefined && out.fit !== 'speech') {
+        try { out = await live.vodSounds(id); } catch { return []; }
+    }
+    return soundCues(out && out.cues);
+}
+
 /** The spoken lines and the sounds, in time order: a sound's cue shows beside the line it falls in. */
 function withSounds(segs, sounds) {
     return [...segs, ...sounds].sort((a, b) => a.start - b.start || a.end - b.end);
@@ -901,6 +931,7 @@ function createVideoRoutes(ctx) {
         viewer: req.viewer,
         private: o.private !== false && hasSessionCookie(req),
         baseUrl: base,
+        miniAcross: config.video.miniAcross,
         path: req.originalUrl,
     });
     const notFound = (req, res) => page(req, res, {
@@ -916,6 +947,33 @@ function createVideoRoutes(ctx) {
         }))}`,
         styles: ['kit.css'],
     }, 404);
+    /**
+     * Live said "busy, come back in N s" (429/503 + Retry-After, such as a private clip whose signing Media refused for
+     * now): 503 with that Retry-After, never the not-found page. A page read loads itself again after the wait, at most
+     * BUSY_TRIES times (?retry=1..3 counts them), then leaves it to the person's Try again.
+     */
+    const BUSY_TRIES = 3;
+    function busyPage(req, res, wait) {
+        const seconds = Math.min(60, Math.max(1, Math.ceil(Number(wait) || 5)));
+        const reading = req.method === 'GET' || req.method === 'HEAD';
+        const u = new URL(String(req.originalUrl || '/'), 'http://x');
+        const tried = Math.min(BUSY_TRIES, Math.max(0, parseInt(u.searchParams.get('retry'), 10) || 0));
+        u.searchParams.set('retry', String(tried + 1));
+        const again = `/${u.pathname.replace(/^\/+/, '')}${u.search}`;
+        const auto = reading && tried < BUSY_TRIES;
+        res.set('Retry-After', String(seconds));
+        return page(req, res, {
+            title: 'Busy for a moment',
+            cache: 'no-store',
+            refresh: auto ? { seconds, url: again } : null,
+            body: raw(kit.gone({
+                status: 503, title: 'Busy for a moment', icon: 'retry',
+                text: auto ? `OpenVibe.Live is busy right now. This page tries again in ${seconds} seconds.` : 'OpenVibe.Live is still busy. Try again in a minute.',
+                actions: reading ? [{ href: again, label: 'Try again now', icon: 'retry' }] : [{ href: '/', label: 'Open OpenVibe.Video', icon: 'play' }],
+            })),
+            styles: ['kit.css'],
+        }, 503);
+    }
     const notFoundVtt = (_req, res) => res.status(404).set('Content-Type', 'text/plain; charset=utf-8').send('Not found');
     // Public tracks revalidate on every serve (re-check 11:24): max-age=0 with no stale window, so a
     // shared cache can never keep serving a track after its item went private. Restricted is no-store.
@@ -1017,6 +1075,23 @@ function createVideoRoutes(ctx) {
         if (kind === 'vod') return sameName(me, item.username);
         return sameName(me, item.username) || sameName(me, item.source_streamer_username) || sameName(me, item.channel_username);
     }
+    /**
+     * Who Live lets change the visibility, so the chip offers a menu only to them (Live still decides on the write).
+     * A recording: its owner or staff (Live vods.js PUT /:id). A clip (Live clips.js PUT /:id/visibility): the channel's
+     * owner, staff who did not make it, or its maker only when it has no channel. A viewer who clipped someone else's
+     * stream manages the title, not who can see it; they get the plain badge. Live finds a clip's channel through its
+     * stream or its recording, so a clip with a recording has a channel even when the name is not on it: `sourceOwner`
+     * is that recording's owner when the page could read it, and an unknown channel never makes the maker its owner.
+     */
+    function mayChangeVisibility(req, kind, item, sourceOwner = null) {
+        if (!mayManage(req, kind, item)) return false;
+        if (kind === 'vod') return true;
+        const me = req.viewer.username;
+        const channels = [item.source_streamer_username, item.channel_username, sourceOwner].filter(Boolean);
+        if (channels.some((name) => sameName(me, name))) return true;
+        if (!channels.length && item.vod_id == null) return sameName(me, item.username) || isStaff(req);
+        return isStaff(req) && !sameName(me, item.username);
+    }
     const asPerson = (req, res, fn) => ctx.sso.asViewer(req, res, fn);
     async function liveThread(req, res, kind, id) {
         const opts = { sort: commentSort(req), after: commentAfter(req) };
@@ -1062,9 +1137,11 @@ function createVideoRoutes(ctx) {
      * (never cached), else a fresh public read — no stale-revalidate cache, so a warmed public answer
      * cannot serve bytes after the item went private. A private recording additionally passes the
      * immutable-subject editor gate (a private clip the manage gate); public/unlisted pass as Live
-     * answers. Null = no access, gone, or Live unreachable (byte routes fail closed).
+     * answers. Null = no access, gone, or Live unreachable (byte routes fail closed). A watch page passes
+     * { busy: true }: Live being down or busy then throws (LiveUnavailableError, 502/503 page) instead of
+     * reading as "not found" (plan 117: a private clip whose signing Media refused for now is 503 + Retry-After).
      */
-    async function currentItem(req, res, kind, id) {
+    async function currentItem(req, res, kind, id, { busy = false } = {}) {
         try {
             const data = signedIn(req)
                 ? await asPerson(req, res, (token) => (kind === 'vod' ? live.vodAs(token, id) : live.clipAs(token, id)))
@@ -1085,7 +1162,10 @@ function createVideoRoutes(ctx) {
                 if (kind === 'clip' && !mayManage(req, 'clip', item)) return null;
             }
             return item;
-        } catch { return null; }
+        } catch (err) {
+            if (busy && err && err.liveUnavailable) throw err;
+            return null;
+        }
     }
     /** Bytes were authorized per viewer (or the item is not public): never shared-cached. */
     const restrictedBytes = (req, ...items) => signedIn(req) || items.some((i) => !i || i.visibility !== 'public');
@@ -1151,14 +1231,24 @@ function createVideoRoutes(ctx) {
      */
     // 11-18 (the owner's phone: "this ain't my clip" on someone else's clip): staff manage anyone's, and then the bar says
     // so ("As staff · @name's clip") instead of calling it theirs.
-    const ownerBar = (kind, id, item, staff = false) => {
+    const ownerBar = (kind, id, item, staff = false, canSetVisibility = true) => {
         const what = kind === 'vod' ? 'recording' : 'clip';
         const whose = String(item.channel_username || item.source_streamer_username || item.username || '').slice(0, 40);
         const who = staff
             ? html`<span class="ovv-ownerbar-who is-staff"><i class="ovg-fill" data-ov-icon="key" aria-hidden="true"></i> As staff${whose ? html` · <span${markAttr({ username: whose })}>@${whose}</span>'s ${what}` : ''}</span>`
             : html`<span class="ovv-ownerbar-who"><i class="ovg-fill" data-ov-icon="user" aria-hidden="true"></i> Your ${what}</span>`;
-        const vis = html`<a class="ovv-vis-link" href="#manage" data-ovv-open="manage" title="Change who can see it">${visibilityBadge(item.visibility)}</a>`;
-        return html`<div class="ovv-ownerbar${staff ? ' is-staff' : ''}" role="group" aria-label="${staff ? `Staff tools on this ${what}` : `Your ${what}`}">${who}${vis}<span class="ovv-ownerbar-tools">${editButton(what)}${deleteAction({ action: `/${kind === 'vod' ? 'v' : 'c'}/${id}`, what })}</span></div>`;
+        return html`<div class="ovv-ownerbar${staff ? ' is-staff' : ''}" role="group" aria-label="${staff ? `Staff tools on this ${what}` : `Your ${what}`}">${who}${canSetVisibility ? visibilityMenu(`/${kind === 'vod' ? 'v' : 'c'}/${id}`, item.visibility) : visibilityStatic(item.visibility)}<span class="ovv-ownerbar-tools">${editButton(what)}${deleteAction({ action: `/${kind === 'vod' ? 'v' : 'c'}/${id}`, what })}</span></div>`;
+    };
+    // Ask 37 (owner 12-20): the chip changes who can see it right there, not only through Edit. Three 44 px choices in
+    // one form (works without JavaScript); each saves on OpenVibe.Live as the person, and Live checks they may.
+    const visibilityMenu = (action, visibility) => {
+        const now = VISIBILITIES.includes(visibility) ? visibility : 'public';
+        return html`<details class="ovv-pop ovv-vis-menu" data-ovv-menu><summary class="ovv-vis-link" title="Change who can see it" aria-label="Who can see it: ${visibilityLabel(now)}. Change">${visibilityBadge(now)}</summary><div class="ovv-pop-panel" role="group" aria-label="Who can see it"><p class="ovv-pop-title">Who can see it</p><form class="ovv-vis-picks" method="post" action="${action}/visibility">${VISIBILITIES.map((v) => html`<button class="ovv-vis-pick" type="submit" name="visibility" value="${v}" aria-pressed="${v === now ? 'true' : 'false'}"><i class="ovg-fill" data-ov-icon="${VISIBILITY_LOOK[v][0]}" aria-hidden="true"></i><span><b>${visibilityLabel(v)}</b><small>${VISIBILITY_LOOK[v][1]}</small></span></button>`)}</form></div></details>`;
+    };
+    // The clip's maker on someone else's channel: who can see it is the streamer's to choose, so a plain badge, no menu.
+    const visibilityStatic = (visibility) => {
+        const now = VISIBILITIES.includes(visibility) ? visibility : 'public';
+        return html`<span class="ovv-vis-static" title="The streamer chooses who can see clips of their stream" aria-label="Who can see it: ${visibilityLabel(now)}">${visibilityBadge(now)}</span>`;
     };
     const watchFacts = (views, date, duration, visibility, watched = null, resumed = null, real = null) => {
         const count = Math.max(0, Number(views) || 0);
@@ -1339,14 +1429,17 @@ ${whole ? html`<input type="hidden" name="recording_time" value="1">` : ''}
 </form>` });
     }
 
-    function ownerPanel(req, kind, id, item, chaptersText = '', showChapters = false, fullManage = true) {
+    // `canSetVisibility`: the same answer as the owner bar's chip (mayChangeVisibility). A clip's maker on someone else's
+    // channel gets no visibility choices here either, only what it is: the form then leaves the visibility out, and
+    // /c/:id/manage keeps it, so saving a title never ends in Live's "Only the streamer can change clip visibility".
+    function ownerPanel(req, kind, id, item, chaptersText = '', showChapters = false, fullManage = true, canSetVisibility = true) {
         const what = kind === 'vod' ? 'recording' : 'clip';
         const action = `/${kind === 'vod' ? 'v' : 'c'}/${id}`;
-        return html`<details class="ovv-panel ovv-owner" id="manage" data-ovv-draft-scope="${draftScope(req, kind, id)}"><summary><h2 id="h-owner"><i class="ovg-fill" data-ov-icon="pencil" aria-hidden="true"></i> Edit this ${what}</h2><span class="ovv-fine">${fullManage ? `Title, ${kind === 'vod' ? 'description, ' : ''}who can see it, labels` : 'Your chapters'}</span></summary>
+        return html`<details class="ovv-panel ovv-owner" id="manage" data-ovv-draft-scope="${draftScope(req, kind, id)}"><summary><h2 id="h-owner"><i class="ovg-fill" data-ov-icon="pencil" aria-hidden="true"></i> Edit this ${what}</h2><span class="ovv-fine">${fullManage ? `Title, ${kind === 'vod' ? 'description, ' : ''}${canSetVisibility ? 'who can see it, ' : ''}labels` : 'Your chapters'}</span></summary>
 ${fullManage ? html`<form class="ovv-owner-form" method="post" action="${action}/manage">
 <label class="ovv-field"><span>Title</span><input name="title" type="text" maxlength="200" value="${item.title || ''}" required></label>
 ${kind === 'vod' ? html`<label class="ovv-field"><span>Description</span><textarea name="description" rows="3" maxlength="2000">${item.description || ''}</textarea></label>` : ''}
-${visibilityChoices(item.visibility || 'public')}
+${canSetVisibility ? visibilityChoices(item.visibility || 'public') : html`<p class="ovv-fine ovv-vis-fixed">Who can see it: ${visibilityLabel(VISIBILITIES.includes(item.visibility) ? item.visibility : 'public')}. The streamer chooses who can see clips of their stream.</p>`}
 ${labelsUi.picker(item, { what: `the ${what}`, id: `labels-${kind}` })}
 <button class="ovv-btn ovv-btn--primary" type="submit">Save changes</button>
 </form>` : ''}
@@ -1884,6 +1977,9 @@ ${feedKind === 'following' ? html`<p class="muted">No videos from the channels y
     });
 
     // ── Categories: Live's recordings of one kind, from OpenVibe.Search, newest first ──
+    // Every category is listed on the empty search page (the home page has no category shelf), so links to "all
+    // categories" go there and not to a /#categories that nothing on the home page answers.
+    const CATEGORIES_HREF = '/search#categories';
     r.get('/category/:slug', async (req, res) => {
         const slug = String(req.params.slug || '');
         if (!isCategory(slug)) return notFound(req, res);
@@ -1917,7 +2013,7 @@ ${feedKind === 'following' ? html`<p class="muted">No videos from the channels y
             index: !cursor && items.length >= 4, noindex: Boolean(cursor) || items.length < 4,
             title, description,
             styles: ['kit.css'],
-            crumbs: [{ label: 'Home', href: '/' }, { label: 'Categories', href: '/#categories' }, { label: cat.label }],
+            crumbs: [{ label: 'Home', href: '/' }, { label: 'Categories', href: CATEGORIES_HREF }, { label: cat.label }],
             jsonLd: [
                 seo.jsonLd.breadcrumbs([{ name: 'OpenVibe.Video', url: `${base}/` }, { name: cat.label, url: `${base}/category/${slug}` }]),
                 seo.jsonLd.itemList(title, items.map((it) => ({ name: it.title || 'Stream recording', url: `${base}${it.watch_id ? `/watch?v=${it.watch_id}` : `/v/${it.id}`}` })), { url: `${base}/category/${slug}` }),
@@ -1950,12 +2046,15 @@ ${others.length ? html`<section class="ovv-section" aria-labelledby="h-other"><h
         const link = (o) => `/search?${new URLSearchParams(Object.entries({ q, ...o }).filter(([, v]) => v))}`;
         if (!q) {
             const shelf = await settle(shelves.shelves());
-            const categories = (shelf && shelf.categories) || [];
+            // The "Categories" links land here (#categories): when Search gives no counts (unreadable, or none yet), the
+            // list is still every category this site knows, without counts.
+            const counted = (shelf && shelf.categories) || [];
+            const categories = counted.length ? counted : Object.entries(CATEGORIES).map(([slug, c]) => ({ slug, ...c, count: null }));
             return page(req, res, {
                 index: true, title: 'Search OpenVibe.Video', description: 'Search stream recordings and clips from OpenVibe.Live and videos people uploaded to OpenVibe.Video.',
                 crumbs: [{ label: 'Home', href: '/' }, { label: 'Search' }],
                 body: html`<h1>Search videos</h1>${searchForm()}
-${categories.length ? html`<section class="ovv-section" aria-labelledby="h-cats"><h2 id="h-cats">Or browse by category</h2><ul class="ovv-shelf" role="list">${categories.map((c) => html`<li><a class="ovv-shelf-tile" href="/category/${c.slug}"><i class="ovg-fill" data-ov-icon="${c.icon}" aria-hidden="true"></i><span class="ovv-shelf-name">${c.label}</span><span class="ovv-shelf-count">${n(c.count)} ${c.count === 1 ? 'recording' : 'recordings'}</span></a></li>`)}</ul></section>` : ''}`,
+${categories.length ? html`<section class="ovv-section" id="categories" aria-labelledby="h-cats"><h2 id="h-cats">Or browse by category</h2><ul class="ovv-shelf" role="list">${categories.map((c) => html`<li><a class="ovv-shelf-tile" href="/category/${c.slug}"><i class="ovg-fill" data-ov-icon="${c.icon}" aria-hidden="true"></i><span class="ovv-shelf-name">${c.label}</span>${c.count == null ? '' : html`<span class="ovv-shelf-count">${n(c.count)} ${c.count === 1 ? 'recording' : 'recordings'}</span>`}</a></li>`)}</ul></section>` : ''}`,
             });
         }
         const kinds = kind ? [kind] : SEARCH_KINDS.map(([k]) => k);
@@ -1980,7 +2079,7 @@ ${categories.length ? html`<section class="ovv-section" aria-labelledby="h-cats"
             title: `Search: ${q}`, noindex: true, styles: ['kit.css'], crumbs: [{ label: 'Home', href: '/' }, { label: 'Search', href: '/search' }, { label: q }],
             body: html`<h1>Results for “${q}”</h1>${searchForm(q)}${tabs}
 ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv-section" aria-labelledby="h-${x.kind}"><div class="ovv-section-head"><h2 id="h-${x.kind}">${x.label}</h2>${!kind && x.next ? html`<a href="${link({ type: x.kind })}">More ${x.label.toLowerCase()}</a>` : ''}</div>${x.kind === 'vod' ? chips : ''}${grid(x.cards, { title: 'Nothing matched', text: 'No recording, clip or upload matches these words.', action: { href: '/', label: 'Browse the latest recordings', icon: 'play' } })}${kind && x.next ? html`<p class="ovv-pagination"><a class="ovv-btn" href="${link({ type: kind, category, after: x.next })}" rel="next">More results</a></p>` : ''}</section>` : ''))
-        : html`<p class="muted">Nothing matched “${q}”${category ? ' in that category' : ''}. Try fewer or other words, or <a href="/#categories">browse by category</a>.</p>`}`,
+        : html`<p class="muted">Nothing matched “${q}”${category ? ' in that category' : ''}. Try fewer or other words, or <a href="${CATEGORIES_HREF}">browse by category</a>.</p>`}`,
         });
     });
 
@@ -2063,9 +2162,8 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         }
         const segs = transcriptSegments(data.vod);
         if (!segs.length) return notFoundVtt(req, res);
-        // What was heard rides along: "[laughter]", "[applause]", "[music]". Live down or an older Live: speech only.
-        let sounds = [];
-        try { const out = await live.vodSounds(id); sounds = soundCues(out && out.cues); } catch { sounds = []; }
+        // What was heard rides along, in the silences between the lines: "[laughter]", "[applause]", "[music]".
+        const sounds = await vodSoundCues(live, id);
         const decided = await vodTrackDecision(req, res, id);
         return decided.serve ? sendVtt(res, renderCaptionsVtt(withSounds(segs, sounds)), !decided.cacheable) : notFoundVtt(req, res);
     });
@@ -2298,12 +2396,18 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         // Only a listed, currently-public recording has moment pages (re-check): the same conditions that
         // index the page, plus the fresh read's own visibility. Fail closed: anything else is the plain page.
         let moment = !unlisted && !ownOnly && !thin && !vod.is_recording && vod.visibility === 'public' ? momentAt(mems, req.query.t, segs) : null;
+        // The page's own read above is the cached public one (a minute fresh, then served while it refreshes, and the
+        // last answer while Live does not answer): one fresh read, made only when a public-only choice needs it.
+        let freshRead = null;
+        const freshVod = () => (freshRead = freshRead || currentItem(req, res, 'vod', id).catch(() => null));
         if (moment) {
-            // The page's own read above is the cached public one: only a fresh read's public verdict
-            // makes this a moment page right now (fail closed on any doubt).
-            const fresh = await currentItem(req, res, 'vod', id).catch(() => null);
+            // Only a fresh read's public verdict makes this a moment page right now (fail closed on any doubt).
+            const fresh = await freshVod();
             if (!fresh || fresh.visibility !== 'public') moment = null;
         }
+        // The video may go on to another site (plan 216) only on a fresh read's verdict too: made unlisted, private or
+        // labelled on Live a moment ago, or a fresh read that failed, and it stays on this site.
+        const across = acrossOk(config, vod, ownOnly) && acrossOk(config, await freshVod(), ownOnly);
         const pageTitle = watchTitle(vod.title || 'Stream recording', vod.username, vod.created_at);
         return page(req, res, {
             people: [creatorSubject || await trainSubjectByName(vod.username)],
@@ -2329,7 +2433,7 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
 <div class="ovv-col ovv-col--main">
 <div class="ovv-stage">
 ${savedNotice(req)}${req.query.chapters === 'saved' ? notice('Your chapters are saved.', 'ok') : ''}${req.query.chapters === 'cleared' ? notice('Your chapters were removed; the automatic chapters are back.', 'ok') : ''}${ownOnly ? notice('Private: only you (and OpenVibe staff) can see this recording.', 'info') : ''}
-<div class="ovv-player-wrap"${labelsUi.attrs(labelsUi.inForce(vod), { owner: vod.username, opened: true })}><video class="ovv-player" data-ov-player${miniAttr(vod.title || 'Stream recording', channelName || vod.username, watchPath, fileOf(vod))} controls preload="metadata" playsinline${posterAttr(httpsUrl(vod.thumbnail_url))}${avatarAttr(vod.username, config.networkUrl, creatorSubject)}${shapeAttr} src="${fileOf(vod) || ''}" data-ovv-video${viewsRefAttr}${nextAttr}${viewAttr}${hlsAttr}>${segs.length ? html`<track kind="captions" label="Transcript (AI)" src="/v/${id}/captions.vtt" default>` : ''}${raw(translationTracks.map((e) => html`<track kind="captions" srclang="${e.lang}" label="Captions (${langNameOf(e.lang)})" src="/v/${id}/captions.vtt?lang=${encodeURIComponent(e.lang)}">`).join(''))}${mems.length && !ownOnly ? html`<track kind="chapters" src="/v/${id}/chapters.vtt">` : ''}</video>${pipsTag(pips)}${stageTag(vod.stage_tape, config.video.botUrl)}${agentSteps ? html`<div class="ovv-agent-overlay" data-ovv-agent="${JSON.stringify(agentSteps.map((s) => ({ at: Number(s.offset_seconds), title: s.title, status: s.status, tests: s.tests, cost: s.cost_usd })))}"><strong>AI agent</strong><span class="ovv-agent-task">${agent.task || vod.title}</span><span class="ovv-agent-current" aria-live="polite">Waiting for the first step</span><span class="ovv-agent-ticks" aria-label="Step timeline"></span><span class="ovv-agent-meta"></span></div>` : ''}</div><div class="ovv-timeline-fold is-folded" hidden><button type="button" class="ovv-timeline-toggle" data-ovv-timeline-toggle aria-expanded="false" aria-label="Seek controls"><span class="ovv-timeline-toggle-t" aria-hidden="true">Seek</span></button><div class="ovv-timelinebar" hidden${timelineBarAttrs(vod, config.media.publicUrl, mems)}></div></div>
+<div class="ovv-player-wrap"${labelsUi.attrs(labelsUi.inForce(vod), { owner: vod.username, opened: true })}><video class="ovv-player" data-ov-player${miniAttr(vod.title || 'Stream recording', channelName || vod.username, watchPath, fileOf(vod), across)} controls preload="metadata" playsinline${posterAttr(httpsUrl(vod.thumbnail_url))}${avatarAttr(vod.username, config.networkUrl, creatorSubject)}${shapeAttr} src="${fileOf(vod) || ''}" data-ovv-video${viewsRefAttr}${nextAttr}${viewAttr}${hlsAttr}>${segs.length ? html`<track kind="captions" label="Transcript (AI)" src="/v/${id}/captions.vtt" default>` : ''}${raw(translationTracks.map((e) => html`<track kind="captions" srclang="${e.lang}" label="Captions (${langNameOf(e.lang)})" src="/v/${id}/captions.vtt?lang=${encodeURIComponent(e.lang)}">`).join(''))}${mems.length && !ownOnly ? html`<track kind="chapters" src="/v/${id}/chapters.vtt">` : ''}</video>${pipsTag(pips)}${stageTag(vod.stage_tape, config.video.botUrl)}${agentSteps ? html`<div class="ovv-agent-overlay" data-ovv-agent="${JSON.stringify(agentSteps.map((s) => ({ at: Number(s.offset_seconds), title: s.title, status: s.status, tests: s.tests, cost: s.cost_usd })))}"><strong>AI agent</strong><span class="ovv-agent-task">${agent.task || vod.title}</span><span class="ovv-agent-current" aria-live="polite">Waiting for the first step</span><span class="ovv-agent-ticks" aria-label="Step timeline"></span><span class="ovv-agent-meta"></span></div>` : ''}</div><div class="ovv-timeline-fold is-folded" hidden><button type="button" class="ovv-timeline-toggle" data-ovv-timeline-toggle aria-expanded="false" aria-label="Seek controls"><span class="ovv-timeline-toggle-t" aria-hidden="true">Seek</span></button><div class="ovv-timelinebar" hidden${timelineBarAttrs(vod, config.media.publicUrl, mems)}></div></div>
 <div class="ovv-head">
 ${titleLine('Stream recording', vod.title || 'Stream recording', manageable ? ownerBar('vod', id, vod, !owns(req, 'vod', vod)) : '')}
 ${momentStrip(moment)}
@@ -2360,7 +2464,7 @@ ${more || ''}
     r.get('/c/:id', async (req, res) => {
         const id = String(req.params.id || '');
         if (!live.isId(id)) return notFound(req, res);
-        const clip = await currentItem(req, res, 'clip', id);
+        const clip = await currentItem(req, res, 'clip', id, { busy: true });
         if (!clip) return notFound(req, res);
         if (!clip.watch_id) return renderClip(req, res, id, clip);
         res.set('Cache-Control', cache.htmlHeaders({ private: true }));
@@ -2374,7 +2478,7 @@ ${more || ''}
 
         // Playback, the transcript companion, and the menu must refer to one authorized
         // object. Never use a warmed catalog clip if the current item is gone or unreadable.
-        let clip = authorizedClip || await currentItem(req, res, 'clip', id);
+        let clip = authorizedClip || await currentItem(req, res, 'clip', id, { busy: true });
         if (!clip) return notFound(req, res);
         const ownOnly = clip.visibility === 'private';
         let watchPath = clip.watch_id ? `/watch?v=${clip.watch_id}` : `/c/${id}`;
@@ -2617,9 +2721,9 @@ ${more || ''}
 <div class="ovv-stage">
 ${savedNotice(req)}${req.query.made === '1' ? notice('Your clip was made. It is credited to you on OpenVibe.Live and here.', 'ok') : ''}${ownOnly ? notice('Private: only you (and OpenVibe staff) can see this clip.', 'info') : ''}
 ${cutting ? html`<div class="ovv-player-wrap ovv-cutting" role="status" data-ovv-reload="8"><p><i class="ovg-fill" data-ov-icon="scissors" aria-hidden="true"></i> This clip is being cut. It plays here in a moment; the page checks again by itself.</p></div>`
-        : html`<div class="ovv-player-wrap"${labelsUi.attrs(labelsUi.inForce(clip), { owner: clip.username, opened: true })}><video class="ovv-player" data-ov-player${miniAttr(clip.title || 'Clip', clip.source_streamer_display_name || clip.display_name || clip.username, watchPath, fileOf(clip))} controls preload="metadata" playsinline${avatarAttr(clip.username, config.networkUrl, creatorSubject)}${posterAttr(httpsUrl(clip.thumbnail_url))} src="${fileOf(clip) || ''}" data-ovv-video${viewsRefAttr}${nextAttr}${viewAttr}${hlsAttr}>${clipChapters.length && !ownOnly ? html`<track kind="chapters" src="/c/${id}/chapters.vtt">` : ''}</video></div><div class="ovv-timeline-fold is-folded" hidden><button type="button" class="ovv-timeline-toggle" data-ovv-timeline-toggle aria-expanded="false" aria-label="Seek controls"><span class="ovv-timeline-toggle-t" aria-hidden="true">Seek</span></button><div class="ovv-timelinebar" hidden${timelineBarAttrs(clip, config.media.publicUrl)}></div></div>`}
+        : html`<div class="ovv-player-wrap"${labelsUi.attrs(labelsUi.inForce(clip), { owner: clip.username, opened: true })}><video class="ovv-player" data-ov-player${miniAttr(clip.title || 'Clip', clip.source_streamer_display_name || clip.display_name || clip.username, watchPath, fileOf(clip), acrossOk(config, clip, ownOnly))} controls preload="metadata" playsinline${avatarAttr(clip.username, config.networkUrl, creatorSubject)}${posterAttr(httpsUrl(clip.thumbnail_url))} src="${fileOf(clip) || ''}" data-ovv-video${viewsRefAttr}${nextAttr}${viewAttr}${hlsAttr}>${clipChapters.length && !ownOnly ? html`<track kind="chapters" src="/c/${id}/chapters.vtt">` : ''}</video></div><div class="ovv-timeline-fold is-folded" hidden><button type="button" class="ovv-timeline-toggle" data-ovv-timeline-toggle aria-expanded="false" aria-label="Seek controls"><span class="ovv-timeline-toggle-t" aria-hidden="true">Seek</span></button><div class="ovv-timelinebar" hidden${timelineBarAttrs(clip, config.media.publicUrl)}></div></div>`}
 <div class="ovv-head">
-${titleLine(aiClip ? 'AI clip' : 'Clip', clip.title || 'Clip', manageable ? ownerBar('clip', id, clip, !owns(req, 'clip', clip)) : '')}
+${titleLine(aiClip ? 'AI clip' : 'Clip', clip.title || 'Clip', manageable ? ownerBar('clip', id, clip, !owns(req, 'clip', clip), mayChangeVisibility(req, 'clip', clip, currentSource && currentSource.username)) : '')}
 ${momentStrip(moment)}
 ${labelsUi.chips(labelsUi.inForce(clip))}
 <div class="ovv-head-row">
@@ -2628,7 +2732,7 @@ ${channelRow(req, clip.source_streamer_username || clip.username, clip.source_st
 </div>
 </div>
 </div>
-${manageable ? ownerPanel(req, 'clip', id, clip) : ''}
+${manageable ? ownerPanel(req, 'clip', id, clip, '', false, true, mayChangeVisibility(req, 'clip', clip, currentSource && currentSource.username)) : ''}
 ${watchAbout({ related: clip.title, facts, description: clip.description || clip.ai_overview || attribution, source: clipCredit, madeBy, madeByUser: clip.username, ai: clip.ai_overview, parts: sourcePartsList, tags: Array.isArray(clip.tags) ? clip.tags : [] })}
 <section class="ovv-panel ovv-comments">${commentsHtml}</section>
 </div>
@@ -2646,10 +2750,11 @@ ${more || ''}
     function ownerFields(b, kind) {
         const title = String(b.title || '').trim();
         const description = String(b.description || '').trim();
-        const visibility = String(b.visibility || '');
+        // A clip's form without the field is one whose person may not choose it (ownerPanel): null, kept as it is.
+        const visibility = kind === 'clip' && b.visibility === undefined ? null : String(b.visibility || '');
         if (!title || title.length > 200) return { error: 'A title is 1 to 200 characters.' };
         if (kind === 'vod' && description.length > 2000) return { error: 'A description is at most 2,000 characters.' };
-        if (!VISIBILITIES.includes(visibility)) return { error: 'Choose public, unlisted or private.' };
+        if (visibility !== null && !VISIBILITIES.includes(visibility)) return { error: 'Choose public, unlisted or private.' };
         // L1: the creator labels the recording. Repeated form fields arrive as an array; a form without the picker keeps
         // what it has, and the picker with nothing ticked clears them (labels_form).
         const labels = labelsUi.fromForm(b);
@@ -2763,6 +2868,28 @@ ${more || ''}
         return res.redirect(303, req.viewer.username && live.isUsername(req.viewer.username) ? `/@${req.viewer.username}?deleted=1` : '/?deleted=1');
     });
 
+    // The owner bar's visibility chip (Ask 37): only the visibility, on the same Live routes as the Edit panel (PUT
+    // /api/vods/:id, PUT /api/clips/:id/visibility), which check owner or staff themselves. A refusal or a Live that did
+    // not answer is "not saved", never a quiet success; the cached read is dropped either way, so the page shows the truth.
+    for (const [letter, kind] of [['v', 'vod'], ['c', 'clip']]) {
+        r.post(`/${letter}/:id/visibility`, mustSignIn('here', `Sign in to manage your ${kind === 'vod' ? 'recording' : 'clip'}.`), async (req, res) => {
+            const id = String(req.params.id || '');
+            if (!live.isId(id)) return notFound(req, res);
+            const back = `/${letter}/${id}`;
+            if (!sameSite(req, res, back)) return undefined;
+            const visibility = String((req.body || {}).visibility || '');
+            if (!VISIBILITIES.includes(visibility)) return fieldError(req, res, 'Choose public, unlisted or private.', back);
+            try {
+                await asPerson(req, res, (token) => (kind === 'vod' ? live.updateVod(token, id, { visibility }) : live.setClipVisibility(token, id, visibility)));
+            } catch (err) {
+                live.forget(kind, id);
+                return ownerRefused(req, res, err, back);
+            }
+            live.forget(kind, id);
+            return res.redirect(303, `${back}?saved=1`);
+        });
+    }
+
     r.post('/c/:id/manage', mustSignIn('here', 'Sign in to manage your clip.'), async (req, res) => {
         const id = String(req.params.id || '');
         if (!live.isId(id)) return notFound(req, res);
@@ -2782,7 +2909,7 @@ ${more || ''}
         try {
             if (f.title !== String(current.title || '')) await asPerson(req, res, (token) => live.setClipTitle(token, id, f.title));
             saved.push('title');
-            if (f.visibility !== String(current.visibility || '')) await asPerson(req, res, (token) => live.setClipVisibility(token, id, f.visibility));
+            if (f.visibility !== null && f.visibility !== String(current.visibility || '')) await asPerson(req, res, (token) => live.setClipVisibility(token, id, f.visibility));
             saved.push('visibility');
             const sameLabels = (x, y) => x.length === y.length && x.every((l) => y.includes(l));
             if (f.labels !== undefined && !sameLabels(f.labels, labelsUi.inForce(current))) await asPerson(req, res, (token) => live.setClipLabels(token, id, f.labels));
@@ -3705,6 +3832,7 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
     r.use((err, req, res, _next) => {
         log.error('[OpenVibe.Video]', err && err.message ? err.message.slice(0, 300) : err);
         if (res.headersSent) return undefined;
+        if (err && err.liveUnavailable && err.retryAfter) return busyPage(req, res, err.retryAfter);
         if (err && err.liveUnavailable) {
             return page(req, res, {
                 title: 'OpenVibe.Live did not answer',

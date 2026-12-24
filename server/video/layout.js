@@ -55,6 +55,12 @@ function oneGraph(nodes) {
     return { '@context': 'https://schema.org', '@graph': [].concat(nodes).map(({ '@context': _context, ...node }) => node) };
 }
 
+/** The sites a public video may go on to (openvibe-shared mini.js data-across, plan 216): none unless config names them. */
+function miniAcrossAttr(hosts) {
+    const list = (Array.isArray(hosts) ? hosts : []).filter((h) => /^openvibe\.[a-z]{2,24}$/.test(String(h)));
+    return list.length ? ` data-across="${list.join(' ')}"` : '';
+}
+
 function renderPage(o) {
     // The front page's title says what the site is (search results show it; at most 60 characters).
     const title = o.title || (o.path === '/' ? `${SITE_NAME}: upload, record and watch, with AI captions` : SITE_NAME);
@@ -81,14 +87,17 @@ function renderPage(o) {
         seo.feedLinkTags({ rss: '/feed.xml', title: `${SITE_NAME}: newest videos (RSS)` }),
         seo.feedLinkTags({ atom: '/feed.atom', title: `${SITE_NAME}: newest videos (Atom)` }),
     ].join('\n');
-    const head = `<meta name="referrer" content="strict-origin-when-cross-origin">
+    // A "busy, try again" page (pages.js busyPage) reloads itself after Live's Retry-After; it works without JavaScript.
+    const refresh = o.refresh && Number.isSafeInteger(o.refresh.seconds) && /^\/(?!\/)/.test(String(o.refresh.url || ''))
+        ? `<meta http-equiv="refresh" content="${o.refresh.seconds};url=${esc(o.refresh.url)}">\n` : '';
+    const head = `${refresh}<meta name="referrer" content="strict-origin-when-cross-origin">
 ${appIcon.headTags({ site: 'media-hub' })}
 ${feedLinks}
 <link rel="stylesheet" href="${asset('css/app.css')}">
 <link rel="stylesheet" href="${asset('css/video.css')}">
 ${(o.styles || []).map((name) => `<link rel="stylesheet" href="${ovServe.url(name)}">`).join('\n')}
 ${(o.sharedScripts || []).map((name) => `<script src="${ovServe.url(name)}" defer></script>`).join('\n')}
-${(o.localStyles || []).map((rel) => `<link rel="stylesheet" href="${asset(rel)}">\n`).join('')}<script src="${ovServe.url('mini.js')}" defer></script>
+${(o.localStyles || []).map((rel) => `<link rel="stylesheet" href="${asset(rel)}">\n`).join('')}<script src="${ovServe.url('mini.js')}"${miniAcrossAttr(o.miniAcross)} defer></script>
 ${o.player ? `<link rel="stylesheet" href="${ovServe.url('player.css')}">\n<script src="${ovServe.url('player.js')}" defer></script>\n` : ''}${o.path === '/record' ? `<script src="${CAM_KIT_URL}" integrity="${CAM_KIT_SRI}" crossorigin="anonymous" defer></script>\n` : ''}${(o.scripts || []).map((rel) => `<script src="${asset(rel)}" defer></script>`).join('\n')}`;
     const account = signedIn
         ? html`Signed in as <strong${markAttr({ subject: viewer.subject, username: viewer.username })}>${viewer.displayName || viewer.username || 'you'}</strong> · <a href="/auth/logout?next=${encodeURIComponent(pathNow)}">Sign out</a>`
