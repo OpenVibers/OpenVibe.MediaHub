@@ -653,6 +653,24 @@ function soundCues(list) {
     }).filter(Boolean).slice(0, 5000);
 }
 
+/**
+ * The sound cues for a VOD's captions, fitted between its spoken lines (`?fit=speech`): "[laughter]" waits for a
+ * silence, as the audio description does, instead of covering what someone says. Live's answer says which it is:
+ * - `fit: "speech"`: fitted; a sound with no silence near it is left out (the spoken line carries that moment).
+ * - `fit: "unknown"` (or any other word): Live cannot place the speech yet (still recording, a read failed). Then the
+ *   cues as heard, as before, never fitted as if nobody spoke.
+ * - no `fit`: a Live without the option (or a VOD with no stream) answered the cues as heard; they are used as they are.
+ * Live down or refusing: speech only, and it is not asked a second time.
+ */
+async function vodSoundCues(live, id) {
+    let out;
+    try { out = await live.vodSounds(id, { fit: 'speech' }); } catch { return []; }
+    if (out && typeof out === 'object' && out.fit !== undefined && out.fit !== 'speech') {
+        try { out = await live.vodSounds(id); } catch { return []; }
+    }
+    return soundCues(out && out.cues);
+}
+
 /** The spoken lines and the sounds, in time order: a sound's cue shows beside the line it falls in. */
 function withSounds(segs, sounds) {
     return [...segs, ...sounds].sort((a, b) => a.start - b.start || a.end - b.end);
@@ -2098,9 +2116,8 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         }
         const segs = transcriptSegments(data.vod);
         if (!segs.length) return notFoundVtt(req, res);
-        // What was heard rides along: "[laughter]", "[applause]", "[music]". Live down or an older Live: speech only.
-        let sounds = [];
-        try { const out = await live.vodSounds(id); sounds = soundCues(out && out.cues); } catch { sounds = []; }
+        // What was heard rides along, in the silences between the lines: "[laughter]", "[applause]", "[music]".
+        const sounds = await vodSoundCues(live, id);
         const decided = await vodTrackDecision(req, res, id);
         return decided.serve ? sendVtt(res, renderCaptionsVtt(withSounds(segs, sounds)), !decided.cacheable) : notFoundVtt(req, res);
     });

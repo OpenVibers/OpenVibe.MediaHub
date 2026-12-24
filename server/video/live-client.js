@@ -394,9 +394,10 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
             return getJson(`/api/vods/${id}/agent-steps`, { fresh: true, requireProof: true });
         },
         agentStepsAs: (token, id) => asPerson(token, 'GET', `/api/vods/${id}/agent-steps`),
-        /** What was heard in a VOD, as caption cues in its own time ("[laughter]"; Live's sound-captions.js), or null. */
-        vodSounds(id) {
-            return getJson(`/api/vods/${id}/sounds`);
+        /** What was heard in a VOD, as caption cues in its own time ("[laughter]"; Live's sound-captions.js), or null.
+         *  `{ fit: 'speech' }` asks Live to move each cue into a silence between the spoken lines (Live#1745). */
+        vodSounds(id, { fit = null } = {}) {
+            return getJson(`/api/vods/${id}/sounds${fit === 'speech' ? '?fit=speech' : ''}`);
         },
         /** A stream's recording parts (Live's history: a broadcaster who reconnected is recorded in parts), or null. */
         streamHistory(streamId) {
