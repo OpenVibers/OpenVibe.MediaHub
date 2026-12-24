@@ -55,7 +55,7 @@ async function startNetwork({ sandboxAudiences = ['openvibe.events', 'openvibe.m
     const st = {
         users: new Map(), byUsername: new Map(), projects: new Map(), members: new Map(), apps: new Map(), creds: new Map(),
         grants: new Map(), quotas: new Map(), usage: new Map(), audit: [], codes: new Map(), refresh: new Map(),
-        catalog: null, down: false, requests: [], tokenRequests: [], aiTraining: new Map(), aiTrainingDown: false, aiTrainingChecks: [], exportTokens: [], exportTtl: 300,
+        catalog: null, down: false, requests: [], tokenRequests: [], aiTraining: new Map(), aiTrainingDown: false, aiTrainingHold: null, aiTrainingChecks: [], exportTokens: [], exportTtl: 300,
         accountParts: [], accountConfirmations: [],
     };
     let issuer = null;
@@ -355,9 +355,12 @@ async function startNetwork({ sandboxAudiences = ['openvibe.events', 'openvibe.m
         }
         // network.ai_training.read (Contracts 0.494.0), as Network answers it: every person is on at revision 0 until
         // setAiTraining() says otherwise; setAiTrainingDown(true) answers 503. Each batch asked is in aiTrainingChecks.
+        // holdAiTraining() keeps every check's answer back until the release it returns is called, so a test can look
+        // at what is served while a check is on its way.
         if (url.pathname === '/internal/ai-training/check' && req.method === 'POST') {
             const body = JSON.parse(raw.toString('utf8') || '{}');
             st.aiTrainingChecks.push(body.subjects || []);
+            if (st.aiTrainingHold) await st.aiTrainingHold;
             if (st.aiTrainingDown) return problem(json, 503, 'network.unavailable', 'Network is down');
             let cap = [];
             try { cap = JSON.parse(Buffer.from(String(req.headers.authorization || '').split('.')[1] || '', 'base64url').toString('utf8')).cap || []; } catch { cap = []; }
@@ -388,6 +391,12 @@ async function startNetwork({ sandboxAudiences = ['openvibe.events', 'openvibe.m
         setDown(v) { st.down = v; },
         setAiTraining(subject, use, revision) { st.aiTraining.set(subject, { use, revision }); },
         setAiTrainingDown(v) { st.aiTrainingDown = v; },
+        holdAiTraining() {
+            let release;
+            const hold = new Promise((resolve) => { release = resolve; });
+            st.aiTrainingHold = hold;
+            return () => { if (st.aiTrainingHold === hold) st.aiTrainingHold = null; release(); };
+        },
         aiTrainingChecks: st.aiTrainingChecks,
         mintApp: (appId, audience, cap, extra = {}) => { const a = st.apps.get(appId); const now = Math.floor(Date.now() / 1000); return serviceAuth.signServiceToken({ iss: issuer, sub: `app:${a.id}`, actor_type: 'app', aud: [audience], cap, ns: [a.project_id], project_id: a.project_id, env: a.environment, iat: now, exp: now + 300, jti: `tok_${crypto.randomBytes(8).toString('hex')}`, ...extra }, privatePem); },
         close: srv.close,

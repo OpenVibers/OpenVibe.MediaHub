@@ -132,10 +132,20 @@ async function publishedPicture(t, get, user, color, title) {
 
         await check('a person not known yet: two files at once make one check, and both say no while it runs', async () => {
             const before = asked(later.subject);
-            const [x, y] = await Promise.all([get(`/i/${latePic.slug}.png`), get(`/i/${latePic.slug}/thumb.webp`)]);
+            // Network keeps its answer back until both files are served, so the check is on its way for both however
+            // slowly the runner resizes the thumbnail.
+            const release = net.holdAiTraining();
+            let x;
+            let y;
+            try {
+                [x, y] = await Promise.all([get(`/i/${latePic.slug}.png`), get(`/i/${latePic.slug}/thumb.webp`)]);
+            } finally {
+                release();
+            }
             assert.equal(x.headers['x-robots-tag'], 'noindex, noai, noimageai');
             assert.equal(y.headers['x-robots-tag'], 'noindex, noai, noimageai');
-            await new Promise((r) => setTimeout(r, 100));
+            // Joins the check on its way (or reads its kept answer): no second check.
+            assert.equal(await t.ctx.picsAiTraining.mayTrain(`user:${later.subject}`), true);
             assert.equal(asked(later.subject) - before, 1, 'one check for both');
             assert.equal((await get(`/i/${latePic.slug}.png`)).headers['x-robots-tag'], 'noindex', 'known now: on');
         });
