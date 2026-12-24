@@ -1699,7 +1699,7 @@ ${kind === 'vod' && showChapters ? html`<form class="ovv-owner-form" method="pos
         if (!addresses) return res.status(404).json({ error: 'Video not found.' });
         const on = String((req.body && req.body.pin) || '1') !== '0';
         try {
-            return res.json(await asPerson(req, res, (token) => profilePin.set(token, addresses, on)));
+            return res.json(await asPerson(req, res, (token) => profilePin.set(token, addresses, on, ownerOf(req))));
         } catch (err) {
             if (err && (err.status === 409 || err.status === 400)) return res.status(409).json({ error: 'Only your own public videos and clips can be pinned.' });
             return res.status(502).json({ error: 'Not saved. Try again.' });

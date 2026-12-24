@@ -11,7 +11,7 @@
 const assert = require('assert');
 const http = require('http');
 const { boot, check, done } = require('./helpers/boot');
-const { addressesOf, addressKey } = require('../server/video/profile-pin');
+const { addressesOf, addressKey, createProfilePin } = require('../server/video/profile-pin');
 
 function startLive() {
     const vod = { id: 101, title: 'Kim stream', duration_seconds: 45, created_at: '2026-10-12T10:00:00.000Z', playback_url: 'https://openvibe.media/v/101', file_url: 'https://openvibe.media/v/101', visibility: 'public', username: 'kim', display_name: 'Kim' };
@@ -105,6 +105,48 @@ async function fetchImpl(url, opts = {}) {
         const up = addressesOf('https://openvibe.video', { kind: 'upload', id: '3', watchId: 'ZyXwVuTsRqP', uploadId: 'med_abc' });
         assert.ok(up.has(addressKey('https://openvibe.video/u/med_abc')) && up.has(addressKey('https://openvibe.video/watch?v=ZyXwVuTsRqP')));
         assert.ok(!up.has(addressKey('https://openvibe.video/v/3')), 'an upload\'s number is not a recording\'s');
+    });
+
+    // unpin-keeps-new-pin: one account, two tabs. Tab 1 unpins A and reads "A is pinned"; tab 2 pins B, which completes
+    // before tab 1's clear is sent. The older clear must not remove B. Network's reply to tab 1's read is held in transit
+    // (its value as read) until tab 2's pin has landed, whenever tab 2 reached Network beside it.
+    await check('unpin-keeps-new-pin: an unpin that read A never clears a newer pin B from another tab', async () => {
+        const A = 'https://openvibe.video/v/101';
+        const B = 'https://openvibe.video/c/7';
+        const net2 = { current: A, puts: [], reads: [] };
+        let bLanded; const bPut = new Promise((r) => { bLanded = r; });
+        const stub = async (url, opts = {}) => {
+            if (opts.method === 'PUT') {
+                const value = JSON.parse(opts.body).public_page_featured;
+                net2.puts.push(value); net2.current = value;
+                if (value === B) bLanded();
+                return reply(200, { user: {} });
+            }
+            const seen = net2.current;   // read now; the answer may arrive later
+            const first = net2.reads.push(seen) === 1;
+            if (first) {
+                await new Promise((r) => setImmediate(r));   // one turn of the loop, no clock: did tab 2 reach Network too?
+                if (net2.reads.length > 1) await bPut;
+            }
+            return reply(200, { on: true, current: seen, choices: [{ url: A, kind: 'video' }, { url: B, kind: 'clip' }] });
+        };
+        const p = createProfilePin({ config: { networkUrl: 'https://openvibe.network' }, fetchImpl: stub });
+        const a = addressesOf('https://openvibe.video', { kind: 'vod', id: '101' });
+        const b = addressesOf('https://openvibe.video', { kind: 'clip', id: '7' });
+        const [unpinA, pinB] = await Promise.all([p.set('tok', a, false, 'user:kim'), p.set('tok', b, true, 'user:kim')]);
+        assert.deepStrictEqual([unpinA, pinB], [{ on: true, pinned: false }, { on: true, pinned: true }]);
+        assert.strictEqual(net2.current, B, `B stays pinned (writes: ${JSON.stringify(net2.puts)})`);
+        assert.deepStrictEqual(net2.puts, [null, B], 'A cleared first, then B pinned');
+        // Another account is never held up by this one's turn.
+        let free; const held = new Promise((r) => { free = r; });
+        const slow = createProfilePin({ config: { networkUrl: 'https://openvibe.network' }, fetchImpl: async (url, opts = {}) => {
+            if (String(opts.headers.Authorization) === 'Bearer slow') await held;
+            return opts.method === 'PUT' ? reply(200, { user: {} }) : reply(200, { on: true, current: null, choices: [{ url: A, kind: 'video' }] });
+        } });
+        const first = slow.set('slow', a, true, 'user:kim');
+        assert.deepStrictEqual(await slow.set('fast', a, true, 'user:sam'), { on: true, pinned: true }, 'sam is not queued behind kim');
+        free();
+        assert.deepStrictEqual(await first, { on: true, pinned: true });
     });
 
     await check('off by default: no button on the owner\'s page, and both routes are 404', async () => {

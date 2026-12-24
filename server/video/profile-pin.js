@@ -65,9 +65,29 @@ function createProfilePin({ config, fetchImpl }) {
         if (!res.ok) throw fail(res.status);
     }
 
-    /** Pin (on) or unpin this item. Read fresh first: a second press writes nothing, and unpin never clears another pin.
-     *  A save whose answer was lost is read back, so a pin Network kept is never reported as not saved. */
-    async function set(token, addresses, on) {
+    // Network's PUT has no "only if it is still X": an unpin is a read, then a clear. Two presses for one account (two
+    // tabs: unpin A while pin B) must not interleave, or the older clear lands after B and removes it. So each account's
+    // read-and-write runs one at a time here (one process serves openvibe.video). A pin changed on Network's own account
+    // hub in between can still be cleared until Network takes a compare-and-clear; that is Network's to add.
+    const turns = new Map();
+    function inTurn(account, fn) {
+        const key = String(account || '');
+        const run = (turns.get(key) || Promise.resolve()).then(fn);
+        const tail = run.then(() => {}, () => {});
+        turns.set(key, tail);
+        tail.then(() => { if (turns.get(key) === tail) turns.delete(key); });
+        return run;
+    }
+
+    /** Pin (on) or unpin this item for this account. Read fresh first, in the account's turn: a second press writes
+     *  nothing, and unpin never clears another pin made through here. A save whose answer was lost is read back, so a pin
+     *  Network kept is never reported as not saved. */
+    function set(token, addresses, on, account) {
+        if (!account) return Promise.reject(fail(400));
+        return inTurn(account, () => setNow(token, addresses, on));
+    }
+
+    async function setNow(token, addresses, on) {
         const now = await state(token, addresses);
         if (!now.on) throw fail(409);
         if (now.pinned === on) return { on: true, pinned: on };
