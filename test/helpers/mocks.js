@@ -55,7 +55,7 @@ async function startNetwork({ sandboxAudiences = ['openvibe.events', 'openvibe.m
     const st = {
         users: new Map(), byUsername: new Map(), projects: new Map(), members: new Map(), apps: new Map(), creds: new Map(),
         grants: new Map(), quotas: new Map(), usage: new Map(), audit: [], codes: new Map(), refresh: new Map(),
-        catalog: null, down: false, requests: [], tokenRequests: [], exportTokens: [], exportTtl: 300,
+        catalog: null, down: false, requests: [], tokenRequests: [], aiTraining: new Map(), aiTrainingDown: false, aiTrainingChecks: [], exportTokens: [], exportTtl: 300,
         accountParts: [], accountConfirmations: [],
     };
     let issuer = null;
@@ -353,6 +353,22 @@ async function startNetwork({ sandboxAudiences = ['openvibe.events', 'openvibe.m
             const u = [...st.users.values()].find((x) => x.username.toLowerCase() === name);
             return u ? json(200, { subject: { type: 'user', id: u.subject }, username: u.username, display_name: u.display_name, avatar_url: null, banned: false }) : json(404, { error: 'no such person' });
         }
+        // network.ai_training.read (Contracts 0.494.0), as Network answers it: every person is on at revision 0 until
+        // setAiTraining() says otherwise; setAiTrainingDown(true) answers 503. Each batch asked is in aiTrainingChecks.
+        if (url.pathname === '/internal/ai-training/check' && req.method === 'POST') {
+            const body = JSON.parse(raw.toString('utf8') || '{}');
+            st.aiTrainingChecks.push(body.subjects || []);
+            if (st.aiTrainingDown) return problem(json, 503, 'network.unavailable', 'Network is down');
+            let cap = [];
+            try { cap = JSON.parse(Buffer.from(String(req.headers.authorization || '').split('.')[1] || '', 'base64url').toString('utf8')).cap || []; } catch { cap = []; }
+            if (!cap.includes('network.ai_training.read')) return problem(json, 403, 'auth.insufficient_capability', 'needs network.ai_training.read');
+            const subjects = {};
+            for (const s of body.subjects || []) {
+                const a = st.aiTraining.get(s) || { use: true, revision: 0 };
+                subjects[s] = { use_for_training: a.use, revision: a.revision };
+            }
+            return json(200, { subjects, checked_at: new Date().toISOString() });
+        }
         if (url.pathname === '/internal/notifications/push' && req.method === 'POST') return json(200, { sent: true });
         return json(404, { error: 'not found' });
     });
@@ -370,6 +386,9 @@ async function startNetwork({ sandboxAudiences = ['openvibe.events', 'openvibe.m
         setQuota(projectId, capability, limit, window, unit) { st.quotas.set(`${projectId} ${capability}`, { project_id: projectId, capability, limit, window, unit, updated_at: new Date().toISOString() }); },
         setCatalog(list) { st.catalog = list; },
         setDown(v) { st.down = v; },
+        setAiTraining(subject, use, revision) { st.aiTraining.set(subject, { use, revision }); },
+        setAiTrainingDown(v) { st.aiTrainingDown = v; },
+        aiTrainingChecks: st.aiTrainingChecks,
         mintApp: (appId, audience, cap, extra = {}) => { const a = st.apps.get(appId); const now = Math.floor(Date.now() / 1000); return serviceAuth.signServiceToken({ iss: issuer, sub: `app:${a.id}`, actor_type: 'app', aud: [audience], cap, ns: [a.project_id], project_id: a.project_id, env: a.environment, iat: now, exp: now + 300, jti: `tok_${crypto.randomBytes(8).toString('hex')}`, ...extra }, privatePem); },
         close: srv.close,
     };

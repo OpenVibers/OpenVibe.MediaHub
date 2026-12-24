@@ -79,6 +79,11 @@ const { DESCRIPTION } = require('./summary');
 function createPicsRoutes(ctx) {
     const { config, s, media, log } = ctx;
     const pics = ctx.pics;
+    // An uploader who turned off "Use my public posts for AI training" (server/pics/ai-training.js; off by default).
+    const aiTraining = ctx.picsAiTraining || { mayTrain: async () => true };
+    const { robots: filesRobots } = require('./ai-training');
+    /** Every owner named may be used for training (an album and the pictures in it). */
+    const allMayTrain = async (owners) => (await Promise.all([...new Set(owners)].map((o) => aiTraining.mayTrain(o)))).every((yes) => yes === true);
     const mediaViews = ctx.mediaViews || null;
     const comments = createCommentsClient({ fetchImpl: ctx.fetchImpl || globalThis.fetch });
     const commentModeration = createServiceCommentsClient({ config, fetchImpl: ctx.fetchImpl || globalThis.fetch,
@@ -172,13 +177,15 @@ function createPicsRoutes(ctx) {
             return res.status(got.status === 404 || got.status === 410 ? 404 : 502).set('Cache-Control', 'no-store').type('text/plain').send(got.status === 404 || got.status === 410 ? 'Not found' : 'OpenVibe.Media did not answer.');
         }
         const up = got.res;
+        // Only the answer already kept: a file never waits for Network (none yet: off).
+        const train = await aiTraining.mayTrain(row.owner, { wait: false });
         res.status(200).set({
             'Content-Type': type,
             'X-Content-Type-Options': 'nosniff',
             'Content-Security-Policy': "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox",
             'Cross-Origin-Resource-Policy': 'cross-origin',
             'Access-Control-Allow-Origin': '*',
-            'X-Robots-Tag': 'noindex',
+            'X-Robots-Tag': filesRobots('noindex', train),
             // Hidden pictures leave shared caches within ten minutes; their uploader and staff get no-store copies.
             'Cache-Control': cacheFor(row),
             'Content-Disposition': `inline; filename="${row.slug}.${row.ext}"`,
@@ -229,13 +236,14 @@ function createPicsRoutes(ctx) {
             }
             return res.status(v.status).set('Cache-Control', 'public, max-age=60').type('text/plain').send(v.status === 400 ? 'That size or format is not offered for this picture.' : 'Not available.');
         }
+        const train = await aiTraining.mayTrain(row.owner, { wait: false });
         res.status(200).set({
             'Content-Type': v.type,
             'X-Content-Type-Options': 'nosniff',
             'Content-Security-Policy': "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox",
             'Cross-Origin-Resource-Policy': 'cross-origin',
             'Access-Control-Allow-Origin': '*',
-            'X-Robots-Tag': 'noindex',
+            'X-Robots-Tag': filesRobots('noindex', train),
             'Cache-Control': cacheFor(row),
             'Content-Disposition': `inline; filename="${row.slug}-${req.params[1]}.${req.params[2]}"`,
             'Content-Length': String(v.buffer.length),
@@ -506,8 +514,10 @@ ${raw(showcase.network({
         }
         const trackPicture = Boolean(current);
         const shownViews = trackPicture && row.views != null ? row.views : (n && n.views);
+        // Asked last, right before the page goes: the uploader's word as it is now.
+        const train = await aiTraining.mayTrain(row.owner);
         return page(req, res, {
-            title, noindex: !gallery.isPublic(row), index: gallery.isPublic(row),
+            title, noindex: !gallery.isPublic(row), index: gallery.isPublic(row), train,
             jsonLd: gallery.isPublic(row) ? { '@context': 'https://schema.org', '@type': 'ImageObject', name: title, contentUrl: L.direct, url: L.page, caption: row.description || title, author: { '@type': 'Person', name: row.author_name || 'OpenVibe member' } } : undefined,
             description: row.description || `${title}: a picture on ${SITE_NAME}.`,
             image: hidden ? undefined : L.direct, ogType: 'article',
@@ -853,8 +863,9 @@ ${albums.length ? html`<div class="ovp-albums">${albums.map((a) => html`<a class
         }
         const images = await store.albumImages(s, album.id, { visibleOnly: !owner });
         const rows = owner ? images : (await Promise.all(images.map(async (image) => await sharing.canView(req.viewer, 'picture', image.id) ? image : null))).filter(Boolean);
+        const train = await allMayTrain([album.owner, ...rows.map((image) => image.owner)]);
         return page(req, res, {
-            title: album.title, noindex: true, styles: ['kit.css'], scripts: ['js/pics.js'],
+            title: album.title, noindex: true, train, styles: ['kit.css'], scripts: ['js/pics.js'],
             image: rows[0] ? `${base}/i/${rows[0].slug}.${rows[0].ext}` : undefined,
             body: html`<div class="ovp-section-head"><h1>${album.title}</h1><span class="muted">${rows.length} picture${rows.length === 1 ? '' : 's'}</span></div>
 ${album.description ? html`<p class="ovp-desc">${album.description}</p>` : ''}
