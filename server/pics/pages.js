@@ -32,7 +32,7 @@ const { asyncRouter } = require('../http/router');
 const { sameOrigin } = require('../http/principal');
 const { boundaryOf, readFormData } = require('../http/form-upload');
 const { formatBytes } = require('../drive/rules');
-const { html, raw, esc, notice, time, shareButton } = require('../render/html');
+const { html, raw, esc, notice, time, shareButton, askAgent } = require('../render/html');
 const labelsUi = require('../render/labels-ui');
 const { ACCESS_COOKIE, REFRESH_COOKIE } = require('../auth/sso');
 const { send, assetVersion, SITE_NAME, NAV_LINKS } = require('./layout');
@@ -74,11 +74,27 @@ const FILE_CACHE = 'public, max-age=600, s-maxage=60';
 const cacheFor = (row) => (row.state === 'active' && (row.audience === 'public' || row.audience === 'link' || row.audience === undefined) ? FILE_CACHE : 'private, no-store');
 const KIND = { jpg: 'JPEG', png: 'PNG', gif: 'GIF', webp: 'WebP', avif: 'AVIF' };
 
+/**
+ * The Ask your agent chip's words for a picture page (plan 122): its name, type and size only. No link, slug,
+ * description, alt text, AI caption, tags, album, uploader or date goes in, so the unsent question in the Dock says
+ * no more than the person can read in the line under the picture.
+ */
+function pictureAsk(row, mine) {
+    const name = String(row.title || '').trim();
+    const type = KIND[row.ext] || String(row.ext || '').toUpperCase() || 'Picture';
+    return `About ${mine ? 'my' : 'this'} picture${name ? ` “${name}”` : ''} (${type}, ${formatBytes(row.bytes)}): `;
+}
+
 const { DESCRIPTION } = require('./summary');
 
 function createPicsRoutes(ctx) {
     const { config, s, media, log } = ctx;
     const pics = ctx.pics;
+    // An uploader who turned off "Use my public posts for AI training" (server/pics/ai-training.js; off by default).
+    const aiTraining = ctx.picsAiTraining || { mayTrain: async () => true };
+    const { robots: filesRobots } = require('./ai-training');
+    /** Every owner named may be used for training (an album and the pictures in it). */
+    const allMayTrain = async (owners) => (await Promise.all([...new Set(owners)].map((o) => aiTraining.mayTrain(o)))).every((yes) => yes === true);
     const mediaViews = ctx.mediaViews || null;
     const comments = createCommentsClient({ fetchImpl: ctx.fetchImpl || globalThis.fetch });
     const commentModeration = createServiceCommentsClient({ config, fetchImpl: ctx.fetchImpl || globalThis.fetch,
@@ -172,13 +188,15 @@ function createPicsRoutes(ctx) {
             return res.status(got.status === 404 || got.status === 410 ? 404 : 502).set('Cache-Control', 'no-store').type('text/plain').send(got.status === 404 || got.status === 410 ? 'Not found' : 'OpenVibe.Media did not answer.');
         }
         const up = got.res;
+        // Only the answer already kept: a file never waits for Network (none yet: off).
+        const train = await aiTraining.mayTrain(row.owner, { wait: false });
         res.status(200).set({
             'Content-Type': type,
             'X-Content-Type-Options': 'nosniff',
             'Content-Security-Policy': "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox",
             'Cross-Origin-Resource-Policy': 'cross-origin',
             'Access-Control-Allow-Origin': '*',
-            'X-Robots-Tag': 'noindex',
+            'X-Robots-Tag': filesRobots('noindex', train),
             // Hidden pictures leave shared caches within ten minutes; their uploader and staff get no-store copies.
             'Cache-Control': cacheFor(row),
             'Content-Disposition': `inline; filename="${row.slug}.${row.ext}"`,
@@ -211,7 +229,12 @@ function createPicsRoutes(ctx) {
         req.params.slug = req.params[0];
         const { row, status } = await picture(req, res);
         if (!row || status !== 200 || row.ext !== req.params[1]) return res.status(status === 410 ? 410 : 404).set('Cache-Control', 'public, max-age=60').type('text/plain').send(status === 410 ? 'Taken down' : 'Not found');
-        if (req.get('if-none-match') === `"${row.sha256.slice(0, 32)}"` && row.state === 'active') return res.status(304).set('Cache-Control', cacheFor(row)).end();
+        if (req.get('if-none-match') === `"${row.sha256.slice(0, 32)}"` && row.state === 'active') {
+            // The tag is the bytes', so it stays when the uploader turns AI training off: the 304 carries their word as it
+            // is now, and a cache that kept the copy updates its X-Robots-Tag (RFC 9111 §4.3.4). From the kept answer only.
+            if (aiTraining.enabled) res.set('X-Robots-Tag', filesRobots('noindex', await aiTraining.mayTrain(row.owner, { wait: false })));
+            return res.status(304).set('Cache-Control', cacheFor(row)).end();
+        }
         return serveObject(req, res, row, row.object_id, row.mime_type);
     });
 
@@ -229,13 +252,14 @@ function createPicsRoutes(ctx) {
             }
             return res.status(v.status).set('Cache-Control', 'public, max-age=60').type('text/plain').send(v.status === 400 ? 'That size or format is not offered for this picture.' : 'Not available.');
         }
+        const train = await aiTraining.mayTrain(row.owner, { wait: false });
         res.status(200).set({
             'Content-Type': v.type,
             'X-Content-Type-Options': 'nosniff',
             'Content-Security-Policy': "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox",
             'Cross-Origin-Resource-Policy': 'cross-origin',
             'Access-Control-Allow-Origin': '*',
-            'X-Robots-Tag': 'noindex',
+            'X-Robots-Tag': filesRobots('noindex', train),
             'Cache-Control': cacheFor(row),
             'Content-Disposition': `inline; filename="${row.slug}-${req.params[1]}.${req.params[2]}"`,
             'Content-Length': String(v.buffer.length),
@@ -506,8 +530,10 @@ ${raw(showcase.network({
         }
         const trackPicture = Boolean(current);
         const shownViews = trackPicture && row.views != null ? row.views : (n && n.views);
+        // Asked last, right before the page goes: the uploader's word as it is now.
+        const train = await aiTraining.mayTrain(row.owner);
         return page(req, res, {
-            title, noindex: !gallery.isPublic(row), index: gallery.isPublic(row),
+            title, noindex: !gallery.isPublic(row), index: gallery.isPublic(row), train,
             jsonLd: gallery.isPublic(row) ? { '@context': 'https://schema.org', '@type': 'ImageObject', name: title, contentUrl: L.direct, url: L.page, caption: row.description || title, author: { '@type': 'Person', name: row.author_name || 'OpenVibe member' } } : undefined,
             description: row.description || `${title}: a picture on ${SITE_NAME}.`,
             image: hidden ? undefined : L.direct, ogType: 'article',
@@ -527,7 +553,7 @@ ${(() => {
     const who = row.author_name || 'OpenVibe member';
     const share = raw(shareButton({ url: L.page, title, text: row.description || `${title}: a picture on ${SITE_NAME}.`, image: L.direct, kind: 'picture', id: row.id }));
     return html`<div class="ovp-pic-bar">${pub ? html`<div class="ovp-pic-who"><span class="ovp-pic-av" aria-hidden="true">${who.trim().charAt(0).toUpperCase() || 'O'}</span><span class="ovp-pic-who-txt"><b>${who}</b><small${ownerViews ? html` data-ov-view-count data-ov-views="${shownViews}" data-ov-views-real='${JSON.stringify(ownerViews)}'` : ''}>${shownViews} ${shownViews === 1 ? 'view' : 'views'}</small></span></div>` : ''}
-<div class="ovp-pic-acts">${pub ? html`<button type="button" class="ovk-btn ovk-btn--quiet ovp-like" data-like="${row.slug}" aria-pressed="false">${glyph('heart', 18)}<span data-like-word>Like</span><span class="ovp-like-n" data-like-count>${n.likes}</span></button>` : ''}${share}</div></div>
+<div class="ovp-pic-acts">${pub ? html`<button type="button" class="ovk-btn ovk-btn--quiet ovp-like" data-like="${row.slug}" aria-pressed="false">${glyph('heart', 18)}<span data-like-word>Like</span><span class="ovp-like-n" data-like-count>${n.likes}</span></button>` : ''}${share}${hidden ? '' : raw(askAgent({ text: pictureAsk(row, owner), small: false }))}</div></div>
 ${pub ? html`<p class="ovp-pic-status" role="status" data-like-status></p>` : ''}
 ${!hidden ? html`<nav class="ovp-pic-make" aria-label="Make something with this picture"><a class="ovk-btn ovk-btn--quiet" href="https://openvibe.studio/image-tools?picture=${row.slug}">${glyph('spark', 17)}<span>Edit with AI</span></a><a class="ovk-btn ovk-btn--quiet" href="https://openvibe.meme/make?picture=${row.slug}">${glyph('laugh', 17)}<span>Make a meme</span></a><a class="ovk-btn ovk-btn--quiet" href="https://openvibe.cam/">${glyph('camera', 17)}<span>Take a photo</span></a></nav>` : ''}`;
 })()}
@@ -853,8 +879,9 @@ ${albums.length ? html`<div class="ovp-albums">${albums.map((a) => html`<a class
         }
         const images = await store.albumImages(s, album.id, { visibleOnly: !owner });
         const rows = owner ? images : (await Promise.all(images.map(async (image) => await sharing.canView(req.viewer, 'picture', image.id) ? image : null))).filter(Boolean);
+        const train = await allMayTrain([album.owner, ...rows.map((image) => image.owner)]);
         return page(req, res, {
-            title: album.title, noindex: true, styles: ['kit.css'], scripts: ['js/pics.js'],
+            title: album.title, noindex: true, train, styles: ['kit.css'], scripts: ['js/pics.js'],
             image: rows[0] ? `${base}/i/${rows[0].slug}.${rows[0].ext}` : undefined,
             body: html`<div class="ovp-section-head"><h1>${album.title}</h1><span class="muted">${rows.length} picture${rows.length === 1 ? '' : 's'}</span></div>
 ${album.description ? html`<p class="ovp-desc">${album.description}</p>` : ''}

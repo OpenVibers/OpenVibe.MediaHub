@@ -11,6 +11,8 @@ module.exports = {
     api: '/api/v1/video',
     docs: '/docs',
     openapi: '/openapi.json',
+    // No /.well-known/search here (the host routes none to the agent layer): openvibe-shared names it unless told not to.
+    search: false,
     mcp: { transport: 'streamable-http', url: 'https://openvibe.services/mcp' },
     policy: {
         auth: ['none', 'Network OIDC'],

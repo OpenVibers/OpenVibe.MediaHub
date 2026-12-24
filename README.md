@@ -93,6 +93,20 @@ source entries are not yet eligible for Download agent grants, which apply to fi
 On other services it calls:
 
 - OpenVibe.Network `identity.subject.resolve` — to turn the usernames a share names into canonical account subjects.
+- OpenVibe.Network `network.ai_training.read` (audience `openvibe.network`, `POST /internal/ai-training/check`) — only
+  with `MEDIAHUB_PICS_AI_TRAINING_SIGNALS=1` and/or `MEDIAHUB_AI_TRAINING_SIGNALS=on` (both off by default).
+  Video, with `MEDIAHUB_AI_TRAINING_SIGNALS=on`: a watch page of a recording, clip or upload, its Markdown
+  twin and the person's own page `/@name` say `noai, noimageai` (and the twin `ai-train=no`) when that person turned off
+  "Use my public posts for AI training". The pages stay indexed. `/llms-full.txt` leaves out their recordings and
+  clips (a clip counts its maker and the streamer), asked again right before each build. `server/ai-training.js` reads it with
+  `openvibe-sdk/ai-training` and takes `network.ai_training.changed` on `/internal/events`; it fails closed, so without
+  this grant every such page says no.
+  Pics, with `MEDIAHUB_PICS_AI_TRAINING_SIGNALS=1`: whether a picture's uploader turned off "Use my public posts for AI
+  training". Off, the picture's page (and its Markdown copy), their albums and the picture's files say `noai,
+  noimageai`; a published picture stays `index, follow`, in the gallery and the sitemap. The change arrives as
+  `network.ai_training.changed` on `/internal/events` (subscribed only while either switch is on; each reader
+  that is on gets it). The reader (`openvibe-sdk/ai-training`) fails closed: a person it cannot read is off. Until Network
+  grants it, leave both switches off.
 - OpenVibe.Events `events.subscription.manage` — to create its account export/deletion subscriptions at boot.
 - OpenVibe.Events `events.event.publish` — its own events, in the namespace `mediahub.*` (an event type has no hyphen):
   `mediahub.video.published` (an upload's first time public and ready: upload, owner, title, url; public; once, by
@@ -228,6 +242,12 @@ pages read Live's public JSON API server-side, signed out (Live already applies 
   - `public/js/video-upload.js` sends the file in 8 MB parts, in order: `POST /api/v1/videos`, then
     `PUT /api/v1/videos/:id/parts/:n` (nginx allows 9 MB on that route only), then `POST …/complete`. Every call is
     same-origin and signed in.
+  - **The same video again** (migration `0048`): before it starts, the page hashes the file with Shared's
+    `OVUpload.preflight` (up to 128 MB, and only when hashing is quicker than sending) and asks
+    `GET /api/v1/videos/duplicate?sha256=`. The person's own finished copy shows Open it, Use that one and Upload again
+    on the file's row. `POST /api/v1/videos` carries `sha256` and checks again: a copy answers 409 `upload.duplicate`
+    with it, unless `keep_both: true`. Only the asker's own uploads match; uploads from before the column, unfinished
+    and removed ones never do.
   - Each part is appended to one **OpenVibe.Media VOD** in this tenant (`/api/v1/media-hub/vods`, the
     `media.object.upload` grant). The video therefore gets what a Live recording gets: probe, thumbnail, seekable file,
     HLS timeline and renditions.
@@ -584,7 +604,7 @@ this change. Cam already posts captured pictures to the existing upload endpoint
 is not in the pinned Shared release yet; Pics retains its existing drop/paste/choose uploader.
 
 <!-- versions:start -->
-- openvibe-contracts: v0.490.0
-- openvibe-sdk: v0.239.0
-- openvibe-shared: v4.490.0
+- openvibe-contracts: v0.494.0
+- openvibe-sdk: v0.243.0
+- openvibe-shared: v4.511.0
 <!-- versions:end -->
