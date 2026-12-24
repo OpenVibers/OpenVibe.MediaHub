@@ -371,6 +371,11 @@ address). The video host is chosen by `Host` header in `server/app.js`, so the d
 never answer there. Only https URLs from Live (player source, thumbnails, the thread link) reach a page; anything
 else is dropped.
 
+The small player across sites (plan 216, openvibe-shared `mini.js`) is off unless `MEDIAHUB_VIDEO_MINI_ACROSS` names
+OpenVibe hosts (for example `openvibe.video openvibe.live`). Then the `mini.js` tag carries them as `data-across`, and a
+public recording or clip with no content labels in force is marked `data-ov-mini-public`. Unlisted, private and labelled
+videos are never marked.
+
 Playlists: 100 per owner and 500 items per playlist, from `MEDIAHUB_VIDEO_PLAYLISTS_MAX` and
 `MEDIAHUB_VIDEO_PLAYLIST_ITEMS_MAX`. A playlist holds a kind and a number: a Live id (`vod` or `clip`) or an upload's number (`upload`, the `seq` of
 `video_uploads`, migration 0010); the
@@ -607,5 +612,5 @@ is not in the pinned Shared release yet; Pics retains its existing drop/paste/ch
 <!-- versions:start -->
 - openvibe-contracts: v0.494.0
 - openvibe-sdk: v0.243.0
-- openvibe-shared: v4.511.0
+- openvibe-shared: v4.514.0
 <!-- versions:end -->

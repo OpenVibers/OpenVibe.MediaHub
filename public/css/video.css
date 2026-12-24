@@ -294,6 +294,9 @@ a.ovv-channel-name:hover { text-decoration: underline; }
   .ovv-dl-format { min-height: 44px; min-width: 44px; padding: 4px 13px; font-size: .82rem; }
   .ovv-dl-hint { display: none; }
 }
+/* The phone sheet sits above the app bar like the other sheets (the shared navbar sets --ovnav-appbar-h): from 8 px
+   off the bottom, its last row (Everything, ZIP) was behind the bar and could not be tapped. */
+@media (max-width: 600px) { .ovv-dl-menu { bottom: calc(8px + var(--ovnav-appbar-h, 0px)); max-height: calc(82dvh - var(--ovnav-appbar-h, 0px)); } }
 
 /* Playlists */
 .ovv-save { position: relative; }
@@ -1110,6 +1113,10 @@ html[data-ov-motion=off] .ovv-stat:hover{transform: none}
 .ovv-watch .ovv-ownerbar-tools > .ovv-btn:active, .ovv-watch .ovv-ownerbar-tools > details > summary.ovv-btn:active { transform: scale(.97); }
 @keyframes ovv-ownerbar-in { from { opacity: 0; transform: translateY(calc(6px * var(--ov-move, 1))); } }
 html[data-ov-motion=off] .ovv-watch .ovv-ownerbar { animation: none; }
+/* Pin to profile (plan 196): hidden until Network says it may be pinned; pressed, it wears the accent. */
+.ovv-watch .ovv-ownerbar-tools > .ovv-pin[hidden] { display: none; }
+.ovv-watch .ovv-ownerbar .ovv-pin i { color: var(--ovv-accent); }
+.ovv-watch .ovv-ownerbar .ovv-pin.is-on { border-color: var(--ovv-accent); background: color-mix(in srgb, var(--ovv-accent) 14%, transparent); }
 /* V3 (owner phone notes, 12-20): on a phone the owner actions are one small compact group on the title row —
    the visibility chip and two 44 px icon buttons — not a block that stretches edge to edge. "Your recording"
    stays for screen readers; a staff bar keeps whose it is on screen. The words stay in the DOM, only their size
