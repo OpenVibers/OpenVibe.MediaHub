@@ -17,6 +17,7 @@ const ovServe = require('openvibe-shared/serve');
 const shell = require('openvibe-shared/shell');
 const cache = require('openvibe-shared/cache-policy');
 const seo = require('openvibe-shared/seo');
+const agentLayer = require('openvibe-shared/agent-layer');
 const { isTwinPath } = require('./agent-pages');
 const { html, raw, esc, render } = require('../render/html');
 const { markAttr } = require('../render/name-mark');
@@ -47,7 +48,8 @@ const hasTwin = isTwinPath;
 
 /** o: title, description, body (html), config, path, index, noindex, viewer, private, crumbs [{label, href}], scripts [rel],
  *     player (true: the network's video player, openvibe-shared player.js/css, on video[data-ov-player]),
- *     jsonLd (structured data for the page), image (its share image, an https URL), ogType */
+ *     jsonLd (structured data for the page), image (its share image, an https URL), ogType,
+ *     train (undefined: the default; true: the person said yes; anything else: noai, noimageai) */
 function oneGraph(nodes) {
     if (!nodes || ![].concat(nodes).length) return undefined;
     return { '@context': 'https://schema.org', '@graph': [].concat(nodes).map(({ '@context': _context, ...node }) => node) };
@@ -107,6 +109,9 @@ ${render(o.body)}
         description: o.description || `${SITE_NAME} — ${TAGLINE}`,
         canonical,
         robots: o.noindex ? 'noindex' : (o.index ? 'index, follow' : 'noindex, nofollow'),
+        // The person this page is about turned AI training off, or could not be read (server/ai-training.js): noai,
+        // noimageai join the robots meta. Only a page that was asked passes it; undefined keeps the default.
+        ...(o.train !== undefined ? { train: o.train === true } : {}),
         ...(jsonLdNodes ? { jsonLd: oneGraph(jsonLdNodes) } : {}),
         ...(o.image ? { image: o.image, imageAlt: title } : {}),
         ...(o.ogType ? { type: o.ogType } : {}),
@@ -159,6 +164,8 @@ const GUEST_HTML = 'public, max-age=0, must-revalidate';
 function send(res, status, o) {
     if (!res.get('Cache-Control')) res.set('Cache-Control', o.cache || (o.private ? cache.htmlHeaders({ private: true }) : GUEST_HTML));
     res.set('Vary', 'Host');
+    // The same no as the robots meta, in the header (after the route's own X-Robots-Tag, which stays).
+    if (o.train !== undefined && o.train !== true) agentLayer.noTraining(res);
     // A page with a twin names it in the Link header, the same way the twin names the page. Use the page's own
     // canonical (a /watch?v=<id> page and its ?t= moment carry their query), not just the URL path.
     if (hasTwin(o.path)) {

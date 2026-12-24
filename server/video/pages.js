@@ -834,6 +834,13 @@ function createVideoRoutes(ctx) {
         return entry;
     }
     async function subjectOf(username, opts) { return (await identityOf(username, opts)).subject; }
+    /** The subject kept for a name, without waiting on Network (a miss is looked up behind the page): null until known. */
+    function keptSubjectOf(username) {
+        const hit = subjects.get(username.toLowerCase());
+        if (hit && Date.now() - hit.at < hit.ttl) return hit.subject;
+        identityOf(username).catch(() => {});
+        return null;
+    }
     const live = createLiveClient({ config, fetchImpl: ctx.fetchImpl || globalThis.fetch, log });
     const chat = createChatClient({ config, fetchImpl: ctx.fetchImpl || globalThis.fetch, log });
     const shelves = createSearchReads({ config, fetchImpl: ctx.fetchImpl || globalThis.fetch, log });
@@ -859,8 +866,13 @@ function createVideoRoutes(ctx) {
     };
 
     const hasSessionCookie = (req) => Boolean(req.cookies && (req.cookies[ACCESS_COOKIE] || req.cookies[REFRESH_COOKIE]));
-    const page = (req, res, o, status = 200) => send(res, status, {
+    // `people`: the Network subjects a page is about (its owner; a clip's maker and the streamer). Their AI training
+    // switch decides `train` (server/ai-training.js): from the answer kept here, never waiting on Network; off unless
+    // MEDIAHUB_AI_TRAINING_SIGNALS is on. A page that names nobody is unchanged.
+    const trainFor = (people) => (people === undefined || !ctx.aiTraining ? undefined : ctx.aiTraining.trainNow(people));
+    const page = (req, res, { people, ...o }, status = 200) => send(res, status, {
         ...o,
+        train: trainFor(people),
         viewer: req.viewer,
         private: o.private !== false && hasSessionCookie(req),
         baseUrl: base,
@@ -2263,6 +2275,7 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         }
         const pageTitle = watchTitle(vod.title || 'Stream recording', vod.username, vod.created_at);
         return page(req, res, {
+            people: [knownSubject(vod.creator_subject_id) || creatorSubject],
             index: !unlisted && !ownOnly && !thin,
             noindex: unlisted || ownOnly || thin,
             ...(ownOnly ? { cache: cache.htmlHeaders({ private: true }) } : {}),
@@ -2403,6 +2416,7 @@ ${more || ''}
         let creatorSubject = null;
         try { creatorSubject = clip.username && live.isUsername(clip.username) ? await subjectOf(clip.username) : null; } catch { creatorSubject = null; }
         if (creatorSubject && !/^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(creatorSubject))) creatorSubject = null;
+        const creatorSubjectName = clip.username;
         const viewsRefAttr = html` data-ovv-kind="clip" data-ovv-id="${id}"${creatorSubject ? html` data-ovv-subject="${creatorSubject}"` : ''}`;
         let hlsAttr = hlsAttrs(clip);
         let segs = transcriptSegments(clip);
@@ -2529,7 +2543,13 @@ ${more || ''}
         // description or strip from the entry-time copy.
         if (moment && identityChanged) moment = momentAt(clipChapters, req.query.t, segs);
         const side = companion({ kind: 'clip', id, watchId: clip.watch_id || null, chat: null, chapters: clipChapters, transcript: segs, long: false, downloads: !cutting && downloadsOk });
+        // Whose AI training switch counts: the clip's maker and, for a clip of someone's stream, that streamer. Read from
+        // the final clip; a name looked up for an earlier copy counts only while it is still the clip's name.
+        const maker = knownSubject(clip.creator_subject_id) || (sameName(creatorSubjectName, clip.username) ? creatorSubject : null);
+        const streamer = clip.source_streamer_username
+            ? knownSubject(clip.channel_subject_id) || (sameName(clip.source_streamer_username, clip.username) ? maker : null) : undefined;
         return page(req, res, {
+            people: streamer === undefined ? [maker] : [maker, streamer],
             index: !finalUnlisted && !ownOnly && !aiClip,
             noindex: finalUnlisted || ownOnly || aiClip,
             ...(ownOnly || finalUnlisted ? { cache: cache.htmlHeaders({ private: true }) } : {}),
@@ -2812,6 +2832,8 @@ ${more || ''}
         }
 
         return page(req, res, {
+            // The person's own page: their switch, by the subject read above (page 1) or the one kept from it (later pages).
+            people: [identity ? identity.subject || identity.cachedPublicSubject || null : keptSubjectOf(username)],
             index: true,
             title: `@${username}`,
             styles: ['kit.css'],

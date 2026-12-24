@@ -93,6 +93,12 @@ source entries are not yet eligible for Download agent grants, which apply to fi
 On other services it calls:
 
 - OpenVibe.Network `identity.subject.resolve` — to turn the usernames a share names into canonical account subjects.
+- OpenVibe.Network `network.ai_training.read` (audience `openvibe.network`, `POST /internal/ai-training/check`) — only
+  with `MEDIAHUB_AI_TRAINING_SIGNALS=on` (off by default): a watch page of a recording, clip or upload, its Markdown
+  twin and the person's own page `/@name` say `noai, noimageai` (and the twin `ai-train=no`) when that person turned off
+  "Use my public posts for AI training". The pages stay indexed. `server/ai-training.js` reads it with
+  `openvibe-sdk/ai-training` and takes `network.ai_training.changed` on `/internal/events`; it fails closed, so without
+  this grant every such page says no.
 - OpenVibe.Events `events.subscription.manage` — to create its account export/deletion subscriptions at boot.
 - OpenVibe.Events `events.event.publish` — its own events, in the namespace `mediahub.*` (an event type has no hyphen):
   `mediahub.video.published` (an upload's first time public and ready: upload, owner, title, url; public; once, by
@@ -586,5 +592,5 @@ is not in the pinned Shared release yet; Pics retains its existing drop/paste/ch
 <!-- versions:start -->
 - openvibe-contracts: v0.494.0
 - openvibe-sdk: v0.243.0
-- openvibe-shared: v4.490.0
+- openvibe-shared: v4.505.0
 <!-- versions:end -->

@@ -28,11 +28,14 @@ function startSubscriptions({ config, port, secret, eventsUrl = config.events.ur
         const json = await res.json().catch(() => ({}));
         return { status: res.status, ok: res.ok, body: json };
     };
+    // network.ai_training.changed only while MEDIAHUB_AI_TRAINING_SIGNALS is on (server/ai-training.js). Checked at each
+    // start, so a process made before this topic existed subscribes to it once it is switched on.
+    const topics = config.aiTrainingSignals ? [...TOPICS, 'network.ai_training.changed'] : TOPICS;
     const attempt = async () => {
         const listed = await call('GET', '/api/v1/subscriptions');
         if (!listed.ok) throw new Error(`listing subscriptions: ${listed.status}`);
         const mine = (listed.body.subscriptions || []).filter((s) => s.endpoint === endpoint);
-        for (const topic of TOPICS) {
+        for (const topic of topics) {
             if (mine.some((s) => s.topic_pattern === topic)) continue;
             const r = await call('POST', '/api/v1/subscriptions', { topic_pattern: topic, endpoint, secret });
             if (!r.ok && r.status !== 409) throw new Error(`subscribing to ${topic}: ${r.status} ${r.body.code || ''}`);
@@ -49,7 +52,7 @@ function startSubscriptions({ config, port, secret, eventsUrl = config.events.ur
     }); };
     timer = setTimeout(run, delays[0]); if (timer.unref) timer.unref();
     // Graceful stop: no further attempts (they run again at the next start).
-    return { topics: TOPICS, endpoint, stop() { stopped = true; if (timer) clearTimeout(timer); timer = null; } };
+    return { topics, endpoint, stop() { stopped = true; if (timer) clearTimeout(timer); timer = null; } };
 }
 
 module.exports = { startSubscriptions, TOPICS };

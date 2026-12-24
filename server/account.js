@@ -79,7 +79,7 @@ async function shareErase(t, subjects) {
     }
 }
 
-function createAccount({ db, config, media, log = console, onMediaVodReady = null }) {
+function createAccount({ db, config, media, log = console, onMediaVodReady = null, onAiTraining = null }) {
     /** The object ids of a deletion, read before the rows go (extraErase runs after them). */
     let pendingObjects = [];
     let pendingVods = [];
@@ -142,6 +142,12 @@ function createAccount({ db, config, media, log = console, onMediaVodReady = nul
             if (ev.source !== 'media' || !onMediaVodReady) return 'ignored:source';
             const row = await onMediaVodReady(ev.payload && typeof ev.payload === 'object' ? ev.payload : {});
             return row ? 'filed' : 'ignored:not_record_only';
+        }
+        // A person turned "Use my public posts for AI training" on or off (server/ai-training.js; the SDK keeps the
+        // newest revision, so a late or repeated event is 'stale'). Off here (MEDIAHUB_AI_TRAINING_SIGNALS unset): ignored.
+        if (ev && ev.event_type === 'network.ai_training.changed') {
+            if (ev.source !== 'network' || !onAiTraining) return 'ignored:source';
+            return onAiTraining(ev);
         }
         if (ev && ev.event_type === 'network.account.deleted' && ev.source === 'network') {
             const payload = ev.payload && typeof ev.payload === 'object' ? ev.payload : {};
