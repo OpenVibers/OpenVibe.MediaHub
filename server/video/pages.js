@@ -1322,14 +1322,17 @@ ${whole ? html`<input type="hidden" name="recording_time" value="1">` : ''}
 </form>` });
     }
 
-    function ownerPanel(req, kind, id, item, chaptersText = '', showChapters = false, fullManage = true) {
+    // `canSetVisibility`: the same answer as the owner bar's chip (mayChangeVisibility). A clip's maker on someone else's
+    // channel gets no visibility choices here either, only what it is: the form then leaves the visibility out, and
+    // /c/:id/manage keeps it, so saving a title never ends in Live's "Only the streamer can change clip visibility".
+    function ownerPanel(req, kind, id, item, chaptersText = '', showChapters = false, fullManage = true, canSetVisibility = true) {
         const what = kind === 'vod' ? 'recording' : 'clip';
         const action = `/${kind === 'vod' ? 'v' : 'c'}/${id}`;
-        return html`<details class="ovv-panel ovv-owner" id="manage" data-ovv-draft-scope="${draftScope(req, kind, id)}"><summary><h2 id="h-owner"><i class="ovg-fill" data-ov-icon="pencil" aria-hidden="true"></i> Edit this ${what}</h2><span class="ovv-fine">${fullManage ? `Title, ${kind === 'vod' ? 'description, ' : ''}who can see it, labels` : 'Your chapters'}</span></summary>
+        return html`<details class="ovv-panel ovv-owner" id="manage" data-ovv-draft-scope="${draftScope(req, kind, id)}"><summary><h2 id="h-owner"><i class="ovg-fill" data-ov-icon="pencil" aria-hidden="true"></i> Edit this ${what}</h2><span class="ovv-fine">${fullManage ? `Title, ${kind === 'vod' ? 'description, ' : ''}${canSetVisibility ? 'who can see it, ' : ''}labels` : 'Your chapters'}</span></summary>
 ${fullManage ? html`<form class="ovv-owner-form" method="post" action="${action}/manage">
 <label class="ovv-field"><span>Title</span><input name="title" type="text" maxlength="200" value="${item.title || ''}" required></label>
 ${kind === 'vod' ? html`<label class="ovv-field"><span>Description</span><textarea name="description" rows="3" maxlength="2000">${item.description || ''}</textarea></label>` : ''}
-${visibilityChoices(item.visibility || 'public')}
+${canSetVisibility ? visibilityChoices(item.visibility || 'public') : html`<p class="ovv-fine ovv-vis-fixed">Who can see it: ${visibilityLabel(VISIBILITIES.includes(item.visibility) ? item.visibility : 'public')}. The streamer chooses who can see clips of their stream.</p>`}
 ${labelsUi.picker(item, { what: `the ${what}`, id: `labels-${kind}` })}
 <button class="ovv-btn ovv-btn--primary" type="submit">Save changes</button>
 </form>` : ''}
@@ -2596,7 +2599,7 @@ ${channelRow(req, clip.source_streamer_username || clip.username, clip.source_st
 </div>
 </div>
 </div>
-${manageable ? ownerPanel(req, 'clip', id, clip) : ''}
+${manageable ? ownerPanel(req, 'clip', id, clip, '', false, true, mayChangeVisibility(req, 'clip', clip, currentSource && currentSource.username)) : ''}
 ${watchAbout({ related: clip.title, facts, description: clip.description || clip.ai_overview || attribution, source: clipCredit, madeBy, madeByUser: clip.username, ai: clip.ai_overview, parts: sourcePartsList, tags: Array.isArray(clip.tags) ? clip.tags : [] })}
 <section class="ovv-panel ovv-comments">${commentsHtml}</section>
 </div>
@@ -2614,10 +2617,11 @@ ${more || ''}
     function ownerFields(b, kind) {
         const title = String(b.title || '').trim();
         const description = String(b.description || '').trim();
-        const visibility = String(b.visibility || '');
+        // A clip's form without the field is one whose person may not choose it (ownerPanel): null, kept as it is.
+        const visibility = kind === 'clip' && b.visibility === undefined ? null : String(b.visibility || '');
         if (!title || title.length > 200) return { error: 'A title is 1 to 200 characters.' };
         if (kind === 'vod' && description.length > 2000) return { error: 'A description is at most 2,000 characters.' };
-        if (!VISIBILITIES.includes(visibility)) return { error: 'Choose public, unlisted or private.' };
+        if (visibility !== null && !VISIBILITIES.includes(visibility)) return { error: 'Choose public, unlisted or private.' };
         // L1: the creator labels the recording. Repeated form fields arrive as an array; a form without the picker keeps
         // what it has, and the picker with nothing ticked clears them (labels_form).
         const labels = labelsUi.fromForm(b);
@@ -2772,7 +2776,7 @@ ${more || ''}
         try {
             if (f.title !== String(current.title || '')) await asPerson(req, res, (token) => live.setClipTitle(token, id, f.title));
             saved.push('title');
-            if (f.visibility !== String(current.visibility || '')) await asPerson(req, res, (token) => live.setClipVisibility(token, id, f.visibility));
+            if (f.visibility !== null && f.visibility !== String(current.visibility || '')) await asPerson(req, res, (token) => live.setClipVisibility(token, id, f.visibility));
             saved.push('visibility');
             const sameLabels = (x, y) => x.length === y.length && x.every((l) => y.includes(l));
             if (f.labels !== undefined && !sameLabels(f.labels, labelsUi.inForce(current))) await asPerson(req, res, (token) => live.setClipLabels(token, id, f.labels));

@@ -256,6 +256,42 @@ const writes = (live, path) => live.calls.filter((c) => c.method === 'PUT' && c.
         assert.ok(/ovv-vis-badge--unlisted/.test(staticOf(sams.text) || ''), 'the maker’s badge shows the streamer’s choice');
     });
 
+    // The twin of the chip: the Edit panel made the same choice and still offered the maker three visibility radios
+    // that Live refuses after the title was saved. It now gives them what the chip does: the state, no choice.
+    await check('the Edit panel agrees with the chip: the maker of someone else’s clip gets no visibility choice, and saving the title keeps the streamer’s', async () => {
+        const formOf = (text) => (/<form class="ovv-owner-form" method="post" action="\/c\/202\/manage">[\s\S]*?<\/form>/.exec(text) || [''])[0];
+        const kims = formOf((await vreq(t.base, '/c/202', { cookie: kimCookie })).text);
+        assert.ok(/<input type="radio" name="visibility"/.test(kims), 'the streamer still chooses in Edit');
+        const page = await vreq(t.base, '/c/202', { cookie: samCookie });
+        const form = formOf(page.text);
+        assert.ok(form, 'the maker keeps the Edit form');
+        assert.ok(!/name="visibility"/.test(form), 'no visibility choice the maker cannot make');
+        assert.ok(/class="ovv-fine ovv-vis-fixed">Who can see it: Unlisted\. The streamer chooses/.test(form), 'it says what it is and who chooses');
+        assert.ok(!/who can see it, labels/.test(page.text.slice(page.text.indexOf('id="manage"'))), 'the panel does not promise it');
+        // Kim changes it while Sam's page is open; Sam then saves a new title with the form as the page sent it.
+        live.clips[202].visibility = 'private';
+        const fields = {};
+        for (const m of form.matchAll(/<input\b([^>]*)>/g)) {
+            const a = m[1];
+            const name = (/\bname="([^"]*)"/.exec(a) || [])[1];
+            const type = (/\btype="([^"]*)"/.exec(a) || [])[1];
+            if (!name || ((type === 'checkbox' || type === 'radio') && !/\bchecked\b/.test(a))) continue;
+            fields[name] = (/\bvalue="([^"]*)"/.exec(a) || [])[1] || '';
+        }
+        fields.title = 'Sam named it again';
+        const before = writes(live, '/api/clips/202/visibility').length;
+        const r = await vreq(t.base, '/c/202/manage', { method: 'POST', cookie: samCookie, form: fields });
+        assert.strictEqual(r.status, 303, 'saved, not refused');
+        assert.ok(/^\/c\/202\?saved=1/.test(r.headers.location));
+        assert.strictEqual(live.clips[202].title, 'Sam named it again');
+        assert.strictEqual(writes(live, '/api/clips/202/visibility').length, before, 'no visibility write at all');
+        assert.strictEqual(live.clips[202].visibility, 'private', 'the streamer’s later choice stands');
+        // A recording's form still needs its visibility: that field is not optional there.
+        const v = await vreq(t.base, '/v/101/manage', { method: 'POST', cookie: kimCookie, form: { title: 'Kim stream', description: 'First' } });
+        assert.strictEqual(v.status, 422);
+        live.clips[202].visibility = 'unlisted';
+    });
+
     await check('a clip with no channel: its maker has the menu and Live lets them', async () => {
         const page = await vreq(t.base, '/c/203', { cookie: samCookie });
         assert.ok(/action="\/c\/203\/visibility"/.test(chipOf(page.text) || ''), 'the menu');
