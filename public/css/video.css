@@ -77,7 +77,18 @@
 .ovv-card-media { position: relative; display: block; aspect-ratio: 16 / 9; border-radius: 12px; overflow: hidden; background: var(--ovv-card); border: 1px solid var(--ovv-line); }
 .ovv-card-media img { width: 100%; height: 100%; object-fit: cover; display: block; transition: transform .25s ease; }
 .ovv-card:hover .ovv-card-media img { transform: scale(1.03); }
-.ovv-card-placeholder { display: grid; place-items: center; width: 100%; height: 100%; background: radial-gradient(circle at 30% 20%, color-mix(in srgb, var(--ovv-accent) 22%, transparent), transparent 60%), var(--ovv-card); color: var(--ovv-faint); font-size: 1.6rem; }
+.ovv-card-media, .ovv-item-media { --ovv-ph-bg: radial-gradient(circle at 30% 20%, color-mix(in srgb, var(--ovv-accent) 22%, transparent), transparent 60%), var(--ovv-card); }
+.ovv-card-placeholder { display: grid; place-items: center; width: 100%; height: 100%; background: var(--ovv-ph-bg, var(--ovv-card)); color: var(--ovv-faint); font-size: 1.6rem; }
+/* A picture lies over its kind's icon (server/video/thumb-fallback.js): one that fails to load (a 404, Media down) leaves
+   the icon showing, with no script. The same for the playlist rows and Your videos. Chrome marks a failed picture with a
+   corner icon and a frame; only a failed picture has a ::before, so it paints the box's own background over the corner
+   and the edges, which hides the mark and leaves the icon in the middle. */
+.ovv-mythumb { position: relative; --ovv-ph-bg: color-mix(in srgb, var(--ovv-accent) 12%, var(--ovv-card)); }
+:is(.ovv-card-media, .ovv-item-media, .ovv-mythumb) > img { position: absolute; inset: 0; }
+:is(.ovv-card-media, .ovv-item-media, .ovv-mythumb) > img::before { content: ''; position: absolute; inset: 0; background: var(--ovv-ph-bg); --ovv-m: linear-gradient(#000 0 0);
+    -webkit-mask: var(--ovv-m) 0 0 / 28px 28px no-repeat, var(--ovv-m) 0 0 / 100% 3px no-repeat, var(--ovv-m) 0 100% / 100% 3px no-repeat, var(--ovv-m) 0 0 / 3px 100% no-repeat, var(--ovv-m) 100% 0 / 3px 100% no-repeat;
+    mask: var(--ovv-m) 0 0 / 28px 28px no-repeat, var(--ovv-m) 0 0 / 100% 3px no-repeat, var(--ovv-m) 0 100% / 100% 3px no-repeat, var(--ovv-m) 0 0 / 3px 100% no-repeat, var(--ovv-m) 100% 0 / 3px 100% no-repeat; }
+.ovv-thumb-under svg { width: 1em; height: 1em; }
 .ovv-dur, .ovv-tag { position: absolute; bottom: 8px; padding: 1px 7px; border-radius: 6px; background: rgba(5, 8, 15, .82); color: #fff; font-size: .75rem; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.5; }
 .ovv-dur { right: 8px; }
 .ovv-tag { left: 8px; background: var(--accent-strong, color-mix(in srgb, var(--ovv-accent) 85%, #000)); color: var(--on-accent-strong, #fff); }   /* the readable fill pair: a light accent (October's orange) failed 4.5:1 under white text */
