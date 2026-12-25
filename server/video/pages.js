@@ -169,12 +169,9 @@ function acrossOk(config, item, ownOnly) {
         && partyPlayable(item) && item.visibility === 'public';
 }
 
-function avatarAttr(username, networkUrl, subject) {
+function avatarAttr(username, networkUrl) {
     const name = String(username || '');
-    if (!/^https?:\/\//.test(String(networkUrl || ''))) return '';
-    const base = String(networkUrl).replace(/\/+$/, '');
-    if (/^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(subject || ''))) return html` data-ov-avatar="${base}/avatar/u/${subject}"`;
-    return /^[A-Za-z0-9_]{1,32}$/.test(name) ? html` data-ov-avatar="${base}/avatar/${name}"` : '';
+    return /^[A-Za-z0-9_]{1,32}$/.test(name) && /^https?:\/\//.test(String(networkUrl || '')) ? html` data-ov-avatar="${String(networkUrl).replace(/\/+$/, '')}/avatar/${name}"` : '';
 }
 
 /**
@@ -741,9 +738,8 @@ let faceBase = null;
  */
 function cardPlaceholder(o, icon) {
     const name = String(o.channel || '');
-    const subjOk = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(o.subject || ''));
-    if (faceBase && (subjOk || /^[A-Za-z0-9_]{1,32}$/.test(name))) {
-        const face = subjOk ? `${faceBase}/avatar/u/${o.subject}?s=160` : `${faceBase}/avatar/${name}?s=160`;
+    if (faceBase && /^[A-Za-z0-9_]{1,32}$/.test(name)) {
+        const face = `${faceBase}/avatar/${name}?s=160`;
         return html`<span class="ovv-card-placeholder ovv-card-who"><img class="ovv-who-bg" src="${face}" alt="" loading="lazy" decoding="async"><img class="ovv-who-face" src="${face}" alt="" loading="lazy" decoding="async"></span>`;
     }
     return html`<span class="ovv-card-placeholder"><i class="ovg-fill" data-ov-icon="${icon}"></i></span>`;
@@ -751,23 +747,13 @@ function cardPlaceholder(o, icon) {
 
 function card(o) {
     const channel = o.channel ? html`<a href="${o.channelHref}"${markAttr({ username: o.channel })}>@${o.channel}</a>` : null;
-    const subjOk = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(o.subject || ''));
     const icon = o.live ? 'live' : (o.kind === 'clip' ? 'scissors' : 'video');
     const labels = o.labels || [];
     const viewRef = o.viewRef ? html` data-ov-view="${o.viewRef}"` : '';
     const media = html`<a class="ovv-card-media" href="${o.href}" tabindex="-1" aria-hidden="true">${o.thumb ? thumbImg(o.thumb, CARD_SIZES) : cardPlaceholder(o, icon)}${o.duration ? html`<span class="ovv-dur">${o.duration}</span>` : ''}${o.badge ? html`<span class="ovv-tag${o.live ? ' ovv-tag--live' : ''}">${o.badge}</span>` : ''}</a>`;
-    // The face and its destination must agree: a clip's clipper face over a link to the
-    // source streamer (or any link when there is no channel destination) misleads, so a
-    // mismatched or destination-less face renders decorative; the byline still links.
-    const faceImg = (subjOk || (o.channel && /^[A-Za-z0-9_]{1,32}$/.test(o.channel))) && faceBase
-        ? html`<img src="${faceBase}/avatar/${subjOk ? 'u/' + o.subject : o.channel}?s=80" alt="" loading="lazy" width="36" height="36">` : '';
-    const faceLinked = !!(faceImg && o.channelHref && o.channel && (!subjOk || String(o.subject) === String(o.channelSubject || '')));
-    const face = !faceImg ? '' : faceLinked
-        ? html`<a class="ovv-card-avatar" href="${o.channelHref}" tabindex="-1" aria-hidden="true">${faceImg}</a>`
-        : html`<span class="ovv-card-avatar" aria-hidden="true">${faceImg}</span>`;
     return html`<article class="ovv-card"${viewRef}${labelsUi.attrs(labels, { owner: o.owner || o.channel })}>
 ${labels.length ? html`<div class="ovv-card-cover" data-ov-labels-media>${media}</div>` : media}
-<div class="ovv-card-body">${face}<div class="ovv-card-copy">
+<div class="ovv-card-body">${o.channel && faceBase && /^[A-Za-z0-9_]{1,32}$/.test(o.channel) ? html`<a class="ovv-card-avatar" href="${o.channelHref}" tabindex="-1" aria-hidden="true"><img src="${faceBase}/avatar/${o.channel}?s=80" alt="" loading="lazy" width="36" height="36"></a>` : ''}<div class="ovv-card-copy">
 <h3 class="ovv-card-title"><a href="${o.href}">${o.title}</a></h3>
 ${labelsUi.chips(labels)}
 ${meta([channel, o.extra || null, o.views ? viewsLabel(o.views) : null, o.date ? html`<time datetime="${o.iso}">${o.date}</time>` : null])}
@@ -788,10 +774,6 @@ function feedCard(item, { views = false } = {}) {
         title: item.title || (item.kind === 'clip' ? 'Clip' : 'Stream recording'),
         channel: item.channel && item.channel.username ? item.channel.username : null,
         channelHref: item.channel && item.channel.username ? `/@${item.channel.username}` : null,
-        // The face is the record author's own subject (a clip's clipper, a recording's
-        // streamer): the feed channel is the source channel, kept for the byline.
-        subject: item.creator_subject_id || (item.channel && (item.channel.subject_id || item.channel.subject)) || null,
-        channelSubject: (item.channel && (item.channel.subject_id || item.channel.subject)) || null,
         duration: item.duration_seconds != null ? durationLabel(item.duration_seconds) : null,
         views: views ? item.views : null,
         date: dateLabel(item.created_at) || null,
@@ -806,7 +788,6 @@ function vodCard(v) {
         viewRef: /^\d{1,15}$/.test(String(v.id || '')) ? `media:vod:${v.id}` : null,
         labels: labelsUi.inForce(v),
         owner: v.username || null,
-        subject: v.creator_subject_id || null,
         thumb: httpsUrl(v.thumbnail_url),
         title: v.title || 'Stream recording',
         duration: v.duration_seconds != null ? durationLabel(v.duration_seconds) : null,
@@ -831,7 +812,6 @@ function clipCard(c) {
         badge: c.auto_generated ? 'AI clip' : null,
         labels: labelsUi.inForce(c),
         owner: c.username || null,
-        subject: c.creator_subject_id || null,
         thumb: httpsUrl(c.thumbnail_url),
         title: c.title || 'Clip',
         duration: dur != null ? durationLabel(dur) : null,
@@ -891,11 +871,6 @@ function createVideoRoutes(ctx) {
         if (hit && Date.now() - hit.at < hit.ttl) return hit.subject;
         identityOf(username).catch(() => {});
         return null;
-    }
-    /** The subject kept for a name, or null: never asks Network (keptSubjectOf looks a miss up behind the page). */
-    function cachedSubjectOf(username) {
-        const hit = subjects.get(String(username).toLowerCase());
-        return hit && Date.now() - hit.at < hit.ttl ? hit.subject : null;
     }
     const live = createLiveClient({ config, fetchImpl: ctx.fetchImpl || globalThis.fetch, log });
     const chat = createChatClient({ config, fetchImpl: ctx.fetchImpl || globalThis.fetch, log });
@@ -1220,7 +1195,7 @@ function createVideoRoutes(ctx) {
         const own = isOwnChannel(req, username, subject);
         const channel = `${livePublic}/@${username}`;
         const count = Number(followers);
-        return html`<div class="ovv-byline"><a class="ovv-avatar" href="${channel}" aria-hidden="true" tabindex="-1">${String(name || username).slice(0, 1).toUpperCase()}${knownSubject(subject) ? html`<img src="${config.networkUrl}/avatar/u/${subject}" alt="" loading="lazy">` : live.isUsername(String(username)) ? html`<img src="${config.networkUrl}/avatar/${username}" alt="" loading="lazy">` : ''}</a><div class="ovv-byline-text"><span class="ovv-channel-identity" title="@${username}"><a class="ovv-channel-name" href="${channel}"${markAttr({ username, subject })}>@${username}</a></span>${Number.isSafeInteger(count) && count >= 0 ? html`<span class="ovv-meta">${count.toLocaleString('en-US')} ${count === 1 ? 'follower' : 'followers'}</span>` : ''}</div>${own ? '' : html`<a class="ovv-btn ovv-follow" href="${channel}" data-ovv-follow="${username}" title="Follow ${name || username}"><i class="ovg-fill" data-ov-icon="plus" aria-hidden="true"></i> <span class="ovv-follow-w">Follow</span></a>`}</div>`;
+        return html`<div class="ovv-byline"><a class="ovv-avatar" href="${channel}" aria-hidden="true" tabindex="-1">${String(name || username).slice(0, 1).toUpperCase()}${live.isUsername(String(username)) ? html`<img src="${config.networkUrl}/avatar/${username}" alt="" loading="lazy">` : ''}</a><div class="ovv-byline-text"><span class="ovv-channel-identity" title="@${username}"><a class="ovv-channel-name" href="${channel}"${markAttr({ username, subject })}>@${username}</a></span>${Number.isSafeInteger(count) && count >= 0 ? html`<span class="ovv-meta">${count.toLocaleString('en-US')} ${count === 1 ? 'follower' : 'followers'}</span>` : ''}</div>${own ? '' : html`<a class="ovv-btn ovv-follow" href="${channel}" data-ovv-follow="${username}" title="Follow ${name || username}"><i class="ovg-fill" data-ov-icon="plus" aria-hidden="true"></i> <span class="ovv-follow-w">Follow</span></a>`}</div>`;
     };
     // More: what the row has no room for (11-17, Maticus: "some weird horizontal scroll bar with a bunch of shit in it";
     // eight buttons scrolled sideways, cut off even at 1280 px). Download is a row of its own here on a phone, where the
@@ -1988,7 +1963,6 @@ ${kind === 'vod' && showChapters ? html`<form class="ovv-owner-form" method="pos
         const asItem = (kind) => (x) => ({
             ...x, kind, views: x.view_count,
             channel: { username: (kind === 'clip' && (x.streamer_username || x.source_streamer_username)) || x.username, display_name: (kind === 'clip' && (x.streamer_display_name || x.source_streamer_display_name)) || x.display_name,
-                subject_id: (kind === 'clip' ? (x.channel_subject_id || x.subject_id) : (x.creator_subject_id || x.subject_id)) || (x.channel && x.channel.subject_id) || null,
                 avatar_url: (kind === 'clip' && x.streamer_avatar_url) || x.avatar_url, profile_color: x.profile_color },
             ai: kind === 'clip' ? !!x.auto_generated : false,
         });
@@ -2634,7 +2608,7 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
 <div class="ovv-col ovv-col--main">
 <div class="ovv-stage">
 ${savedNotice(req)}${req.query.chapters === 'saved' ? notice('Your chapters are saved.', 'ok') : ''}${req.query.chapters === 'cleared' ? notice('Your chapters were removed; the automatic chapters are back.', 'ok') : ''}${ownOnly ? notice('Private: only you (and OpenVibe staff) can see this recording.', 'info') : ''}
-<div class="ovv-player-wrap"${labelsUi.attrs(labelsUi.inForce(vod), { owner: vod.username, opened: true })}><video class="ovv-player" data-ov-player${miniAttr(vod.title || 'Stream recording', channelName || vod.username, watchPath, fileOf(vod), across)} controls preload="metadata" playsinline${posterAttr(httpsUrl(vod.thumbnail_url))}${avatarAttr(vod.username, config.networkUrl, playerSubject)}${shapeAttr} src="${fileOf(vod) || ''}" data-ovv-video${viewsRefAttr}${nextAttr}${viewAttr}${hlsAttr}>${segs.length ? html`<track kind="captions" label="Transcript (AI)" src="/v/${id}/captions.vtt" default>` : ''}${raw(translationTracks.map((e) => html`<track kind="captions" srclang="${e.lang}" label="Captions (${langNameOf(e.lang)})" src="/v/${id}/captions.vtt?lang=${encodeURIComponent(e.lang)}">`).join(''))}${mems.length && !ownOnly ? html`<track kind="chapters" src="/v/${id}/chapters.vtt">` : ''}</video>${pipsTag(pips)}${stageTag(vod.stage_tape, config.video.botUrl)}${agentSteps ? html`<div class="ovv-agent-overlay" data-ovv-agent="${JSON.stringify(agentSteps.map((s) => ({ at: Number(s.offset_seconds), title: s.title, status: s.status, tests: s.tests, cost: s.cost_usd })))}"><strong>AI agent</strong><span class="ovv-agent-task">${agent.task || vod.title}</span><span class="ovv-agent-current" aria-live="polite">Waiting for the first step</span><span class="ovv-agent-ticks" aria-label="Step timeline"></span><span class="ovv-agent-meta"></span></div>` : ''}</div><div class="ovv-timeline-fold is-folded" hidden><button type="button" class="ovv-timeline-toggle" data-ovv-timeline-toggle aria-expanded="false" aria-label="Seek controls"><span class="ovv-timeline-toggle-t" aria-hidden="true">Seek</span></button><div class="ovv-timelinebar" hidden${timelineBarAttrs(vod, config.media.publicUrl, mems)}></div></div>
+<div class="ovv-player-wrap"${labelsUi.attrs(labelsUi.inForce(vod), { owner: vod.username, opened: true })}><video class="ovv-player" data-ov-player${miniAttr(vod.title || 'Stream recording', channelName || vod.username, watchPath, fileOf(vod), across)} controls preload="metadata" playsinline${posterAttr(httpsUrl(vod.thumbnail_url))}${avatarAttr(vod.username, config.networkUrl)}${shapeAttr} src="${fileOf(vod) || ''}" data-ovv-video${viewsRefAttr}${nextAttr}${viewAttr}${hlsAttr}>${segs.length ? html`<track kind="captions" label="Transcript (AI)" src="/v/${id}/captions.vtt" default>` : ''}${raw(translationTracks.map((e) => html`<track kind="captions" srclang="${e.lang}" label="Captions (${langNameOf(e.lang)})" src="/v/${id}/captions.vtt?lang=${encodeURIComponent(e.lang)}">`).join(''))}${mems.length && !ownOnly ? html`<track kind="chapters" src="/v/${id}/chapters.vtt">` : ''}</video>${pipsTag(pips)}${stageTag(vod.stage_tape, config.video.botUrl)}${agentSteps ? html`<div class="ovv-agent-overlay" data-ovv-agent="${JSON.stringify(agentSteps.map((s) => ({ at: Number(s.offset_seconds), title: s.title, status: s.status, tests: s.tests, cost: s.cost_usd })))}"><strong>AI agent</strong><span class="ovv-agent-task">${agent.task || vod.title}</span><span class="ovv-agent-current" aria-live="polite">Waiting for the first step</span><span class="ovv-agent-ticks" aria-label="Step timeline"></span><span class="ovv-agent-meta"></span></div>` : ''}</div><div class="ovv-timeline-fold is-folded" hidden><button type="button" class="ovv-timeline-toggle" data-ovv-timeline-toggle aria-expanded="false" aria-label="Seek controls"><span class="ovv-timeline-toggle-t" aria-hidden="true">Seek</span></button><div class="ovv-timelinebar" hidden${timelineBarAttrs(vod, config.media.publicUrl, mems)}></div></div>
 <div class="ovv-head">
 ${titleLine('Stream recording', vod.title || 'Stream recording', manageable ? ownerBar('vod', id, vod, !owns(req, 'vod', vod)) : '')}
 ${momentStrip(moment)}
@@ -2749,12 +2723,15 @@ ${more || ''}
         const nextAttr = up.nextUrl ? html` data-ovv-next="${up.nextUrl}"` : '';
         const viewAttr = html` data-ovv-view="${livePublic}/api/views/clip/${id}"`;
         // The clip player's views ref (Task 14, 12-16), as on the VOD player.
-        // The views subject is the record's own immutable subject, never a name's.
-        const playerSubject = knownSubject(clip.creator_subject_id);
+        // The views subject is the record's own immutable subject, never a name's, read from the clip copy the player
+        // is drawn for (the final one, below), as the maker is.
+        const viewsRefOf = (c) => {
+            const playerSubject = knownSubject(c.creator_subject_id);
+            return html` data-ovv-kind="clip" data-ovv-id="${id}"${playerSubject ? html` data-ovv-subject="${playerSubject}"` : ''}`;
+        };
         // Whose AI training switch counts (#836): the record's subject, else (an older record) the name's, only while the switch is on.
         const creatorSubject = knownSubject(clip.creator_subject_id) || await trainSubjectByName(clip.username);
         const creatorSubjectName = clip.username;
-        const viewsRefAttr = html` data-ovv-kind="clip" data-ovv-id="${id}"${playerSubject ? html` data-ovv-subject="${playerSubject}"` : ''}`;
         let hlsAttr = hlsAttrs(clip);
         let segs = transcriptSegments(clip);
         let translations = downloadsOk && segs.length ? await translationEntriesFor({ media: ctx.media, videoAi: ctx.videoAi }, 'clip', clip, await viewerTokenFor(req, res)) : [];
@@ -2937,7 +2914,7 @@ ${more || ''}
 <div class="ovv-stage">
 ${savedNotice(req)}${req.query.made === '1' ? notice('Your clip was made. It is credited to you on OpenVibe.Live and here.', 'ok') : ''}${ownOnly ? notice('Private: only you (and OpenVibe staff) can see this clip.', 'info') : ''}
 ${cutting ? html`<div class="ovv-player-wrap ovv-cutting" role="status" data-ovv-reload="8"><p><i class="ovg-fill" data-ov-icon="scissors" aria-hidden="true"></i> This clip is being cut. It plays here in a moment; the page checks again by itself.</p></div>`
-        : html`<div class="ovv-player-wrap"${labelsUi.attrs(labelsUi.inForce(clip), { owner: clip.username, opened: true })}><video class="ovv-player" data-ov-player${miniAttr(clip.title || 'Clip', clip.source_streamer_display_name || clip.display_name || clip.username, watchPath, fileOf(clip), acrossOk(config, clip, ownOnly))} controls preload="metadata" playsinline${avatarAttr(clip.username, config.networkUrl, knownSubject(clip.creator_subject_id))}${posterAttr(httpsUrl(clip.thumbnail_url))} src="${fileOf(clip) || ''}" data-ovv-video${viewsRefAttr}${nextAttr}${viewAttr}${hlsAttr}>${segs.length && clipTracksOk ? html`<track kind="captions" label="Transcript (AI)" src="/c/${id}/captions.vtt" default>` : ''}${raw(translationTracks.map((e) => html`<track kind="captions" srclang="${e.lang}" label="Captions (${langNameOf(e.lang)})" src="/c/${id}/captions.vtt?lang=${encodeURIComponent(e.lang)}">`).join(''))}${clipChapters.length && !ownOnly ? html`<track kind="chapters" src="/c/${id}/chapters.vtt">` : ''}</video></div><div class="ovv-timeline-fold is-folded" hidden><button type="button" class="ovv-timeline-toggle" data-ovv-timeline-toggle aria-expanded="false" aria-label="Seek controls"><span class="ovv-timeline-toggle-t" aria-hidden="true">Seek</span></button><div class="ovv-timelinebar" hidden${timelineBarAttrs(clip, config.media.publicUrl)}></div></div>`}
+        : html`<div class="ovv-player-wrap"${labelsUi.attrs(labelsUi.inForce(clip), { owner: clip.username, opened: true })}><video class="ovv-player" data-ov-player${miniAttr(clip.title || 'Clip', clip.source_streamer_display_name || clip.display_name || clip.username, watchPath, fileOf(clip), acrossOk(config, clip, ownOnly))} controls preload="metadata" playsinline${avatarAttr(clip.username, config.networkUrl)}${posterAttr(httpsUrl(clip.thumbnail_url))} src="${fileOf(clip) || ''}" data-ovv-video${viewsRefOf(clip)}${nextAttr}${viewAttr}${hlsAttr}>${segs.length && clipTracksOk ? html`<track kind="captions" label="Transcript (AI)" src="/c/${id}/captions.vtt" default>` : ''}${raw(translationTracks.map((e) => html`<track kind="captions" srclang="${e.lang}" label="Captions (${langNameOf(e.lang)})" src="/c/${id}/captions.vtt?lang=${encodeURIComponent(e.lang)}">`).join(''))}${clipChapters.length && !ownOnly ? html`<track kind="chapters" src="/c/${id}/chapters.vtt">` : ''}</video></div><div class="ovv-timeline-fold is-folded" hidden><button type="button" class="ovv-timeline-toggle" data-ovv-timeline-toggle aria-expanded="false" aria-label="Seek controls"><span class="ovv-timeline-toggle-t" aria-hidden="true">Seek</span></button><div class="ovv-timelinebar" hidden${timelineBarAttrs(clip, config.media.publicUrl)}></div></div>`}
 <div class="ovv-head">
 ${titleLine(aiClip ? 'AI clip' : 'Clip', clip.title || 'Clip', manageable ? ownerBar('clip', id, clip, !owns(req, 'clip', clip), mayChangeVisibility(req, 'clip', clip, currentSource && currentSource.username)) : '')}
 ${momentStrip(moment)}
@@ -3213,11 +3190,6 @@ ${more || ''}
             return notFound(req, res);
         }
 
-        // The head's face by subject: the one read above, else (a later page signed out, which asks Network nothing)
-        // only the subject kept here. Never a new lookup for the face; the name's face is the fallback.
-        const channelSubject = knownSubject(subject) || knownSubject(identity?.cachedPublicSubject)
-            || (identity ? null : knownSubject(cachedSubjectOf(username)));
-
         return page(req, res, {
             // The person's own page: their switch, by the subject read above (page 1) or the one kept from it (later pages).
             // Only while the switch is on: keptSubjectOf looks a cold name up, which a later page did not do before.
@@ -3227,7 +3199,7 @@ ${more || ''}
             title: `@${username}`,
             styles: ['kit.css'],
             description: `Videos, recordings and clips from @${username} on OpenVibe.Video.`,
-            body: html`${req.query.deleted === '1' ? notice('Deleted on OpenVibe.Live.', 'ok') : ''}<header class="ovv-channel-head"><span class="ovv-avatar ovv-avatar--big" aria-hidden="true">${username.slice(0, 1).toUpperCase()}<img src="${config.networkUrl}/avatar/${channelSubject ? 'u/' + channelSubject : username}" alt="" loading="lazy"></span><div><h1><span class="ovv-channel-identity" title="@${username}"><span class="ovv-channel-name"${markAttr({ username, subject })}>@${username}</span></span></h1><p class="ovv-meta">Recordings and clips from this channel's streams on OpenVibe.Live.<span data-ovv-followers="${username}" hidden></span></p><div class="ovv-channel-acts">${isOwnChannel(req, username, subject) ? '' : html`<a class="ovv-btn ovv-follow" href="${livePublic}/@${username}" data-ovv-follow="${username}" title="Follow @${username}"><i class="ovg-fill" data-ov-icon="plus" aria-hidden="true"></i> <span class="ovv-follow-w">Follow</span></a>`}${raw(shareButton({ url: `${base}/@${username}`, title: `@${username}`, text: `Videos, recordings and clips from @${username} on OpenVibe.Video.`, image: `${config.networkUrl}/avatar/${channelSubject ? 'u/' + channelSubject : username}` }))}</div></div><a class="ovv-btn" href="${livePublic}/@${username}"><i class="ovg-fill" data-ov-icon="live" aria-hidden="true"></i> Channel on OpenVibe.Live</a></header>
+            body: html`${req.query.deleted === '1' ? notice('Deleted on OpenVibe.Live.', 'ok') : ''}<header class="ovv-channel-head"><span class="ovv-avatar ovv-avatar--big" aria-hidden="true">${username.slice(0, 1).toUpperCase()}<img src="${config.networkUrl}/avatar/${username}" alt="" loading="lazy"></span><div><h1><span class="ovv-channel-identity" title="@${username}"><span class="ovv-channel-name"${markAttr({ username, subject })}>@${username}</span></span></h1><p class="ovv-meta">Recordings and clips from this channel's streams on OpenVibe.Live.<span data-ovv-followers="${username}" hidden></span></p><div class="ovv-channel-acts">${isOwnChannel(req, username, subject) ? '' : html`<a class="ovv-btn ovv-follow" href="${livePublic}/@${username}" data-ovv-follow="${username}" title="Follow @${username}"><i class="ovg-fill" data-ov-icon="plus" aria-hidden="true"></i> <span class="ovv-follow-w">Follow</span></a>`}${raw(shareButton({ url: `${base}/@${username}`, title: `@${username}`, text: `Videos, recordings and clips from @${username} on OpenVibe.Video.`, image: `${config.networkUrl}/avatar/${username}` }))}</div></div><a class="ovv-btn" href="${livePublic}/@${username}"><i class="ovg-fill" data-ov-icon="live" aria-hidden="true"></i> Channel on OpenVibe.Live</a></header>
 ${uploaded.length ? html`<section class="ovv-section" aria-labelledby="h-uploads"><h2 id="h-uploads">Videos</h2>${grid(uploaded.map(uploadCard))}</section>` : ''}
 <section class="ovv-section" aria-labelledby="h-vods"><h2 id="h-vods">Recordings</h2>${grid(vods.map(vodCard), { title: 'No recordings yet', text: 'Recordings of this channel’s streams appear here.' })}${prevLink || nextLink ? html`<nav class="ovv-pagination" aria-label="Pages">${prevLink ? html`<a href="${prevLink}"><i data-ov-icon="arrow-left" aria-hidden="true"></i> Newer</a>` : ''}${nextLink ? html`<a href="${nextLink}">Older <i data-ov-icon="arrow-right" aria-hidden="true"></i></a>` : ''}</nav>` : ''}</section>
 ${clips.length ? html`<section class="ovv-section" aria-labelledby="h-clips"><h2 id="h-clips">Clips</h2>${grid(clips.map(clipCard), { title: 'No clips yet', text: 'Clips cut from this channel appear here.' })}</section>` : ''}

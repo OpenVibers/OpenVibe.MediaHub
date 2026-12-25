@@ -13,8 +13,7 @@ const css = fs.readFileSync(path.join(__dirname, '..', 'public', 'css', 'video.c
 const fn = src.slice(src.indexOf('function cardPlaceholder('), src.indexOf('function card(o)'));
 
 assert.ok(fn.includes("/^[A-Za-z0-9_]{1,32}$/.test(name)"), 'only a username becomes an avatar address');
-assert.ok(fn.includes('subjOk ? `${faceBase}/avatar/u/${o.subject}?s=160`'), 'the subject form is preferred where the data carries the subject');
-assert.ok(fn.includes('${faceBase}/avatar/${name}?s=160'), 'the username form remains the fallback, at the size it is drawn');
+assert.ok(fn.includes('${faceBase}/avatar/${name}?s=160'), 'Network\'s avatar, at the size it is drawn');
 assert.ok(fn.includes('class="ovv-who-bg"') && fn.includes('class="ovv-who-face"'), 'the face over a blur of it');
 assert.ok(fn.includes('<i class="ovg-fill" data-ov-icon="${icon}"></i>'), 'the icon when there is no username');
 assert.ok(src.includes('${o.thumb ? thumbImg(o.thumb, CARD_SIZES) : cardPlaceholder(o, icon)}'), 'cards use it');

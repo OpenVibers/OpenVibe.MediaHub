@@ -1,9 +1,10 @@
 'use strict';
 /**
- * The owner's @name audit (12-18), MediaHub part: faces prefer
- * /avatar/u/<subject> where the data carries the subject (username form as
- * fallback), and the sitemap fallback never reads a channel back out of its
- * loc URL.
+ * The owner's @name audit (12-18), MediaHub part: the player's views subject
+ * and the byline's subject are the record's own (never a name looked up), faces
+ * stay /avatar/<handle> (Network's /avatar/u/<subject> answers only a public
+ * profile, review of 46c9547a), and the sitemap fallback never reads a channel
+ * back out of its loc URL.
  *   node test/audit-at-names.test.js
  */
 const assert = require('assert');
@@ -12,13 +13,10 @@ const path = require('path');
 const read = (f) => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
 const pages = read('server/video/pages.js');
 const uploads = read('server/video/upload-routes.js');
-assert.ok(pages.includes('/avatar/u/${subject}'), 'avatarAttr prefers the subject form');
-assert.ok(pages.includes('/avatar/u/${o.subject}'), 'card faces prefer the subject form');
-assert.ok(pages.includes('const faceLinked'), 'card avatar links only when the face matches the destination');
-assert.ok(pages.includes('<span class="ovv-card-avatar" aria-hidden="true">'), 'a mismatched or destination-less face renders decorative, never a wrong link');
-assert.ok(pages.includes('channelSubject:'), 'feedCard carries the channel subject for the match');
+// A face by subject is Network's "?" for a private profile and puts the person's subject in the markup.
+assert.ok(!pages.includes('/avatar/u/') && !uploads.includes('/avatar/u/'), 'no face by subject on any page');
 assert.ok(pages.includes('channelRow(req, vod.username, channelName, vod.follower_count, playerSubject)'), 'vod byline is built with the record\'s own subject');
-assert.ok(pages.includes('const playerSubject = knownSubject(vod.creator_subject_id);') && pages.includes('const playerSubject = knownSubject(clip.creator_subject_id);'), 'the player and byline subject is the record\'s, never a name\'s');
+assert.ok(pages.includes('const playerSubject = knownSubject(vod.creator_subject_id);') && pages.includes('const playerSubject = knownSubject(c.creator_subject_id);') && pages.includes('${viewsRefOf(clip)}'), 'the player and byline subject is the record\'s, never a name\'s');
 // main's #836 (AI training) stays as main wrote it: whose switch counts is the record's subject, else the name's
 // (only while the switch is on); the faces above never take that name-found subject.
 assert.ok(pages.includes('people: [knownSubject(vod.creator_subject_id) || creatorSubject],'), 'the recording page counts main\'s people');
@@ -27,20 +25,15 @@ assert.ok(pages.includes('const creatorSubject = knownSubject(vod.creator_subjec
 assert.ok(pages.includes('const creatorSubject = knownSubject(clip.creator_subject_id) || await trainSubjectByName(clip.username);'), 'an older clip is still read by name for the switch');
 assert.ok(!/data-ovv-subject="\$\{creatorSubject\}"|avatarAttr\([^)]*creatorSubject\)|follower_count, creatorSubject\)/.test(pages), 'no face, byline or views subject takes the name-found creatorSubject');
 assert.ok(pages.includes('channelRow(req, clip.source_streamer_username || clip.username,') && pages.includes('clip.channel_subject_id'), 'clip byline uses the record channel subject, never a handle lookup');
-assert.ok(pages.includes('channelSubject'), 'channel head carries the resolved subject');
 assert.ok(!pages.includes("/\\/@([A-Za-z0-9_]{1,32})$/.exec(String(u.loc"), 'sitemap fallback never parses a person out of loc');
-assert.ok(uploads.includes('/avatar/u/${ownerFaceSubject}'), 'upload byline prefers the subject form');
 // ...and the face's subject never hides main's AI training import of the same name, which the same upload
 // page calls for its robots meta (a local `ownerSubject` made every upload watch page a 500 after merging #836).
 assert.ok(uploads.includes("const { ownerSubject } = require('../ai-training');"), 'the upload page reads the owner with main\'s helper');
 assert.ok(!/\b(const|let|var)\s+ownerSubject\b/.test(uploads), 'no local ownerSubject shadows that helper');
-// main's #836: a later /@name page signed out asks Network nothing, so the channel head face never looks the name up.
-assert.ok(!pages.includes('channelSubject = await subjectOf(username)'), 'the channel head face never looks a name up');
 // Merging main must keep main's identity safeguards next to the subject faces (review of
 // c7682458): the byline decides own-channel Follow by subject, and groups the name with its
 // subject-based badge.
 assert.ok(pages.includes('const own = isOwnChannel(req, username, subject);'), 'the byline still hides Follow on your own channel');
-assert.ok(pages.includes('knownSubject(subject) ? html`<img src="${config.networkUrl}/avatar/u/${subject}"'), 'the byline face is the same subject the Follow decision uses');
 assert.ok(pages.includes('isOwnChannel(req, username, subject) ? \'\' :'), 'the channel head still hides Follow on your own channel');
 assert.ok(uploads.includes('<span class="ovv-channel-identity" title="@${channel}">'), 'the upload byline keeps the name and badge in one group');
 // ...and never fall back to the older pins main has moved past (review of c7682458: Shared 4.490, newer SDK).
