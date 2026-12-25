@@ -7,13 +7,14 @@
  *
  *   mediahub.video.published   a person's upload is public and ready for the first time (public)
  *   mediahub.picture.uploaded  a signed-in person's picture on OpenVibe.Pics (internal: no link, no title)
+ *   ai.activity                a finished AI analysis of a public ready video (plan-ai-activity-1217; counts only)
  *
  * The relay is off (rows wait) without MEDIAHUB_EVENTS_URL/EVENTS_URL and the OAuth client secret.
  */
 const contracts = require('openvibe-contracts');
 const { createServiceOutbox } = require('openvibe-sdk/events');
 
-const EVENT_TYPES = ['mediahub.video.published', 'mediahub.picture.uploaded'];
+const EVENT_TYPES = ['mediahub.video.published', 'mediahub.picture.uploaded', 'ai.activity'];
 const subjectOf = (owner) => String(owner || '').replace(/^user:/, '');
 
 function createEventsOutbox({ s, config, log = console, fetchImpl = null }) {
