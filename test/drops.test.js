@@ -54,6 +54,7 @@ async function drop(t, data, { name = 'notes.bin', token: tokenOverride = null }
         const wrong = await drop(t, data, { token: 'x'.repeat(32) });
         assert.strictEqual(wrong.part.status, 404, 'a part needs the session\'s own token');
         const out = await drop(t, data, { name: 'holiday.bin' });
+        assert.deepStrictEqual(out.started.json().upload.missing, [1, 2], 'a new drop has every part still to send');
         assert.strictEqual(out.completed.status, 201, out.completed.text);
         const j = out.completed.json();
         assert.match(j.drop.url, /\/d\/[A-Za-z0-9_-]{24}$/);

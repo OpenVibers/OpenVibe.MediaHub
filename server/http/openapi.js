@@ -248,8 +248,9 @@ route('get', '/uploads/{id}', {
 });
 route('post', '/uploads/{id}/complete', {
     operationId: 'completeUpload', summary: 'Assemble a chunked upload into a file', tags: ['uploads'], security: PERSON,
+    description: 'Safe to send again: once the upload is a file, the same call answers that file (200) until the session expires, never a second copy. 409 `upload.finishing` while another call is putting it together.',
     parameters: [path('id', str())],
-    responses: { 201: json('The file', { type: 'object', properties: { file: ref('File') } }), ...errors([401, 403, 404, 409, 429]) },
+    responses: { 201: json('The file', { type: 'object', properties: { file: ref('File') } }), 200: json('The same file, already made by an earlier call', { type: 'object', properties: { file: ref('File') } }), ...errors([401, 403, 404, 409, 429]) },
 });
 route('delete', '/uploads/{id}', {
     operationId: 'abortUpload', summary: 'Abandon a chunked upload', tags: ['uploads'], security: PERSON,

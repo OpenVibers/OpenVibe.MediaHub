@@ -16,6 +16,14 @@ What changed in OpenVibe.MediaHub, newest first. Each site also publishes its pa
   tag is unknown, and then the track stays as it was. So does a track whose language a stored translation track beside
   it already has, since the caption menu keys tracks by language. Nothing to switch on. Test: `test/video-pages.test.js`.
 
+- Drive uploads from the page send their parts again, and a failed one can be tried again without a second copy
+  (2026-12-23, plan 154). The start answer said `missing: []`, which Shared's transfer engine (used since 12-12) reads
+  as "every part arrived": it sent no part and the complete was refused. The answer now lists every part. A finished
+  upload keeps its session row until it expires, so a complete sent again after a lost answer answers the same file
+  (200); one complete runs at a time (`finishing_at`, migration 0049), and a Media failure frees it for the next try.
+  The tray's failed row has Try again, which continues the same upload and never reads a failed check as "start
+  again". Test: `test/drive-upload-retry.test.js`.
+
 - An openvibe.pics picture page has one Ask your agent chip beside Share (plan 122, openvibe-shared `kit.askAgent`). A
   tap opens the person's agent in the Dock with "About this picture “<name>” (<type>, <size>): " waiting in its box,
   unsent ("my picture" for its uploader). Only the name, type and size go in: no link, description, alt text,

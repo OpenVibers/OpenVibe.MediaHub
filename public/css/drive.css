@@ -223,6 +223,11 @@
 .dr-tray-bar i { display: block; height: 100%; width: 0; border-radius: inherit; background: var(--dr-acc); transition: width .2s; }
 .dr-tray li.is-done .dr-tray-bar i { background: var(--success, #22c55e); }
 .dr-tray li a { font-size: 13px; font-weight: 650; }
+/* A file that did not go through: its reason, then Try again, on their own line so a long reason wraps. */
+.dr-tray li.is-bad .dr-tray-state { grid-column: 2 / 4; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; overflow-wrap: anywhere; }
+.dr-tray-retry { min-height: 32px; padding: 0 12px; border: 1px solid var(--dr-line); border-radius: 8px; background: transparent; color: var(--dr-text); font: inherit; font-size: 13px; font-weight: 650; cursor: pointer; }
+.dr-tray-retry:hover { background: var(--dr-soft); }
+@media (pointer: coarse) { .dr-tray-retry { min-height: 44px; } }
 
 /* ── One file's page: the file large on the left, what you can do with it on the right. ── */
 .fv-grid { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(320px, 1fr); gap: 32px; align-items: start; margin-top: 12px; }

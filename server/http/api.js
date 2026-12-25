@@ -86,7 +86,7 @@ function createApi(ctx) {
         if (got.error === 'too_large') return problem(req, res, 413, 'upload.part_too_large', `A part is at most ${config.partBytes} bytes.`);
         if (got.error) return problem(req, res, 400, 'upload.interrupted', 'The part did not arrive complete.');
         const out = await uploads.putPart(personOf(req), String(req.params.id || ''), req.params.n, got.buffer);
-        if (!out.ok) return problem(req, res, out.code === 'upload.not_found' ? 404 : 422, out.code, out.detail);
+        if (!out.ok) return problem(req, res, out.code === 'upload.not_found' ? 404 : out.code === 'upload.complete' ? 409 : 422, out.code, out.detail);
         return res.json({ part: out.part, size: out.size });
     });
 
@@ -462,7 +462,8 @@ function createApi(ctx) {
             return problem(req, res, status, out.code, out.detail);
         }
         res.set('Location', `/api/v1/files/${out.file.id}`);
-        return res.status(201).json({ file: wireFile(out.file) });
+        // Sent again after a lost answer: the same file, not a second one.
+        return res.status(out.again ? 200 : 201).json({ file: wireFile(out.file) });
     });
 
     r.delete('/uploads/:id', person, async (req, res) => {

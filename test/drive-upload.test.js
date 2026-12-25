@@ -54,7 +54,7 @@ const MB = 1024 * 1024;
         const up = started.json().upload;
         assert.strictEqual(up.parts_expected, 2, 'six megabytes at five megabytes a part');
         assert.strictEqual(up.part_size, 5 * MB);
-        assert.deepStrictEqual(up.missing, []);
+        assert.deepStrictEqual(up.missing, [1, 2], 'every part is still to send');
 
         const first = await t.get(`/api/v1/uploads/${up.id}/parts/1`, { as: kim, method: 'PUT', body: data.subarray(0, up.part_size), headers: SAME });
         assert.strictEqual(first.status, 200, first.text);
@@ -72,8 +72,10 @@ const MB = 1024 * 1024;
         assert.strictEqual(done_.json().file.size, data.length);
         assert.strictEqual(done_.json().file.sha256, sha256(data));
 
-        // The session is gone once it is a file, and so is the resume route for it.
-        assert.strictEqual((await t.get(`/api/v1/uploads/${up.id}`, { as: kim })).status, 404);
+        // Once it is a file the resume route says so (drive-upload-retry.test.js: a complete sent again answers it).
+        const after = await t.get(`/api/v1/uploads/${up.id}`, { as: kim });
+        assert.strictEqual(after.status, 200);
+        assert.deepStrictEqual([after.json().upload.status, after.json().upload.missing], ['complete', []]);
     });
 
     await check('a part of the wrong size is refused, and one person cannot touch another\'s upload', async () => {

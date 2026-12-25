@@ -7,7 +7,9 @@
  *   - files dropped anywhere on a drive page upload into the folder on screen, and a tray shows each one's progress;
  *     when they are in, the list is refreshed in place;
  *   - the grid/list view and the sort are remembered; the search box filters what is on screen as you type;
- *   - one menu is open at a time, and a click outside or Escape closes it; a delete asks first.
+ *   - one menu is open at a time, and a click outside or Escape closes it; a delete asks first;
+ *   - a file that did not go through has Try again: it continues the same upload (only what is missing, or just the
+ *     complete, which answers the file already made), so a lost answer never stores a second copy.
  *
  * Every request is same-origin, so the browser sends Sec-Fetch-Site: same-origin by itself — which is exactly what
  * a session-cookie write on this site requires. No token, no key and no file name is ever put in a URL.
@@ -69,25 +71,43 @@
         });
     }
     /**
+     * Where an upload this page started stands: the session (open, or complete with its file), null when the drive no
+     * longer knows it (404: start again), and a rejection for anything else, so a failed check never starts a copy.
+     */
+    function uploadStatus(id) {
+        return fetch('/api/v1/uploads/' + encodeURIComponent(id), { credentials: 'same-origin' }).then(function (res) {
+            if (res.status === 404) return null;
+            if (!res.ok) return problem(res).then(function (detail) { throw new Error(detail); });
+            return res.json().then(function (s) { return s && s.upload && (s.upload.status === 'open' || s.upload.status === 'complete') ? s.upload : null; });
+        });
+    }
+    /**
      * 12-12: with Shared's ov-transfer (4.416.0) a file goes up three parts at once, each part retried on its own, the
      * meter moving byte by byte, the screen kept awake; choosing the same file again after a reload or a dropped
      * connection continues it (the drive answers which parts are missing). Without it, one part after another as before.
      */
-    function sendWithTransfer(file, folderId, name, audience, onProgress) {
+    function sendWithTransfer(file, folderId, name, audience, onProgress, job) {
         var json = function (url, method, body) {
             return request(url, { method: method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
         };
-        var job = window.OVTransfer.send([file], {
+        job = job || {};
+        var unsure = null;   // the engine starts afresh when its status check throws: here that stops instead
+        var sending = window.OVTransfer.send([file], {
             concurrency: 3,
             resumeKey: 'drive:' + (folderId || 'root') + ':' + (name || file.name),
             adapter: window.OVTransfer.parts({
                 start: function () {
-                    return json('/api/v1/files', 'POST', { name: name || file.name, size: file.size, content_type: file.type || 'application/octet-stream', folder_id: folderId || null, audience: audience || 'public' })
-                        .then(function (started) { return started.upload; });
+                    if (unsure) return Promise.reject(unsure);
+                    // A retry without the engine's memory (a private window) still continues the upload it started.
+                    var known = job.uploadId ? uploadStatus(job.uploadId) : Promise.resolve(null);
+                    return known.then(function (up) {
+                        return up || json('/api/v1/files', 'POST', { name: name || file.name, size: file.size, content_type: file.type || 'application/octet-stream', folder_id: folderId || null, audience: audience || 'public' })
+                            .then(function (started) { return started.upload; });
+                    }).then(function (up) { job.uploadId = up.id; return up; });
                 },
-                // An upload already complete (or forgotten) starts again rather than finishing twice.
+                // An open upload continues from its missing parts; a complete one only finishes (the same file again).
                 status: function (id) {
-                    return request('/api/v1/uploads/' + encodeURIComponent(id)).then(function (s) { return s && s.upload && s.upload.status === 'open' ? s.upload : null; });
+                    return uploadStatus(id).then(function (up) { if (up) job.uploadId = up.id; return up; }, function (e) { unsure = e; throw e; });
                 },
                 part: function (id, n) { return '/api/v1/uploads/' + encodeURIComponent(id) + '/parts/' + n; },
                 finish: function (id) { return json('/api/v1/uploads/' + encodeURIComponent(id) + '/complete', 'POST', {}).then(function (done) { return done.file; }); },
@@ -97,31 +117,36 @@
                 if (p.phase === 'sending' || p.phase === 'publishing') onProgress(Math.min(file.size, file.size - p.total + p.done), file.size);
             },
         });
-        return job.done;
+        return sending.done;
     }
 
     /** Upload one file into a folder (or the root); onProgress(sent, total). Resolves with the stored file. */
-    function sendFile(file, folderId, name, audience, onProgress) {
-        if (window.OVTransfer && window.OVTransfer.parts) return sendWithTransfer(file, folderId, name, audience, onProgress);
+    function sendFile(file, folderId, name, audience, onProgress, job) {
+        if (window.OVTransfer && window.OVTransfer.parts) return sendWithTransfer(file, folderId, name, audience, onProgress, job);
+        job = job || {};
         var sent = 0;
         var uploadId = null;
         onProgress(0, file.size);
-        return request('/api/v1/files', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                name: name || file.name,
-                size: file.size,
-                content_type: file.type || 'application/octet-stream',
-                folder_id: folderId || null,
-                audience: audience || 'public',
-            }),
-        }).then(function (started) {
-            var up = started.upload;
-            uploadId = up.id;
-            // Parts go up one after another: one connection, in order, and the meter moves.
+        var known = job.uploadId ? uploadStatus(job.uploadId) : Promise.resolve(null);
+        return known.then(function (up) {
+            return up || request('/api/v1/files', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    name: name || file.name,
+                    size: file.size,
+                    content_type: file.type || 'application/octet-stream',
+                    folder_id: folderId || null,
+                    audience: audience || 'public',
+                }),
+            }).then(function (started) { return started.upload; });
+        }).then(function (up) {
+            uploadId = job.uploadId = up.id;
+            // Parts go up one after another: one connection, in order, and the meter moves. A retry sends only the
+            // parts still missing (none for a finished upload, whose complete answers its file).
             var chain = Promise.resolve();
             for (var n = 1; n <= up.parts_expected; n++) {
+                if (Array.isArray(up.missing) && up.missing.indexOf(n) < 0) { sent += Math.min(up.part_size, file.size - (n - 1) * up.part_size); continue; }
                 chain = chain.then(function (part) {
                     return function () {
                         var start = (part - 1) * up.part_size;
@@ -216,7 +241,7 @@
             var pct = total ? Math.round((sent / total) * 100) : 100;
             fill.style.width = pct + '%';
             state.textContent = pct + '% of ' + bytes(total);
-        }).then(function (stored) {
+        }, job).then(function (stored) {
             finished.ok += 1;
             job.row.classList.add('is-done');
             fill.style.width = '100%';
@@ -228,6 +253,21 @@
             finished.bad += 1;
             job.row.classList.add('is-bad');
             state.textContent = (err && err.message) || 'Did not go through';
+            // Try again: the same file, the same upload (one tap; the button goes as it is pressed).
+            var again = el('button', 'dr-tray-retry', 'Try again');
+            again.type = 'button';
+            again.addEventListener('click', function () {
+                if (!again.parentNode) return;
+                again.remove();
+                finished.bad -= 1;
+                job.row.classList.remove('is-bad');
+                fill.style.width = '0%';
+                state.textContent = 'Waiting';
+                queue.push(job);
+                trayHead();
+                next();
+            });
+            state.appendChild(again);
         }).then(function () {
             running = false;
             next();

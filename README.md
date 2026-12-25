@@ -157,7 +157,9 @@ calls Media server-side only, naming the person with `X-OV-Subject`, and never h
 - **Small files:** the plain form (`POST /files/upload`, no JavaScript needed) streams the file to a temp file with
   its sha256, then into Media. The ceiling is `MEDIAHUB_SINGLE_UPLOAD_BYTES`, 256 MB.
 - **Big files:** the page's small script uploads in parts (`/api/v1/uploads/:id/parts/:n`, 8 MB each) that can
-  resume after a dropped connection.
+  resume after a dropped connection. A file that did not go through has **Try again** in the upload tray: it continues
+  the same upload. `POST /uploads/:id/complete` is safe to send again: until the session expires it answers the file it
+  already made (200), never a second copy.
 - **Downloads:** MediaHub checks access, then streams from Media with its own headers. Range requests pass through,
   so downloads resume.
 - **The bin:** `DELETE /api/v1/files/:id` (or the page's Delete) sets `binned_at` and revokes the file's share links;
@@ -541,6 +543,8 @@ database, with in-process stand-ins for OpenVibe.Network and OpenVibe.Media. The
   JWKS fetch/verify through an outage.
 - `drive-upload.test.js` — the plain form and the chunked path, resume after a dropped part, and the 512 MB / 2 GB /
   50-a-day caps.
+- `drive-upload-retry.test.js` — a complete sent again answers the same file, two at once reach Media once, and the
+  tray's Try again (the real page script and Shared's engine, against the app) finishes the same upload once.
 - `drive-download.test.js` — every download is an attachment with nosniff and a sandbox CSP, the real type only for
   the safe list, and Range resumes.
 - `drive-shares.test.js` — a share is 24 random characters, expires in 1 hour to 7 days, is revocable, counted and
