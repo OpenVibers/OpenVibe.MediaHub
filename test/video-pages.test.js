@@ -2140,6 +2140,52 @@ function countOccurrences(haystack, needle) {
         } finally { live.setClip201Extra(null); }
     });
 
+    await check('a replay\'s own captions track never takes the language of a translation track beside it (plan card 67)', async () => {
+        // The shared caption menu (OVCaptions) keys tracks by srclang: two tracks in one language make one of them
+        // unreachable and both marked "On". AI can hold a stored Spanish track for a recording whose source it does not
+        // know (source_lang auto) while Live says the lines were heard in Spanish.
+        const capTracks = (text) => text.match(/<track kind="captions"[^>]*>/g) || [];
+        const langsOf = (text) => capTracks(text).map((tr) => (/ srclang="([^"]*)"/.exec(tr) || [])[1]).filter(Boolean).map((l) => l.toLowerCase());
+        const realLangs = t.ctx.videoAi.objectCaptionLangs;
+        let inventory = [];
+        t.ctx.videoAi.objectCaptionLangs = async () => inventory;
+        const spanish = [{ start: 0, end: 2, text: 'Hola a todos', lang: 'es' }, { start: 2, end: 4, text: 'qué tal', lang: 'es' }];
+        try {
+            inventory = [{ lang: 'es', source_lang: 'auto' }, { lang: 'fr', source_lang: 'auto' }];
+            live.setLangVod(161, { object_id: 'med_01M35V0D101ABJECT000000001', ai_transcript_json: spanish });
+            let page = await getVideo('/v/161');
+            assert.strictEqual(page.status, 200);
+            let langs = langsOf(page.text);
+            assert.deepStrictEqual([...new Set(langs)], langs, `one track per language on the recording page: ${capTracks(page.text).join(' ')}`);
+            assert.ok(page.text.includes('<track kind="captions" label="Transcript (AI)" src="/v/161/captions.vtt" default>'), 'the source track stays as it was');
+            assert.ok(page.text.includes('srclang="es" label="Captions (Spanish)" src="/v/161/captions.vtt?lang=es"'), 'the stored Spanish track is still offered');
+            // A pt-br line beside a stored pt-BR track is the same language too.
+            inventory = [{ lang: 'pt-BR', source_lang: 'auto' }];
+            live.setLangVod(162, { object_id: 'med_01M35V0D101ABJECT000000001', transcript_lang: 'pt-br', ai_transcript_json: [{ start: 0, end: 2, text: 'Olá' }] });
+            page = await getVideo('/v/162');
+            langs = langsOf(page.text);
+            assert.deepStrictEqual([...new Set(langs)], langs, `pt-br once: ${capTracks(page.text).join(' ')}`);
+            // No clash: the source track still says its language.
+            inventory = [{ lang: 'fr', source_lang: 'auto' }];
+            live.setLangVod(163, { object_id: 'med_01M35V0D101ABJECT000000001', ai_transcript_json: spanish });
+            page = await getVideo('/v/163');
+            assert.ok(page.text.includes('<track kind="captions" srclang="es" label="Transcript (AI, Spanish)" src="/v/163/captions.vtt" default>'), capTracks(page.text).join(' '));
+
+            // The clip page, the same.
+            inventory = [{ lang: 'es', source_lang: 'auto' }];
+            live.setClip201Extra({ ai_transcript_json: [{ start: 5, end: 7, text: 'Clip words here', lang: 'es' }] });
+            page = await getVideo('/c/201');
+            assert.strictEqual(page.status, 200);
+            assert.ok(page.text.includes('srclang="es" label="Captions (Spanish)" src="/c/201/captions.vtt?lang=es"'), `the clip's stored Spanish track is offered: ${capTracks(page.text).join(' ')}`);
+            langs = langsOf(page.text);
+            assert.deepStrictEqual([...new Set(langs)], langs, `one track per language on the clip page: ${capTracks(page.text).join(' ')}`);
+            assert.ok(page.text.includes('<track kind="captions" label="Transcript (AI)" src="/c/201/captions.vtt" default>'), 'the clip source track stays as it was');
+        } finally {
+            t.ctx.videoAi.objectCaptionLangs = realLangs;
+            live.setClip201Extra(null);
+        }
+    });
+
     await check('Clip caption variants: only the exact canonical source tag serves the clip transcript; a stored same-base variant serves its own track (M36, as the VOD 05:45)', async () => {
         const clipStamp = live.clip201Stamp();
         t.media.seedClipCaptions(201, 'en-GB', 'WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nGday from the British clip track\n');
