@@ -1213,6 +1213,17 @@ function createVideoRoutes(ctx) {
     // The Follow target is the account shown in the byline, not the edit owner. A clip can
     // belong to its maker while its byline follows the streamer. Names may lag after a rename.
     const knownSubject = (value) => typeof value === 'string' && SUBJECT_RE.test(value) ? value : null;
+    // A clip byline's subject, from the clip copy it is drawn for: the source streamer's channel subject when the clip
+    // names a streamer (the clipper's own when they are the same name), else the clipper's. Never a name looked up.
+    const clipChannelSubjectOf = (c) => (!c.source_streamer_username ? knownSubject(c.creator_subject_id)
+        : knownSubject(c.channel_subject_id) || (c.source_streamer_username === c.username ? knownSubject(c.creator_subject_id) : null));
+    // An older record Live sent without creator_subject_id: whose AI training switch counts is found by name, as
+    // before; only while MEDIAHUB_AI_TRAINING_SIGNALS is on, and only for that switch. A face or a player subject
+    // never comes from a name; a failed or unknown lookup is null (no training).
+    const trainSubjectByName = async (username) => {
+        if (!(ctx.aiTraining && ctx.aiTraining.enabled) || !username || !live.isUsername(username)) return null;
+        try { return knownSubject(await subjectOf(username)); } catch { return null; }
+    };
     const isOwnChannel = (req, username, subject) => signedIn(req)
         && (knownSubject(subject) ? req.viewer.subject === subject : sameName(req.viewer.username, username));
     const channelRow = (req, username, name, followers, subject) => {
@@ -2557,10 +2568,11 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         const viewAttr = html` data-ovv-view="${livePublic}/api/views/vod/${id}"`;
         // Views (Task 14, 12-16): the VOD player calls OpenVibeViews.player on the element itself; the creator's
         // canonical subject rides along when Network knows it, so the item's real numbers belong to its creator.
-        let creatorSubject = null;
-        try { creatorSubject = vod.username && live.isUsername(vod.username) ? await subjectOf(vod.username) : null; } catch { creatorSubject = null; }
-        if (creatorSubject && !/^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(creatorSubject))) creatorSubject = null;
-        const viewsRefAttr = html` data-ovv-kind="vod" data-ovv-id="${id}"${creatorSubject ? html` data-ovv-subject="${creatorSubject}"` : ''}`;
+        // The views subject, the player's face and the byline are the record's own immutable subject, never a name's.
+        const playerSubject = knownSubject(vod.creator_subject_id);
+        // Whose AI training switch counts (#836): the record's subject, else (an older record) the name's, only while the switch is on.
+        const creatorSubject = knownSubject(vod.creator_subject_id) || await trainSubjectByName(vod.username);
+        const viewsRefAttr = html` data-ovv-kind="vod" data-ovv-id="${id}"${playerSubject ? html` data-ovv-subject="${playerSubject}"` : ''}`;
         const hlsAttr = hlsAttrs(vod);
         const pips = await pipsOf(vod, live);
 
@@ -2639,7 +2651,7 @@ ${momentStrip(moment)}
 ${labelsUi.chips(labelsUi.inForce(vod))}
 ${partNav}
 <div class="ovv-head-row">
-${channelRow(req, vod.username, channelName, vod.follower_count, knownSubject(vod.creator_subject_id) || creatorSubject)}
+${channelRow(req, vod.username, channelName, vod.follower_count, playerSubject)}
 <div class="ovv-actions-shell"><div class="ovv-actions">${likeButton(likes, 'vod', id)}${raw(saveButton('vod', id, vod.title || 'Stream replay', `${base}${watchPath}`))}${raw(shareButton({ cls: 'ovv-btn', url: `${base}${watchPath}`, title: vod.title || 'Stream recording', text: about, image: thumbVariant(vod.thumbnail_url) || '', timeFrom: '.ovv-player' }))}${saveForm}${downloadMenu({ kind: 'vod', id, item: vod, has: { transcript: segs.length, chat: chatRows ? chatRows.rows.length + chatRows.leftOut : 0, chapters: mems.length, translations } })}${ownOnly ? '' : clipAction(req, id, vod)}${watchMore({ path: watchPath, kind: 'vod', items: moreItems, copyMap: vodCopyMap, download: true, extras: html`${ownOnly ? '' : partyLink(watchPath, vod.title || 'Stream recording', vod)}${raw(askAgent({ text: `About the video “${vod.title || 'Stream recording'}” on OpenVibe.Video (${base}${watchPath}): ` }))}` })}</div></div>
 </div>
 ${vod.is_recording ? html`<p class="ovv-recording" role="status"><i class="ovg-fill" data-ov-icon="circle" aria-hidden="true"></i> This recording is still in progress. <a href="${liveChannel}">Watch the live channel</a>.</p>` : ''}
@@ -2747,11 +2759,15 @@ ${more || ''}
         const nextAttr = up.nextUrl ? html` data-ovv-next="${up.nextUrl}"` : '';
         const viewAttr = html` data-ovv-view="${livePublic}/api/views/clip/${id}"`;
         // The clip player's views ref (Task 14, 12-16), as on the VOD player.
-        let creatorSubject = null;
-        try { creatorSubject = clip.username && live.isUsername(clip.username) ? await subjectOf(clip.username) : null; } catch { creatorSubject = null; }
-        if (creatorSubject && !/^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(creatorSubject))) creatorSubject = null;
+        // The views subject is the record's own immutable subject, never a name's, read from the clip copy the player
+        // is drawn for (the final one, below), as the maker is.
+        const viewsRefOf = (c) => {
+            const playerSubject = knownSubject(c.creator_subject_id);
+            return html` data-ovv-kind="clip" data-ovv-id="${id}"${playerSubject ? html` data-ovv-subject="${playerSubject}"` : ''}`;
+        };
+        // Whose AI training switch counts (#836): the record's subject, else (an older record) the name's, only while the switch is on.
+        const creatorSubject = knownSubject(clip.creator_subject_id) || await trainSubjectByName(clip.username);
         const creatorSubjectName = clip.username;
-        const viewsRefAttr = html` data-ovv-kind="clip" data-ovv-id="${id}"${creatorSubject ? html` data-ovv-subject="${creatorSubject}"` : ''}`;
         let hlsAttr = hlsAttrs(clip);
         let segs = transcriptSegments(clip);
         let translations = downloadsOk && segs.length ? await translationEntriesFor({ media: ctx.media, videoAi: ctx.videoAi }, 'clip', clip, await viewerTokenFor(req, res)) : [];
@@ -2934,13 +2950,13 @@ ${more || ''}
 <div class="ovv-stage">
 ${savedNotice(req)}${req.query.made === '1' ? notice('Your clip was made. It is credited to you on OpenVibe.Live and here.', 'ok') : ''}${ownOnly ? notice('Private: only you (and OpenVibe staff) can see this clip.', 'info') : ''}
 ${cutting ? html`<div class="ovv-player-wrap ovv-cutting" role="status" data-ovv-reload="8"><p><i class="ovg-fill" data-ov-icon="scissors" aria-hidden="true"></i> This clip is being cut. It plays here in a moment; the page checks again by itself.</p></div>`
-        : html`<div class="ovv-player-wrap"${labelsUi.attrs(labelsUi.inForce(clip), { owner: clip.username, opened: true })}><video class="ovv-player" data-ov-player${miniAttr(clip.title || 'Clip', clip.source_streamer_display_name || clip.display_name || clip.username, watchPath, fileOf(clip), acrossOk(config, clip, ownOnly))} controls preload="metadata" playsinline${avatarAttr(clip.username, config.networkUrl)}${posterAttr(httpsUrl(clip.thumbnail_url))} src="${fileOf(clip) || ''}" data-ovv-video${viewsRefAttr}${nextAttr}${viewAttr}${hlsAttr}>${segs.length && clipTracksOk ? sourceTrack(`/c/${id}/captions.vtt`, clip) : ''}${raw(translationTracks.map((e) => html`<track kind="captions" srclang="${e.lang}" label="Captions (${langNameOf(e.lang)})" src="/c/${id}/captions.vtt?lang=${encodeURIComponent(e.lang)}">`).join(''))}${clipChapters.length && !ownOnly ? html`<track kind="chapters" src="/c/${id}/chapters.vtt">` : ''}</video></div><div class="ovv-timeline-fold is-folded" hidden><button type="button" class="ovv-timeline-toggle" data-ovv-timeline-toggle aria-expanded="false" aria-label="Seek controls"><span class="ovv-timeline-toggle-t" aria-hidden="true">Seek</span></button><div class="ovv-timelinebar" hidden${timelineBarAttrs(clip, config.media.publicUrl)}></div></div>`}
+        : html`<div class="ovv-player-wrap"${labelsUi.attrs(labelsUi.inForce(clip), { owner: clip.username, opened: true })}><video class="ovv-player" data-ov-player${miniAttr(clip.title || 'Clip', clip.source_streamer_display_name || clip.display_name || clip.username, watchPath, fileOf(clip), acrossOk(config, clip, ownOnly))} controls preload="metadata" playsinline${avatarAttr(clip.username, config.networkUrl)}${posterAttr(httpsUrl(clip.thumbnail_url))} src="${fileOf(clip) || ''}" data-ovv-video${viewsRefOf(clip)}${nextAttr}${viewAttr}${hlsAttr}>${segs.length && clipTracksOk ? sourceTrack(`/c/${id}/captions.vtt`, clip) : ''}${raw(translationTracks.map((e) => html`<track kind="captions" srclang="${e.lang}" label="Captions (${langNameOf(e.lang)})" src="/c/${id}/captions.vtt?lang=${encodeURIComponent(e.lang)}">`).join(''))}${clipChapters.length && !ownOnly ? html`<track kind="chapters" src="/c/${id}/chapters.vtt">` : ''}</video></div><div class="ovv-timeline-fold is-folded" hidden><button type="button" class="ovv-timeline-toggle" data-ovv-timeline-toggle aria-expanded="false" aria-label="Seek controls"><span class="ovv-timeline-toggle-t" aria-hidden="true">Seek</span></button><div class="ovv-timelinebar" hidden${timelineBarAttrs(clip, config.media.publicUrl)}></div></div>`}
 <div class="ovv-head">
 ${titleLine(aiClip ? 'AI clip' : 'Clip', clip.title || 'Clip', manageable ? ownerBar('clip', id, clip, !owns(req, 'clip', clip), mayChangeVisibility(req, 'clip', clip, currentSource && currentSource.username)) : '')}
 ${momentStrip(moment)}
 ${labelsUi.chips(labelsUi.inForce(clip))}
 <div class="ovv-head-row">
-${channelRow(req, clip.source_streamer_username || clip.username, clip.source_streamer_display_name || clip.display_name || clip.username, clip.follower_count, clip.source_streamer_username ? clip.channel_subject_id : clip.creator_subject_id)}
+${channelRow(req, clip.source_streamer_username || clip.username, clip.source_streamer_display_name || clip.display_name || clip.username, clip.follower_count, clipChannelSubjectOf(clip))}
 <div class="ovv-actions-shell"><div class="ovv-actions">${likeButton(likes, 'clip', id)}${raw(saveButton('clip', id, clip.title || 'Clip', `${base}${watchPath}`))}${raw(shareButton({ cls: 'ovv-btn', url: `${base}${watchPath}`, title: clip.title || 'Clip', text: clip.ai_overview || attribution, image: thumbVariant(clip.thumbnail_url) || '', timeFrom: '.ovv-player' }))}${saveForm}${cutting || !downloadsOk ? '' : downloadMenu({ kind: 'clip', id, item: clip, has: { transcript: segs.length, chapters: clipChapters.length, translations } })}${fullRecording ? html`<a class="ovv-btn ovv-full-rec" href="${fullRecording}" title="Watch the recording it was cut from, from this moment"><i class="ovg-fill" data-ov-icon="film" aria-hidden="true"></i> Full recording</a>` : ''}${watchMore({ path: watchPath, kind: 'clip', items: moreItems, copyMap: clipCopyMap, download: !cutting && downloadsOk, extras: html`${fullRecording ? html`<a class="ovv-btn ovv-more-full" href="${fullRecording}" title="Watch the recording it was cut from, from this moment"><i class="ovg-fill" data-ov-icon="film" aria-hidden="true"></i> Full recording</a>` : ''}${cutting ? '' : partyLink(watchPath, clip.title || 'Clip', clip)}${raw(askAgent({ text: `About the clip “${clip.title || 'Clip'}” on OpenVibe.Video (${base}${watchPath}): ` }))}` })}</div></div>
 </div>
 </div>
@@ -3703,8 +3719,10 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
                 // mixed channel's lastmod is rebuilt from Live items only -- this snapshot may carry
                 // a revoked upload's newer day, which no verified read has confirmed.
                 const kept = fresh.urls.filter((u) => !u.upload && !u.uploadOnly).map((u) => {
-                    const name = /\/@([A-Za-z0-9_]{1,32})$/.exec(String(u.loc || ''));
-                    return name && fresh.itemDays && fresh.itemDays.has(name[1]) ? { ...u, lastmod: fresh.itemDays.get(name[1]) } : u;
+                    if (u.who) return fresh.itemDays && fresh.itemDays.has(u.who) ? { ...u, lastmod: fresh.itemDays.get(u.who) } : u;
+                    // Entries built before the channel rode on the entry: never read a
+                    // person back out of the loc URL -- drop the unverifiable lastmod.
+                    return /\/@[^/]+$/.test(String(u.loc || '')) ? { ...u, lastmod: undefined } : u;
                 });
                 return sendXml(seo.sitemapXml(await momentsStillPublic(fresh, kept, deadlineAt)));
             }
@@ -3764,7 +3782,7 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
             }),
             // uploadOnly marks a channel only uploads support (internal): a serve that cannot
             // re-verify its uploads drops the entry with them, never leaving the /@name behind.
-            ...[...channels].map(([u, d]) => ({ loc: `${base}/@${u}`, lastmod: d, ...(uploadChannels.has(u) && !fromItems.has(u) ? { uploadOnly: u } : {}) })),
+            ...[...channels].map(([u, d]) => ({ loc: `${base}/@${u}`, who: u, lastmod: d, ...(uploadChannels.has(u) && !fromItems.has(u) ? { uploadOnly: u } : {}) })),
         ].map((u) => (u.lastmod ? u : { ...u, lastmod: undefined }));
         published.forEach((x) => {
                 const thumb = httpsUrl(x.thumbnail_url);
