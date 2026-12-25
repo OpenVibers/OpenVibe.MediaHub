@@ -27,6 +27,7 @@ const cache = require('openvibe-shared/cache-policy');
 const { sameOrigin } = require('../http/principal');
 const { ownerSubject } = require('../ai-training');
 const { html, raw, notice, askAgent } = require('../render/html');
+const { iconUnder } = require('./thumb-fallback');
 const { pinButton } = require('./profile-pin');
 const { markAttr } = require('../render/name-mark');
 const { companion, momentAt, momentStrip, deleteAction, actionMenu } = require('./watch-ui');
@@ -300,7 +301,7 @@ function mountUploadPages(r, h) {
         const done = Number(row.parts_received) * Number(row.part_size);
         const total = Number(row.size_bytes);
         return html`<li class="ovv-myrow" data-state="${state}">
-<a class="ovv-mythumb" href="${watch}" tabindex="-1" aria-hidden="true">${row.thumbnail_url ? html`<img src="${row.thumbnail_url}" alt="" loading="lazy">` : html`<i class="ovg-fill" data-ov-icon="film"></i>`}</a>
+<a class="ovv-mythumb" href="${watch}" tabindex="-1" aria-hidden="true">${row.thumbnail_url ? html`${iconUnder('film', '')}<img src="${row.thumbnail_url}" alt="" loading="lazy">` : html`<i class="ovg-fill" data-ov-icon="film"></i>`}</a>
 <div class="ovv-mybody">
 <div class="ovv-mytitleline"><a class="ovv-mytitle" href="${watch}">${row.title}</a><span class="ovv-mystate">${statusText(row)}</span></div>
 <p class="ovv-mymeta">${meta}</p>

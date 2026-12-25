@@ -4,6 +4,11 @@ What changed in OpenVibe.MediaHub, newest first. Each site also publishes its pa
 
 ## Unreleased
 
+- A video's picture that does not load (a 404, Media down) shows its kind's icon, not an empty box with Chrome's
+  broken-picture mark (plan 83 PLATFORM-04, as Surf #367 did for /watch). The icon is drawn in the page under the
+  picture, with no script, on openvibe.video's card grids, a playlist's rows and Your videos. Test:
+  `test/video-thumb-fallback.test.js`.
+
 - An openvibe.pics picture page has one Ask your agent chip beside Share (plan 122, openvibe-shared `kit.askAgent`). A
   tap opens the person's agent in the Dock with "About this picture “<name>” (<type>, <size>): " waiting in its box,
   unsent ("my picture" for its uploader). Only the name, type and size go in: no link, description, alt text,
