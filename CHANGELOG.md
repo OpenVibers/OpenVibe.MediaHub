@@ -4,6 +4,12 @@ What changed in OpenVibe.MediaHub, newest first. Each site also publishes its pa
 
 ## Unreleased
 
+- A replay's own captions track on OpenVibe.Video says its language (plan card 67, AI-MEDIA-01), as its translation
+  tracks already do. When Live's lines carry the language they were heard in (`lang`), the recording and clip pages
+  give the track `srclang` and a label like "Transcript (AI, Spanish)": the language most of its shown lines are in,
+  the first heard winning a tie, or else the `transcript_lang` Live names for the whole track. A junk or "undetermined"
+  tag is unknown, and then the track stays as it was. Nothing to switch on. Test: `test/video-pages.test.js`.
+
 - An openvibe.pics picture page has one Ask your agent chip beside Share (plan 122, openvibe-shared `kit.askAgent`). A
   tap opens the person's agent in the Dock with "About this picture “<name>” (<type>, <size>): " waiting in its box,
   unsent ("my picture" for its uploader). Only the name, type and size go in: no link, description, alt text,

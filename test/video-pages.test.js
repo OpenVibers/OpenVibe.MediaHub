@@ -135,6 +135,7 @@ function startLive() {
     const hlsFirstVod = { ...secondVod, id: 105, title: 'Playlist first', playback_url: 'https://openvibe.media/o/med_105/master.m3u8',
         hls_url: 'https://openvibe.media/o/med_105/master.m3u8', file_url: 'https://openvibe.media/v/105' };
     const state = {
+        langVods: {},
         down: false, chatDown: false, commentPosts: [], detailSlowMs: 0, clip201Thumb: null, clipFeedThumb: null, clip201VodId: 0,
         agent104FirstAt: 2, vod101Private: false, vod101Unlisted: false, vod101Visibility: null, vod101UpdatedAt: null, vod101Revision: null,
         vod101PrivateAfterFresh: -1, vod101UnlistedAfterFresh: -1, vod101FreshReads: 0,
@@ -163,6 +164,7 @@ function startLive() {
             ...(state.clip201AltHls ? { hls_url: 'https://openvibe.media/o/med_201new/master.m3u8' } : {}),
             ...(state.clip201ObjectId ? { object_id: state.clip201ObjectId } : {}),
             ...(state.clip201AltTranscript ? { ai_transcript_json: [{ start: 4, end: 8, text: 'CURRENT-TEXT' }] } : {}),
+            ...(state.clip201Extra || {}),
         };
         if (state.clip201Revision === '') return clip;
         clip.source_revision = state.clip201Revision != null ? state.clip201Revision
@@ -322,6 +324,7 @@ function startLive() {
                 return json(200, { vod, clips: [clipListItem] });
             }
             if (vodDetail[1] === '102') return json(200, { vod: unlistedVod, clips: [] });
+            if (state.langVods[vodDetail[1]]) return json(200, { vod: { ...publicVod, object_id: undefined, id: Number(vodDetail[1]), ...state.langVods[vodDetail[1]] }, clips: [] });
             // Watch together's two refusals (plan 204): a private recording its owner opens, and a labelled public one.
             if (vodDetail[1] === '131') {
                 let who = {};
@@ -410,6 +413,10 @@ function startLive() {
             clip201Stamp: () => clip201Now().source_revision || null,
             setVod101Visibility: (v) => { state.vod101Visibility = v; },
             setVod101Thumb: (v) => { state.vod101Thumb = v; },
+            // Recordings 141 and up are recording 101 with these fields (its lines' languages, plan card 67), each its own
+            // id so no cached read stands in; clip 201 takes its fields on every read (null takes them back).
+            setLangVod: (id, fields) => { state.langVods[id] = fields; },
+            setClip201Extra: (v) => { state.clip201Extra = v; },
             setOnClipComments: (fn) => { state.onClipComments = fn; },
             setBeforeVod101Memories: (fn) => { state.beforeVod101Memories = fn; },
             setVod101Unlisted: (v) => { state.vod101Unlisted = v; },
@@ -2055,6 +2062,58 @@ function countOccurrences(haystack, needle) {
         } finally {
             if (realLangs) t.ctx.videoAi.objectCaptionLangs = realLangs; else delete t.ctx.videoAi.objectCaptionLangs;
         }
+    });
+
+    await check('a replay\'s own captions track says the language its lines were heard in, on recordings and clips (plan card 67)', async () => {
+        const trackOf = async (path) => {
+            const page = await getVideo(path);
+            assert.strictEqual(page.status, 200, path);
+            const tracks = page.text.match(new RegExp(`<track kind="captions"[^>]*src="${path}/captions\\.vtt" default>`, 'g')) || [];
+            assert.strictEqual(tracks.length, 1, `${path}: one source track`);
+            return tracks[0];
+        };
+        let nextId = 141;
+        const vodWith = async (fields) => { const id = nextId++; live.setLangVod(id, fields); return { id, track: await trackOf(`/v/${id}`) }; };
+        const plain = (id) => `<track kind="captions" label="Transcript (AI)" src="/v/${id}/captions.vtt" default>`;
+        // Lines with no language (every Live before #1797): the track is as it was.
+        let r = await vodWith({ transcript_lang: undefined });
+        assert.strictEqual(r.track, plain(r.id));
+        // Most shown lines are Spanish. A junk or "undetermined" tag counts for nothing, and lines the captions do not
+        // show (blank, no length, only "-->") count for nothing either, though there are more of them.
+        r = await vodWith({ transcript_lang: 'en', ai_transcript_json: [
+            { start: 0, end: 2, text: 'Hola a todos', lang: 'es' },
+            { start: 2, end: 3, text: 'okay chat', lang: 'en' },
+            { start: 3, end: 4, text: 'qué tal', lang: 'ES' },
+            { start: 4, end: 5, text: 'mystery', lang: 'not a language' },
+            { start: 5, end: 6, text: 'hmm', lang: 'und' },
+            { start: 6, end: 7, text: 'mm', lang: 'zxx' },
+            { start: 7, end: 8, text: '   ', lang: 'fr' },
+            { start: 8, end: 8, text: 'zero', lang: 'fr' },
+            { start: 9, end: 10, text: '-->', lang: 'fr' },
+        ] });
+        assert.strictEqual(r.track, `<track kind="captions" srclang="es" label="Transcript (AI, Spanish)" src="/v/${r.id}/captions.vtt" default>`,
+            'the lines decide, not the track-wide answer beside them');
+        // The words in the captions file stay the words.
+        const vtt = await getVideo(`/v/${r.id}/captions.vtt`);
+        assert.strictEqual(vtt.status, 200);
+        assert.ok(vtt.text.startsWith('WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nHola a todos\n'), vtt.text);
+        // Live's JSON string form says the same; a tie goes to the language heard first.
+        r = await vodWith({ ai_transcript_json: JSON.stringify([{ start: 0, end: 1, text: 'hello', lang: 'en' }, { start: 1, end: 2, text: 'hola', lang: 'es' }]) });
+        assert.ok(r.track.includes(' srclang="en" label="Transcript (AI, English)" '), r.track);
+        // No line names one: Live's own answer for the whole track (a full pass).
+        r = await vodWith({ transcript_lang: 'pt-br', ai_transcript_json: [{ start: 0, end: 2, text: 'Olá' }] });
+        assert.match(r.track, /^<track kind="captions" srclang="pt-br" label="Transcript \(AI, Brazilian Portuguese\)" src="\/v\/\d+\/captions\.vtt" default>$/i);
+        for (const unknown of ['auto', 'und', 'mul', '', 'x', null, 7]) {
+            r = await vodWith({ transcript_lang: unknown, ai_transcript_json: [{ start: 0, end: 2, text: 'Hi', lang: 'not a language' }] });
+            assert.strictEqual(r.track, plain(r.id), `${JSON.stringify(unknown)} is no language`);
+        }
+
+        // The clip page draws the same track from its own lines.
+        try {
+            assert.strictEqual(await trackOf('/c/201'), '<track kind="captions" label="Transcript (AI)" src="/c/201/captions.vtt" default>');
+            live.setClip201Extra({ ai_transcript_json: [{ start: 5, end: 7, text: 'Clip words here', lang: 'es' }] });
+            assert.strictEqual(await trackOf('/c/201'), '<track kind="captions" srclang="es" label="Transcript (AI, Spanish)" src="/c/201/captions.vtt" default>');
+        } finally { live.setClip201Extra(null); }
     });
 
     await check('Clip caption variants: only the exact canonical source tag serves the clip transcript; a stored same-base variant serves its own track (M36, as the VOD 05:45)', async () => {
