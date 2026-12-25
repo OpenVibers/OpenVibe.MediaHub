@@ -35,6 +35,7 @@ jobs:
       - run: OV_REQUIRE_BROWSER=1 node test/narrow-overflow.test.js
       - run: OV_REQUIRE_BROWSER=1 node test/watch-timeline-fold-chrome.test.js
       - run: OV_REQUIRE_BROWSER=1 node test/watch-owner-title-row-chrome.test.js
+      - run: OV_REQUIRE_BROWSER=1 node test/video-download-targets-chrome.test.js
       - run: OV_REQUIRE_BROWSER=1 node test/vod-pip-chrome.test.js
       - run: OV_REQUIRE_BROWSER=1 node test/video-upload-targets-chrome.test.js
       - run: OV_REQUIRE_BROWSER=1 node test/video-download-sheet-chrome.test.js

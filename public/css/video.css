@@ -287,6 +287,9 @@ a.ovv-channel-name:hover { text-decoration: underline; }
 .ovv-dl--up .ovv-dl-menu { top: auto; bottom: calc(100% + 8px); }   /* no room below the button: it opens upward (video.js) */
 .ovv-dl-row--all { margin-top: 4px; padding-top: 10px; border-top: 1px solid var(--ovv-line); border-radius: 0 0 10px 10px; }
 .ovv-dl-hint { margin: 4px 10px 6px; font-size: .78rem; color: var(--ovv-faint); }
+/* A finger needs 44px: every format (the chapter downloads too) wherever a touch screen is present, at any width.
+   any-pointer, not pointer: a touch laptop's primary pointer is its trackpad (pointer: fine), yet a finger taps the menu. */
+@media (any-pointer: coarse) { .ovv-dl-format { min-height: 44px; min-width: 44px; } }
 .ovv-panel-dl { margin: .7rem 0 0; font-size: .82rem; color: var(--ovv-dim); }
 .ovv-panel .ovv-panel-dl a { display: inline; padding: 0; border-radius: 0; font-size: inherit; font-weight: 700; color: var(--accent-light, var(--ovv-accent)); text-decoration: underline; }   /* not a chapter row (.ovv-chapters a) */
 .ovv-panel-dl i { margin-right: 4px; color: var(--ovv-faint); }
@@ -299,7 +302,7 @@ a.ovv-channel-name:hover { text-decoration: underline; }
   .ovv-dl-menu { position: fixed; top: auto; left: 8px; right: 8px; bottom: 8px; width: auto; max-height: 82vh; max-height: 82dvh; overflow-y: auto; border-radius: 16px; padding-bottom: calc(6px + env(safe-area-inset-bottom, 0px)); }
   .ovv-dl-row { grid-template-columns: 24px minmax(0, 1fr); row-gap: 6px; padding: 7px 8px; }
   .ovv-dl-formats { grid-column: 2; justify-content: flex-start; }
-  .ovv-dl-format { min-height: 36px; padding: 4px 13px; font-size: .82rem; }
+  .ovv-dl-format { min-height: 44px; min-width: 44px; padding: 4px 13px; font-size: .82rem; }
   .ovv-dl-hint { display: none; }
 }
 /* The phone sheet sits above the app bar like the other sheets (the shared navbar sets --ovnav-appbar-h): from 8 px
@@ -581,7 +584,9 @@ a.ovv-channel-name:hover { text-decoration: underline; }
 .ovv-visibility label small { color: var(--ovv-dim); }
 .ovv-visibility input:checked + span { border: 2px solid var(--ovv-accent); padding: 10px 13px; background: rgba(111, 91, 230, .13); }
 .ovv-visibility input:focus-visible + span { outline: 3px solid var(--ovv-accent); outline-offset: 2px; }
-.ovv-link-button { border: 0; padding: 0; background: none; color: var(--ovv-accent); font: inherit; text-decoration: underline; cursor: pointer; }
+/* Rules and limits: a whole 44px row to tap, not a line of small print. */
+.ovv-link-button { display: inline-flex; align-items: center; min-height: 44px; padding: 0 4px; border: 0; border-radius: 8px; background: none; color: var(--ovv-accent); font: inherit; text-decoration: underline; cursor: pointer; }
+.ovv-link-button:focus-visible { outline: 3px solid var(--ovv-accent); outline-offset: 2px; }
 .ovv-rules { max-width: min(460px, calc(100vw - 28px)); padding: 24px; border: 1px solid var(--ovv-line-strong); border-radius: 18px; background: var(--ovv-card); color: inherit; box-shadow: 0 20px 70px rgba(0,0,0,.4); }
 .ovv-rules::backdrop { background: rgba(5, 8, 23, .7); }
 .ovv-rules p { line-height: 1.55; }

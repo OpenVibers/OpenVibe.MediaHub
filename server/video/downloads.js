@@ -20,7 +20,7 @@
  */
 const zlib = require('zlib');
 const { html } = require('../render/html');
-const { resolveChapters, clipChaptersOf, clipWindowOf } = require('./chapters');
+const { resolveChapters, clipChaptersOf, clipWindowOf, currentChapterSources } = require('./chapters');
 
 const FILE_NAME_MAX = 120;
 const THUMB_MAX_BYTES = 10 * 1024 * 1024;
@@ -215,9 +215,21 @@ function videoExt(item) {
     return /\.webm(\?|$)/i.test(p) ? 'webm' : 'mp4';
 }
 
+/** Where a chapter list came from, as the menu's chapters row says it ("12 chapters, set by the creator"): the creator's
+ *  own list is never called AI's, and Rundown topics or stream events are named. `counts` is resolveChapters' counts. */
+function chapterSourceText(counts) {
+    const c = counts || {};
+    if (c.own) return 'set by the creator';
+    const parts = [];
+    if (c.ai) parts.push('AI moments');
+    if (c.rundown) parts.push('Rundown topics');
+    if (c.events) parts.push('stream events');
+    return parts.length && (c.rundown || c.events) ? `from ${parts.join(', ')}` : 'made by AI';
+}
+
 /**
  * The Download button and its menu: what this item has, each in its formats. `has` = { transcript: n, chat: n,
- * chapters: n } (counts; 0 = left out). A <details> menu: it opens and closes without JavaScript; video.js only closes
+ * chapters: n, chapterSource } (counts; 0 = left out; chapterSource from chapterSourceText, default "made by AI"). A <details> menu: it opens and closes without JavaScript; video.js only closes
  * it on a click elsewhere or Escape and keeps it on screen.
  */
 /** The parts of a whole recording (Live's `recording.parts` on its first part, once joined), or null. */
@@ -343,16 +355,17 @@ function downloadMenu({ kind, id, item, has }) {
         { href: `${at}/chat.txt`, ext: 'txt', purpose: 'to read' },
         { href: `${at}/chat.csv`, ext: 'csv', purpose: 'for spreadsheets' },
         { href: `${at}/chat.json`, ext: 'json', purpose: 'for programs' }] }));
-    if (has.chapters) rows.push(row({ icon: 'list-ordered', label: 'Chapters', about: `${has.chapters} chapters, made by AI`, links: [
+    if (has.chapters) rows.push(row({ icon: 'list-ordered', label: 'Chapters', about: `${has.chapters} chapter${has.chapters === 1 ? '' : 's'}, ${has.chapterSource || 'made by AI'}`, links: [
         { href: `${at}/chapters.txt`, ext: 'txt', purpose: 'to paste', help: CHAPTER_TXT_HELP },
         { href: `${at}/chapters.vtt`, ext: 'vtt', purpose: 'for players' },
         { href: `${at}/chapters.json`, ext: 'json', purpose: 'for programs' }] }));
     if (item.thumbnail_url) rows.push(row({ icon: 'image', label: 'Cover picture', about: null, links: [{ href: `${at}/thumbnail`, ext: 'jpg', text: 'Image' }] }));
     rows.push(row({ icon: 'info', label: 'Details', about: 'Title, channel, dates, summary', links: [{ href: `${at}/info.json`, ext: 'json' }] }));
     const everything = html`<li class="ovv-dl-row ovv-dl-row--all"><i class="ovg-fill" data-ov-icon="archive" aria-hidden="true"></i><span class="ovv-dl-what"><span class="ovv-dl-label">Everything</span><span class="ovv-dl-about">All of the above but the video, in one .zip</span></span><span class="ovv-dl-formats"><a class="ovv-dl-format ovv-dl-format--main" href="${at}/all.zip" download rel="nofollow" title="${FORMAT_HELP.zip}" aria-label="Everything: ZIP (${FORMAT_HELP.zip})">ZIP</a></span></li>`;
+    const thing = kind === 'clip' ? 'clip' : kind === 'upload' ? 'video' : 'recording';
     return html`<details class="ovv-dl" id="download" data-ovv-dl><summary class="ovv-btn"><i class="ovg-fill" data-ov-icon="download" aria-hidden="true"></i> Download</summary>
-<div class="ovv-dl-menu" role="group" aria-label="Download this ${kind === 'clip' ? 'clip' : 'recording'}">
-<div class="ovv-dl-head"><span>Download this ${kind === 'clip' ? 'clip' : 'recording'}</span><button type="button" class="ovv-dl-close" data-ovv-dl-close aria-label="Close"><i class="ovg-fill" data-ov-icon="close" aria-hidden="true"></i></button></div>
+<div class="ovv-dl-menu" role="group" aria-label="Download this ${thing}">
+<div class="ovv-dl-head"><span>Download this ${thing}</span><button type="button" class="ovv-dl-close" data-ovv-dl-close aria-label="Close"><i class="ovg-fill" data-ov-icon="close" aria-hidden="true"></i></button></div>
 <ul class="ovv-dl-list">${rows}${everything}</ul>
 <p class="ovv-dl-hint">Every format says what it is for.</p>
 </div></details>`;
@@ -432,7 +445,7 @@ function mountDownloads(r, deps) {
         };
     }
 
-    /** The recording's chapters from the same resolver the watch page and chapters.vtt use. */
+    /** The recording's chapters from the same resolver and the same current sources the watch page and chapters.vtt use. */
     async function chapterList(req, res, id, item, own, kind, source = null) {
         try {
             const stored = storedChapters ? await storedChapters(kind === 'clip' ? item.vod_id : id).catch(() => null) : null;
@@ -441,10 +454,10 @@ function mountDownloads(r, deps) {
                 // under the source access load() just checked at serve time — never the cached read.
                 const sourceVod = source;
                 if (!sourceVod) return [];
-                const out = await resolveChapters({ id: String(item.vod_id), vod: sourceVod, live, chat, own, asPerson: own ? (fn) => asPerson(req, res, fn) : null, stored });
+                const out = await resolveChapters({ id: String(item.vod_id), vod: sourceVod, ...currentChapterSources(live, chat), own, asPerson: own ? (fn) => asPerson(req, res, fn) : null, stored });
                 return clipChaptersOf(out.chapters, item);
             }
-            const out = await resolveChapters({ id, vod: item, live, chat, own, asPerson: own ? (fn) => asPerson(req, res, fn) : null, stored });
+            const out = await resolveChapters({ id, vod: item, ...currentChapterSources(live, chat), own, asPerson: own ? (fn) => asPerson(req, res, fn) : null, stored });
             return out.chapters;
         } catch { return []; }
     }
@@ -656,7 +669,7 @@ function mountDownloads(r, deps) {
 }
 
 module.exports = {
-    mountDownloads, downloadMenu, sendText, translationEntriesFor, translatedSegments, parseVtt, decodeVttEntities, canonicalLang,
+    mountDownloads, downloadMenu, chapterSourceText, sendText, translationEntriesFor, translatedSegments, parseVtt, decodeVttEntities, canonicalLang,
     fileBase, disposition, clockLabel, srtTime, csvCell, zip, crc32, sizeLabel,
     transcriptFormats, chatFormats, chapterFormats, infoJson, CHAPTER_TXT_HELP,
 };

@@ -154,6 +154,30 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
     function invalidate(affected) {
         for (const key of cache.keys()) if (affected(key)) cache.delete(key);
         for (const key of inFlight.keys()) if (affected(key)) inFlight.delete(key);
+        for (const key of nowInFlight.keys()) if (affected(key)) nowInFlight.delete(key);
+    }
+
+    // A display read made now (?fresh=1, past this client's cache and Live's): what every chapter surface resolves from
+    // (chapters.js currentChapterSources). Callers asking for one URL at once share one request, its answer becomes the
+    // ordinary cache's, and when Live fails (a timeout, a 5xx, not JSON) it is the last good answer, as for the ordinary
+    // read, never "no chapters". A 404 is a definitive miss: it drops the old answer. Dropping the in-flight entry
+    // (invalidate) detaches a reader, so its answer cannot overwrite a replacement after an owner edit.
+    const nowInFlight = new Map();
+    function nowLoad(path) {
+        const url = `${config.video.liveUrl}${path}`;
+        const current = nowInFlight.get(url);
+        if (current) return current;
+        const isCurrent = () => nowInFlight.get(url) === request;
+        const request = load(`${url}${path.includes('?') ? '&' : '?'}fresh=1`, { fresh: true }).then((body) => {
+            if (body === null) { if (isCurrent()) cache.delete(url); return null; }
+            // A display answer, not an authority one: the copy kept and returned carries no freshness proof.
+            const value = body && typeof body === 'object' ? structuredClone(body) : body;
+            return isCurrent() ? remember(url, value) : value;
+        }, (err) => unavailable(url, err && err.message, err && err.retryAfter != null ? err.retryAfter : null)).finally(() => {
+            if (nowInFlight.get(url) === request) nowInFlight.delete(url);
+        });
+        nowInFlight.set(url, request);
+        return request;
     }
 
     async function getJson(path, { fresh = false, requireProof = false } = {}) {
@@ -394,6 +418,19 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
             return getJson(`/api/vods/${id}/agent-steps`, { fresh: true, requireProof: true });
         },
         agentStepsAs: (token, id) => asPerson(token, 'GET', `/api/vods/${id}/agent-steps`),
+        /** The chapter sources read now (nowLoad: ?fresh=1, one request per URL at a time): what the watch and clip
+         *  pages, chapters.vtt and the chapter downloads all resolve from (chapters.js currentChapterSources), so no one
+         *  of them lists a cached source beside another's refreshed one. Display reads: unlike the *Fresh authority
+         *  reads they do not require the proof header. Live down serves the last good answer, as the ordinary read. */
+        vodMemoriesNow(id) {
+            return nowLoad(`/api/vods/${id}/memories`);
+        },
+        agentStepsNow(id) {
+            return nowLoad(`/api/vods/${id}/agent-steps`);
+        },
+        rundownEpisodeNow(streamId) {
+            return isId(streamId) ? nowLoad(`/api/rundown/e/${streamId}`) : Promise.resolve(null);
+        },
         /** What was heard in a VOD, as caption cues in its own time ("[laughter]"; Live's sound-captions.js), or null.
          *  `{ fit: 'speech' }` asks Live to move each cue into a silence between the spoken lines (Live#1745). */
         vodSounds(id, { fit = null } = {}) {

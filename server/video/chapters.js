@@ -179,6 +179,27 @@ function eventChaptersOf(events, vod) {
 
 const CHAPTER_SOURCE_GAP = 10;
 const MAX_MERGED_CHAPTERS = 24;
+/** Where each chapter row came from ('own', 'ai', 'rundown', 'events'), kept beside the row rather than on it so the
+ *  rows every caller exports (chapters.json, the VTT, JSON-LD) keep their two fields. */
+const ROW_SOURCE = new WeakMap();
+const CHAPTER_SOURCES = ['own', 'ai', 'rundown', 'events'];
+function withSource(row, source) {
+    if (source) ROW_SOURCE.set(row, source);
+    return row;
+}
+function sourceOfRow(row) {
+    return row && typeof row === 'object' ? ROW_SOURCE.get(row) || null : null;
+}
+/** How many of these exact rows came from each source: after the merge's dedupe and 24-row cap and a clip's window,
+ *  so a label names only what is really in the list (a Rundown topic folded into an AI moment is not credited). */
+function chapterSourceCounts(rows) {
+    const counts = { own: 0, ai: 0, rundown: 0, events: 0 };
+    for (const row of Array.isArray(rows) ? rows : []) {
+        const source = sourceOfRow(row);
+        if (source) counts[source] += 1;
+    }
+    return counts;
+}
 /**
  * Read chapters from the sources the stream already has: AI moments (or agent steps), the Rundown's topic chapters
  * and Task AA's broadcast events. A moment within ten seconds of a chapter already kept (AI first, then Rundown,
@@ -204,7 +225,7 @@ function mergeChapters({ ai = [], rundown = [], events = [], durationSeconds = 0
     const capped = picked.length > MAX_MERGED_CHAPTERS
         ? Array.from({ length: MAX_MERGED_CHAPTERS }, (_, i) => picked[Math.round(i * (picked.length - 1) / (MAX_MERGED_CHAPTERS - 1))])
         : picked;
-    return capped.map(({ offset_seconds, description }) => ({ offset_seconds, description }));
+    return capped.map(({ offset_seconds, description, priority }) => withSource({ offset_seconds, description }, CHAPTER_SOURCES[priority + 1]));
 }
 
 function chapterSourceNote({ ai = 0, rundown = 0, events = 0, own = 0 } = {}) {
@@ -214,6 +235,24 @@ function chapterSourceNote({ ai = 0, rundown = 0, events = 0, own = 0 } = {}) {
     if (rundown) parts.push('Rundown topics');
     if (events) parts.push('stream events');
     return parts.length ? `From ${parts.join(', ')}` : '';
+}
+
+/**
+ * The chapter sources as they are now, for every place a viewer meets a recording's chapters: the watch and clip pages
+ * (their list, the "From ..." note and the Download menu's chapters row), chapters.vtt and the chapter downloads. These
+ * are separate requests, so with the ordinary cached reads one could serve a warm answer (an AI moment cached at 0:08)
+ * while the next read a refreshed one (a Rundown topic at 0:15 that replaced it), and the menu would name a source the
+ * track and the export no longer have. Every source here is read past this server's caches (Live's ?fresh=1 reads, a
+ * fresh Chat read), so all of them resolve from the current sources. A reader a client lacks is left as it is.
+ */
+function currentChapterSources(live, chat) {
+    const has = (name) => live && typeof live[name] === 'function';
+    const liveNow = live ? { ...live,
+        ...(has('vodMemoriesNow') ? { vodMemories: (vid) => live.vodMemoriesNow(vid) } : {}),
+        ...(has('agentStepsNow') ? { agentSteps: (vid) => live.agentStepsNow(vid) } : {}),
+        ...(has('rundownEpisodeNow') ? { rundownEpisode: (sid) => live.rundownEpisodeNow(sid) } : {}) } : live;
+    const chatNow = chat && typeof chat.streamEventsFresh === 'function' ? { ...chat, streamEvents: (sid) => chat.streamEventsFresh(sid) } : chat;
+    return { live: liveNow, chat: chatNow };
 }
 
 /**
@@ -291,7 +330,8 @@ async function resolveChapters({ id, vod, live, chat, own = false, asPerson = nu
         || (!memoriesConfigured && agentConfigured && agent != null)
         || (!memoriesConfigured && !agentConfigured);
     const complete = aiProven && !rundownFailed && !eventsFailed;
-    return { chapters: merged, counts: { ai: ai.length, rundown: rundownRows.length, events: eventRows.length }, complete };
+    // Counts are of the rows kept (after the dedupe and the cap), not of what each source offered.
+    return { chapters: merged, counts: chapterSourceCounts(merged), complete };
 }
 
 /** A creator's stored chapters, re-checked ({ offset_seconds, description }[]) or null (M38). */
@@ -303,6 +343,7 @@ function normalizeStored(rows, durationSeconds) {
         description: String((c && c.description) || '').replace(/\s+/g, ' ').trim().slice(0, 120),
     })).filter((c) => Number.isFinite(c.offset_seconds) && c.offset_seconds >= 0 && c.description && (length === 0 || c.offset_seconds < length));
     out.sort((a, b) => a.offset_seconds - b.offset_seconds);
+    for (const c of out) withSource(c, 'own');
     return out.length ? out : null;
 }
 
@@ -331,16 +372,17 @@ function clipChaptersOf(list, clip) {
     const win = clipWindowOf(clip);
     if (!win) return [];
     const { start, stop } = win;
-    const rows = list.map((c) => ({ offset_seconds: Number(c && c.offset_seconds), description: String((c && c.description) || '') }))
+    // Each kept row keeps its source (chapterSourceCounts), so the clip's label names only what is inside its window.
+    const rows = list.map((c) => withSource({ offset_seconds: Number(c && c.offset_seconds), description: String((c && c.description) || '') }, sourceOfRow(c)))
         .filter((c) => Number.isFinite(c.offset_seconds) && c.description)
         .sort((a, b) => a.offset_seconds - b.offset_seconds);
     const covering = [...rows].reverse().find((c) => c.offset_seconds <= start);
     const out = [];
-    if (covering) out.push({ offset_seconds: 0, description: covering.description });
+    if (covering) out.push(withSource({ offset_seconds: 0, description: covering.description }, sourceOfRow(covering)));
     for (const c of rows) {
         // Fractional offsets stay fractional (M39 fix): rounding collided cues and could reach past
         // the clip end; the VTT renderer formats milliseconds exactly.
-        if (c.offset_seconds > start && c.offset_seconds < stop) out.push({ offset_seconds: c.offset_seconds - start, description: c.description });
+        if (c.offset_seconds > start && c.offset_seconds < stop) out.push(withSource({ offset_seconds: c.offset_seconds - start, description: c.description }, sourceOfRow(c)));
     }
     return out;
 }
@@ -433,6 +475,6 @@ function seekRedirect(req, res, path, offset) {
 
 module.exports = {
     moments, chapterTitle, chapters, streamEventTitle, rundownChaptersOf, eventChaptersOf,
-    mergeChapters, chapterSourceNote, resolveChapters, normalizeStored, clipChaptersOf, clipWindowOf, clipMomentRows,
+    mergeChapters, chapterSourceNote, chapterSourceCounts, currentChapterSources, resolveChapters, normalizeStored, clipChaptersOf, clipWindowOf, clipMomentRows,
     utcSeconds, seekOffset, seekRedirect, joinedPartsOf, streamToVodSeconds,
 };
