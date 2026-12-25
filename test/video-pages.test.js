@@ -14,6 +14,9 @@ let liveFeedSlowMs = 0;   // the fake Live's content feed answers this late whil
 let feedExtra = false;    // add non-public items to the list answers for the feed exclusion check
 let agentFeed = false;    // add the agent recording (104) to the list answers for the sitemap agent-offset check (02:05)
 
+const S1 = 'usr_01KZK5GRQ088Y3CW1TMEF4Z4RM';
+const S2 = 'usr_01KZK5GRQ088Y3CW1TMEF4Z4RN';
+
 function graphOf(html) {
     const scripts = [...html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)];
     assert.strictEqual(scripts.length, 1, 'one JSON-LD script');
@@ -32,20 +35,20 @@ function startLive() {
         key: 'vod:101', kind: 'vod', id: 101, title: 'A public recording',
         created_at: '2026-10-12T10:00:00.000Z', views: 100, duration_seconds: 45,
         thumbnail_url: 'https://openvibe.media/t/101.jpg', excerpt: 'A public stream', ai: false,
-        channel: { username: 'streamer', display_name: 'Streamer', avatar_url: null, profile_color: null },
+        channel: { username: 'streamer', display_name: 'Streamer', avatar_url: null, profile_color: null, subject_id: S1 },
     };
     const clipFeedItem = {
         key: 'clip:201', kind: 'clip', id: 201, title: 'A clip',
         created_at: '2026-10-12T11:00:00.000Z', views: 20, duration_seconds: 10,
         thumbnail_url: null, excerpt: 'A clip overview', ai: false,
-        channel: { username: 'clipper', display_name: 'Clipper', avatar_url: null, profile_color: null },
+        channel: { username: 'clipper', display_name: 'Clipper', avatar_url: null, profile_color: null, subject_id: S2 },
     };
     // object_id arrives via Live #1482's authorized detail projection.
     const publicVod = { object_id: 'med_01M35V0D101ABJECT000000001',
         id: 101, title: 'A public recording', description: 'A public stream', duration_seconds: 45,
         created_at: '2026-10-12T10:00:00.000Z', thumbnail_url: 'https://openvibe.media/t/101.jpg',
         playback_url: 'https://openvibe.media/v/101', hls_url: 'https://openvibe.media/o/med_101/master.m3u8', visibility: 'public',
-        username: 'streamer', display_name: 'Streamer', avatar_url: null, profile_color: null,
+        username: 'streamer', display_name: 'Streamer', avatar_url: null, profile_color: null, creator_subject_id: S1,
         ai_overview: 'A public overview.',
         ai_transcript_json: [
             { start: 0, end: 2, text: 'Hi & bye <tag> --> here' },
@@ -84,6 +87,7 @@ function startLive() {
         auto_generated: false, username: 'clipper', display_name: 'Clipper',
         ai_transcript_json: [{ start: 5, end: 7, text: 'Clip words here' }],
         source_streamer_username: 'streamer', source_streamer_display_name: 'Streamer',
+        creator_subject_id: S2, channel_subject_id: S1,
         ai_overview: 'A clip overview', comment_count: 2,
     };
     const windowClip = { ...publicClip, id: 204, title: 'A clip with no duration', duration_seconds: undefined };
@@ -92,13 +96,13 @@ function startLive() {
         id: 101, title: 'A public recording', description: 'A public stream', duration_seconds: 45,
         created_at: '2026-10-12T10:00:00.000Z', thumbnail_url: 'https://openvibe.media/t/101.jpg',
         playback_url: 'https://openvibe.media/v/101', hls_url: 'https://openvibe.media/o/med_101/master.m3u8', visibility: 'public',
-        username: 'streamer', display_name: 'Streamer', view_count: 100,
+        username: 'streamer', display_name: 'Streamer', view_count: 100, creator_subject_id: S1,
     };
     const clipListItem = {
         id: 201, title: 'A clip', duration_seconds: 10, created_at: '2026-10-12T11:00:00.000Z',
         thumbnail_url: null, playback_url: 'https://openvibe.media/c/201', visibility: 'public',
-        username: 'clipper', display_name: 'Clipper',
-        source_streamer_username: 'streamer', source_streamer_display_name: 'Streamer', view_count: 20,
+        username: 'clipper', display_name: 'Clipper', creator_subject_id: S2,
+        source_streamer_username: 'streamer', source_streamer_display_name: 'Streamer', channel_subject_id: S1, view_count: 20,
     };
 
     const comments101 = [
@@ -163,6 +167,7 @@ function startLive() {
             ...(state.clip201AltHls ? { hls_url: 'https://openvibe.media/o/med_201new/master.m3u8' } : {}),
             ...(state.clip201ObjectId ? { object_id: state.clip201ObjectId } : {}),
             ...(state.clip201AltTranscript ? { ai_transcript_json: [{ start: 4, end: 8, text: 'CURRENT-TEXT' }] } : {}),
+            ...(state.clip201Subjects || {}),
         };
         if (state.clip201Revision === '') return clip;
         clip.source_revision = state.clip201Revision != null ? state.clip201Revision
@@ -431,6 +436,7 @@ function startLive() {
             setWithRevokedClip: (v) => { state.withRevokedClip = v; },
             setClip201Thumb: (v) => { state.clip201Thumb = v; },
             setClip201VodId: (v) => { state.clip201VodId = v; },
+            setClip201Subjects: (v) => { state.clip201Subjects = v; },
             setClip201Start: (v) => { state.clip201Start = v; },
             setClip201Auto: (v) => { state.clip201Auto = v; },
             setClip201WatchId: (v) => { state.clip201WatchId = v; },
@@ -566,8 +572,20 @@ function countOccurrences(haystack, needle) {
         assert.ok(/<video class="ovv-player"[^>]* poster="https:\/\/openvibe\.media\/t\/101\.jpg\?w=1280&amp;fmt=webp"/.test(vod.text), vod.text.match(/<video[^>]*>/)?.[0]);
         // The player's layered loading and glow (openvibe-shared 4.13): a 32 px preview and data-ov-ambient.
         assert.ok(/<video class="ovv-player"[^>]* data-ov-thumb="https:\/\/openvibe\.media\/t\/101\.jpg\?w=32&amp;fmt=webp" data-ov-ambient/.test(vod.text), vod.text.match(/<video[^>]*>/)?.[0]);
+        // Faces are by handle: Network's /avatar/u/<subject> answers only a public profile (review of 46c9547a).
+        assert.ok(vod.text.includes('/avatar/streamer"') && !vod.text.includes('/avatar/u/'), 'watch byline face is the streamer\'s handle, never a subject');
         const clip = await getVideo('/c/201');
-        assert.ok(clip.status !== 200 || !/<video class="ovv-player"[^>]* poster=/.test(clip.text), 'no thumbnail, no poster');
+        assert.strictEqual(clip.status, 200);
+        const clipPlayer = clip.text.match(/<video class="ovv-player"[^>]*>/)?.[0] || '';
+        assert.match(clipPlayer, /data-ov-avatar="[^"]*\/avatar\/clipper"/, 'clip player shows the clipper face, by handle');
+        assert.ok(!clip.text.includes('/avatar/u/'), 'no face by subject on the clip page');
+        assert.ok(clipPlayer.includes(`data-ovv-subject="${S2}"`), 'clip views are attributed to the immutable clipper subject');
+        assert.match(clip.text, /class="ovv-avatar" href="https:\/\/openvibe[.]live\/@streamer"[^>]*>S<img src="[^"]*\/avatar\/streamer"/, 'clip byline links to the source streamer and shows their face');
+        assert.ok(!clipPlayer.includes(' poster='), 'no thumbnail, no poster');
+        // The subject face sits beside main's identity group: name and subject badge together, Follow for a guest.
+        assert.match(clip.text, new RegExp(`class="ovv-channel-identity" title="@streamer"><a class="ovv-channel-name"[^>]*data-ov-subject="${S1}"[^>]*>@streamer</a>`), 'clip byline groups the source streamer name with their subject');
+        assert.match(vod.text, new RegExp(`class="ovv-channel-identity" title="@streamer"><a class="ovv-channel-name"[^>]*data-ov-subject="${S1}"[^>]*>@streamer</a>`), 'recording byline groups the streamer name with their subject');
+        assert.ok(clip.text.includes('data-ovv-follow="streamer"') && vod.text.includes('data-ovv-follow="streamer"'), 'a guest still gets Follow');
     });
 
     await check('the video host answers /release.json too (the shared release check reads its own origin)', async () => {
@@ -609,6 +627,7 @@ function countOccurrences(haystack, needle) {
         assert.ok(/<video class="ovv-player" data-ov-player data-ov-mini data-ov-mini-title="[^"]+" data-ov-mini-by="[^"]*" data-ov-mini-page="[^"]+" data-ov-mini-src="[^"]+" controls /.test(r.text), 'the video takes the network player, and may come along in the small player');
         // The streamer's face for an audio-only recording (openvibe-shared 4.90 player.js, plan R4): Network's avatar URL.
         assert.match(r.text, /<video class="ovv-player"[^>]* data-ov-avatar="[^"]+\/avatar\/streamer"/, 'the player knows the streamer\'s face');
+        assert.match(r.text, new RegExp(`<video class="ovv-player"[^>]* data-ovv-subject="${S1}"`), 'recording views are attributed to the immutable creator subject');
         assert.ok(/<link rel="stylesheet" href="\/shared\/player\.css\?v=[0-9a-f]+">/.test(r.text) && /<script src="\/shared\/player\.js\?v=[0-9a-f]+" defer><\/script>/.test(r.text), 'player.css and player.js load');
         assert.ok(r.text.includes('data-ovv-view="https://openvibe.live/api/views/vod/101"'), 'playback counts a view on Live');
         const ld = graphOf(r.text).find((x) => x['@type'] === 'VideoObject');
@@ -846,7 +865,11 @@ function countOccurrences(haystack, needle) {
         assert.ok(r.text.includes('/v/101'));
         assert.ok(r.text.includes('Clips'));
         assert.ok(r.text.includes('/c/201'));
-        assert.match(r.text, /<img src="[^"]*\/avatar\/streamer" alt="" loading="lazy">/, 'the person\'s picture over the letter');
+        // Network knows @streamer since the Watch together check signed them in, yet the face stays the handle:
+        // /avatar/u/<subject> is a "?" for a private profile and would put the subject in the markup.
+        const streamerSubject = t.network.state.byUsername.get('streamer').subject;
+        assert.match(r.text, /class="ovv-avatar ovv-avatar--big"[^>]*>S<img src="[^"]*\/avatar\/streamer" alt="" loading="lazy">/, 'the person\'s picture over the letter');
+        assert.ok(!r.text.includes('/avatar/u/') && !(r.text.match(/<img[^>]*>/g) || []).join('').includes(streamerSubject), 'no face by subject, no subject in an image');
         // One Share button, with the channel page's own public address.
         const buttons = r.text.match(/<button[^>]*data-ov-share-sheet[^>]*>/g) || [];
         assert.strictEqual(buttons.length, 1, 'one Share button: ' + buttons.join(' | '));
@@ -902,6 +925,7 @@ function countOccurrences(haystack, needle) {
         assert.ok(!r.text.includes('ovv-search-form'), 'search is in the navbar');
         assert.ok(r.text.includes('/v/101') && r.text.includes('/c/201'), 'recordings and clips share the feed');
         assert.ok(r.text.includes('ovv-card-avatar'), 'cards show the channel face');
+        assert.ok(r.text.includes('/avatar/streamer?s=80') && !r.text.includes('/avatar/u/'), 'card faces are by handle, even where the feed carries subjects');
         const ld = graphOf(r.text);
         assert.ok(ld.some((x) => x['@type'] === 'ItemList' && x.itemListElement.some((it) => it.url === 'https://openvibe.video/v/101')));
         const clips = await getVideo('/?feed=clips');
@@ -2441,6 +2465,23 @@ function countOccurrences(haystack, needle) {
         } finally {
             live.setVod101Private(false);
         }
+    });
+
+    await check('a clip\'s byline subject is the final clip\'s; every face stays a handle (#734)', async () => {
+        const S3 = 'usr_01KZK5GRQ088Y3CW1TMEF4Z4RP';
+        const S4 = 'usr_01KZK5GRQ088Y3CW1TMEF4Z4RQ';
+        // The clip's streamer and clipper subjects change after the entry reads: the byline's subject (its Follow
+        // decision and badge) follows the final clip that names them, never the entry copy. Faces are handles.
+        try {
+            const page = (await getDuringClipRender('/c/201', () => live.setClip201Subjects({ channel_subject_id: S3, creator_subject_id: S4 }))).text;
+            assert.match(page, /class="ovv-avatar" href="https:\/\/openvibe[.]live\/@streamer"[^>]*>S<img src="[^"]*\/avatar\/streamer"/, 'the byline face is the streamer\'s handle');
+            assert.match(page, new RegExp(`class="ovv-channel-name"[^>]*data-ov-subject="${S3}"[^>]*>@streamer</a>`), 'the byline name carries the same subject');
+            const player = page.match(/<video class="ovv-player"[^>]*>/)?.[0] || '';
+            assert.match(player, /data-ov-avatar="[^"]*\/avatar\/clipper"/, 'the player face is the clipper\'s handle');
+            assert.ok(player.includes(`data-ovv-subject="${S4}"`), 'the views subject is the final clipper subject');
+            assert.ok(!page.includes('/avatar/u/'), 'no face by subject');
+            assert.ok(!page.includes(`data-ov-subject="${S1}"`), 'nothing of the entry copy\'s streamer');
+        } finally { live.setClip201Subjects(null); }
     });
 
     await check('a clip made unlisted or re-windowed during rendering loses its moment and borrowed chapters (10:06)', async () => {

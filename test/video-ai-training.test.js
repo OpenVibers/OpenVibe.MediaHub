@@ -41,6 +41,9 @@ function startLive(subjects) {
         [803, { ...clip, id: 803, stream_id: 91, vod_id: 701, start_time: 60, end_time: 90, title: 'Sam cut Kim unnamed', username: 'sam', creator_subject_id: subjects.sam, channel_subject_id: subjects.kim }],
         [804, { ...clip, id: 804, stream_id: 96, vod_id: 706, start_time: 60, end_time: 90, title: 'Sam cut Ghost', username: 'sam', creator_subject_id: subjects.sam }],
         [805, { ...clip, id: 805, stream_id: 92, vod_id: 702, start_time: 60, end_time: 90, title: 'Sam recut Sam', username: 'sam', creator_subject_id: subjects.sam }],
+        // Made before Live sent creator_subject_id: the maker is found by name (as 703), and a name nobody has is no.
+        [806, { ...clip, id: 806, stream_id: 93, title: 'Lee cut Lee', username: 'lee' }],
+        [807, { ...clip, id: 807, stream_id: 96, title: 'Ghost cut Ghost', username: 'ghost' }],
     ]);
     const server = http.createServer((req, res) => {
         const url = new URL(req.url, 'http://127.0.0.1');
@@ -219,6 +222,16 @@ function assertTwinNo(r, what) {
             assertYes(await vget(t, '/v/703'), 'lee\'s older recording');
             await vget(t, '/v/706'); await settle();
             assertNo(await vget(t, '/v/706'), 'a recording whose owner cannot be found');
+        });
+
+        await check('a clip made before Live sent the maker\'s id is read by name; its player still has no subject', async () => {
+            await vget(t, '/c/806'); await settle();
+            const lees = await vget(t, '/c/806');
+            assertYes(lees, 'lee\'s older clip');
+            // The switch is read by name; the face and the views subject never are (this PR's rule).
+            assert.ok(!/data-ovv-subject=/.test(lees.text), 'no player subject from a name');
+            await vget(t, '/c/807'); await settle();
+            assertNo(await vget(t, '/c/807'), 'a clip whose maker cannot be found');
         });
 
         await check('an off event applies at once; a repeated or older one changes nothing', async () => {
