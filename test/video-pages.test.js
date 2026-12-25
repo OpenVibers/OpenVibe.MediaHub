@@ -8,10 +8,14 @@
  */
 const assert = require('assert');
 const http = require('http');
+const crypto = require('crypto');
 const { boot, check, done } = require('./helpers/boot');
 let liveFeedSlowMs = 0;   // the fake Live's content feed answers this late while set (the sitemap's stale answer)
 let feedExtra = false;    // add non-public items to the list answers for the feed exclusion check
 let agentFeed = false;    // add the agent recording (104) to the list answers for the sitemap agent-offset check (02:05)
+
+const S1 = 'usr_01KZK5GRQ088Y3CW1TMEF4Z4RM';
+const S2 = 'usr_01KZK5GRQ088Y3CW1TMEF4Z4RN';
 
 function graphOf(html) {
     const scripts = [...html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)];
@@ -31,20 +35,20 @@ function startLive() {
         key: 'vod:101', kind: 'vod', id: 101, title: 'A public recording',
         created_at: '2026-10-12T10:00:00.000Z', views: 100, duration_seconds: 45,
         thumbnail_url: 'https://openvibe.media/t/101.jpg', excerpt: 'A public stream', ai: false,
-        channel: { username: 'streamer', display_name: 'Streamer', avatar_url: null, profile_color: null },
+        channel: { username: 'streamer', display_name: 'Streamer', avatar_url: null, profile_color: null, subject_id: S1 },
     };
     const clipFeedItem = {
         key: 'clip:201', kind: 'clip', id: 201, title: 'A clip',
         created_at: '2026-10-12T11:00:00.000Z', views: 20, duration_seconds: 10,
         thumbnail_url: null, excerpt: 'A clip overview', ai: false,
-        channel: { username: 'clipper', display_name: 'Clipper', avatar_url: null, profile_color: null },
+        channel: { username: 'clipper', display_name: 'Clipper', avatar_url: null, profile_color: null, subject_id: S2 },
     };
     // object_id arrives via Live #1482's authorized detail projection.
     const publicVod = { object_id: 'med_01M35V0D101ABJECT000000001',
         id: 101, title: 'A public recording', description: 'A public stream', duration_seconds: 45,
         created_at: '2026-10-12T10:00:00.000Z', thumbnail_url: 'https://openvibe.media/t/101.jpg',
         playback_url: 'https://openvibe.media/v/101', hls_url: 'https://openvibe.media/o/med_101/master.m3u8', visibility: 'public',
-        username: 'streamer', display_name: 'Streamer', avatar_url: null, profile_color: null,
+        username: 'streamer', display_name: 'Streamer', avatar_url: null, profile_color: null, creator_subject_id: S1,
         ai_overview: 'A public overview.',
         ai_transcript_json: [
             { start: 0, end: 2, text: 'Hi & bye <tag> --> here' },
@@ -75,12 +79,15 @@ function startLive() {
         source_streamer_username: 'streamer', source_streamer_display_name: 'Streamer',
         ai_overview: '', comment_count: 0,
     };
-    const publicClip = {
+    // object_id arrives via Live #1482's authorized detail projection.
+    const publicClip = { object_id: 'med_01M36C11P201ABJECT00000001',
         id: 201, vod_id: 101, title: 'A clip', start_time: 5, end_time: 15, duration_seconds: 10,
         created_at: '2026-10-26T11:00:00.000Z', view_count: 49,
         playback_url: 'https://openvibe.media/c/201', thumbnail_url: null, preview_url: 'https://openvibe.media/c/201.mp4', visibility: 'public',
         auto_generated: false, username: 'clipper', display_name: 'Clipper',
+        ai_transcript_json: [{ start: 5, end: 7, text: 'Clip words here' }],
         source_streamer_username: 'streamer', source_streamer_display_name: 'Streamer',
+        creator_subject_id: S2, channel_subject_id: S1,
         ai_overview: 'A clip overview', comment_count: 2,
     };
     const windowClip = { ...publicClip, id: 204, title: 'A clip with no duration', duration_seconds: undefined };
@@ -89,13 +96,13 @@ function startLive() {
         id: 101, title: 'A public recording', description: 'A public stream', duration_seconds: 45,
         created_at: '2026-10-12T10:00:00.000Z', thumbnail_url: 'https://openvibe.media/t/101.jpg',
         playback_url: 'https://openvibe.media/v/101', hls_url: 'https://openvibe.media/o/med_101/master.m3u8', visibility: 'public',
-        username: 'streamer', display_name: 'Streamer', view_count: 100,
+        username: 'streamer', display_name: 'Streamer', view_count: 100, creator_subject_id: S1,
     };
     const clipListItem = {
         id: 201, title: 'A clip', duration_seconds: 10, created_at: '2026-10-12T11:00:00.000Z',
         thumbnail_url: null, playback_url: 'https://openvibe.media/c/201', visibility: 'public',
-        username: 'clipper', display_name: 'Clipper',
-        source_streamer_username: 'streamer', source_streamer_display_name: 'Streamer', view_count: 20,
+        username: 'clipper', display_name: 'Clipper', creator_subject_id: S2,
+        source_streamer_username: 'streamer', source_streamer_display_name: 'Streamer', channel_subject_id: S1, view_count: 20,
     };
 
     const comments101 = [
@@ -133,12 +140,40 @@ function startLive() {
         hls_url: 'https://openvibe.media/o/med_105/master.m3u8', file_url: 'https://openvibe.media/v/105' };
     const state = {
         down: false, chatDown: false, commentPosts: [], detailSlowMs: 0, clip201Thumb: null, clipFeedThumb: null, clip201VodId: 0,
-        agent104FirstAt: 2, vod101Private: false, vod101Unlisted: false, vod101Visibility: null,
+        agent104FirstAt: 2, vod101Private: false, vod101Unlisted: false, vod101Visibility: null, vod101UpdatedAt: null, vod101Revision: null,
         vod101PrivateAfterFresh: -1, vod101UnlistedAfterFresh: -1, vod101FreshReads: 0,
         clip201Unlisted: false, clip210Unlisted: false, clip210VodId: 0, clip210VodIdAfterFresh: -1, clip210FreshReads: 0, clip210FreshVodId: 0,
         clip201Visibility: null, clip201Window: null, clip201Gone: false, clip201Title: null, clip201Detached: false, clip201AltVersion: false,
-        clip201AltHls: false, clip201AltTranscript: false, clip201StartAfterFresh: -1, clip201FreshReads: 0, clip201StartFresh: 0,
-        warmCache: false, warm: new Map(),
+        clip201AltHls: false, clip201AltTranscript: false, clip201Start: null, clip201StartAfterFresh: -1, clip201FreshReads: 0, clip201StartFresh: 0, clip201Revision: null, freshUnsupported: false, warmCache: false, warm: new Map(),
+    };
+    // Clip 201's detail as Live presents it now. Its source_revision is the CLIP stamp
+    // (Live #1544): bound to the clip id, its source, its exact window and the source's
+    // own stamp, so it differs from the VOD's stamp and moves with any of them, as Live's
+    // does. setClip201Revision overrides it ('' = Live answered unstamped).
+    // trimmed: the fresh read that setClip201StartAfterFresh moves the start on.
+    const clip201Now = (trimmed = false) => {
+        const clip = {
+            ...publicClip,
+            ...(state.clip201Visibility ? { visibility: state.clip201Visibility } : {}),
+            ...(state.clip201Unlisted ? { visibility: 'unlisted' } : {}),
+            ...(state.clip201Window ? { start_time: state.clip201Window[0], end_time: state.clip201Window[1] } : trimmed ? { start_time: state.clip201StartFresh } : state.clip201Start ? { start_time: state.clip201Start } : {}),
+            ...(state.clip201Title ? { title: state.clip201Title } : {}),
+            ...(state.clip201VodId ? { vod_id: state.clip201VodId } : {}),
+            ...(state.clip201Thumb ? { thumbnail_url: state.clip201Thumb } : {}),
+            ...(state.clip201Auto ? { auto_generated: true } : {}),
+            ...(state.clip201WatchId ? { watch_id: state.clip201WatchId } : {}),
+            ...(state.clip201Detached ? { vod_id: null } : {}),
+            ...(state.clip201AltVersion ? { playback_url: 'https://openvibe.media/c/201-alt', file_url: 'https://openvibe.media/c/201-alt.mp4', hls_url: 'https://openvibe.media/o/med_201alt/master.m3u8' } : {}),
+            ...(state.clip201AltHls ? { hls_url: 'https://openvibe.media/o/med_201new/master.m3u8' } : {}),
+            ...(state.clip201ObjectId ? { object_id: state.clip201ObjectId } : {}),
+            ...(state.clip201AltTranscript ? { ai_transcript_json: [{ start: 4, end: 8, text: 'CURRENT-TEXT' }] } : {}),
+            ...(state.clip201Subjects || {}),
+        };
+        if (state.clip201Revision === '') return clip;
+        clip.source_revision = state.clip201Revision != null ? state.clip201Revision
+            : crypto.createHash('sha256').update(JSON.stringify(['clip', clip.id, clip.vod_id, clip.start_time, clip.end_time,
+                state.vod101Revision != null ? state.vod101Revision : 'a'.repeat(64)])).digest('hex');
+        return clip;
     };
     const feedClip = () => (state.clipFeedThumb ? { ...clipListItem, thumbnail_url: state.clipFeedThumb } : clipListItem);
     const server = http.createServer(async (req, res) => {
@@ -286,6 +321,8 @@ function startLive() {
                 const vod = { ...publicVod,
                     ...(state.vod101Visibility ? { visibility: state.vod101Visibility } : {}),
                     ...(state.vod101Thumb !== undefined ? { thumbnail_url: state.vod101Thumb } : {}),
+                    updated_at: state.vod101UpdatedAt || '2026-10-12T10:00:00.000Z',
+                    source_revision: state.vod101Revision != null ? state.vod101Revision : 'a'.repeat(64),
                 };
                 return json(200, { vod, clips: [clipListItem] });
             }
@@ -309,24 +346,7 @@ function startLive() {
             if (clipDetail[1] === '201') {
                 if (state.clip201Gone) return json(404, { error: 'not found' });
                 const freshCounted = authorityReq && state.clip201StartAfterFresh >= 0 ? ++state.clip201FreshReads : 0;
-                const trimmed = state.clip201StartAfterFresh >= 0 && freshCounted > state.clip201StartAfterFresh;
-                const vis201 = state.clip201Visibility || (state.clip201Unlisted ? 'unlisted' : null);
-                return json(200, { clip: {
-                    ...publicClip,
-                    ...(vis201 ? { visibility: vis201 } : {}),
-                    ...(state.clip201Window ? { start_time: state.clip201Window[0], end_time: state.clip201Window[1] } : trimmed ? { start_time: state.clip201StartFresh } : state.clip201Start ? { start_time: state.clip201Start } : {}),
-                    ...(state.clip201Title ? { title: state.clip201Title } : {}),
-                    ...(state.clip201VodId ? { vod_id: state.clip201VodId } : {}),
-                    ...(state.clip201Thumb ? { thumbnail_url: state.clip201Thumb } : {}),
-                    ...(state.clip201Auto ? { auto_generated: true } : {}),
-                    ...(state.clip201WatchId ? { watch_id: state.clip201WatchId } : {}),
-                    ...(state.clip201Detached ? { vod_id: null } : {}),
-                    ...(state.clip201SourceRevision ? { source_revision: state.clip201SourceRevision } : {}),
-                    ...(state.clip201AltVersion ? { playback_url: 'https://openvibe.media/c/201-alt', file_url: 'https://openvibe.media/c/201-alt.mp4', hls_url: 'https://openvibe.media/o/med_201alt/master.m3u8' } : {}),
-                    ...(state.clip201AltHls ? { hls_url: 'https://openvibe.media/o/med_201new/master.m3u8' } : {}),
-                    ...(state.clip201ObjectId ? { object_id: state.clip201ObjectId } : {}),
-                    ...(state.clip201AltTranscript ? { ai_transcript_json: [{ start: 4, end: 8, text: 'CURRENT-TEXT' }] } : {}),
-                } });
+                return json(200, { clip: clip201Now(state.clip201StartAfterFresh >= 0 && freshCounted > state.clip201StartAfterFresh) });
             }
             if (clipDetail[1] === '210') {
                 const freshRepointed = authorityReq && state.clip210VodIdAfterFresh >= 0 && ++state.clip210FreshReads > state.clip210VodIdAfterFresh;
@@ -382,12 +402,17 @@ function startLive() {
             url: `http://127.0.0.1:${server.address().port}`,
             setDown: (v) => { state.down = v; },
             setVod101Private: (v) => { state.vod101Private = v; },
+            setVod101UpdatedAt: (v) => { state.vod101UpdatedAt = v; },
+            setVod101Revision: (v) => { state.vod101Revision = v; },
             setVod101PrivateAfterFresh: (n) => { state.vod101PrivateAfterFresh = n; state.vod101FreshReads = 0; },
             setVod101UnlistedAfterFresh: (n) => { state.vod101UnlistedAfterFresh = n; state.vod101FreshReads = 0; },
             setClip210VodIdAfterFresh: (n, vodId) => { state.clip210VodIdAfterFresh = n; state.clip210FreshReads = 0; state.clip210FreshVodId = vodId || 0; },
             setClip201Unlisted: (v) => { state.clip201Unlisted = v; },
-            setClip201SourceRevision: (v) => { state.clip201SourceRevision = v; },
+            setClip201Revision: (v) => { state.clip201Revision = v; },
+            // Main's name for the same override: null returns to Live's computed clip stamp.
+            setClip201SourceRevision: (v) => { state.clip201Revision = v; },
             setClip201StartAfterFresh: (n, start) => { state.clip201StartAfterFresh = n; state.clip201FreshReads = 0; state.clip201StartFresh = start; },
+            clip201Stamp: () => clip201Now().source_revision || null,
             setVod101Visibility: (v) => { state.vod101Visibility = v; },
             setVod101Thumb: (v) => { state.vod101Thumb = v; },
             setOnClipComments: (fn) => { state.onClipComments = fn; },
@@ -411,6 +436,7 @@ function startLive() {
             setWithRevokedClip: (v) => { state.withRevokedClip = v; },
             setClip201Thumb: (v) => { state.clip201Thumb = v; },
             setClip201VodId: (v) => { state.clip201VodId = v; },
+            setClip201Subjects: (v) => { state.clip201Subjects = v; },
             setClip201Start: (v) => { state.clip201Start = v; },
             setClip201Auto: (v) => { state.clip201Auto = v; },
             setClip201WatchId: (v) => { state.clip201WatchId = v; },
@@ -546,8 +572,20 @@ function countOccurrences(haystack, needle) {
         assert.ok(/<video class="ovv-player"[^>]* poster="https:\/\/openvibe\.media\/t\/101\.jpg\?w=1280&amp;fmt=webp"/.test(vod.text), vod.text.match(/<video[^>]*>/)?.[0]);
         // The player's layered loading and glow (openvibe-shared 4.13): a 32 px preview and data-ov-ambient.
         assert.ok(/<video class="ovv-player"[^>]* data-ov-thumb="https:\/\/openvibe\.media\/t\/101\.jpg\?w=32&amp;fmt=webp" data-ov-ambient/.test(vod.text), vod.text.match(/<video[^>]*>/)?.[0]);
+        // Faces are by handle: Network's /avatar/u/<subject> answers only a public profile (review of 46c9547a).
+        assert.ok(vod.text.includes('/avatar/streamer"') && !vod.text.includes('/avatar/u/'), 'watch byline face is the streamer\'s handle, never a subject');
         const clip = await getVideo('/c/201');
-        assert.ok(clip.status !== 200 || !/<video class="ovv-player"[^>]* poster=/.test(clip.text), 'no thumbnail, no poster');
+        assert.strictEqual(clip.status, 200);
+        const clipPlayer = clip.text.match(/<video class="ovv-player"[^>]*>/)?.[0] || '';
+        assert.match(clipPlayer, /data-ov-avatar="[^"]*\/avatar\/clipper"/, 'clip player shows the clipper face, by handle');
+        assert.ok(!clip.text.includes('/avatar/u/'), 'no face by subject on the clip page');
+        assert.ok(clipPlayer.includes(`data-ovv-subject="${S2}"`), 'clip views are attributed to the immutable clipper subject');
+        assert.match(clip.text, /class="ovv-avatar" href="https:\/\/openvibe[.]live\/@streamer"[^>]*>S<img src="[^"]*\/avatar\/streamer"/, 'clip byline links to the source streamer and shows their face');
+        assert.ok(!clipPlayer.includes(' poster='), 'no thumbnail, no poster');
+        // The subject face sits beside main's identity group: name and subject badge together, Follow for a guest.
+        assert.match(clip.text, new RegExp(`class="ovv-channel-identity" title="@streamer"><a class="ovv-channel-name"[^>]*data-ov-subject="${S1}"[^>]*>@streamer</a>`), 'clip byline groups the source streamer name with their subject');
+        assert.match(vod.text, new RegExp(`class="ovv-channel-identity" title="@streamer"><a class="ovv-channel-name"[^>]*data-ov-subject="${S1}"[^>]*>@streamer</a>`), 'recording byline groups the streamer name with their subject');
+        assert.ok(clip.text.includes('data-ovv-follow="streamer"') && vod.text.includes('data-ovv-follow="streamer"'), 'a guest still gets Follow');
     });
 
     await check('the video host answers /release.json too (the shared release check reads its own origin)', async () => {
@@ -589,6 +627,7 @@ function countOccurrences(haystack, needle) {
         assert.ok(/<video class="ovv-player" data-ov-player data-ov-mini data-ov-mini-title="[^"]+" data-ov-mini-by="[^"]*" data-ov-mini-page="[^"]+" data-ov-mini-src="[^"]+" controls /.test(r.text), 'the video takes the network player, and may come along in the small player');
         // The streamer's face for an audio-only recording (openvibe-shared 4.90 player.js, plan R4): Network's avatar URL.
         assert.match(r.text, /<video class="ovv-player"[^>]* data-ov-avatar="[^"]+\/avatar\/streamer"/, 'the player knows the streamer\'s face');
+        assert.match(r.text, new RegExp(`<video class="ovv-player"[^>]* data-ovv-subject="${S1}"`), 'recording views are attributed to the immutable creator subject');
         assert.ok(/<link rel="stylesheet" href="\/shared\/player\.css\?v=[0-9a-f]+">/.test(r.text) && /<script src="\/shared\/player\.js\?v=[0-9a-f]+" defer><\/script>/.test(r.text), 'player.css and player.js load');
         assert.ok(r.text.includes('data-ovv-view="https://openvibe.live/api/views/vod/101"'), 'playback counts a view on Live');
         const ld = graphOf(r.text).find((x) => x['@type'] === 'VideoObject');
@@ -826,7 +865,11 @@ function countOccurrences(haystack, needle) {
         assert.ok(r.text.includes('/v/101'));
         assert.ok(r.text.includes('Clips'));
         assert.ok(r.text.includes('/c/201'));
-        assert.match(r.text, /<img src="[^"]*\/avatar\/streamer" alt="" loading="lazy">/, 'the person\'s picture over the letter');
+        // Network knows @streamer since the Watch together check signed them in, yet the face stays the handle:
+        // /avatar/u/<subject> is a "?" for a private profile and would put the subject in the markup.
+        const streamerSubject = t.network.state.byUsername.get('streamer').subject;
+        assert.match(r.text, /class="ovv-avatar ovv-avatar--big"[^>]*>S<img src="[^"]*\/avatar\/streamer" alt="" loading="lazy">/, 'the person\'s picture over the letter');
+        assert.ok(!r.text.includes('/avatar/u/') && !(r.text.match(/<img[^>]*>/g) || []).join('').includes(streamerSubject), 'no face by subject, no subject in an image');
         // One Share button, with the channel page's own public address.
         const buttons = r.text.match(/<button[^>]*data-ov-share-sheet[^>]*>/g) || [];
         assert.strictEqual(buttons.length, 1, 'one Share button: ' + buttons.join(' | '));
@@ -848,6 +891,7 @@ function countOccurrences(haystack, needle) {
 
     await check('captions.vtt is exact, escaping and collapsing cue text, with what was heard in time order', async () => {
         const r = await getVideo('/v/101/captions.vtt');
+        assert.ok(/max-age=0/.test(String(r.headers['cache-control'])) && !String(r.headers['cache-control']).includes('no-store'), 'anonymous public source captions revalidate, never private (00:59 flag fix)');
         assert.strictEqual(r.status, 200);
         assert.ok(String(r.headers['content-type']).includes('text/vtt'));
         assert.strictEqual(r.text, 'WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nHi &amp; bye &lt;tag&gt; here\n\n00:00:01.000 --> 00:00:02.500\n[laughter]\n\n00:00:02.000 --> 00:00:04.000\nSecond line done\n',
@@ -881,6 +925,7 @@ function countOccurrences(haystack, needle) {
         assert.ok(!r.text.includes('ovv-search-form'), 'search is in the navbar');
         assert.ok(r.text.includes('/v/101') && r.text.includes('/c/201'), 'recordings and clips share the feed');
         assert.ok(r.text.includes('ovv-card-avatar'), 'cards show the channel face');
+        assert.ok(r.text.includes('/avatar/streamer?s=80') && !r.text.includes('/avatar/u/'), 'card faces are by handle, even where the feed carries subjects');
         const ld = graphOf(r.text);
         assert.ok(ld.some((x) => x['@type'] === 'ItemList' && x.itemListElement.some((it) => it.url === 'https://openvibe.video/v/101')));
         const clips = await getVideo('/?feed=clips');
@@ -1887,6 +1932,251 @@ function countOccurrences(haystack, needle) {
         }
     });
 
+    await check('Clip caption tracks: page advertises source + stored languages, ?lang= proxies Media, unknown language 404s (M36)', async () => {
+        t.media.objects.set('med_01M36C11P201ABJECT00000001', {
+            id: 'med_01M36C11P201ABJECT00000001', legacy_ref: 'legacy:live:clip:201',
+            visibility: 'public', lifecycle_status: 'ready', mime_type: 'video/webm', size_bytes: 10,
+            content_hash: 'x', owner_subject: 'user:clipper', filename: 'clip201.webm', created_at: '2026-10-12T10:00:00.000Z',
+        });
+        t.media.seedClipCaptions(201, 'es', 'WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nHola a todos\n');
+        // The track was generated against the CLIP stamp (Live #1546 -> AI -> Media's header),
+        // which is not the source recording's stamp.
+        const clipStamp = live.clip201Stamp();
+        const vodStamp = 'a'.repeat(64);
+        assert.ok(/^[0-9a-f]{64}$/.test(clipStamp) && clipStamp !== vodStamp, 'the fixture gives the clip and its VOD different stamps');
+        t.media.seedClipCaptionRev(201, 'es', clipStamp);
+        const realLangs = t.ctx.videoAi && t.ctx.videoAi.objectCaptionLangs;
+        t.ctx.videoAi = t.ctx.videoAi || {};
+        t.ctx.videoAi.objectCaptionLangs = async (objectId) => {
+            assert.strictEqual(objectId, 'med_01M36C11P201ABJECT00000001', 'the probe asks for the resolved object');
+            return [{ lang: 'en', source_lang: 'en' }, { lang: 'es', source_lang: 'en' }];
+        };
+        try {
+            const page = await getVideo('/c/201');
+            assert.strictEqual(page.status, 200);
+            assert.ok(page.text.includes('<track kind="captions" label="Transcript (AI)" src="/c/201/captions.vtt" default>'), 'the source track is advertised');
+            assert.ok(page.text.includes('srclang="es"') && page.text.includes('/c/201/captions.vtt?lang=es'), 'the es track is advertised');
+            const es = await getVideo('/c/201/captions.vtt?lang=es');
+            assert.strictEqual(es.status, 200, `the es track proxies (${es.status})`);
+            assert.ok(es.text.includes('Hola a todos'));
+            assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=fr')).status, 404, 'an unstored language 404s, never relabelled');
+            const en = await getVideo('/c/201/captions.vtt?lang=en');
+            assert.strictEqual(en.status, 200);
+            assert.ok(en.text.includes('Clip words here'), 'the source language serves the clip transcript');
+            const plain = await getVideo('/c/201/captions.vtt');
+            assert.strictEqual(plain.status, 200);
+            assert.ok(plain.text.includes('Clip words here'), 'no ask serves the source transcript');
+            assert.ok(String(es.headers['cache-control']).includes('max-age=0') && !String(es.headers['cache-control']).includes('private') && !String(es.headers['cache-control']).includes('max-age=300'), 'an anonymous public clip translation revalidates on every serve, never fresh');
+            assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=../../etc')).status, 404, 'an invalid language tag 404s instead of returning source text');
+            // Each revocation separately (20:53): clip unlisted only, then source private only.
+            live.setClip201Unlisted(true);
+            try {
+                assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 404, 'clip unlisted: translation stops serving');
+                assert.strictEqual((await getVideo('/c/201/captions.vtt')).status, 404, 'clip unlisted: source track stops serving');
+                const maker = t.network.addUser('clipper');
+                const own = await request(t.base, '/c/201/captions.vtt?lang=es', 'openvibe.video', { headers: { Cookie: t.signIn(maker) } });
+                assert.strictEqual(own.status, 200, 'the maker still reads their unlisted clip translation');
+                assert.ok(String(own.headers['cache-control']).includes('private') && String(own.headers['cache-control']).includes('no-store'), 'a viewer-only track is never shared-cached');
+            } finally { live.setClip201Unlisted(false); }
+            live.setVod101Private(true);
+            try {
+                assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 404, 'source private: translation stops serving though the clip is public');
+                assert.strictEqual((await getVideo('/c/201/captions.vtt')).status, 404, 'source private: source track stops serving');
+            } finally { live.setVod101Private(false); }
+            // Revoked during the downstream fetch (21:52): bytes in hand do not serve. The
+            // post-fetch recheck of clip and source decides -- the maker included.
+            const realClipText = t.ctx.media.clipCaptionsTrack;
+            t.ctx.media.clipCaptionsTrack = async (...a) => { live.setVod101Private(true); return realClipText(...a); };
+            try {
+                assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 404, 'source revoked during the translation fetch: no bytes for a guest');
+                const maker2 = t.network.addUser('clipper');
+                assert.strictEqual((await request(t.base, '/c/201/captions.vtt?lang=es', 'openvibe.video', { headers: { Cookie: t.signIn(maker2) } })).status, 404, 'the maker too: borrowed-source authority rechecked after the fetch');
+            } finally { t.ctx.media.clipCaptionsTrack = realClipText; live.setVod101Private(false); }
+            // Bound to the fetched revision (00:25): the clip is re-pointed at another
+            // public recording DURING the translation fetch -- both sources are public, so
+            // an unbound final check would approve and ship the previous source's bytes.
+            t.ctx.media.clipCaptionsTrack = async (...a) => { live.setClip201VodId(104); return realClipText(...a); };
+            try {
+                assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 404, 're-pointed during the fetch: previous source bytes do not serve under the new source');
+            } finally { t.ctx.media.clipCaptionsTrack = realClipText; live.setClip201VodId(0); }
+            assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 200, 'pointed back at its source, the translation serves again');
+            // Same binding for a same-source trim during the fetch (window moved).
+            t.ctx.media.clipCaptionsTrack = async (...a) => { live.setClip201Start(8); return realClipText(...a); };
+            try {
+                assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 404, 'trimmed during the fetch: bytes from the old window do not serve');
+            } finally { t.ctx.media.clipCaptionsTrack = realClipText; live.setClip201Start(0); }
+            // Exact source revision (00:36): the source RECORDING is edited during the fetch
+            // (same clip, same window, both public) -- its updated-at moves, so the delivered
+            // bytes no longer match the revision they were fetched against: refuse.
+            live.setVod101Revision('a'.repeat(64));
+            t.ctx.media.clipCaptionsTrack = async (...a) => { live.setVod101Revision('b'.repeat(64)); return realClipText(...a); };
+            try {
+                assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 404, 'source edited during the fetch: bytes from the old source revision do not serve');
+            } finally { t.ctx.media.clipCaptionsTrack = realClipText; live.setVod101Revision(null); }
+            assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 200, 'revision stable again: the translation serves');
+            // Stale track revision (00:49): entry and final reads agree with each other,
+            // but the DELIVERED track proves an older clip revision -- refuse it.
+            t.media.seedClipCaptionRev(201, 'es', 'c'.repeat(64));
+            assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 404, 'a track generated against an older clip revision does not serve');
+            // Only the CLIP stamp is accepted: a track stamped with the source recording's
+            // (VOD) stamp proves nothing about this clip's window and never serves.
+            t.media.seedClipCaptionRev(201, 'es', vodStamp);
+            assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 404, 'a track carrying the VOD stamp is refused');
+            t.media.seedClipCaptionRev(201, 'es', clipStamp);
+            assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 200, 'a track carrying the clip stamp serves');
+            t.media.seedClipCaptionRev(201, 'es', '');
+            assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 404, 'a track with no generation stamp never serves (missing stays off)');
+            t.media.seedClipCaptionRev(201, 'es', clipStamp);
+            // The clip stamp is required on the fresh clip reads too. Same source, same
+            // window, both public: only the clip's stamp moves during the fetch (Live #1546:
+            // a same-window clip-object replacement) -- the bytes in hand do not serve.
+            t.ctx.media.clipCaptionsTrack = async (...a) => { live.setClip201Revision('e'.repeat(64)); return realClipText(...a); };
+            try {
+                assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 404, 'clip stamp moved during the fetch: refused');
+            } finally { t.ctx.media.clipCaptionsTrack = realClipText; live.setClip201Revision(null); }
+            // A fresh read stamped with the VOD's value instead of the clip's is not a match either.
+            t.ctx.media.clipCaptionsTrack = async (...a) => { live.setClip201Revision(vodStamp); return realClipText(...a); };
+            try {
+                assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 404, 'the final clip read must present the clip stamp, not the VOD stamp');
+            } finally { t.ctx.media.clipCaptionsTrack = realClipText; live.setClip201Revision(null); }
+            // Live answers the clip unstamped (its proof timed out): no track, translation or source.
+            live.setClip201Revision('');
+            try {
+                assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 404, 'an unstamped clip read approves no translation');
+                assert.strictEqual((await getVideo('/c/201/captions.vtt')).status, 404, 'an unstamped clip read approves no source track');
+            } finally { live.setClip201Revision(null); }
+            // Unstamped mid-fetch: the entry read was stamped, the final one is not.
+            t.ctx.media.clipCaptionsTrack = async (...a) => { live.setClip201Revision(''); return realClipText(...a); };
+            try {
+                assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 404, 'final clip read unstamped: refused');
+            } finally { t.ctx.media.clipCaptionsTrack = realClipText; live.setClip201Revision(null); }
+            // The source recording's own stamp is not the binding (the clip stamp carries
+            // it): an unstamped VOD read leaves the clip-stamped track to the access checks.
+            live.setVod101Revision('');
+            live.setClip201Revision(clipStamp);
+            try {
+                assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 200, 'VOD unstamped, clip stamped: the clip stamp decides');
+            } finally { live.setClip201Revision(null); live.setVod101Revision(null); }
+            assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 200, 'stamps back to normal: the translation serves');
+            // No freshness proof on the decision reads (01:09): a Live that ignores
+            // ?fresh=1 answers without the proof header -- tracks are refused outright
+            // (anonymous and owner alike) until corrected Live #1509 is deployed.
+            live.setFreshUnsupported(true);
+            try {
+                assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 404, 'no freshness proof on the clip/source reads: no track exposed');
+                assert.strictEqual((await getVideo('/c/201/captions.vtt')).status, 404, 'source track alike refuses without proof');
+            } finally { live.setFreshUnsupported(false); }
+            assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=es')).status, 200, 'proof back: the translation serves again');
+            // Viewer-aware source authority (22:03): the SOURCE owner keeps the borrowed
+            // track while the source is private -- the anonymous 404 must not deny them.
+            live.setVod101Private(true);
+            try {
+                const srcOwner = t.network.addUser('streamer');
+                const sr = await request(t.base, '/c/201/captions.vtt?lang=es', 'openvibe.video', { headers: { Cookie: t.signIn(srcOwner) } });
+                assert.strictEqual(sr.status, 200, 'the source owner reauthorizes as the viewer and keeps the track');
+                assert.ok(String(sr.headers['cache-control']).includes('private'), 'still never shared-cached');
+            } finally { live.setVod101Private(false); }
+        } finally {
+            if (realLangs) t.ctx.videoAi.objectCaptionLangs = realLangs; else delete t.ctx.videoAi.objectCaptionLangs;
+        }
+    });
+
+    await check('Clip caption variants: only the exact canonical source tag serves the clip transcript; a stored same-base variant serves its own track (M36, as the VOD 05:45)', async () => {
+        const clipStamp = live.clip201Stamp();
+        t.media.seedClipCaptions(201, 'en-GB', 'WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nGday from the British clip track\n');
+        t.media.seedClipCaptionRev(201, 'en-GB', clipStamp);
+        t.media.seedClipCaptions(201, 'zh-Hant-TW', 'WEBVTT\n\n00:00:00.000 --> 00:00:02.000\n剪輯大家好\n');
+        t.media.seedClipCaptionRev(201, 'zh-Hant-TW', clipStamp);
+        const realLangs = t.ctx.videoAi && t.ctx.videoAi.objectCaptionLangs;
+        t.ctx.videoAi = t.ctx.videoAi || {};
+        let inventory = [{ lang: 'en', source_lang: 'en' }, { lang: 'en-GB', source_lang: 'en' }, { lang: 'zh-Hant-TW', source_lang: 'en' }];
+        t.ctx.videoAi.objectCaptionLangs = async () => inventory;
+        try {
+            const page = await getVideo('/c/201');
+            assert.strictEqual(page.status, 200);
+            assert.ok(page.text.includes('srclang="en-GB"') && page.text.includes('/c/201/captions.vtt?lang=en-GB'), 'the stored en-GB clip track is advertised');
+            assert.ok(!page.text.includes('srclang="en"'), 'the exact source tag is not advertised as a translation');
+            const gb = await getVideo('/c/201/captions.vtt?lang=en-GB');
+            assert.strictEqual(gb.status, 200, `the en-GB clip track proxies (${gb.status})`);
+            assert.ok(gb.text.includes('Gday from the British clip track') && !gb.text.includes('Clip words here'), 'en-GB serves its own stored bytes, never the en source transcript under that label');
+            assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=en-AU')).status, 404, 'an unstored en-AU variant 404s, never the English source');
+            const en = await getVideo('/c/201/captions.vtt?lang=en');
+            assert.strictEqual(en.status, 200);
+            assert.ok(en.text.includes('Clip words here'), 'the exact source tag serves the clip transcript');
+            // Script+region against a script source: zh-Hant-TW beside a zh-Hans source.
+            inventory = [{ lang: 'zh-Hans', source_lang: 'zh-Hans' }, { lang: 'zh-Hant-TW', source_lang: 'zh-Hans' }];
+            const zhPage = await getVideo('/c/201');
+            assert.ok(zhPage.text.includes('srclang="zh-Hant-TW"') && !zhPage.text.includes('srclang="zh-Hans"'), 'zh-Hant-TW is advertised; the zh-Hans source is not offered twice');
+            const tw = await getVideo('/c/201/captions.vtt?lang=zh-Hant-TW');
+            assert.strictEqual(tw.status, 200, `the zh-Hant-TW clip track proxies (${tw.status})`);
+            assert.ok(tw.text.includes('剪輯大家好') && !tw.text.includes('Clip words here'), 'zh-Hant-TW serves its own stored bytes, never the zh-Hans source transcript');
+            const hans = await getVideo('/c/201/captions.vtt?lang=zh-Hans');
+            assert.strictEqual(hans.status, 200);
+            assert.ok(hans.text.includes('Clip words here'), 'the exact zh-Hans source tag serves the clip transcript');
+            assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=zh')).status, 404, 'a bare base tag is neither the source nor stored: 404');
+            assert.strictEqual((await getVideo('/c/201/captions.vtt?lang=zh-Hans-CN')).status, 404, 'an unstored region of the source script 404s');
+        } finally {
+            if (realLangs) t.ctx.videoAi.objectCaptionLangs = realLangs; else delete t.ctx.videoAi.objectCaptionLangs;
+        }
+    });
+
+    await check('the clip page offers only caption tracks the captions route serves: none when the final clip is unstamped, detached or its source unreadable (M36)', async () => {
+        t.media.seedClipCaptions(201, 'es', 'WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nHola a todos\n');
+        t.media.seedClipCaptionRev(201, 'es', live.clip201Stamp());
+        const realLangs = t.ctx.videoAi && t.ctx.videoAi.objectCaptionLangs;
+        t.ctx.videoAi = t.ctx.videoAi || {};
+        t.ctx.videoAi.objectCaptionLangs = async () => [{ lang: 'en', source_lang: 'en' }, { lang: 'es', source_lang: 'en' }];
+        const offered = (text) => [...text.matchAll(/<track kind="captions"[^>]* src="([^"]+)"/g)].map((m) => m[1].replace(/&amp;/g, '&'));
+        // Every track a page offers must serve to the same viewer.
+        const allServe = async (text, headers) => {
+            for (const src of offered(text)) {
+                const r = await request(t.base, src, 'openvibe.video', headers ? { headers } : undefined);
+                assert.strictEqual(r.status, 200, `the offered track ${src} serves (${r.status})`);
+            }
+        };
+        try {
+            const page = await getVideo('/c/201');
+            assert.deepStrictEqual(offered(page.text), ['/c/201/captions.vtt', '/c/201/captions.vtt?lang=es'], 'a stamped public clip of a public source offers its source and stored tracks');
+            await allServe(page.text);
+            // Unstamped final clip (Live's proof timed out): the route serves nothing, so the page offers nothing.
+            live.setClip201Revision('');
+            try {
+                const unstamped = await getVideo('/c/201');
+                assert.strictEqual(unstamped.status, 200, 'the clip itself still plays');
+                assert.ok(unstamped.text.includes('data-ovv-video'), 'the player is still there');
+                assert.deepStrictEqual(offered(unstamped.text), [], 'an unstamped clip offers no caption track');
+                assert.strictEqual((await getVideo('/c/201/captions.vtt')).status, 404, 'which the route would have refused');
+            } finally { live.setClip201Revision(null); }
+            // The source recording turned private: a guest can no longer read it, so no track.
+            live.setVod101Private(true);
+            try {
+                const srcGone = await getVideo('/c/201');
+                assert.strictEqual(srcGone.status, 200, 'the clip itself still plays');
+                assert.deepStrictEqual(offered(srcGone.text), [], 'a source the guest cannot read offers no caption track');
+                assert.strictEqual((await getVideo('/c/201/captions.vtt')).status, 404, 'which the route would have refused');
+                // The source owner still reads it: their page offers the tracks, and each serves.
+                const owner = t.network.addUser('streamer');
+                const cookie = { Cookie: t.signIn(owner) };
+                const ownPage = await request(t.base, '/c/201', 'openvibe.video', { headers: cookie });
+                assert.strictEqual(ownPage.status, 200);
+                assert.deepStrictEqual(offered(ownPage.text), ['/c/201/captions.vtt', '/c/201/captions.vtt?lang=es'], 'the source owner is offered both tracks');
+                await allServe(ownPage.text, cookie);
+            } finally { live.setVod101Private(false); }
+            // A clip detached from its source: the route serves no borrowed-source track.
+            live.setClip201Detached(true);
+            try {
+                const detached = await getVideo('/c/201');
+                assert.strictEqual(detached.status, 200, 'the detached clip itself still plays');
+                assert.deepStrictEqual(offered(detached.text), [], 'a detached clip offers no caption track');
+                assert.strictEqual((await getVideo('/c/201/captions.vtt')).status, 404, 'which the route would have refused');
+            } finally { live.setClip201Detached(false); }
+            const back = await getVideo('/c/201');
+            assert.strictEqual(offered(back.text).length, 2, 'back to normal: both tracks are offered again');
+        } finally {
+            if (realLangs) t.ctx.videoAi.objectCaptionLangs = realLangs; else delete t.ctx.videoAi.objectCaptionLangs;
+        }
+    });
+
     await check('Clip chapters: source recording chapters rebased into the clip window (M39)', async () => {
         const page = await getVideo('/c/201');
         assert.strictEqual(page.status, 200);
@@ -2177,6 +2467,23 @@ function countOccurrences(haystack, needle) {
         }
     });
 
+    await check('a clip\'s byline subject is the final clip\'s; every face stays a handle (#734)', async () => {
+        const S3 = 'usr_01KZK5GRQ088Y3CW1TMEF4Z4RP';
+        const S4 = 'usr_01KZK5GRQ088Y3CW1TMEF4Z4RQ';
+        // The clip's streamer and clipper subjects change after the entry reads: the byline's subject (its Follow
+        // decision and badge) follows the final clip that names them, never the entry copy. Faces are handles.
+        try {
+            const page = (await getDuringClipRender('/c/201', () => live.setClip201Subjects({ channel_subject_id: S3, creator_subject_id: S4 }))).text;
+            assert.match(page, /class="ovv-avatar" href="https:\/\/openvibe[.]live\/@streamer"[^>]*>S<img src="[^"]*\/avatar\/streamer"/, 'the byline face is the streamer\'s handle');
+            assert.match(page, new RegExp(`class="ovv-channel-name"[^>]*data-ov-subject="${S3}"[^>]*>@streamer</a>`), 'the byline name carries the same subject');
+            const player = page.match(/<video class="ovv-player"[^>]*>/)?.[0] || '';
+            assert.match(player, /data-ov-avatar="[^"]*\/avatar\/clipper"/, 'the player face is the clipper\'s handle');
+            assert.ok(player.includes(`data-ovv-subject="${S4}"`), 'the views subject is the final clipper subject');
+            assert.ok(!page.includes('/avatar/u/'), 'no face by subject');
+            assert.ok(!page.includes(`data-ov-subject="${S1}"`), 'nothing of the entry copy\'s streamer');
+        } finally { live.setClip201Subjects(null); }
+    });
+
     await check('a clip made unlisted or re-windowed during rendering loses its moment and borrowed chapters (10:06)', async () => {
         const normal = await getVideo('/c/201?t=5');
         assert.ok(normal.text.includes('class="ovv-moment"'), 'baseline: the clip moment renders');
@@ -2295,7 +2602,9 @@ function countOccurrences(haystack, needle) {
             assert.strictEqual(swapped.status, 200);
             assert.ok(swapped.text.includes('CURRENT-TEXT'), 'the unchanged source transcript stays readable');
             assert.ok(!swapped.text.includes(oldTrack), 'no prior inventory when only the canonical object changes');
-            assert.deepStrictEqual(probes, [first, first], 'the swap happened while reading the entry object inventory');
+            // Each render reads the inventory twice -- the Download menu and the player's
+            // tracks, as on the recording page -- and every read is of the entry object.
+            assert.deepStrictEqual(probes, [first, first, first, first], 'the swap happened while reading the entry object inventory');
 
             const next = await getVideo('/c/201');
             assert.ok(next.text.includes('/c/201/download/transcript.de.vtt'), 'a stable replacement offers its own languages');

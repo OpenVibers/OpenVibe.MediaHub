@@ -83,6 +83,37 @@ const VERSE = 'Got some ashwagandha. Got me some magnesium. Got me some daba. Go
         assert.ok(page.text.includes(`action="/u/${main}/delete"`), 'Delete');
         assert.ok(/<details class="ovv-panel ovv-owner" id="manage"/.test(page.text) && /name="visibility" value="unlisted" checked/.test(page.text), 'Edit opens the panel, the current choice picked');
         assert.ok(!page.text.includes('class="ovv-btn ovv-follow"'), 'no Follow on your own video');
+        assert.ok(page.text.includes(`<img src="${t.network.url}/avatar/kim" alt="" loading="lazy">`), 'the upload byline face is the owner\'s handle');
+    });
+
+    // Network's public avatar reader (OpenVibe.Network server/profile/avatar.js): /avatar/<name> answers any live
+    // account's picture, /avatar/u/<subject> only a public profile's; anything else is the "?" letter, with a 200.
+    const networkFace = (url, people) => {
+        const m = url.startsWith(`${t.network.url}/avatar/`) && /^(?:u\/(usr_[0-9A-Z]{26})|([A-Za-z0-9_]{1,32}))(?:\?s=\d+)?$/.exec(url.slice(`${t.network.url}/avatar/`.length));
+        const who = !m ? null : m[1] ? people.find((p) => p.subject === m[1] && p.profilePublic) : people.find((p) => p.username.toLowerCase() === m[2].toLowerCase());
+        return who ? `photo:${who.username}` : 'placeholder';
+    };
+    const facesOf = (text) => [...text.matchAll(/<img[^>]* src="([^"]*\/avatar\/[^"]*)"|data-ov-avatar="([^"]*)"/g)].map((x) => (x[1] || x[2]).replace(/&amp;/g, '&'));
+    const imageMarkup = (text) => (text.match(/<img[^>]*>|<video[^>]*>|<meta[^>]*(?:image|og:image)[^>]*>/g) || []).join('\n');
+
+    await check('a private profile\'s public upload: every face is the owner\'s handle, never their subject (#734 review)', async () => {
+        // Kim's Network profile is private; her upload is public. A signed-out viewer's faces must still be her
+        // picture (by name), and the page's image markup must not carry her stable subject.
+        const people = [{ ...kim, profilePublic: false }, { ...sam, profilePublic: true }];
+        const watch = await vreq(t.base, `/watch?v=${await watchOf(kimOther)}`);
+        assert.strictEqual(watch.status, 200);
+        assert.ok(watch.text.includes(`<a class="ovv-avatar" href="/@kim" aria-hidden="true" tabindex="-1">K<img src="${t.network.url}/avatar/kim" alt="" loading="lazy"></a>`), 'the byline face is /avatar/kim');
+        const channel = await vreq(t.base, '/@kim');
+        assert.strictEqual(channel.status, 200);
+        assert.ok(channel.text.includes('/avatar/kim?s=80'), 'the channel page\'s upload card face is /avatar/kim');
+        for (const [what, r] of [['watch page', watch], ['channel page', channel]]) {
+            const faces = facesOf(r.text);
+            assert.ok(faces.length, `${what}: faces drawn`);
+            for (const f of faces) assert.notStrictEqual(networkFace(f, people), 'placeholder', `${what}: ${f} is a picture, not Network's "?"`);
+            assert.ok(faces.some((f) => networkFace(f, people) === 'photo:kim'), `${what}: kim's own picture is drawn`);
+            assert.ok(!imageMarkup(r.text).includes(kim.subject), `${what}: no image carries kim's subject`);
+            assert.ok(!r.text.includes('/avatar/u/'), `${what}: no face by subject`);
+        }
     });
 
     await check('the editor badge and radio follow the current audience, not the legacy column (05:56)', async () => {
