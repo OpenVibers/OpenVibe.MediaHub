@@ -9,6 +9,13 @@ What changed in OpenVibe.MediaHub, newest first. Each site also publishes its pa
   picture, with no script, on openvibe.video's card grids, a playlist's rows and Your videos. Test:
   `test/video-thumb-fallback.test.js`.
 
+- A replay's own captions track on OpenVibe.Video says its language (plan card 67, AI-MEDIA-01), as its translation
+  tracks already do. When Live's lines carry the language they were heard in (`lang`), the recording and clip pages
+  give the track `srclang` and a label like "Transcript (AI, Spanish)": the language most of its shown lines are in,
+  the first heard winning a tie, or else the `transcript_lang` Live names for the whole track. A junk or "undetermined"
+  tag is unknown, and then the track stays as it was. So does a track whose language a stored translation track beside
+  it already has, since the caption menu keys tracks by language. Nothing to switch on. Test: `test/video-pages.test.js`.
+
 - Drive uploads from the page send their parts again, and a failed one can be tried again without a second copy
   (2026-12-23, plan 154). The start answer said `missing: []`, which Shared's transfer engine (used since 12-12) reads
   as "every part arrived": it sent no part and the complete was refused. The answer now lists every part. A finished
