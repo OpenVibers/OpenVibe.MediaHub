@@ -4,6 +4,11 @@ What changed in OpenVibe.MediaHub, newest first. Each site also publishes its pa
 
 ## Unreleased
 
+- A video's picture that does not load (a 404, Media down) shows its kind's icon, not an empty box with Chrome's
+  broken-picture mark (plan 83 PLATFORM-04, as Surf #367 did for /watch). The icon is drawn in the page under the
+  picture, with no script, on openvibe.video's card grids, a playlist's rows and Your videos. Test:
+  `test/video-thumb-fallback.test.js`.
+
 - A replay's own captions track on OpenVibe.Video says its language (plan card 67, AI-MEDIA-01), as its translation
   tracks already do. When Live's lines carry the language they were heard in (`lang`), the recording and clip pages
   give the track `srclang` and a label like "Transcript (AI, Spanish)": the language most of its shown lines are in,
