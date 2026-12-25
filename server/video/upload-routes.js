@@ -4,7 +4,9 @@
  * Uploads on openvibe.video (server/video/uploads.js): the pages and the part API.
  *
  *   GET  /upload                     the form (title, description, visibility, the file); public/js/video-upload.js sends it
- *   POST /api/v1/videos              start: { title, description, visibility, size, content_type, name } → { upload }
+ *   GET  /api/v1/videos/duplicate?sha256=  the person's own finished copy of these bytes → { duplicate, object }
+ *   POST /api/v1/videos              start: { title, description, visibility, size, content_type, name, sha256, keep_both }
+ *                                    → { upload }, or 409 upload.duplicate with the same { duplicate, object }
  *   PUT  /api/v1/videos/:id/parts/:n one 8 MB part, in order (application/octet-stream)
  *   POST /api/v1/videos/:id/complete close the file; Media finishes it in the background → { video: { id, url } }
  *   GET  /u/:id                      the watch page (processing: it says so and reloads itself)
@@ -23,7 +25,10 @@ const express = require('express');
 const rateLimit = require('express-rate-limit');
 const cache = require('openvibe-shared/cache-policy');
 const { sameOrigin } = require('../http/principal');
+const { ownerSubject } = require('../ai-training');
 const { html, raw, notice, askAgent } = require('../render/html');
+const { iconUnder } = require('./thumb-fallback');
+const { pinButton } = require('./profile-pin');
 const { markAttr } = require('../render/name-mark');
 const { companion, momentAt, momentStrip, deleteAction, actionMenu } = require('./watch-ui');
 const { draftScope, draftSavedPath } = require('./manage-draft');
@@ -119,13 +124,31 @@ function createUploadApi({ ctx, config }) {
         return row;
     };
 
+    // The duplicate answer Shared's OVUpload.preflight reads (object.date, object.address): the asker's own video only.
+    const duplicateWire = (row) => {
+        const url = row.watch_id ? `/watch?v=${row.watch_id}` : `/u/${row.id}`;
+        return { duplicate: true, object: { id: row.id, name: row.title, date: row.created_at, address: url, url, edit_url: studioEditUrl(row) || url } };
+    };
+    r.get('/duplicate', async (req, res) => {
+        if (!guard(req, res)) return undefined;
+        const hash = String(req.query.sha256 || '');
+        if (!/^[0-9a-f]{64}$/i.test(hash)) return problem(res, new UploadError(422, 'upload.sha256', 'The file check did not look right. Choose the video again.'));
+        const row = await up.duplicateOf(who(req).requester, hash);
+        return res.json(row ? duplicateWire(row) : { duplicate: false });
+    });
+
     r.post('/', express.json({ limit: '16kb' }), async (req, res) => {
         if (!guard(req, res)) return undefined;
         try {
             const b = req.body || {};
-            const row = await up.start(who(req), { title: b.title, description: b.description, visibility: b.visibility, audience: b.audience, size: b.size, contentType: b.content_type, name: b.name });
+            const row = await up.start(who(req), { title: b.title, description: b.description, visibility: b.visibility, audience: b.audience, size: b.size, contentType: b.content_type, name: b.name, sha256: b.sha256, keepBoth: b.keep_both === true });
             return res.status(201).json({ upload: { id: row.id, part_size: row.part_size, parts_expected: row.parts_expected } });
-        } catch (err) { return problem(res, err); }
+        } catch (err) {
+            if (err instanceof UploadError && err.code === 'upload.duplicate' && err.existing) {
+                return res.status(409).type('application/problem+json').json({ type: 'about:blank', status: 409, code: err.code, detail: err.detail, ...duplicateWire(err.existing) });
+            }
+            return problem(res, err);
+        }
     });
 
     r.get('/:id/status', async (req, res) => {
@@ -278,7 +301,7 @@ function mountUploadPages(r, h) {
         const done = Number(row.parts_received) * Number(row.part_size);
         const total = Number(row.size_bytes);
         return html`<li class="ovv-myrow" data-state="${state}">
-<a class="ovv-mythumb" href="${watch}" tabindex="-1" aria-hidden="true">${row.thumbnail_url ? html`<img src="${row.thumbnail_url}" alt="" loading="lazy">` : html`<i class="ovg-fill" data-ov-icon="film"></i>`}</a>
+<a class="ovv-mythumb" href="${watch}" tabindex="-1" aria-hidden="true">${row.thumbnail_url ? html`${iconUnder('film', '')}<img src="${row.thumbnail_url}" alt="" loading="lazy">` : html`<i class="ovg-fill" data-ov-icon="film"></i>`}</a>
 <div class="ovv-mybody">
 <div class="ovv-mytitleline"><a class="ovv-mytitle" href="${watch}">${row.title}</a><span class="ovv-mystate">${statusText(row)}</span></div>
 <p class="ovv-mymeta">${meta}</p>
@@ -343,7 +366,7 @@ ${cuts.length ? html`<ul class="ovv-cuts">${cuts.map(cutLine)}</ul>` : ''}
 <noscript><p class="ovv-fine">Uploading needs JavaScript: a video goes up in parts so a big file and a dropped connection both work.</p></noscript>
 </form>
 <dialog class="ovv-rules" data-upload-rules-sheet aria-label="Upload rules"><h2>Before you upload</h2><p>MP4, MOV, WebM or MKV, up to ${Math.round(cfg.maxBytes / GB)} GB each and ${Math.round(cfg.quotaBytes / GB)} GB total. You may upload ${cfg.perDay} videos a day. Upload only what you made or have permission to share. Reported videos are hidden while staff review them.</p><form method="dialog"><button class="ovv-btn ovv-btn--primary">Got it</button></form></dialog>
-<p><a href="/record">Record from your camera or screen instead</a> · <a href="/me/videos">Your videos</a></p>`,
+<p class="ovv-upload-also"><a href="/record">Record from your camera or screen instead</a> · <a href="/me/videos">Your videos</a></p>`,
     }));
 
     r.get('/record', mustSignIn('/record', 'Recordings belong to your OpenVibe account: sign in to record a video.', { open: true }), async (req, res) => page(req, res, {
@@ -661,7 +684,9 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
         const likes = ready && likeButton && likesOf ? await likesOf(req, 'upload', row.seq).catch(() => null) : null;
         const aiSummary = aiDone && ai.overview && !isFactsOverview(ai.overview) ? String(ai.overview).trim() : '';
         const lines = aiDone ? transcriptLines(ai.segments) : [];
-        const dlMenu = ready ? downloadMenu({ kind: 'upload', id: row.id, item: { ...row, file_size: row.size_bytes, username: row.owner_username, thumbnail_url: null }, has: { transcript: lines.length, chapters: chapterList.length } }) : '';
+        // Offered only where /u/:id/download serves: a ready, active upload. One hidden after reports still plays for
+        // its owner and staff, but its files are refused (404), so neither Download nor More's Download row leads there.
+        const dlMenu = ready && row.state === 'active' ? downloadMenu({ kind: 'upload', id: row.id, item: { ...row, file_size: row.size_bytes, username: row.owner_username, thumbnail_url: null }, has: { transcript: lines.length, chapters: chapterList.length } }) : '';
         const side = ready ? companion({ kind: 'upload', id: row.id, watchId: row.watch_id || null, chat: null, chapters: chapterList,
             transcript: lines, long: Number(row.duration_seconds) >= 3600, downloads: false,
             lineClip: viewerClip && signedIn(req) && ctx.videoCuts.sourceEligible(row) && Number.isFinite(Number(row.duration_seconds)) && Number(row.duration_seconds) > 0 ? { action: `/u/${row.id}/clip`, cap: clipCap, duration: Number(row.duration_seconds) || null } : null,
@@ -739,9 +764,12 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
             }
         }
         if (!mayWatchNow) return notFound(req, res);
+        // Downloads follow the same fresh read (PR #802): an upload hidden while this page rendered still plays for its
+        // owner and staff, but /u/:id/download refuses its files, so neither Download nor More's Download row is offered.
+        const dlNow = dlMenu && freshRow.status === 'ready' && freshRow.state === 'active' ? dlMenu : '';
         const ownerBar = manageNow ? html`<div class="ovv-ownerbar${staffOnly ? ' is-staff' : ''}" role="group" aria-label="${staffOnly ? 'Staff tools on this video' : 'Your video'}">${staffOnly
             ? html`<span class="ovv-ownerbar-who is-staff"><i class="ovg-fill" data-ov-icon="key" aria-hidden="true"></i> As staff${channel ? html` · <span${markAttr({ username: channel })}>@${channel}</span>'s video` : ''}</span>`
-            : html`<span class="ovv-ownerbar-who"><i class="ovg-fill" data-ov-icon="user" aria-hidden="true"></i> Your video</span>`}<a class="ovv-vis-link" href="#manage" data-ovv-open="manage" title="Change who can see it">${visibilityBadge(visNow)}</a><span class="ovv-ownerbar-tools">${editButton('video')}${deleteAction({ action: `/u/${row.id}`, what: 'video' })}</span></div>` : '';
+            : html`<span class="ovv-ownerbar-who"><i class="ovg-fill" data-ov-icon="user" aria-hidden="true"></i> Your video</span>`}<a class="ovv-vis-link" href="#manage" data-ovv-open="manage" title="Change who can see it">${visibilityBadge(visNow)}</a><span class="ovv-ownerbar-tools">${ownNow && ready && ctx.config.video.profilePin ? pinButton('upload', row.seq) : ''}${editButton('video')}${deleteAction({ action: `/u/${row.id}`, what: 'video' })}</span></div>` : '';
         const studio = ownNow && ready && row.state === 'active' && studioVideoEdit ? html`<a class="ovv-btn" href="${studioEditUrl(row)}"><i class="ovg-fill" data-ov-icon="scissors" aria-hidden="true"></i> Trim and cover in Studio</a>` : '';
         const ownerPanel = manageNow ? html`<details class="ovv-panel ovv-owner" id="manage" data-ovv-draft-scope="${draftScope(req, 'upload', row.id)}"${req.query.edit === '1' ? raw(' open') : ''}><summary><h2 id="h-owner"><i class="ovg-fill" data-ov-icon="pencil" aria-hidden="true"></i> Edit this video</h2><span class="ovv-fine">Title, description, who can see it</span></summary>
 <form class="ovv-owner-form" method="post" action="/u/${row.id}/manage"><input type="hidden" name="aud_rev" value="${audRevNow}">
@@ -758,6 +786,8 @@ ${cutsOn && ownNow ? cutPanel(row, cuts, cutBusy, reel) : ''}
 </details>` : '';
         const moment = listedNow ? momentAt(chapterList, req.query.t, lines) : null;
         return page(req, res, {
+            // The uploader's AI training switch (server/ai-training.js): their row's owner, user:usr_….
+            people: [ownerSubject(row.owner)],
             index: listedNow, noindex: !listedNow,
             ...(listedNow ? {} : { cache: cache.htmlHeaders({ private: true }) }),
             title: moment ? `${moment.title} — ${row.title}` : row.title,
@@ -788,7 +818,7 @@ ${titleLine('Upload', row.title, ownerBar)}
 ${momentStrip(moment)}
 <div class="ovv-head-row">
 ${channel ? html`<div class="ovv-byline"><a class="ovv-avatar" href="/@${channel}" aria-hidden="true" tabindex="-1">${channel.slice(0, 1).toUpperCase()}${/^[A-Za-z0-9_]{1,32}$/.test(channel) ? html`<img src="${ctx.config.networkUrl}/avatar/${channel}" alt="" loading="lazy">` : ''}</a><div class="ovv-byline-text"><span class="ovv-channel-identity" title="@${channel}"><a class="ovv-channel-name" href="/@${channel}"${markAttr({ username: channel })}>@${channel}</a></span><span class="ovv-meta">${channelCount > 48 ? '48+ videos' : `${channelCount} ${channelCount === 1 ? 'video' : 'videos'}`}<span data-ovv-followers="${channel}" hidden></span></span></div>${own ? '' : html`<a class="ovv-btn ovv-follow" href="${livePublic}/@${channel}" data-ovv-follow="${channel}" title="Follow @${channel}"><i class="ovg-fill" data-ov-icon="plus" aria-hidden="true"></i> <span class="ovv-follow-w">Follow</span></a>`}</div>` : ''}
-${ready ? html`<div class="ovv-actions-shell"><div class="ovv-actions">${likes ? likeButton(likes, 'upload', row.seq) : ''}${saveForm}${raw(shareButton({ cls: 'ovv-btn', url: `${ctx.config.video.url}${watchPath}`, title: row.title, text: about, image: thumb || '', timeFrom: vod ? '.ovv-player' : null, kind: 'video', id: row.id }))}${dlMenu}${clipForm}${bestClipForm}${watchMore({ path: watchPath, kind: 'video', items: [], extras: html`${vod && freshRow ? partyLink(watchPath, row.title, vod, { ...freshRow, visibility: visNow }) : ''}${raw(askAgent({ text: `About the video “${row.title}” on OpenVibe.Video (${ctx.config.video.url}${watchPath}): ` }))}` })}</div></div>` : ''}
+${ready ? html`<div class="ovv-actions-shell"><div class="ovv-actions">${likes ? likeButton(likes, 'upload', row.seq) : ''}${saveForm}${raw(shareButton({ cls: 'ovv-btn', url: `${ctx.config.video.url}${watchPath}`, title: row.title, text: about, image: thumb || '', timeFrom: vod ? '.ovv-player' : null, kind: 'video', id: row.id }))}${dlNow}${clipForm}${bestClipForm}${watchMore({ path: watchPath, kind: 'video', items: [], download: Boolean(dlNow), extras: html`${vod && freshRow ? partyLink(watchPath, row.title, vod, { ...freshRow, visibility: visNow }) : ''}${raw(askAgent({ text: `About the video “${row.title}” on OpenVibe.Video (${ctx.config.video.url}${watchPath}): ` }))}` })}</div></div>` : ''}
 </div>
 </div>
 </div>

@@ -10,6 +10,7 @@
  *   POST   /files                                 person   start an upload: { name, size, content_type, folder_id, audience? }
  *   GET    /share-defaults/download               person   audience for new uploads
  *   PUT    /share-defaults/download               person   { audience, apply? }
+ *   GET    /files/duplicate?sha256=               person   your own live file with these bytes, if any
  *   GET    /files/:id                             person   one of your files
  *   PATCH  /files/:id                             person   { name?, folder_id? (null = the top) }
  *   DELETE /files/:id                             person   put it in the bin (or ?forever=1: delete a binned file now)
@@ -267,6 +268,17 @@ function createApi(ctx) {
             upload: out.upload,
             note: 'Send each part of `missing` (they are part_size bytes, the last one less) with PUT /api/v1/uploads/:id/parts/:n, then POST /api/v1/uploads/:id/complete.',
         });
+    });
+
+    // Before /files/:id. The same bytes again: the person's own live file that holds them, so an uploader can offer
+    // Open it, Use that one or Upload again. Only the owner's file is ever named; its audience and shares are not
+    // part of the answer, and a failed lookup is an error, never "no duplicate".
+    r.get('/files/duplicate', person, limits.reads('media-hub.file.read'), async (req, res) => {
+        const sha = String(req.query.sha256 || '');
+        if (!/^[A-Fa-f0-9]{64}$/.test(sha)) return problem(req, res, 422, 'file.hash_invalid', 'Send sha256: the SHA-256 of the file, as 64 hex characters.');
+        const row = await drive.ownFileBySha(personOf(req), sha);
+        if (!row) return res.json({ duplicate: false });
+        return res.json({ duplicate: true, file: wireFile(row), links: { page: `/files/${row.id}` } });
     });
 
     r.get('/files/:id', person, limits.reads('media-hub.file.read'), async (req, res) => {

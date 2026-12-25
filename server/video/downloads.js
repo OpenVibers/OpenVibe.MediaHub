@@ -329,7 +329,7 @@ function downloadMenu({ kind, id, item, has }) {
         const ext = videoExt(item);
         rows.push(row({ icon: 'film', label: 'Video', about: [kind === 'clip' ? 'The clip' : kind === 'upload' ? 'The uploaded video' : 'The whole recording', size].filter(Boolean).join(' · '), links: [{ href: `${at}/video`, ext, main: true }] }));
     }
-    if (has.transcript) rows.push(row({ icon: 'cc', label: 'Transcript', about: `${has.transcript} lines, written by AI`, links: [
+    if (has.transcript) rows.push(row({ icon: 'cc', label: 'Transcript', about: `${has.transcript} ${has.transcript === 1 ? 'line' : 'lines'}, written by AI`, links: [
         { href: `${at}/transcript.txt`, ext: 'txt', purpose: 'to read' },
         { href: `${at}/transcript.srt`, ext: 'srt', purpose: 'for editors' },
         { href: `${at}/transcript.vtt`, ext: 'vtt', purpose: 'for web players' },

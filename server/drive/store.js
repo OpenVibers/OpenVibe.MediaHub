@@ -81,6 +81,14 @@ function searchFiles(s, owner, words, { limit = 100 } = {}) {
     return s.db.many(`SELECT * FROM ${FILES} WHERE owner = $1 AND deleted_at IS NULL AND binned_at IS NULL AND name ILIKE $2 ORDER BY id DESC LIMIT $3`, [owner, like, limit]);
 }
 
+/**
+ * This person's newest live file with exactly these bytes (Media's sha256), or null. Only the owner's own rows: a
+ * file of somebody else's, one in the bin or one deleted never answers. A row without a sha256 never matches.
+ */
+const ownedBySha = (s, owner, sha) => s.db.maybe(
+    `SELECT * FROM ${FILES} WHERE owner = $1 AND sha256 = $2 AND deleted_at IS NULL AND binned_at IS NULL ORDER BY id DESC LIMIT 1`,
+    [owner, sha]);
+
 // ── Folders ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
 async function insertFolder(s, row) {
@@ -227,7 +235,7 @@ const dropExpiredDone = (s, owner, now) => s.db.exec(`DELETE FROM ${UPLOADS} WHE
 
 module.exports = {
     insertFile, getFile, listFiles, storedBytes, liveFileCount, softDeleteFile, binFile, restoreFile, updateFile,
-    listBinned, countBinned, dueBinned, renameFile, moveFile, searchFiles,
+    listBinned, countBinned, dueBinned, renameFile, moveFile, searchFiles, ownedBySha,
     insertFolder, getFolder, listFolders, countFolders, deleteFolder, renameFolder, folderInUse,
     insertShare, getShare, listShares, countLiveShares, revokeShare, suspendShare, restoreShare, countDownload,
     deleteSharesForFile, deleteSharesForFolder,

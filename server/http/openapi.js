@@ -85,6 +85,29 @@ route('put', '/share-defaults/{kind}', {
     } }), ...errors([401, 403, 422, 429]) },
 });
 
+// ── Streaming capabilities ─────────────────────────────────────────────────────────────────────
+const CAPABILITIES = {
+    type: 'object', required: ['service', 'ingest', 'egress', 'transcode'],
+    properties: {
+        service: str(), ingest: arrayOf({ type: 'object' }),
+        egress: arrayOf({ type: 'object', properties: { tech: str(), latency_class: str(), enabled: { type: 'boolean' } } }),
+        transcode: { type: 'object', properties: { allowed: { type: 'boolean' }, targets: arrayOf(str()) } },
+    },
+};
+route('get', '/streaming/capabilities', {
+    operationId: 'getStreamingCapabilities', summary: 'Public streaming capabilities of the OpenVibe.Video host', tags: ['streaming'], security: ANONYMOUS,
+    description: 'Anonymous contract-validated streaming.capabilities@1 metadata for the video host, with open CORS and a 60 second public cache; 503 no-store when the contract registry is unavailable.',
+    responses: { 200: json('The streaming capabilities document', CAPABILITIES), 503: json('The contract registry is unavailable', { type: 'object', properties: { error: str() } }) },
+});
+route('head', '/streaming/capabilities', {
+    operationId: 'headStreamingCapabilities', summary: 'Headers for the public streaming capabilities document', tags: ['streaming'], security: ANONYMOUS,
+    responses: { 200: { description: 'The same headers as GET, without a body' }, 503: { description: 'The contract registry is unavailable' } },
+});
+route('options', '/streaming/capabilities', {
+    operationId: 'optionsStreamingCapabilities', summary: 'CORS preflight for the public streaming capabilities document', tags: ['streaming'], security: ANONYMOUS,
+    responses: { 204: { description: 'An allowed GET/HEAD preflight' }, 403: { description: 'An unsupported method or header' } },
+});
+
 // ── Files ──────────────────────────────────────────────────────────────────────────────────────
 route('get', '/files', {
     operationId: 'listFiles', summary: 'One folder of your drive (or the root), or a search of every folder', tags: ['files'], security: PERSON,
@@ -102,6 +125,14 @@ route('post', '/files', {
         audience: str({ enum: ['public', 'link', 'people', 'private'], description: 'Overrides the saved default for this upload. A sync key can use Only me only.' }),
     } }),
     responses: { 201: json('The upload session and what is still missing', { type: 'object', properties: { upload: { type: 'object' }, note: str() } }), ...errors() },
+});
+route('get', '/files/duplicate', {
+    operationId: 'findDuplicateFile', summary: 'Your own file with the same bytes, if you have one', tags: ['files'], security: PERSON,
+    description: 'Ask before uploading: send the SHA-256 of the file. The answer names only your own live file (newest first), never a file of somebody else\'s, one in the bin or one deleted, and says nothing about who it is shared with. A sync key may ask for its owner. Uploading again is always allowed.',
+    parameters: [query('sha256', str({ pattern: '^[A-Fa-f0-9]{64}$' }), 'The SHA-256 of the file, 64 hex characters')],
+    responses: { 200: json('Whether you already have it, and which file', { type: 'object', properties: {
+        duplicate: { type: 'boolean' }, file: ref('File'), links: { type: 'object', properties: { page: str() } },
+    } }), ...errors([401, 403, 422, 429]) },
 });
 route('get', '/files/{id}', {
     operationId: 'getFile', summary: 'One of your files and its share links', tags: ['files'], security: PERSON,
@@ -270,7 +301,7 @@ function openapi({ servers = DEFAULT_SERVERS } = {}) {
             contact: { name: 'OpenVibers', url: 'https://github.com/OpenVibers/OpenVibe.MediaHub', email: 'contact@openvibe.network' },
         },
         servers: servers.map((url) => ({ url })),
-        tags: ['liveness', 'files', 'folders', 'shares', 'usage', 'uploads', 'drops'].map((name) => ({ name })),
+        tags: ['liveness', 'files', 'folders', 'shares', 'usage', 'uploads', 'drops', 'streaming'].map((name) => ({ name })),
         components: {
             securitySchemes: {
                 bearer: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT', description: 'A person\'s Network user token; a sync key (Bearer ovdl_…) acts for its owner on the drive API only' },

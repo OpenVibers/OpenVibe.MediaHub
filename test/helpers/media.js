@@ -39,6 +39,8 @@ async function startMedia({ maxSingle = 256 * 1024 * 1024 } = {}) {
     const requests = [];
     const deleted = [];
     const vods = new Map();        // OpenVibe.Video uploads: id → { id, title, visibility, user_id, bytes, types, status }
+    const clipCaptions = new Map(); // "clipId|lang" → WebVTT text (seeded by tests)
+    const clipCaptionRevs = new Map(); // "clipId|lang" → the clip stamp the track was generated against (x-ov-caption-rev)
     const captions = new Map();    // "v6026|es" → WebVTT text (seeded by tests)
     const vodCaptions = new Map(); // "vodId|lang" → WebVTT text (seeded by tests)
     const deletedVods = [];
@@ -114,6 +116,17 @@ async function startMedia({ maxSingle = 256 * 1024 * 1024 } = {}) {
                 if (hit.visibility !== 'public' && !isViewer) return problem(res, 404, 'media.not_found', 'No captions in that language');
                 res.writeHead(200, { 'Content-Type': 'text/vtt; charset=utf-8' });
                 return res.end(hit.text);
+            }
+            // The #692 reader's upstream: seeded clip tracks with a generation-stamp header.
+            if (capMatch[1] === 'c') {
+                const text = clipCaptions.get(`${capMatch[2]}|${lang}`);
+                if (text) {
+                    // No default stamp: a track carries x-ov-caption-rev only when a test seeds
+                    // the clip stamp it was generated against (Media sends none for unstamped).
+                    const rev = clipCaptionRevs.get(`${capMatch[2]}|${lang}`);
+                    res.writeHead(200, { 'Content-Type': 'text/vtt; charset=utf-8', ...(rev ? { 'x-ov-caption-rev': rev } : {}) });
+                    return res.end(text);
+                }
             }
             // The M35 proxy's VOD tracks (seedVodCaptions) share this one handler.
             const text = capMatch[1] === 'v' ? vodCaptions.get(`${capMatch[2]}|${lang}`) : null;
@@ -419,6 +432,8 @@ async function startMedia({ maxSingle = 256 * 1024 * 1024 } = {}) {
         url, objects, sessions, requests, deleted, state, vods, deletedVods, vodState,
         bytesOf: (id) => (objects.get(id) && objects.get(id).bytes) || null,
         objectOf: (id) => objects.get(id) || null,
+        seedClipCaptions: (id, lang, text) => clipCaptions.set(`${id}|${lang}`, text),
+        seedClipCaptionRev: (id, lang, rev) => { if (rev == null) clipCaptionRevs.delete(`${id}|${lang}`); else clipCaptionRevs.set(`${id}|${lang}`, rev); },
         seedCaptions: (kind, id, lang, text, visibility = 'public') => captions.set(`${kind}${id}|${lang}`, { text, visibility }),
         setDown: (v) => { state.down = v; },
         setTokenRejects: (v) => { state.tokenRejects = v; },

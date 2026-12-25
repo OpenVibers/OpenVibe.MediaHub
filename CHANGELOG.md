@@ -4,11 +4,16 @@ What changed in OpenVibe.MediaHub, newest first. Each site also publishes its pa
 
 ## Unreleased
 
+- A video's picture that does not load (a 404, Media down) shows its kind's icon, not an empty box with Chrome's
+  broken-picture mark (plan 83 PLATFORM-04, as Surf #367 did for /watch). The icon is drawn in the page under the
+  picture, with no script, on openvibe.video's card grids, a playlist's rows and Your videos. Test:
+  `test/video-thumb-fallback.test.js`.
+
 - Drive uploads from the page send their parts again, and a failed one can be tried again without a second copy
   (2026-12-23, plan 154). The start answer said `missing: []`, which Shared's transfer engine (used since 12-12) reads
   as "every part arrived": it sent no part and the complete was refused. The answer now lists every part. A finished
   upload keeps its session row until it expires, so a complete sent again after a lost answer answers the same file
-  (200); one complete runs at a time (`finishing_at`, migration 0048), and a Media failure frees it for the next try.
+  (200); one complete runs at a time (`finishing_at`, migration 0049), and a Media failure frees it for the next try.
   The tray's failed row has Try again, which continues the same upload and never reads a failed check as "start
   again". Test: `test/drive-upload-retry.test.js`.
 
@@ -17,6 +22,19 @@ What changed in OpenVibe.MediaHub, newest first. Each site also publishes its pa
   unsent ("my picture" for its uploader). Only the name, type and size go in: no link, description, alt text,
   uploader or date. A picture hidden by reports or taken down has no chip. On a phone the chip takes its own row under
   Like and Share. Test: `test/pics-ask.test.js`.
+
+- OpenVibe.Pics says no to AI training for a person who turned it off (2026-12-24, behind
+  `MEDIAHUB_PICS_AI_TRAINING_SIGNALS`, off). Their picture's page, its Markdown copy, their albums and the picture's
+  files send `noai, noimageai`; the page stays `index, follow`. Grant: `media-hub` `network.ai_training.read`. Test:
+  `test/pics-ai-training.test.js`.
+
+- The drive can tell you that you already have a file (2026-12-23, plan 154: an uploader's duplicate offers the
+  person's real file, with Open it, Use that one and Upload again). `GET /api/v1/files/duplicate?sha256=` answers
+  the caller's own newest live file with those bytes, or `duplicate: false`. It never names another person's file
+  (shared with everyone or not), one in the bin, one deleted, or a file stored before Media gave a sha256, and the
+  answer carries no audience or share. A bad digest is 422 `file.hash_invalid`; a failed lookup is an error, never
+  "no duplicate". A sync key may ask for its owner. Nothing is refused: uploading again stays allowed. The upload
+  tray will use it next. No migration. Test: `test/drive-duplicate.test.js`.
 
 - Ask your agent on every file page (2026-12-22, plan 122). The owner's file page had the chip; the page a visitor
   sees for a file shared with them, a one-file share link and a drop's page (/d/<slug>, uploaded without an account; none
