@@ -130,6 +130,14 @@ function folderTile(f, { count = null } = {}) {
 </div></details></li>`;
 }
 
+/** A counted file's place for its views beside the time, drawn by openvibe-shared's ov-views.js (the eye and the number):
+ *  with Media's number when the server has it (no request), else it asks Media itself, and says nothing, never a 0,
+ *  when Media cannot say. */
+const viewCount = (row) => {
+    const n = row.views != null && Number.isFinite(Number(row.views)) ? Number(row.views) : null;
+    return html`<span data-ov-view-count${n == null ? '' : html` data-ov-views="${n}"`}></span>`;
+};
+
 /** A file card (the grid) that is also a row (the list): the same markup, laid out by the view. */
 function fileCard(row, { where = null, bin = false, trackViews = false } = {}) {
     // In the bin the card is not a link to a file page: the file is out of the drive until it is restored.
@@ -153,7 +161,7 @@ ${thumb(row, { big: true })}
     return html`<li class="dr-file" data-name="${String(row.name).toLowerCase()}" data-time="${row.created_at || ''}" data-size="${Number(row.size) || 0}" data-kind="${kindOf(row)}"${trackViews && row.object_id ? html` data-ov-view="media:object:${row.object_id}"` : ''}>
 <a class="dr-file-open" href="/files/${row.id}">${thumb(row, { big: true })}
 <span class="dr-file-text"><span class="dr-name">${row.name}</span>
-<span class="dr-meta"><span>${rules.formatBytes(row.size)}</span><span>${when(row.created_at)}</span>${where ? html`<span class="dr-where">${icon('folder')}${where}</span>` : ''}</span></span></a>
+<span class="dr-meta"><span>${rules.formatBytes(row.size)}</span><span>${when(row.created_at)}</span>${trackViews && row.object_id ? viewCount(row) : ''}${where ? html`<span class="dr-where">${icon('folder')}${where}</span>` : ''}</span></span></a>
 <details class="dr-more"><summary aria-label="More for ${row.name}">${icon('more')}</summary>
 <div class="dr-menu">
 <a href="/files/${row.id}/download">${icon('download')}Download</a>

@@ -4,6 +4,14 @@ What changed in OpenVibe.MediaHub, newest first. Each site also publishes its pa
 
 ## Unreleased
 
+- My files says how many times a file shared with Everyone was seen, beside its time (the owner, 12-25: "views on
+  everything"). The card already counted its impressions under Media's ref for the file (`media:object:<object_id>`,
+  the same as its page and the Network feed); it now carries openvibe-shared's count place too (4.531.0), with Media's
+  number written on it by the server. Private and link-only files carry neither, a Media that cannot answer shows no
+  number (never a 0), and a share taken back while Media answered leaves the card with neither. In the grid the ⋮
+  moves up beside the name so the size, the time and the views stay on one line at 390 and 1280 px. Test:
+  `test/drive-view-counts.test.js`.
+
 - A video's picture that does not load (a 404, Media down) shows its kind's icon, not an empty box with Chrome's
   broken-picture mark (plan 83 PLATFORM-04, as Surf #367 did for /watch). The icon is drawn in the page under the
   picture, with no script, on openvibe.video's card grids, a playlist's rows and Your videos. Test:

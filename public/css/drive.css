@@ -141,9 +141,15 @@
 .dr-file .dr-name { font-weight: 600; font-size: 14.5px; line-height: 1.35; color: var(--dr-text); white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
 .dr-meta { display: flex; flex-wrap: wrap; gap: 0 8px; font-size: 12.5px; color: var(--dr-muted); }
 .dr-meta > * + *::before { content: "·"; margin-right: 8px; }
+/* A public file's views (openvibe-shared draws the eye and the number): no dot, the eye marks it; empty, it takes no room. */
+.dr-meta > [data-ov-view-count]:empty { display: none; }
+.dr-meta > .ov-view-count::before { content: none; }
 .dr-where { display: inline-flex; align-items: center; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
 .dr-where .dr-i { width: 13px; height: 13px; }
-.dr-file > .dr-more { position: absolute; right: 6px; bottom: 9px; }
+/* The ⋮ stands beside the name (a margin in % is of the card's width: 75% is the 4:3 picture's height), so the size, the
+   time and the views have the card's whole width on one line. */
+.dr-file > .dr-more { position: absolute; right: 6px; top: 0; margin-top: calc(75% - 2px); }
+.dr-file .dr-meta { margin-right: -32px; }
 
 /* A thing's menu: Download, Share, Move, Rename, Delete. */
 .dr-more { position: relative; }
@@ -179,6 +185,7 @@
 .dr:has(.dr-view input[value="list"]:checked) .dr-file .dr-name { -webkit-line-clamp: 1; line-clamp: 1; }
 .dr:has(.dr-view input[value="list"]:checked) .dr-file-text { flex: 1; padding: 0; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 18px; }
 .dr:has(.dr-view input[value="list"]:checked) .dr-file > .dr-more { top: 50%; bottom: auto; margin-top: -17px; }
+.dr:has(.dr-view input[value="list"]:checked) .dr-file .dr-meta { margin-right: 0; }
 
 .dr-empty { display: grid; justify-items: center; gap: 6px; padding: 64px 20px; border: 2px dashed color-mix(in srgb, var(--dr-text) 16%, transparent); border-radius: 20px; text-align: center; color: var(--dr-muted); cursor: pointer; transition: border-color .15s, background .15s; }
 .dr-empty:hover { border-color: color-mix(in srgb, var(--dr-acc) 60%, transparent); background: color-mix(in srgb, var(--dr-acc) 5%, transparent); }
