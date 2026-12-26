@@ -59,6 +59,11 @@ const TABLES = [
     { table: 'video_upload_reports', subject: 'reporter', value: AS_REQUESTER, file: 'video_upload_reports.json' },
     // The AI cuts a person asked for (migrations/0015_video_cuts.sql); the edited copies are uploads of their own.
     { table: 'video_cuts', subject: 'owner', value: AS_REQUESTER, file: 'video_cuts.json' },
+    // The chapters a person saved in a watch page's editor (migrations/0040 for recordings, 0045 for uploads), named by
+    // updated_by: the owner's own, or staff's edit of someone else's. Erased with the person who saved them (the video
+    // falls back to its automatic chapters). The upload rows go before video_uploads, whose deletion cascades to them.
+    { table: 'video_chapters', subject: 'updated_by', value: AS_REQUESTER, file: 'video_chapters.json' },
+    { table: 'video_upload_chapters', subject: 'updated_by', value: AS_REQUESTER, file: 'video_upload_chapters.json' },
     { table: 'video_uploads', subject: 'owner', value: AS_REQUESTER, file: 'videos.json' },
     // Sync keys (migrations/0011_sync_keys.sql): their names and dates, never the key's hash.
     { table: 'mh_sync_keys', subject: 'owner', value: AS_REQUESTER, file: 'sync_keys.json', columns: ['id', 'name', 'prefix', 'created_at', 'last_used_at', 'revoked_at'] },
@@ -90,7 +95,7 @@ function createAccount({ db, config, media, log = console, onMediaVodReady = nul
         db,
         service: 'media-hub',
         tables: TABLES,
-        note: 'OpenVibe.MediaHub: your files, folders, share links, the reports you filed, your upload counts, playlists and video likes, your OpenVibe.Pics pictures and albums, and the videos you uploaded to OpenVibe.Video. The bytes of your files, pictures and videos live in OpenVibe.Media.',
+        note: 'OpenVibe.MediaHub: your files, folders, share links, the reports you filed, your upload counts, playlists and video likes, your OpenVibe.Pics pictures and albums, the videos you uploaded to OpenVibe.Video and the chapters you saved on videos. The bytes of your files, pictures and videos live in OpenVibe.Media.',
         extraExport: async (db, subject) => {
             const rows = await db.many(
                 `SELECT i.playlist_id, i.kind, i.item_id, i.position, i.added_at
