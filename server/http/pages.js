@@ -356,6 +356,16 @@ ${folder ? html`<input type="hidden" name="folder" value="${folder.id}">` : ''}
         return await isPublic();
     }
 
+    // My files: the public number of each counted file, written on its card (Media's one store, no request in the
+    // browser, no jump). A share taken back while Media answered leaves that card with neither the ref nor the number.
+    async function listedFileViews(rows) {
+        const first = await publicFileViews(rows);
+        if (!first.size) return first;
+        // One read of Media at most (its batch is 50): later cards are filled by ov-views.js in the browser.
+        await mediaViews.decorate(rows.filter((row) => first.get(row.id) === row.object_id).slice(0, 50), null);
+        return publicFileViews(rows);
+    }
+
     const fileViewCount = (row) => html`<span${row.views_real ? html` data-ov-view-count data-ov-views="${row.views}" data-ov-views-real='${JSON.stringify(row.views_real)}'` : ''}>${row.views} ${row.views === 1 ? 'view' : 'views'}</span>`;
 
     r.get('/files', mustSignIn('/files'), async (req, res) => {
@@ -397,7 +407,7 @@ ${folder ? html`<input type="hidden" name="folder" value="${folder.id}">` : ''}
         const applyAll = usage.files > 0 ? html`<label><input type="checkbox" name="apply" value="1"> Apply to all my existing files</label>` : '';
         const title = q ? `“${q}”` : folder ? folder.name : 'My files';
         const empty = !files.length && !folders.length;
-        const publicViewFiles = await publicFileViews(ownFiles);
+        const publicViewFiles = await listedFileViews(ownFiles);
         const keep = (extra) => html`${folder ? html`<input type="hidden" name="folder" value="${folder.id}">` : ''}${extra || ''}`;
         return page(req, res, {
             title: q ? `Search: ${q} · Your files` : folder ? `${folder.name} · Your files` : 'Your files',
