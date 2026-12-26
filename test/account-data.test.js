@@ -52,6 +52,13 @@ const DELETION = 'del_01JABCDEFGHJKMNPQRSTVWXYZ0';
     // And kim files one against sam's file, so each has a report of their own in the export.
     const samSlug = (await share(t, sam, { file_id: sams.id, hours: 24 })).json().share.slug;
     await t.get(`/s/${samSlug}/report`, { as: kim, form: { reason: 'other', note: 'kim says' }, headers: SAME });
+    // Chapters saved in a watch page's editor name the person in updated_by: kim's on a recording, and kim's edit (as
+    // staff) of sam's upload; sam's own chapters on another recording are his.
+    const chapters = JSON.stringify([{ start: 0, title: 'Intro' }]);
+    await t.ctx.s.db.exec('INSERT INTO video_chapters (vod_id, chapters, updated_by, updated_at) VALUES ($1, $2, $3, $4), ($5, $2, $6, $4)', [102, chapters, `user:${kim.subject}`, '2026-11-09T00:00:00Z', 103, `user:${sam.subject}`]);
+    await t.ctx.s.db.exec(`INSERT INTO video_uploads (id, owner, title, visibility, content_type, size_bytes, part_size, parts_expected, status, state, created_at, updated_at)
+        VALUES ('vup_01J0000000000000000000000S', $1, 'Sam walks', 'private', 'video/mp4', 9, 9, 1, 'ready', 'active', $2, $2)`, [`user:${sam.subject}`, '2026-11-09T00:00:00Z']);
+    await t.ctx.s.db.exec('INSERT INTO video_upload_chapters (upload_id, chapters, updated_by, updated_at) VALUES ($1, $2, $3, $4)', ['vup_01J0000000000000000000000S', chapters, `user:${kim.subject}`, '2026-11-09T00:00:00Z']);
 
     const deliver = (event) => {
         const body = Buffer.from(JSON.stringify({ event }));
@@ -87,12 +94,14 @@ const DELETION = 'del_01JABCDEFGHJKMNPQRSTVWXYZ0';
         assert.ok(files, 'a files.json part');
         assert.strictEqual(files.content.length, 1);
         assert.strictEqual(files.content[0].id, file.id);
-        assert.deepStrictEqual(part.files.map((f) => f.name).sort(), ['content-share-defaults.json', 'files.json', 'radio_tracks.json', 'reports.json', 'share-defaults.json', 'shares.json', 'uniform-sharing.json', 'usage.json', 'video_likes.json'], 'and the rest of the person\'s own data');
+        assert.deepStrictEqual(part.files.map((f) => f.name).sort(), ['content-share-defaults.json', 'files.json', 'radio_tracks.json', 'reports.json', 'share-defaults.json', 'shares.json', 'uniform-sharing.json', 'usage.json', 'video_chapters.json', 'video_likes.json', 'video_upload_chapters.json'], 'and the rest of the person\'s own data');
         assert.strictEqual(part.files.find((f) => f.name === 'share-defaults.json').content[0].audience, 'private');
         assert.strictEqual(part.files.find((f) => f.name === 'content-share-defaults.json').content[0].audience, 'people');
         assert.ok(part.files.find((f) => f.name === 'uniform-sharing.json').content.owned.some((s) => s.kind === 'download' && s.resource_id === file.id));
         assert.deepStrictEqual(part.files.find((f) => f.name === 'radio_tracks.json').content.map((track) => track.id), ['radio_kim'], 'a person can export their radio publications');
         assert.deepStrictEqual(part.files.find((f) => f.name === 'video_likes.json').content.map((like) => like.item_id), [101], 'a person can export their likes');
+        assert.deepStrictEqual(part.files.find((f) => f.name === 'video_chapters.json').content.map((row) => row.vod_id), [102], 'the chapters kim saved on a recording, not sam\'s');
+        assert.deepStrictEqual(part.files.find((f) => f.name === 'video_upload_chapters.json').content.map((row) => row.upload_id), ['vup_01J0000000000000000000000S'], 'and the chapters kim saved on an upload');
         assert.ok(part.files.find((f) => f.name === 'shares.json').content.some((s) => s.slug === slug));
         assert.strictEqual(part.files.find((f) => f.name === 'reports.json').content.length, 1, 'the report kim filed');
         assert.ok(!JSON.stringify(part).includes(sams.id), 'nothing of sam\'s');
@@ -123,6 +132,12 @@ const DELETION = 'del_01JABCDEFGHJKMNPQRSTVWXYZ0';
         assert.strictEqual(confirmation.erased.video_likes, 1, 'likes are erased with the account');
         assert.strictEqual(Number(await t.ctx.s.db.value('SELECT COUNT(*) FROM mh_radio_tracks WHERE owner = $1', [`user:${sam.subject}`])), 1, 'another person\'s radio publication remains');
         assert.strictEqual(Number(await t.ctx.s.db.value('SELECT COUNT(*) FROM video_likes WHERE owner = $1', [`user:${sam.subject}`])), 1, 'another person\'s like remains');
+        assert.strictEqual(confirmation.erased.video_chapters, 1, 'the chapters kim saved on a recording are erased');
+        assert.strictEqual(confirmation.erased.video_upload_chapters, 1, 'and those kim saved on sam\'s upload');
+        assert.strictEqual(Number(await t.ctx.s.db.value('SELECT COUNT(*) FROM video_chapters WHERE updated_by = $1', [`user:${kim.subject}`])), 0, 'no recording\'s chapters name kim');
+        assert.strictEqual(Number(await t.ctx.s.db.value('SELECT COUNT(*) FROM video_upload_chapters WHERE updated_by = $1', [`user:${kim.subject}`])), 0, 'no upload\'s chapters name kim');
+        assert.strictEqual(Number(await t.ctx.s.db.value('SELECT COUNT(*) FROM video_chapters WHERE updated_by = $1', [`user:${sam.subject}`])), 1, 'sam\'s own chapters remain');
+        assert.strictEqual(Number(await t.ctx.s.db.value("SELECT COUNT(*) FROM video_uploads WHERE id = 'vup_01J0000000000000000000000S'")), 1, 'and so does sam\'s upload');
 
         // Sam's drive is untouched.
         assert.strictEqual((await t.get(`/api/v1/files/${sams.id}`, { as: sam })).status, 200);
