@@ -1348,7 +1348,7 @@ html[data-ov-motion=off] .ovv-follow--pop { animation: none; }
 
 /* Task 110 (12-16): watch page footer, chips and compact controls reach 44 px on touch (#496, #658, #1493). */
 @media (pointer: coarse) {
-  #ov-footer a, .ovv-chips a, .ovv-dl-format, .ovv-btn--small, .ovv-search input[type=search], .ovv-channel-name { display: inline-flex; align-items: center; min-height: 44px; }
+  .ovv-chips a, .ovv-dl-format, .ovv-btn--small, .ovv-search input[type=search], .ovv-channel-name { display: inline-flex; align-items: center; min-height: 44px; }
 }
 
 /* Watch/clip timeline replaces the Shared scrubber inside the same player bar. */
