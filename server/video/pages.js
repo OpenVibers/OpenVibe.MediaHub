@@ -56,6 +56,7 @@ const { send, asset, assetVersion, SITE_NAME } = require('./layout');
 const { createLiveClient, LiveRefusedError } = require('./live-client');
 const { createChatClient } = require('./chat-client');
 const { createSearchReads, CATEGORIES, isCategory } = require('./search-reads');
+const { categoryChips } = require('./filter-chips');
 const { createMenuCardHandler } = require('./menu-card');
 const rules = require('../drive/rules');
 const labelsUi = require('../render/labels-ui');
@@ -851,8 +852,8 @@ function clipCard(c) {
 
 /** The home's list: a page of cards and the link to the next page (kit-web.js pages: loaded in place as the list ends). */
 const feedGrid = (cards, nextHref, empty) => {
-    if (!cards || !cards.length) return grid(cards, empty);
-    return html`<div class="ovv-grid" id="feed-grid">${cards}</div>${nextHref ? html`<p class="ovv-feed-next"><a class="ovv-btn" data-ovk-next="#feed-grid" href="${nextHref}" rel="next">Older videos</a></p>` : ''}`;
+    if ((!cards || !cards.length) && !nextHref) return grid(cards, empty);
+    return html`<div class="ovv-grid" id="feed-grid">${cards || []}</div>${!cards?.length ? html`<div data-ovv-feed-empty>${grid(cards, empty)}</div>` : ''}${nextHref ? html`<p class="ovv-feed-next"><a class="ovv-btn" data-ovk-next="#feed-grid" href="${nextHref}" rel="next">Older videos</a></p>` : ''}`;
 };
 
 const grid = (cards, empty = null) => {
@@ -903,7 +904,7 @@ function createVideoRoutes(ctx) {
     }
     const live = createLiveClient({ config, fetchImpl: ctx.fetchImpl || globalThis.fetch, log });
     const chat = createChatClient({ config, fetchImpl: ctx.fetchImpl || globalThis.fetch, log });
-    const shelves = createSearchReads({ config, fetchImpl: ctx.fetchImpl || globalThis.fetch, log });
+    const shelves = createSearchReads({ config, db: ctx.s.db, fetchImpl: ctx.fetchImpl || globalThis.fetch, log });
     const r = asyncRouter();
     const commentSort = (req) => req.query.sort === 'new' ? 'new' : 'top';
     const commentAfter = (req) => typeof req.query.after === 'string' && /^(?:-?\d{1,12}:)?\d{1,15}$/.test(req.query.after) ? req.query.after : null;
@@ -1985,18 +1986,84 @@ ${kind === 'vod' && showChapters ? html`<form class="ovv-owner-form" method="pos
         { q: 'Who can see my video?', a: 'You choose for each video: public videos show on your channel and in search, unlisted ones only to people who have the link, and private ones only to you.' },
         { q: 'Can I make a clip?', a: `Yes. Sign in, open a recording and cut a clip of up to ${CLIP_MAX_SECONDS} seconds. It gets its own watch page and shows on the channel.` },
     ];
+    const categoryHref = (slug, after = null) => `/?${new URLSearchParams({ category: slug, ...(after ? { after } : {}) })}`;
+    const filterOf = (query) => {
+        const requested = typeof query.category === 'string' && query.category;
+        const category = requested && isCategory(requested) ? requested : null;
+        const feedKind = category || requested ? 'all' : ['streams', 'clips', 'uploads', 'following', 'live'].includes(query.feed) ? query.feed : 'all';
+        return { category, feedKind, selected: category ? `category:${category}` : feedKind };
+    };
+    let railReading = null;
+    function readRail() {
+        if (railReading) return railReading;
+        const info = { shelf: null, live: null, pending: true };
+        info.liveRead = settle(live.liveNow({ fresh: true })).then((v) => { info.live = v; return v; });
+        // Seed the rail independently of both upstream reads. A late stored read must not replace fresh counts.
+        const stored = shelves.knownShelf().then(v => { if (!info.shelf && v) info.shelf = v; });
+        const fresh = settle(shelves.shelves()).then(v => { if (v) info.shelf = v; });
+        // A usable saved shelf plus a settled Live read can paint without waiting even 100 ms for Search.
+        const usable = Promise.race([stored.then(() => info.shelf || fresh), fresh.then(() => info.shelf || stored)]);
+        info.initial = Promise.all([usable, info.liveRead]);
+        info.localOrFresh = Promise.race([stored, fresh.then(() => info.shelf || stored)]);
+        info.done = Promise.all([fresh, info.liveRead, info.localOrFresh]).then(() => {
+            info.pending = false; return info;
+        }).finally(() => { if (railReading === info) railReading = null; });
+        railReading = info;
+        return info;
+    }
+    function homeRail(info, filter) {
+        let categories = (info.shelf && info.shelf.categories) || [];
+        // A shared/reloaded valid category can still be named while its count is unavailable; don't invent a count.
+        if (filter.category && !info.shelf && !categories.some(c => c.slug === filter.category)) categories = [...categories, { slug: filter.category, ...CATEGORIES[filter.category], count: null }];
+        const extras = [...(liveNames(info.live).length ? [{ key: 'live', label: 'Live now', icon: 'live', href: '/?feed=live' }] : []),
+            { key: 'streams', label: 'New', title: 'New recordings', icon: 'clock', href: '/?feed=streams' },
+            { key: 'clips', label: 'Clips', icon: 'film', href: '/?feed=clips' },
+            // Keep the existing Uploads selector and its address. No complete following/watched feed exists yet.
+            { key: 'uploads', label: 'Uploads', icon: 'upload', href: '/?feed=uploads' }];
+        return categoryChips({ categories, categoryHref, selected: filter.selected, extras, home: true, pending: info.pending });
+    }
+    async function readyRail(info) {
+        if (!info.pending) return info;
+        let timer;
+        try {
+            await Promise.race([info.initial, new Promise(resolve => { timer = setTimeout(resolve, 100); })]);
+            // Wait only for the local lookup if necessary, not for the remote refresh on a cold process.
+            if (!info.shelf) await info.localOrFresh;
+            return info;
+        } finally { clearTimeout(timer); }
+    }
+    r.get('/home/filter-bar', async (req, res) => {
+        const info = await readRail().done;
+        res.set('Cache-Control', 'no-store');
+        return res.type('html').send(String(homeRail(info, filterOf(req.query))));
+    });
+    async function categoryItems(pageOf) {
+        const known = await catalogIndex();
+        // A recording of a few seconds (a test, a dropped connection) is left off the shelf, as on the home page.
+        return Promise.all(pageOf.items.filter((x) => !(Number(x.duration_seconds) > 0 && Number(x.duration_seconds) < MIN_HOME_SECONDS)).map(async (x) => {
+            let it = known.get(`vod:${x.id}`);
+            if (!it) {
+                const d = await settle(live.vod(String(x.id)));
+                const v = d && d.vod;
+                if (v && v.visibility === 'public') it = { id: x.id, kind: 'vod', title: v.title, thumbnail_url: v.thumbnail_url, duration_seconds: v.duration_seconds, created_at: v.created_at, channel: { username: v.username } };
+            }
+            return it || { id: x.id, kind: 'vod', title: x.title, thumbnail_url: null, duration_seconds: x.duration_seconds, created_at: x.published_at, channel: { username: x.channel } };
+        }));
+    }
     r.get('/', async (req, res) => {
         // Every recording, clip and upload, newest first, a page at a time (the owner's shots, 12-12: the Uploads filter
         // showed nothing, its entries said 'upload' and the filter 'uploads'; "not all VODs and clips visible": ten of
         // each and no more, short streams left out). A page is HOME_PAGE cards from the three sources merged by time;
         // ?o=<recordings>.<clips>.<uploads> says how far each source has been shown, and the next link carries it on
         // (kit-web.js loads it in place as the list ends; without JavaScript it is a link).
-        const feedKind = ['streams', 'clips', 'uploads', 'following'].includes(req.query.feed) ? req.query.feed : 'all';
-        const offs = String(req.query.o || '').split('.').map((x) => Math.max(0, Math.min(100000, parseInt(x, 10) || 0)));
+        const filter = filterOf(req.query), { category, feedKind } = filter;
+        const info = readRail();
+        const categoryRead = category ? settle(shelves.category(category, typeof req.query.after === 'string' ? req.query.after : null)) : null;
+        const offs = String(typeof req.query.category === 'string' && req.query.category && !category ? '' : req.query.o || '').split('.').map((x) => Math.max(0, Math.min(100000, parseInt(x, 10) || 0)));
         const [ov, oc, ou] = [offs[0] || 0, offs[1] || 0, offs[2] || 0];
-        const wants = (k) => feedKind === 'all' || feedKind === k;
+        const wants = (k) => !category && (feedKind === 'all' || feedKind === k);
         const take = HOME_PAGE + 1;
-        const [vods, clips, uploaded] = feedKind === 'following' ? [null, null, []] : await Promise.all([
+        const [vods, clips, uploaded] = (category || ['following', 'live'].includes(feedKind)) ? [null, null, []] : await Promise.all([
             wants('streams') ? live.list('vods', { limit: take, offset: ov }).catch(() => null) : null,
             wants('clips') ? live.list('clips', { limit: take, offset: oc }).catch(() => null) : null,
             wants('uploads') ? ctx.videoUploads.latest(take, ou).catch(() => []) : [],
@@ -2019,11 +2086,20 @@ ${kind === 'vod' && showChapters ? html`<form class="ovv-owner-form" method="pos
         const shown = (key) => feedEntries.filter((e) => e.src === key).length;
         const more = merged.length > HOME_PAGE || sources.some((src) => src.rows.length === take);
         const nextHref = more ? `/?${new URLSearchParams({ ...(feedKind === 'all' ? {} : { feed: feedKind }), o: `${ov + shown('streams')}.${oc + shown('clips')}.${ou + shown('uploads')}` }).toString()}` : null;
-        const vodItems = sources[0].rows;
+        const categoryPage = categoryRead ? await categoryRead : null;
+        const categoryRows = categoryPage ? await categoryItems(categoryPage) : [];
+        if (feedKind === 'live') await info.liveRead;
+        const rail = await readyRail(info);
+        const vodItems = category ? categoryRows : sources[0].rows;
+        const filteredCards = category ? categoryRows.map(it => feedCard(it, { views: true })) : feedKind === 'live' ? liveCards(info.live) : feedEntries.map(entry => entry.src === 'uploads' ? uploadCard(entry.item) : feedCard(entry.item, { views: true }));
+        const filteredNext = category ? categoryPage?.next ? categoryHref(category, categoryPage.next) : null : feedKind === 'live' ? null : nextHref;
+        const feedTitle = category ? CATEGORIES[category].label : { all: 'For you', streams: 'New recordings', clips: 'Clips', uploads: 'Uploads', following: 'Following', live: 'Live now' }[feedKind];
+        const liveKnown = Array.isArray(info.live?.streams);
+        const empty = category ? { title: categoryPage ? 'Nothing in this category yet' : 'This category cannot be read right now', text: categoryPage ? 'Recordings of this kind appear here when a streamer goes live.' : 'Try again in a minute.', action: { href: '/', label: 'See the latest recordings', icon: 'play' } } : feedKind === 'live' ? { title: liveKnown ? 'Nobody is live right now' : 'Live streams cannot be read right now', text: liveKnown ? 'Watch the latest recordings while you wait.' : 'Try again in a minute.', action: { href: '/', label: 'See videos', icon: 'play' } } : { title: 'No videos here yet', text: 'New recordings, clips and uploads land here as they happen.', action: { href: '/upload', label: 'Upload a video', icon: 'plus' } };
         const description = 'Free video hosting on OpenVibe.Video: watch stream recordings, clips and uploads, or upload a video or record in your browser, with AI captions and chapters.';
         const listed = vodItems.slice(0, HOME_LIMIT).map((it) => ({ name: it.title || 'Stream recording', url: `${base}${it.watch_id ? `/watch?v=${it.watch_id}` : `/v/${it.id}`}` }));
         return page(req, res, {
-            index: true,
+            index: !category && feedKind === 'all', noindex: Boolean(category || feedKind !== 'all'),
             styles: ['kit.css'],
             scripts: ['js/video-home.js'],
             title: 'OpenVibe.Video: Free Video Hosting, Watch & Upload',
@@ -2047,14 +2123,12 @@ ${kind === 'vod' && showChapters ? html`<form class="ovv-owner-form" method="pos
                 seo.jsonLd.webPage({ name: 'OpenVibe.Video', url: `${base}/`, description, siteUrl: base }),
                 ...(listed.length ? [seo.jsonLd.itemList('Latest stream recordings on OpenVibe.Video', listed, { url: `${base}/` })] : []),
             ],
-            body: html`<div class="ovv-app-home">
+            body: html`<div class="ovv-app-home" data-ovv-home>
+${homeRail(rail, filter)}${!rail.shelf && rail.pending ? html`<noscript><a href="/search#categories">Browse categories</a></noscript>` : ''}
 <header class="ovv-app-head"><h1>${signedIn(req) ? 'Your video feed' : 'Watch OpenVibe recordings, catch up on streams, or upload a video to share.'}</h1>${signedIn(req) ? '' : html`<a class="ovv-feed-signin" href="/auth/login?next=%2F">Sign in</a>`}</header>
-<nav class="ovv-feed-chips" aria-label="Video feed">
-${[['all', 'All'], ['streams', 'Streams'], ['clips', 'Clips'], ['uploads', 'Uploads'], ['following', 'Following']].map(([key, label]) => html`<a href="${key === 'all' ? '/' : `/?feed=${key}`}"${feedKind === key ? html` aria-current="page"` : ''}>${label}</a>`)}
-</nav>
 <section class="ovv-continue" id="continue-watching" aria-label="Continue watching" hidden></section>
-<section class="ovv-app-feed" aria-labelledby="feed-title"><h2 id="feed-title">${{ all: 'For you', streams: 'Streams', clips: 'Clips', uploads: 'Uploads', following: 'Following' }[feedKind]}</h2>
-${feedKind === 'following' ? html`<p class="muted">No videos from the channels you follow yet. <a href="${livePublic}/channels">Browse channels</a> on OpenVibe.Live.</p>` : feedGrid(feedEntries.map((entry) => entry.src === 'uploads' ? uploadCard(entry.item) : feedCard(entry.item, { views: true })), nextHref, { title: 'No videos here yet', text: 'New recordings, clips and uploads land here as they happen.', action: { href: '/upload', label: 'Upload a video', icon: 'plus' } })}
+<section class="ovv-app-feed" data-ovv-home-feed aria-labelledby="feed-title" aria-live="polite" data-ovv-selected="${filter.selected}"><h2 id="feed-title">${feedTitle}</h2>
+${feedKind === 'following' ? html`<p class="muted">No videos from the channels you follow yet. <a href="${livePublic}/channels">Browse channels</a> on OpenVibe.Live.</p>` : feedGrid(filteredCards, filteredNext, empty)}
 </section></div>`,
         });
     });
@@ -2077,34 +2151,23 @@ ${feedKind === 'following' ? html`<p class="muted">No videos from the channels y
             }, 503);
         }
         if (!pageOf.items.length && cursor) return notFound(req, res);
-        const known = await catalogIndex();
-        // A recording of a few seconds (a test, a dropped connection) is left off the shelf, as on the home page.
-        const items = await Promise.all(pageOf.items.filter((x) => !(Number(x.duration_seconds) > 0 && Number(x.duration_seconds) < MIN_HOME_SECONDS)).map(async (x) => {
-            let it = known.get(`vod:${x.id}`);
-            if (!it) {
-                const d = await settle(live.vod(String(x.id)));
-                const v = d && d.vod;
-                if (v && v.visibility === 'public') it = { id: x.id, kind: 'vod', title: v.title, thumbnail_url: v.thumbnail_url, duration_seconds: v.duration_seconds, created_at: v.created_at, channel: { username: v.username } };
-            }
-            return it || { id: x.id, kind: 'vod', title: x.title, thumbnail_url: null, duration_seconds: x.duration_seconds, created_at: x.published_at, channel: { username: x.channel } };
-        }));
+        const items = await categoryItems(pageOf);
         const count = ((shelf && shelf.categories) || []).find((c) => c.slug === slug);
-        const others = ((shelf && shelf.categories) || []).filter((c) => c.slug !== slug);
+        const categories = (shelf && shelf.categories) || [{ slug, ...cat, count: null }];
         const title = `${cat.label} stream recordings`;
         const description = `${cat.label} stream recordings from OpenVibe.Live, newest first${count ? ` (${n(count.count)} so far)` : ''}. ${cat.blurb}`.slice(0, 160);
         return page(req, res, {
             index: !cursor && items.length >= 4, noindex: Boolean(cursor) || items.length < 4,
             title, description,
-            styles: ['kit.css'],
+            styles: ['kit.css'], scripts: ['js/video-home.js'],
             crumbs: [{ label: 'Home', href: '/' }, { label: 'Categories', href: CATEGORIES_HREF }, { label: cat.label }],
             jsonLd: [
                 seo.jsonLd.breadcrumbs([{ name: 'OpenVibe.Video', url: `${base}/` }, { name: cat.label, url: `${base}/category/${slug}` }]),
                 seo.jsonLd.itemList(title, items.map((it) => ({ name: it.title || 'Stream recording', url: `${base}${it.watch_id ? `/watch?v=${it.watch_id}` : `/v/${it.id}`}` })), { url: `${base}/category/${slug}` }),
             ],
             body: html`<header class="ovv-channel-head"><span class="ovv-avatar ovv-avatar--big" aria-hidden="true"><i class="ovg-fill" data-ov-icon="${cat.icon}"></i></span><div><h1>${cat.label}</h1><p class="ovv-meta">${cat.blurb}${count ? ` ${n(count.count)} ${count.count === 1 ? 'recording' : 'recordings'}.` : ''}</p></div></header>
-<section class="ovv-section" aria-label="${title}">${grid(items.map((it) => feedCard(it)), { title: 'Nothing in this category yet', text: 'Recordings of this kind appear here when a streamer goes live.', action: { href: '/', label: 'See the latest recordings', icon: 'play' } })}</section>
-${pageOf.next ? html`<p class="ovv-pagination"><a class="ovv-btn" href="/category/${slug}?after=${encodeURIComponent(pageOf.next)}" rel="next">Older recordings</a></p>` : ''}
-${others.length ? html`<section class="ovv-section" aria-labelledby="h-other"><h2 id="h-other">Other categories</h2><ul class="ovv-shelf" role="list">${others.map((c) => html`<li><a class="ovv-shelf-tile" href="/category/${c.slug}"><i class="ovg-fill" data-ov-icon="${c.icon}" aria-hidden="true"></i><span class="ovv-shelf-name">${c.label}</span><span class="ovv-shelf-count">${n(c.count)} ${c.count === 1 ? 'recording' : 'recordings'}</span></a></li>`)}</ul></section>` : ''}`,
+${categoryChips({ categories, selected: `category:${slug}`, categoryHref: c => `/category/${c}` })}
+<section class="ovv-section ovv-app-feed" aria-label="${title}">${feedGrid(items.map(it => feedCard(it, { views: true })), pageOf.next ? `/category/${slug}?after=${encodeURIComponent(pageOf.next)}` : null, { title: 'Nothing in this category yet', text: 'Recordings of this kind appear here when a streamer goes live.', action: { href: '/', label: 'See the latest recordings', icon: 'play' } })}</section>`,
         });
     });
 
@@ -2132,12 +2195,12 @@ ${others.length ? html`<section class="ovv-section" aria-labelledby="h-other"><h
             // The "Categories" links land here (#categories): when Search gives no counts (unreadable, or none yet), the
             // list is still every category this site knows, without counts.
             const counted = (shelf && shelf.categories) || [];
-            const categories = counted.length ? counted : Object.entries(CATEGORIES).map(([slug, c]) => ({ slug, ...c, count: null }));
+            const categories = shelf ? counted : Object.entries(CATEGORIES).map(([slug, c]) => ({ slug, ...c, count: null }));
             return page(req, res, {
-                index: true, title: 'Search OpenVibe.Video', description: 'Search stream recordings and clips from OpenVibe.Live and videos people uploaded to OpenVibe.Video.',
+                index: true, title: 'Search OpenVibe.Video', description: 'Search stream recordings and clips from OpenVibe.Live and videos people uploaded to OpenVibe.Video.', scripts: ['js/video-home.js'],
                 crumbs: [{ label: 'Home', href: '/' }, { label: 'Search' }],
                 body: html`<h1>Search videos</h1>${searchForm()}
-${categories.length ? html`<section class="ovv-section" id="categories" aria-labelledby="h-cats"><h2 id="h-cats">Or browse by category</h2><ul class="ovv-shelf" role="list">${categories.map((c) => html`<li><a class="ovv-shelf-tile" href="/category/${c.slug}"><i class="ovg-fill" data-ov-icon="${c.icon}" aria-hidden="true"></i><span class="ovv-shelf-name">${c.label}</span>${c.count == null ? '' : html`<span class="ovv-shelf-count">${n(c.count)} ${c.count === 1 ? 'recording' : 'recordings'}</span>`}</a></li>`)}</ul></section>` : ''}`,
+<section class="ovv-section" id="categories" aria-labelledby="h-cats"><h2 id="h-cats" class="sr-only">Browse by category</h2>${categoryChips({ categories, categoryHref: c => `/category/${c}` })}</section>`,
             });
         }
         const kinds = kind ? [kind] : SEARCH_KINDS.map(([k]) => k);
@@ -2156,12 +2219,12 @@ ${categories.length ? html`<section class="ovv-section" id="categories" aria-lab
         }));
         const found = sections.some((x) => x.cards.length);
         const vod = sections.find((x) => x.kind === 'vod');
-        const chips = vod && (vod.categories.length || category) ? html`<nav class="ovv-chips" aria-label="Recordings by category"><a href="${link({ type: 'vod' })}"${!category ? raw(' aria-current="true"') : ''}>All categories</a>${vod.categories.map((c) => html`<a href="${link({ type: 'vod', category: c.slug })}"${c.slug === category ? raw(' aria-current="true"') : ''}>${c.label} <span>${n(c.count)}</span></a>`)}</nav>` : '';
+        const chips = vod && (vod.categories.length || category) ? categoryChips({ categories: vod.categories, selected: category ? `category:${category}` : 'all', allHref: link({ type: 'vod' }), categoryHref: c => link({ type: 'vod', category: c }), currentValue: 'true' }) : '';
         const tabs = html`<nav class="ovv-chips" aria-label="What to search"><a href="${link({})}"${!kind ? raw(' aria-current="true"') : ''}>Everything</a>${SEARCH_KINDS.map(([k, label]) => html`<a href="${link({ type: k })}"${k === kind ? raw(' aria-current="true"') : ''}>${label}</a>`)}</nav>`;
         return page(req, res, {
-            title: `Search: ${q}`, noindex: true, styles: ['kit.css'], crumbs: [{ label: 'Home', href: '/' }, { label: 'Search', href: '/search' }, { label: q }],
-            body: html`<h1>Results for “${q}”</h1>${searchForm(q)}${tabs}
-${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv-section" aria-labelledby="h-${x.kind}"><div class="ovv-section-head"><h2 id="h-${x.kind}">${x.label}</h2>${!kind && x.next ? html`<a href="${link({ type: x.kind })}">More ${x.label.toLowerCase()}</a>` : ''}</div>${x.kind === 'vod' ? chips : ''}${grid(x.cards, { title: 'Nothing matched', text: 'No recording, clip or upload matches these words.', action: { href: '/', label: 'Browse the latest recordings', icon: 'play' } })}${kind && x.next ? html`<p class="ovv-pagination"><a class="ovv-btn" href="${link({ type: kind, category, after: x.next })}" rel="next">More results</a></p>` : ''}</section>` : ''))
+            title: `Search: ${q}`, noindex: true, styles: ['kit.css'], scripts: ['js/video-home.js'], crumbs: [{ label: 'Home', href: '/' }, { label: 'Search', href: '/search' }, { label: q }],
+            body: html`<h1>Results for “${q}”</h1>${searchForm(q)}${tabs}${chips}
+${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv-section" aria-labelledby="h-${x.kind}"><div class="ovv-section-head"><h2 id="h-${x.kind}">${x.label}</h2>${!kind && x.next ? html`<a href="${link({ type: x.kind })}">More ${x.label.toLowerCase()}</a>` : ''}</div>${grid(x.cards, { title: 'Nothing matched', text: 'No recording, clip or upload matches these words.', action: { href: '/', label: 'Browse the latest recordings', icon: 'play' } })}${kind && x.next ? html`<p class="ovv-pagination"><a class="ovv-btn" href="${link({ type: kind, category, after: x.next })}" rel="next">More results</a></p>` : ''}</section>` : ''))
         : html`<p class="muted">Nothing matched “${q}”${category ? ' in that category' : ''}. Try fewer or other words, or <a href="${CATEGORIES_HREF}">browse by category</a>.</p>`}`,
         });
     });

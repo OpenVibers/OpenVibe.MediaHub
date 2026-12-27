@@ -342,8 +342,8 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
             return getJson(`/api/content/feed?${qs.toString()}`);
         },
         /** Who is live on OpenVibe.Live right now: { streams: [...] } (public fields only), null when Live has none. */
-        liveNow() {
-            return getJson('/api/streams');
+        liveNow({ fresh = false } = {}) {
+            return getJson('/api/streams', { fresh });
         },
         /** How many public recordings and clips Live holds: { vods, clips }, each a number or null when unknown. */
         async totals() {

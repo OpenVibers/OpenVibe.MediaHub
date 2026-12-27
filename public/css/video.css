@@ -880,13 +880,38 @@ html[data-ov-motion=off] .ovv-stat:hover{transform: none}
 .ovv-app-head { display: flex; align-items: center; gap: 16px; margin: 2px 0 20px; }
 .ovv-app-head h1 { margin: 0; font-size: clamp(20px, 2.6vw, 26px); line-height: 1.2; }
 .ovv-feed-signin { display: inline-flex; align-items: center; min-height: 44px; margin-left: auto; padding: 8px 18px; border: 1px solid var(--ovv-line); border-radius: 999px; color: inherit; font-weight: 700; text-decoration: none; }
-/* Every category in sight: the chips wrap instead of scrolling off a phone's edge (Codex's UI note #110, 12-08: Following was
-   past the right edge with nothing to say so). */
-.ovv-feed-chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 28px; padding: 0 0 5px; }
-.ovv-feed-chips::-webkit-scrollbar { display: none; }
-.ovv-feed-chips a { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 9px 18px; flex: none; border: 1px solid var(--ovv-line); border-radius: 999px; background: var(--ovv-card); color: inherit; text-decoration: none; font-size: 14px; font-weight: 700; }
-.ovv-feed-chips a[aria-current="page"] { border-color: var(--accent-strong, #2563eb); background: var(--accent-strong, #2563eb); color: var(--on-accent-strong, #fff); }
-.ovv-feed-chips a:hover, .ovv-feed-signin:hover { border-color: var(--ovv-accent); }
+/* One small, scrollable filter rail on home and search; plain anchors without JavaScript. */
+.ovv-filter-bar { position: relative; min-width: 0; max-width: 100%; margin: 0 0 14px; padding: 4px 0; background: var(--bg-primary); }
+.ovv-app-home > .ovv-filter-bar { position: sticky; top: var(--ovv-filter-top, 52px); z-index: 25; }
+html.ov-nav-hidden .ovv-app-home > .ovv-filter-bar { top: 0; }
+.ovv-filter-scroll { display: flex; flex-wrap: nowrap; gap: 8px; overflow-x: auto; overflow-y: hidden; min-width: 0; padding: 2px 1px 4px; scrollbar-width: none; overscroll-behavior-x: contain; }
+.ovv-filter-scroll::-webkit-scrollbar { display: none; }
+.ovv-filter-chip { --chip-tint: var(--text-secondary, var(--ovv-dim)); flex: none; display: inline-flex; align-items: center; gap: 7px; min-height: 36px; padding: 4px 12px 4px 9px; border: 1px solid var(--ovv-line); border-radius: 10px; background: var(--ovv-card); color: var(--text-primary) !important; white-space: nowrap; text-decoration: none; font-size: 13px; font-weight: 650; transition: background-color .14s, border-color .14s, transform .14s; }
+.ovv-filter-icon { width: 21px; height: 21px; flex: none; display: grid; place-items: center; border-radius: 6px; color: var(--chip-tint); background: color-mix(in srgb, var(--chip-tint) 12%, transparent); transition: transform .2s ease; }
+.ovv-filter-chip[data-ovv-chip="category:gaming"], .ovv-filter-chip[data-ovv-chip="category:robot"] { --chip-tint: var(--info, var(--text-secondary)); }
+.ovv-filter-chip[data-ovv-chip="category:irl"], .ovv-filter-chip[data-ovv-chip="category:travel"], .ovv-filter-chip[data-ovv-chip="category:outdoors"] { --chip-tint: var(--success, var(--text-secondary)); }
+.ovv-filter-chip[data-ovv-chip="category:music"], .ovv-filter-chip[data-ovv-chip="category:building"] { --chip-tint: var(--warning, var(--text-secondary)); }
+.ovv-filter-chip[data-ovv-chip="live"] { --chip-tint: var(--danger-text, var(--danger, var(--text-secondary))); }
+.ovv-filter-chip[aria-current] { background: var(--accent-strong); border-color: var(--accent-strong); color: var(--on-accent-strong, #fff) !important; }
+.ovv-filter-chip[aria-current] .ovv-filter-icon { color: inherit; background: color-mix(in srgb, currentColor 16%, transparent); }
+.ovv-filter-chip:hover, .ovv-filter-chip:focus-visible, .ovv-feed-signin:hover { border-color: var(--ovv-accent); }
+.ovv-filter-chip:focus-visible, .ovv-filter-edge:focus-visible { outline: 2px solid var(--ovv-accent); outline-offset: -2px; }
+.ovv-filter-chip:active { transform: scale(.97); }
+@media (hover: hover) { .ovv-filter-chip:hover .ovv-filter-icon { transform: translateY(-1px); } .ovv-filter-chip[data-ovv-chip="category:gaming"]:hover .ovv-filter-icon { transform: rotate(-7deg); } .ovv-filter-chip[data-ovv-chip="category:music"]:hover .ovv-filter-icon { transform: translateY(-3px); } }
+.ovv-filter-edge { position: absolute; top: 50%; transform: translateY(-50%); z-index: 1; display: grid; place-items: center; width: 32px; height: 32px; border: 1px solid var(--ovv-line); border-radius: 50%; background: var(--bg-primary); color: var(--text-primary); cursor: pointer; }
+.ovv-filter-edge[hidden] { display: none; }
+.ovv-filter-prev { left: 0; box-shadow: 10px 0 18px 8px var(--bg-primary); }
+.ovv-filter-next { right: 0; box-shadow: -10px 0 18px 8px var(--bg-primary); }
+.ovv-filter-bar.is-dragging .ovv-filter-scroll { cursor: grabbing; user-select: none; }
+.ovv-filter-enter { animation: ovv-filter-in .18s ease-out backwards; }
+@keyframes ovv-filter-in { from { opacity: .65; } to { opacity: 1; } }
+@media (pointer: coarse), (max-width: 699px) { .ovv-filter-chip, .ovv-filter-edge { min-height: 44px; min-width: 44px; } }
+html[data-ov-motion="calm"] .ovv-filter-chip, html[data-ov-motion="calm"] .ovv-filter-icon { transition-duration: .1s; }
+html[data-ov-motion="calm"] .ovv-filter-chip:hover .ovv-filter-icon { transform: none; }
+html[data-ov-motion="calm"] .ovv-filter-enter { animation-duration: .1s; }
+html[data-ov-motion="off"] .ovv-filter-chip, html[data-ov-motion="off"] .ovv-filter-icon { transition: none; transform: none !important; }
+html[data-ov-motion="off"] .ovv-filter-enter { animation: none; }
+@media (prefers-reduced-motion: reduce) { .ovv-filter-chip, .ovv-filter-icon { transition: none; transform: none !important; } .ovv-filter-enter { animation: none; } }
 .ovv-app-feed h2, .ovv-continue h2 { margin: 0 0 14px; font-size: 19px; }
 .ovv-app-feed .ovv-grid { grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr)); gap: 26px 16px; }
 .ovv-card-body { display: flex; gap: 10px; }
@@ -1334,3 +1359,6 @@ html[data-ov-motion=off] .ovv-follow--pop { animation: none; }
    preview paints above it, without catching taps meant for the playback controls. */
 .ovv-timelinebar .ovtl-preview { z-index: 31; pointer-events: none; }
 .ovv-timelinebar.is-storyboard-covered .ovtl-thumb { background-image: none !important; }
+
+/* The filter row is the first home content, immediately below the shared bar. */
+.ovv-page:has(.ovv-app-home) { padding-top: 8px; }
