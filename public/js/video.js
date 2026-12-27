@@ -25,8 +25,10 @@
     // One safe plane for the recording's optional picture layers. The
     // Shared bar's gradient is not a control; measure the actual content
     // below its top padding, including a late-mounted timeline or wrapped row.
+    // Without the element interface there is no plane, and the chat, seek and
+    // resume wiring that follows still registers (as followShape does).
     function overlayPlane(video) {
-        const wrap = video.closest('.ovv-player-wrap');
+        const wrap = typeof video.closest === 'function' ? video.closest('.ovv-player-wrap') : null;
         if (!wrap) return null;
         const player = video.closest('.ov-player') || wrap;
         const bar = player.querySelector('.ov-player-bar');
