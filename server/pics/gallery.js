@@ -24,7 +24,7 @@ function headIcon(name) {
     return key && glyphs.path(key) ? `<span class="sc-h-ic" aria-hidden="true">${glyphs.svg(key, { size: 18 })}</span>` : '';
 }
 function options(query = {}) {
-    return { sort: ['popular', 'new', 'rising'].includes(query.sort) ? query.sort : 'popular',
+    return { by: /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(query.by || '')) ? String(query.by) : '', sort: ['popular', 'new', 'rising'].includes(query.sort) ? query.sort : 'popular',
         q: String(query.q || '').trim().slice(0, 120), tag: String(query.tag || '').trim().toLowerCase().slice(0, 32),
         offset: Math.min(10000, Math.max(0, parseInt(query.cursor, 10) || 0)), limit: Math.min(30, Math.max(1, parseInt(query.limit, 10) || 30)) };
 }
@@ -36,9 +36,10 @@ async function browse(s, query) {
         (SELECT count(*)::int FROM pics_views v WHERE v.image_id = i.id) AS views,
         (SELECT count(*)::int FROM pics_likes l WHERE l.image_id = i.id AND l.created_at > $5::timestamptz) AS recent_likes
         FROM pics_images i WHERE ${PUBLIC}
+        AND ($6 = '' OR i.owner = 'user:' || $6)
         AND ($1 = '' OR position(lower($1) in lower(i.title || ' ' || i.description || ' ' || i.tags)) > 0)
         AND ($2 = '' OR i.tags::jsonb @> jsonb_build_array($2::text))) g
-        ORDER BY ${order} LIMIT $3 OFFSET $4`, [o.q, o.tag, o.limit + 1, o.offset, new Date(s.now() - 86400000).toISOString()]);
+        ORDER BY ${order} LIMIT $3 OFFSET $4`, [o.q, o.tag, o.limit + 1, o.offset, new Date(s.now() - 86400000).toISOString(), o.by]);
     return { rows: rows.slice(0, o.limit), next: rows.length > o.limit ? String(o.offset + o.limit) : null, ...o };
 }
 /** At render, the same gallery predicate proves which exact objects still carry a public ref. */
@@ -90,10 +91,10 @@ const card = (pics, row, sort) => html`<article class="ovp-gallery-card"${row.pu
 ${tags(row).length ? html`<p class="ovp-gc-tags">${tags(row).map((t) => html`<a class="ovp-tag" href="${tagHref(t, sort)}">#${t}</a>`)}</p>` : ''}</div></article>`;
 const cards = (pics, rows, sort) => rows.map((row) => card(pics, row, sort));
 function render(pics, result) {
-    const href = (sort, cursor = '') => `/?${new URLSearchParams({ sort, q: result.q, tag: result.tag, ...(cursor ? { cursor } : {}) })}`;
+    const href = (sort, cursor = '') => `${result.by ? '/new-faces' : '/'}?${new URLSearchParams({ ...(result.by ? { by: result.by } : {}), sort, q: result.q, tag: result.tag, ...(cursor ? { cursor } : {}) })}`;
     return html`<section class="ovp-section sc-sec" aria-labelledby="sc-discover-pictures"><h2 id="sc-discover-pictures">${raw(headIcon('image'))}<span>Discover pictures</span></h2>
 <p class="sc-lede">Pictures people chose to share with everyone. An upload stays out of the gallery until its owner publishes it.</p>
-<div class="ovp-gallery-bar"><form class="ovp-gallery-search" action="/" method="get" role="search">${glyph('search', 17)}<label class="ovp-sr" for="gallery-search">Search pictures and tags</label><input id="gallery-search" name="q" value="${result.q}" type="search" maxlength="120" placeholder="Search pictures or tags">${result.sort !== 'popular' ? html`<input type="hidden" name="sort" value="${result.sort}">` : ''}${result.tag ? html`<input type="hidden" name="tag" value="${result.tag}">` : ''}<button type="submit">Search</button></form>
+<div class="ovp-gallery-bar"><form class="ovp-gallery-search" action="${result.by ? '/new-faces' : '/'}" method="get" role="search">${result.by ? html`<input type="hidden" name="by" value="${result.by}">` : ''}${glyph('search', 17)}<label class="ovp-sr" for="gallery-search">Search pictures and tags</label><input id="gallery-search" name="q" value="${result.q}" type="search" maxlength="120" placeholder="Search pictures or tags">${result.sort !== 'popular' ? html`<input type="hidden" name="sort" value="${result.sort}">` : ''}${result.tag ? html`<input type="hidden" name="tag" value="${result.tag}">` : ''}<button type="submit">Search</button></form>
 <nav class="ovp-gallery-tabs" aria-label="Gallery order">${['popular', 'new', 'rising'].map((sort) => html`<a href="${href(sort)}" ${sort === result.sort ? raw('aria-current="page"') : ''}>${sort[0].toUpperCase() + sort.slice(1)}</a>`)}</nav></div>
 ${result.tag ? html`<p class="ovp-gallery-tagged">Tagged <b>#${result.tag}</b> <a href="${href(result.sort).replace(/&?tag=[^&]*/, '')}">Clear</a></p>` : ''}
 <div class="ovp-gallery" data-gallery>${cards(pics, result.rows, result.sort)}</div>

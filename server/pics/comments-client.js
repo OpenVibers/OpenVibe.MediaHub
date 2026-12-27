@@ -14,7 +14,7 @@ const ORIGIN = 'https://openvibe.community';
 const UNAVAILABLE = 'Comments are unavailable right now';
 const ADDRESS_RE = /^[0-9A-Fa-f:.]{2,45}$/;   // only an address goes in X-Forwarded-For (the SDK refuses anything else)
 
-function createCommentsClient({ fetchImpl = globalThis.fetch } = {}) {
+function createCommentsClient({ fetchImpl = globalThis.fetch, refOf = (id) => ({ service: 'pics', type: 'picture', id: String(id) }) } = {}) {
     // One SDK client per call: the token differs per person (or is absent, signed out).
     // The person's own token rides these calls: a redirect must never carry it (or the answer) to
     // another origin, as the hand-written client enforced with redirect:'error' (D19 review).
@@ -43,7 +43,7 @@ function createCommentsClient({ fetchImpl = globalThis.fetch } = {}) {
             return { status, body: { detail, error: detail } };
         }
     }
-    const ref = (id) => ({ service: 'pics', type: 'picture', id: String(id) });
+    const ref = refOf;
     async function thread(api, id, ip) {
         const out = await answer(() => api.comments.resolve(ref(id), opts(ip)), 200);
         if (out.status >= 300) return out;
@@ -94,7 +94,15 @@ function createCommentsClient({ fetchImpl = globalThis.fetch } = {}) {
             after = result.body.next_cursor;
         }
     }
-    return { read, add, upload, remove, restore, replies };
+    async function sections(id, token, ip = null) {
+        const api = apiFor(token), found = await thread(api, id, ip);
+        return found.id ? answer(() => api.comments.sections(found.id, opts(ip)), 200) : found;
+    }
+    async function react(id, token, value, ip = null) {
+        const api = apiFor(token), found = await thread(api, id, ip);
+        return found.id ? answer(() => api.comments.reactToSection(found.id, { section_id: 'item', value }, opts(ip)), 200) : found;
+    }
+    return { read, add, upload, remove, restore, replies, sections, react };
 }
 
 module.exports = { createCommentsClient };
