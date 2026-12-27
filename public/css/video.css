@@ -886,8 +886,9 @@ html[data-ov-motion=off] .ovv-stat:hover{transform: none}
 html.ov-nav-hidden .ovv-app-home > .ovv-filter-bar { top: 0; }
 .ovv-filter-scroll { display: flex; flex-wrap: nowrap; gap: 8px; overflow-x: auto; overflow-y: hidden; min-width: 0; padding: 2px 1px 4px; scrollbar-width: none; overscroll-behavior-x: contain; }
 .ovv-filter-scroll::-webkit-scrollbar { display: none; }
-.ovv-filter-chip { --chip-tint: var(--text-secondary, var(--ovv-dim)); flex: none; display: inline-flex; align-items: center; gap: 7px; min-height: 36px; padding: 4px 12px 4px 9px; border: 1px solid var(--ovv-line); border-radius: 10px; background: var(--ovv-card); color: var(--text-primary) !important; white-space: nowrap; text-decoration: none; font-size: 13px; font-weight: 650; transition: background-color .14s, border-color .14s, transform .14s; }
-.ovv-filter-icon { width: 21px; height: 21px; flex: none; display: grid; place-items: center; border-radius: 6px; color: var(--chip-tint); background: color-mix(in srgb, var(--chip-tint) 12%, transparent); transition: transform .2s ease; }
+.ovv-filter-chip { --chip-tint: var(--text-secondary, var(--ovv-dim)); flex: none; display: inline-flex; align-items: center; gap: 7px; min-height: 36px; padding: 4px 12px 4px 9px; border: 1px solid var(--ovv-line); border-radius: 10px; background: var(--ovv-card); color: var(--text-primary) !important; white-space: nowrap; text-decoration: none; font-size: 13px; font-weight: 650; transition: background-color .14s, border-color .14s; }
+.ovv-filter-chip .ovv-filter-icon { width: 21px; height: 21px; flex: none; display: grid; place-items: center; border-radius: 6px; color: var(--chip-tint); background: color-mix(in srgb, var(--chip-tint) 12%, transparent); }
+.ovv-filter-chip > span { text-box: trim-both cap alphabetic; translate: 0 calc((1ex - 1cap) / 4); }
 .ovv-filter-chip[data-ovv-chip="category:gaming"], .ovv-filter-chip[data-ovv-chip="category:robot"] { --chip-tint: var(--info, var(--text-secondary)); }
 .ovv-filter-chip[data-ovv-chip="category:irl"], .ovv-filter-chip[data-ovv-chip="category:travel"], .ovv-filter-chip[data-ovv-chip="category:outdoors"] { --chip-tint: var(--success, var(--text-secondary)); }
 .ovv-filter-chip[data-ovv-chip="category:music"], .ovv-filter-chip[data-ovv-chip="category:building"] { --chip-tint: var(--warning, var(--text-secondary)); }
@@ -896,8 +897,6 @@ html.ov-nav-hidden .ovv-app-home > .ovv-filter-bar { top: 0; }
 .ovv-filter-chip[aria-current] .ovv-filter-icon { color: inherit; background: color-mix(in srgb, currentColor 16%, transparent); }
 .ovv-filter-chip:hover, .ovv-filter-chip:focus-visible, .ovv-feed-signin:hover { border-color: var(--ovv-accent); }
 .ovv-filter-chip:focus-visible, .ovv-filter-edge:focus-visible { outline: 2px solid var(--ovv-accent); outline-offset: -2px; }
-.ovv-filter-chip:active { transform: scale(.97); }
-@media (hover: hover) { .ovv-filter-chip:hover .ovv-filter-icon { transform: translateY(-1px); } .ovv-filter-chip[data-ovv-chip="category:gaming"]:hover .ovv-filter-icon { transform: rotate(-7deg); } .ovv-filter-chip[data-ovv-chip="category:music"]:hover .ovv-filter-icon { transform: translateY(-3px); } }
 .ovv-filter-edge { position: absolute; top: 50%; transform: translateY(-50%); z-index: 1; display: grid; place-items: center; width: 32px; height: 32px; border: 1px solid var(--ovv-line); border-radius: 50%; background: var(--bg-primary); color: var(--text-primary); cursor: pointer; }
 .ovv-filter-edge[hidden] { display: none; }
 .ovv-filter-prev { left: 0; box-shadow: 10px 0 18px 8px var(--bg-primary); }
