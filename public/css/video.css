@@ -233,7 +233,10 @@ a.ovv-channel-name:hover { text-decoration: underline; }
 .ovv-pagination { display: flex; gap: 10px; margin-top: 1.2rem; }
 /* /search and the home hero's search box; the kind and category filters are chips. */
 .ovv-search { display: flex; flex-wrap: wrap; gap: 8px; margin: 1rem 0; max-width: 640px; }
-.ovv-search input[type=search] { flex: 1 1 220px; min-width: 0; font: inherit; min-height: 40px; padding: 8px 12px; border-radius: 10px; border: 1px solid var(--ovv-line-strong); background: var(--bg-input, var(--bg-secondary, #0f1729)); color: inherit; }
+.ovv-recent-searches h2 { font-size: 16px; margin: 0 0 8px; }
+.ovv-recent-searches .ovv-chips a, .ovv-search .ovv-btn { min-height: 44px; }
+.ovv-recent-searches .ovv-chips a:focus-visible, .ovv-search .ovv-btn:focus-visible { outline: 2px solid var(--ovv-accent); outline-offset: 2px; }
+.ovv-search input[type=search] { flex: 1 1 220px; min-width: 0; font: inherit; min-height: 44px; padding: 8px 12px; border-radius: 10px; border: 1px solid var(--ovv-line-strong); background: var(--bg-input, var(--bg-secondary, #0f1729)); color: inherit; }
 .ovv-chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 1rem; }
 .ovv-chips a { display: inline-flex; align-items: center; gap: 6px; min-height: 34px; padding: 5px 12px; border-radius: 999px; border: 1px solid var(--ovv-line); color: inherit; text-decoration: none; font-size: .88rem; font-weight: 600; }
 .ovv-chips a span { color: var(--text-secondary, #96a7c2); font-weight: 500; }
@@ -878,8 +881,8 @@ html[data-ov-motion=off] .ovv-stat:hover{transform: none}
 /* Video's app home: one feed, with touch-sized filters and the same cards on every width. */
 .ovv-app-home { min-width: 0; }
 .ovv-app-head { display: flex; align-items: center; gap: 16px; margin: 2px 0 20px; }
-.ovv-app-head h1 { margin: 0; font-size: clamp(20px, 2.6vw, 26px); line-height: 1.2; }
-.ovv-feed-signin { display: inline-flex; align-items: center; min-height: 44px; margin-left: auto; padding: 8px 18px; border: 1px solid var(--ovv-line); border-radius: 999px; color: inherit; font-weight: 700; text-decoration: none; }
+.ovv-app-head h1 { flex: 1 1 0; min-width: 0; margin: 0; font-size: clamp(20px, 2.6vw, 26px); line-height: 1.2; }
+.ovv-feed-signin { flex: 0 0 auto; white-space: nowrap; display: inline-flex; align-items: center; min-height: 44px; margin-left: auto; padding: 8px 18px; border: 1px solid var(--ovv-line); border-radius: 999px; color: inherit; font-weight: 700; text-decoration: none; }
 /* One small, scrollable filter rail on home and search; plain anchors without JavaScript. */
 .ovv-filter-bar { position: relative; min-width: 0; max-width: 100%; margin: 0 0 14px; padding: 4px 0; background: var(--bg-primary); }
 .ovv-app-home > .ovv-filter-bar { position: sticky; top: var(--ovv-filter-top, 52px); z-index: 25; }

@@ -39,6 +39,25 @@ const KINDS = {
 };
 const CURSOR_RE = /^[A-Za-z0-9_-]{1,512}$/;
 
+// Only these generic topics may ever be rendered as public search suggestions. The public trending API can
+// also return names, addresses and arbitrary page titles; neither those strings nor raw query logs belong here.
+const SAFE_SEARCH_TOPICS = new Set(['gaming', 'games', 'robots', 'robotics', 'music', 'outdoors', 'travel',
+    'coding', 'technology', 'crafts', 'cooking', 'building']);
+function safeRecentWords(body, now = Date.now()) {
+    if (body?.site !== 'openvibe.video' || !Array.isArray(body.trending)) return [];
+    const at = typeof body.updated_at === 'string' ? Date.parse(body.updated_at) : NaN;
+    if (!Number.isFinite(at) || at > now + 60_000 || now - at > 48 * 60 * 60_000) return [];
+    const words = new Set();
+    for (const row of body.trending.slice(0, 20)) {
+        if (!row || row.suggested || typeof row.query !== 'string' || row.query.length > 32 ||
+            !Number.isSafeInteger(row.searches) || row.searches < 5) continue;
+        const term = row.query.trim().toLowerCase();
+        if (SAFE_SEARCH_TOPICS.has(term)) words.add(term);
+        if (words.size === 6) break;
+    }
+    return [...words]; // canonical vocabulary only; the producer's spelling/count never reaches HTML
+}
+
 function createSearchReads({ config, fetchImpl = globalThis.fetch, log = console, db = null } = {}) {
     const base = String((config.search && config.search.url) || '').replace(/\/+$/, '');
     const cache = new Map();   // url → { at, value }
@@ -164,6 +183,18 @@ function createSearchReads({ config, fetchImpl = globalThis.fetch, log = console
             return { items: itemsOf(body.results, kind), next, categories };
         },
         /** { categories: [{ slug, label, icon, blurb, count }], channels: [{ username, count }] } or null. */
+        async recentPublicWords() {
+            if (!base) return [];
+            try {
+                // Public thresholded aggregate only; no per-person history, raw query log, token or tracking beacon.
+                const qs = new URLSearchParams({ site: 'openvibe.video', limit: '20' });
+                const res = await fetchImpl(`${base}/api/v1/trending?${qs}`, {
+                    method: 'GET', headers: { Accept: 'application/json' }, credentials: 'omit', cache: 'no-store',
+                    signal: AbortSignal.timeout(1500),
+                });
+                return res.ok ? safeRecentWords(await res.json()) : [];
+            } catch { return []; }
+        },
         async shelves() {
             const body = await getJson(shelfQuery);
             if (!body || !body.facets) return null;
@@ -195,4 +226,4 @@ function createSearchReads({ config, fetchImpl = globalThis.fetch, log = console
     };
 }
 
-module.exports = { createSearchReads, CATEGORIES, isCategory, KINDS };
+module.exports = { createSearchReads, CATEGORIES, isCategory, KINDS, safeRecentWords };
