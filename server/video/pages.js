@@ -2174,8 +2174,42 @@ ${categoryChips({ categories, selected: `category:${slug}`, categoryHref: c => `
     // ── Search: words across Live's recordings and clips and Video's uploads (OpenVibe.Search), best match first ──
     // Without ?type the three kinds show their best eight each; ?type=vod|clip|video pages one kind (24 at a time, Search's
     // cursor), and recordings filter by category. Results are noindex; the empty search page is not.
+    // The same card renderer used by the home feed, using Live's public weekly Top projection. Feed rows do
+    // not carry visibility in the normal producer contract; reject an explicit contradictory audience/status.
+    async function searchPopular() {
+        const limit = 12;
+        async function rows(sort) {
+            const answers = await Promise.all(['vods', 'clips'].map(type => settle(live.feed({
+                type, limit, ...(sort === 'top' ? { sort, window: 'week' } : {}), fresh: true,
+            }))));
+            const seen = new Set();
+            return answers.flatMap(itemsOf).filter(x =>
+                x && ['vod', 'clip'].includes(x.kind) && /^[1-9]\d{0,15}$/.test(String(x.id)) &&
+                Number.isSafeInteger(Number(x.id)) && (x.visibility == null || x.visibility === 'public') &&
+                (x.audience == null || x.audience === 'public') && (x.is_public == null || x.is_public === true || x.is_public === 1) &&
+                (x.status == null || x.status === 'ready') && !x.nsfw && !x.is_nsfw &&
+                !(x.kind === 'vod' && Number(x.duration_seconds) > 0 && Number(x.duration_seconds) < MIN_HOME_SECONDS))
+                .sort(sort === 'top' ? (a, b) => (Number(b.views) || 0) - (Number(a.views) || 0)
+                    : (a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')))
+                .filter(x => { const key = `${x.kind}:${Number(x.id)}`; if (seen.has(key)) return false; seen.add(key); return true; })
+                .slice(0, limit).map(x => ({ ...x, id: Number(x.id), watch_id: /^[A-Za-z0-9_-]{11}$/.test(String(x.watch_id || '')) ? x.watch_id : null }));
+        }
+        let items = await rows('top');
+        let title = 'Popular this week';
+        if (!items.length) {
+            // A quiet week should not mean an empty page if there are older public videos; don't call those "popular this week".
+            items = await rows('new'); title = 'Latest public videos';
+        }
+        return html`<section class="ovv-section ovv-app-feed ovv-search-popular" aria-labelledby="h-search-popular"><h2 id="h-search-popular">${title}</h2>${grid(items.map(it => feedCard(it, { views: true })), {
+            title: 'No videos to show right now', text: 'Try another search or browse a category.',
+        })}</section>`;
+    }
+    function recentSearchChips(words) {
+        return words.length ? html`<nav class="ovv-recent-searches" aria-label="Recent public searches"><h2>Recent public searches</h2><div class="ovv-chips">${words.map(q =>
+            html`<a href="/search?${new URLSearchParams({ q })}">${q}</a>`)}</div></nav>` : '';
+    }
     const SEARCH_KINDS = [['vod', 'Stream recordings'], ['clip', 'Clips'], ['video', 'Uploads']];
-    const searchForm = (q = '') => html`<form class="ovv-search" method="get" action="/search" role="search"><label class="sr-only" for="ovv-q">Search videos</label><input id="ovv-q" name="q" type="search" value="${q}" maxlength="200" placeholder="Search recordings, clips and uploads" required><button class="ovv-btn ovv-btn--primary" type="submit"><i class="ovg-fill" data-ov-icon="search" aria-hidden="true"></i> Search</button></form>`;
+    const searchForm = (q = '', kind = null, category = null) => html`<form class="ovv-search" method="get" action="/search" role="search">${kind ? html`<input type="hidden" name="type" value="${kind}">` : ''}${category ? html`<input type="hidden" name="category" value="${category}">` : ''}<label class="sr-only" for="ovv-q">Search videos</label><input id="ovv-q" name="q" type="search" value="${q}" maxlength="200" placeholder="Search recordings, clips and uploads" data-ov-trending="off" required><button class="ovv-btn ovv-btn--primary" type="submit"><i class="ovg-fill" data-ov-icon="search" aria-hidden="true"></i> Search</button></form>`;
     async function searchCards(kind, items) {
         if (kind === 'video') {
             const rows = await Promise.all(items.map((x) => settle(ctx.videoUploads.byId(x.id))));
@@ -2191,7 +2225,7 @@ ${categoryChips({ categories, selected: `category:${slug}`, categoryHref: c => `
         const cursor = kind && typeof req.query.after === 'string' ? req.query.after : null;
         const link = (o) => `/search?${new URLSearchParams(Object.entries({ q, ...o }).filter(([, v]) => v))}`;
         if (!q) {
-            const shelf = await settle(shelves.shelves());
+            const [shelf, popular, recent] = await Promise.all([settle(shelves.shelves()), searchPopular(), shelves.recentPublicWords()]);
             // The "Categories" links land here (#categories): when Search gives no counts (unreadable, or none yet), the
             // list is still every category this site knows, without counts.
             const counted = (shelf && shelf.categories) || [];
@@ -2199,8 +2233,8 @@ ${categoryChips({ categories, selected: `category:${slug}`, categoryHref: c => `
             return page(req, res, {
                 index: true, title: 'Search OpenVibe.Video', description: 'Search stream recordings and clips from OpenVibe.Live and videos people uploaded to OpenVibe.Video.', scripts: ['js/video-home.js'],
                 crumbs: [{ label: 'Home', href: '/' }, { label: 'Search' }],
-                body: html`<h1>Search videos</h1>${searchForm()}
-<section class="ovv-section" id="categories" aria-labelledby="h-cats"><h2 id="h-cats" class="sr-only">Browse by category</h2>${categoryChips({ categories, categoryHref: c => `/category/${c}` })}</section>`,
+                body: html`<h1>Search videos</h1>${searchForm()}${recentSearchChips(recent)}
+<section class="ovv-section" id="categories" aria-labelledby="h-cats"><h2 id="h-cats" class="sr-only">Browse by category</h2>${categoryChips({ categories, categoryHref: c => `/category/${c}` })}</section>${popular}`,
             });
         }
         const kinds = kind ? [kind] : SEARCH_KINDS.map(([k]) => k);
@@ -2208,7 +2242,7 @@ ${categoryChips({ categories, selected: `category:${slug}`, categoryHref: c => `
         if (answers.every((a) => !a)) {
             return page(req, res, {
                 title: `Search: ${q}`, noindex: true, cache: cache.htmlHeaders({ private: true }), crumbs: [{ label: 'Home', href: '/' }, { label: 'Search' }],
-                body: html`<h1>Search videos</h1>${searchForm(q)}<p class="muted">Search cannot be read right now. Try again in a minute, or browse the <a href="/">latest recordings</a>.</p>`,
+                body: html`<h1>Search videos</h1>${searchForm(q, kind, category)}<p class="muted">Search cannot be read right now. Try again in a minute, or <a href="${CATEGORIES_HREF}">browse by category</a>.</p>${await searchPopular()}`,
             }, 503);
         }
         const sections = await Promise.all(kinds.map(async (k, i) => {
@@ -2218,14 +2252,15 @@ ${categoryChips({ categories, selected: `category:${slug}`, categoryHref: c => `
             return { kind: k, label, cards, next: a && a.next, categories: (a && a.categories) || [] };
         }));
         const found = sections.some((x) => x.cards.length);
+        const popular = found ? '' : await searchPopular();
         const vod = sections.find((x) => x.kind === 'vod');
         const chips = vod && (vod.categories.length || category) ? categoryChips({ categories: vod.categories, selected: category ? `category:${category}` : 'all', allHref: link({ type: 'vod' }), categoryHref: c => link({ type: 'vod', category: c }), currentValue: 'true' }) : '';
         const tabs = html`<nav class="ovv-chips" aria-label="What to search"><a href="${link({})}"${!kind ? raw(' aria-current="true"') : ''}>Everything</a>${SEARCH_KINDS.map(([k, label]) => html`<a href="${link({ type: k })}"${k === kind ? raw(' aria-current="true"') : ''}>${label}</a>`)}</nav>`;
         return page(req, res, {
             title: `Search: ${q}`, noindex: true, styles: ['kit.css'], scripts: ['js/video-home.js'], crumbs: [{ label: 'Home', href: '/' }, { label: 'Search', href: '/search' }, { label: q }],
-            body: html`<h1>Results for “${q}”</h1>${searchForm(q)}${tabs}${chips}
+            body: html`<h1>${found ? `Results for “${q}”` : answers.every(Boolean) ? `Nothing for “${q}”` : `Search results unavailable for “${q}”`}</h1>${searchForm(q, kind, category)}${tabs}${chips}
 ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv-section" aria-labelledby="h-${x.kind}"><div class="ovv-section-head"><h2 id="h-${x.kind}">${x.label}</h2>${!kind && x.next ? html`<a href="${link({ type: x.kind })}">More ${x.label.toLowerCase()}</a>` : ''}</div>${grid(x.cards, { title: 'Nothing matched', text: 'No recording, clip or upload matches these words.', action: { href: '/', label: 'Browse the latest recordings', icon: 'play' } })}${kind && x.next ? html`<p class="ovv-pagination"><a class="ovv-btn" href="${link({ type: kind, category, after: x.next })}" rel="next">More results</a></p>` : ''}</section>` : ''))
-        : html`<p class="muted">Nothing matched “${q}”${category ? ' in that category' : ''}. Try fewer or other words, or <a href="${CATEGORIES_HREF}">browse by category</a>.</p>`}`,
+        : html`<p class="muted">${answers.every(Boolean) ? `Nothing matched “${q}”${category ? ' in that category' : ''}.` : 'Some search results could not be read.'} Try fewer or other words, or <a href="${CATEGORIES_HREF}">browse by category</a>.</p>${popular}`}`,
         });
     });
 

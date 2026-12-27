@@ -330,7 +330,7 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
         /** A clip of a recording, cut by Media: { vod_id, start_time, end_time, title } → { clip } (Live's rules and limits). */
         createClip: (token, fields, viewerIp) => asPerson(token, 'POST', '/api/vods/clips', fields, { viewerIp }),
         forget,
-        feed({ type, limit, cursor = null, sort = null, window = null }) {
+        feed({ type, limit, cursor = null, sort = null, window = null, fresh = false }) {
             const qs = new URLSearchParams({ type, limit: String(limit) });
             // Live's feed pages by an opaque cursor (its `next`); only a plain token is passed on.
             if (cursor && /^[A-Za-z0-9_-]{1,200}$/.test(String(cursor))) qs.set('cursor', String(cursor));
@@ -339,7 +339,7 @@ function createLiveClient({ config, fetchImpl = globalThis.fetch, log = console 
                 qs.set('sort', 'top');
                 if (['week', 'month', 'all'].includes(window)) qs.set('window', window);
             }
-            return getJson(`/api/content/feed?${qs.toString()}`);
+            return getJson(`/api/content/feed?${qs.toString()}`, { fresh });
         },
         /** Who is live on OpenVibe.Live right now: { streams: [...] } (public fields only), null when Live has none. */
         liveNow({ fresh = false } = {}) {
