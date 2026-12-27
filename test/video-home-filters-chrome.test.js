@@ -113,6 +113,15 @@ const gamingOnly = p => p.evaluate(()=>{ const titles=[...document.querySelector
                 await pg.evaluate(()=>window.scrollTo(0,0));
             }
             await pg.evaluate(()=>history.back());await selected(pg,'all');assert.ok(!new URL(pg.url()).search);assert.equal(await pg.evaluate(()=>window.__sameDocument),'fixture');assert.ok(await pg.evaluate(()=>[...document.querySelectorAll('[data-ovv-home-feed] .ovv-card-title')].some(x=>!x.textContent.trim().startsWith('Gaming recording'))),'Back restores the mixed grid, not the filtered one');
+            if(width===390&&theme==='paper'){
+                // Back asks for All again; pressing All while Gaming is still drawn keeps that answer, it does not strand the page on Gaming.
+                await pg.locator('[data-ovv-chip="category:gaming"]').click();await selected(pg,'category:gaming');
+                await pg.evaluate(()=>{const original=window.fetch;let release;const held=new Promise(r=>release=r);window.__releaseBack=release;window.__backWaiting=false;
+                    window.fetch=async(...a)=>{const reply=await original(...a);const u=new URL(String(a[0]),location.href);if(u.pathname==='/'&&!u.search&&!window.__backWaiting){window.__backWaiting=true;await held;}return reply;};});
+                await pg.evaluate(()=>history.back());await pg.waitForFunction(()=>window.__backWaiting);
+                assert.ok(!new URL(pg.url()).search);await pg.locator('[data-ovv-chip="all"]').click();
+                await pg.evaluate(()=>window.__releaseBack());await selected(pg,'all');
+            }
             await pg.locator('[data-ovv-chip="category:gaming"]').click();await selected(pg,'category:gaming');await pg.reload({waitUntil:'domcontentloaded'});await selected(pg,'category:gaming');assert.ok(await gamingOnly(pg));
             if(width===390&&theme==='vibe'){
                 const first=pg.locator('[data-ovv-chip="all"]');await first.focus();await pg.keyboard.press('ArrowRight');assert.equal(await pg.evaluate(()=>document.activeElement.dataset.ovvChip),'category:gaming');

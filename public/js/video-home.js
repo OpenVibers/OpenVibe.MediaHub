@@ -124,6 +124,8 @@
         const u = new URL(a.href, location.href); if (u.origin !== location.origin || u.pathname !== '/') return;
         e.preventDefault();
         if (u.href !== location.href) switchFeed(u, true);
+        // The address says so already, but another filter is still drawn: Back has asked for this one and its answer is on the way.
+        else if (!a.hasAttribute('aria-current')) { if (!request) switchFeed(u, false); }
         else if (request) { // Choosing the still-visible filter cancels an unanswered change too.
             ++generation; request.abort(); request = null;
             feedOf(root())?.removeAttribute('aria-busy'); finishRail(railOf(root()), generation);
