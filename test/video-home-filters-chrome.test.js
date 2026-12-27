@@ -108,8 +108,11 @@ const gamingOnly = p => p.evaluate(()=>{ const titles=[...document.querySelector
                 await pg.evaluate(()=>window.scrollTo(0,document.body.scrollHeight));
                 await pg.waitForFunction(n=>document.querySelectorAll('[data-ovv-home-feed] .ovv-card').length>=n,facets.find(x=>x.value==='gaming').count);
                 assert.ok(await gamingOnly(pg));
-                const sticky=await pg.evaluate(()=>{const r=document.querySelector('[data-ovv-filter-bar]').getBoundingClientRect(),n=document.querySelector('#navbar-mount')?.getBoundingClientRect();return{top:r.top,bottom:n?.bottom||0};});
-                assert.ok(sticky.top>=-1&&sticky.top<=sticky.bottom+2,`sticky below navbar ${JSON.stringify(sticky)}`);
+                // Measure at the feed's last card: since openvibe-shared 4.545.0 the footer fills a phone screen, so at the
+                // document's very end the bar has rightly left with its container (.ovv-app-home), like any sticky element.
+                await pg.evaluate(()=>[...document.querySelectorAll('[data-ovv-home-feed] .ovv-card')].pop().scrollIntoView({block:'end'}));
+                const sticky=await pg.evaluate(()=>{const r=document.querySelector('[data-ovv-filter-bar]').getBoundingClientRect(),n=document.querySelector('#navbar-mount')?.getBoundingClientRect();return{top:r.top,bottom:n?.bottom||0,scrolled:scrollY};});
+                assert.ok(sticky.scrolled>1000&&sticky.top>=-1&&sticky.top<=sticky.bottom+2,`sticky below navbar ${JSON.stringify(sticky)}`);
                 await pg.evaluate(()=>window.scrollTo(0,0));
             }
             await pg.evaluate(()=>history.back());await selected(pg,'all');assert.ok(!new URL(pg.url()).search);assert.equal(await pg.evaluate(()=>window.__sameDocument),'fixture');assert.ok(await pg.evaluate(()=>[...document.querySelectorAll('[data-ovv-home-feed] .ovv-card-title')].some(x=>!x.textContent.trim().startsWith('Gaming recording'))),'Back restores the mixed grid, not the filtered one');
