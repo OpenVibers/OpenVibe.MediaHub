@@ -20,6 +20,7 @@ const vods = choices.map((k,i) => ({ id: i+1, title: `${labels[k]} recording ${i
 const clips = [{ id:1001,title:'Fixture clip',visibility:'public',username:'fixture',streamer_username:'fixture',duration_seconds:9,created_at:'2026-12-20T11:30:00Z' }];
 const facets = [...new Set(choices)].map(value => ({value,count:choices.filter(x => x===value).length})).concat([{value:'outdoors',count:0}]);
 const json = (x,status=200) => new Response(JSON.stringify(x),{status,headers:{'content-type':'application/json','x-ov-fresh-read':'1','cache-control':'no-store'}});
+let facetGate;
 const realFetch = globalThis.fetch;
 async function fetchImpl(url,o) {
     const u=new URL(String(url)), p=u.pathname;
@@ -33,7 +34,7 @@ async function fetchImpl(url,o) {
         return json({},404);
     }
     if(u.hostname==='search.test'&&p==='/api/v1/search') {
-        if(u.searchParams.has('facets')) return json({results:[],facets:{category:facets,channel:[]}});
+        if(u.searchParams.has('facets')) { if(facetGate) await facetGate; return json({results:[],facets:{category:facets,channel:[]}}); }
         const rows=vods.filter(v=>v.stream_category===u.searchParams.get('facet.category')),offset=u.searchParams.get('cursor')==='page2'?24:0;
         return json({results:rows.slice(offset,offset+24).map(v=>({type:'vod',id:v.id,title:v.title,published_at:v.created_at,facets:{channel:v.username,duration_seconds:60}})),next_cursor:rows.length>offset+24?'page2':null});
     }
@@ -55,6 +56,22 @@ const gamingOnly = p => p.evaluate(()=>{ const titles=[...document.querySelector
     const front=await frontOf(t.base);let browser;
     try {
         browser=await driver.chromium.launch({executablePath:chrome,headless:true,args:['--no-sandbox','--disable-dev-shm-usage','--no-proxy-server','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1','--disable-background-networking','--disable-extensions']});
+        // First request after restart: no JavaScript, stored public counts, and Search cannot answer until released.
+        await t.ctx.s.db.exec('INSERT INTO video_home_category_snapshot (singleton, categories, observed_at) VALUES (true, $1::jsonb, 1)',
+            [JSON.stringify([{ value: 'gaming', count: 19 }])]);
+        const noJS = await browser.newContext({ javaScriptEnabled:false, viewport:{ width:390, height:844 } });
+        let release;
+        facetGate = new Promise(resolve => { release = resolve; });
+        try {
+            await noJS.route('**/*', r => new URL(r.request().url()).hostname === '127.0.0.1' ? r.continue() : r.abort());
+            const pg = await noJS.newPage(); await pg.goto(front.base + '/');
+            const chip = pg.locator('[data-ovv-chip="category:gaming"]');
+            assert.equal(await chip.getAttribute('title'), '19 recordings');
+            await chip.click();
+            assert.equal(new URL(pg.url()).search, '?category=gaming');
+            assert.ok(await gamingOnly(pg), 'the saved native link opens only Gaming without script');
+        } finally { release(); facetGate = null; await noJS.close(); }
+        await fetch(front.base + '/home/filter-bar'); // finish this synthetic refresh before measuring the fresh rail
         for(const width of [320,390,768,1280,1900]) for(const theme of ['paper','vibe']) {
             const ctx=await browser.newContext({viewport:{width,height:844},hasTouch:width<700,serviceWorkers:'block',colorScheme:theme==='paper'?'light':'dark'});
             await ctx.addCookies([{name:'ov_theme_id',value:theme,url:front.base}]);

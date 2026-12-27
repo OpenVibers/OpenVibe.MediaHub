@@ -904,7 +904,7 @@ function createVideoRoutes(ctx) {
     }
     const live = createLiveClient({ config, fetchImpl: ctx.fetchImpl || globalThis.fetch, log });
     const chat = createChatClient({ config, fetchImpl: ctx.fetchImpl || globalThis.fetch, log });
-    const shelves = createSearchReads({ config, fetchImpl: ctx.fetchImpl || globalThis.fetch, log });
+    const shelves = createSearchReads({ config, db: ctx.s.db, fetchImpl: ctx.fetchImpl || globalThis.fetch, log });
     const r = asyncRouter();
     const commentSort = (req) => req.query.sort === 'new' ? 'new' : 'top';
     const commentAfter = (req) => typeof req.query.after === 'string' && /^(?:-?\d{1,12}:)?\d{1,15}$/.test(req.query.after) ? req.query.after : null;
@@ -1998,7 +1998,14 @@ ${kind === 'vod' && showChapters ? html`<form class="ovv-owner-form" method="pos
         if (railReading) return railReading;
         const info = { shelf: null, live: null, pending: true };
         info.liveRead = settle(live.liveNow({ fresh: true })).then((v) => { info.live = v; return v; });
-        info.done = Promise.all([settle(shelves.shelves()).then((v) => { info.shelf = v; }), info.liveRead]).then(() => {
+        // Seed the rail independently of both upstream reads. A late stored read must not replace fresh counts.
+        const stored = shelves.knownShelf().then(v => { if (!info.shelf && v) info.shelf = v; });
+        const fresh = settle(shelves.shelves()).then(v => { if (v) info.shelf = v; });
+        // A usable saved shelf plus a settled Live read can paint without waiting even 100 ms for Search.
+        const usable = Promise.race([stored.then(() => info.shelf || fresh), fresh.then(() => info.shelf || stored)]);
+        info.initial = Promise.all([usable, info.liveRead]);
+        info.localOrFresh = Promise.race([stored, fresh.then(() => info.shelf || stored)]);
+        info.done = Promise.all([fresh, info.liveRead, info.localOrFresh]).then(() => {
             info.pending = false; return info;
         }).finally(() => { if (railReading === info) railReading = null; });
         railReading = info;
@@ -2018,8 +2025,12 @@ ${kind === 'vod' && showChapters ? html`<form class="ovv-owner-form" method="pos
     async function readyRail(info) {
         if (!info.pending) return info;
         let timer;
-        try { return await Promise.race([info.done, new Promise(resolve => { timer = setTimeout(() => resolve(info), 100); })]); }
-        finally { clearTimeout(timer); }
+        try {
+            await Promise.race([info.initial, new Promise(resolve => { timer = setTimeout(resolve, 100); })]);
+            // Wait only for the local lookup if necessary, not for the remote refresh on a cold process.
+            if (!info.shelf) await info.localOrFresh;
+            return info;
+        } finally { clearTimeout(timer); }
     }
     r.get('/home/filter-bar', async (req, res) => {
         const info = await readRail().done;
@@ -2083,7 +2094,8 @@ ${kind === 'vod' && showChapters ? html`<form class="ovv-owner-form" method="pos
         const filteredCards = category ? categoryRows.map(it => feedCard(it, { views: true })) : feedKind === 'live' ? liveCards(info.live) : feedEntries.map(entry => entry.src === 'uploads' ? uploadCard(entry.item) : feedCard(entry.item, { views: true }));
         const filteredNext = category ? categoryPage?.next ? categoryHref(category, categoryPage.next) : null : feedKind === 'live' ? null : nextHref;
         const feedTitle = category ? CATEGORIES[category].label : { all: 'For you', streams: 'New recordings', clips: 'Clips', uploads: 'Uploads', following: 'Following', live: 'Live now' }[feedKind];
-        const empty = category ? { title: categoryPage ? 'Nothing in this category yet' : 'This category cannot be read right now', text: categoryPage ? 'Recordings of this kind appear here when a streamer goes live.' : 'Try again in a minute.', action: { href: '/', label: 'See the latest recordings', icon: 'play' } } : feedKind === 'live' ? { title: 'Nobody is live right now', text: 'Watch the latest recordings while you wait.', action: { href: '/', label: 'See videos', icon: 'play' } } : { title: 'No videos here yet', text: 'New recordings, clips and uploads land here as they happen.', action: { href: '/upload', label: 'Upload a video', icon: 'plus' } };
+        const liveKnown = Array.isArray(info.live?.streams);
+        const empty = category ? { title: categoryPage ? 'Nothing in this category yet' : 'This category cannot be read right now', text: categoryPage ? 'Recordings of this kind appear here when a streamer goes live.' : 'Try again in a minute.', action: { href: '/', label: 'See the latest recordings', icon: 'play' } } : feedKind === 'live' ? { title: liveKnown ? 'Nobody is live right now' : 'Live streams cannot be read right now', text: liveKnown ? 'Watch the latest recordings while you wait.' : 'Try again in a minute.', action: { href: '/', label: 'See videos', icon: 'play' } } : { title: 'No videos here yet', text: 'New recordings, clips and uploads land here as they happen.', action: { href: '/upload', label: 'Upload a video', icon: 'plus' } };
         const description = 'Free video hosting on OpenVibe.Video: watch stream recordings, clips and uploads, or upload a video or record in your browser, with AI captions and chapters.';
         const listed = vodItems.slice(0, HOME_LIMIT).map((it) => ({ name: it.title || 'Stream recording', url: `${base}${it.watch_id ? `/watch?v=${it.watch_id}` : `/v/${it.id}`}` }));
         return page(req, res, {
@@ -2112,7 +2124,7 @@ ${kind === 'vod' && showChapters ? html`<form class="ovv-owner-form" method="pos
                 ...(listed.length ? [seo.jsonLd.itemList('Latest stream recordings on OpenVibe.Video', listed, { url: `${base}/` })] : []),
             ],
             body: html`<div class="ovv-app-home" data-ovv-home>
-${homeRail(rail, filter)}
+${homeRail(rail, filter)}${!rail.shelf && rail.pending ? html`<noscript><a href="/search#categories">Browse categories</a></noscript>` : ''}
 <header class="ovv-app-head"><h1>${signedIn(req) ? 'Your video feed' : 'Watch OpenVibe recordings, catch up on streams, or upload a video to share.'}</h1>${signedIn(req) ? '' : html`<a class="ovv-feed-signin" href="/auth/login?next=%2F">Sign in</a>`}</header>
 <section class="ovv-continue" id="continue-watching" aria-label="Continue watching" hidden></section>
 <section class="ovv-app-feed" data-ovv-home-feed aria-labelledby="feed-title" aria-live="polite" data-ovv-selected="${filter.selected}"><h2 id="feed-title">${feedTitle}</h2>

@@ -39,9 +39,42 @@ const KINDS = {
 };
 const CURSOR_RE = /^[A-Za-z0-9_-]{1,512}$/;
 
-function createSearchReads({ config, fetchImpl = globalThis.fetch, log = console } = {}) {
+function createSearchReads({ config, fetchImpl = globalThis.fetch, log = console, db = null } = {}) {
     const base = String((config.search && config.search.url) || '').replace(/\/+$/, '');
     const cache = new Map();   // url → { at, value }
+
+    const shelfQuery = new URLSearchParams({ q: '', owner: 'live', type: 'vod', facets: 'category,channel', limit: '1' });
+    const shelfUrl = `${base}/api/v1/search?${shelfQuery}`;
+    const countsOf = (rows) => Object.keys(CATEGORIES).flatMap(value => {
+        const count = Number(rows.find(row => row && row.value === value)?.count);
+        return Number.isSafeInteger(count) && count > 0 ? [{ value, count }] : [];
+    });
+    const shelfOf = (counts) => ({ categories: counts.map(({ value: slug, count }) => ({ slug, ...CATEGORIES[slug], count })) });
+    let lastShelf = null, storedRead = null, lastObserved = -1;
+    // Refreshes store only fixed category names and counts. An outage never replaces the last answer; [] does.
+    function keepShelf(rows, started) {
+        if (started < lastObserved) return;
+        const counts = countsOf(rows);
+        lastObserved = started;
+        lastShelf = shelfOf(counts);
+        if (db) db.exec(`INSERT INTO video_home_category_snapshot (singleton, categories, observed_at)
+            VALUES (true, $1::jsonb, $2) ON CONFLICT (singleton) DO UPDATE
+            SET categories=EXCLUDED.categories, observed_at=EXCLUDED.observed_at
+            WHERE video_home_category_snapshot.observed_at <= EXCLUDED.observed_at`, [JSON.stringify(counts), started])
+            .catch(() => {}); // the in-memory answer is still good if the store is unavailable
+    }
+    function knownShelf() {
+        if (lastShelf || !db || !base) return Promise.resolve(lastShelf);
+        if (!storedRead) storedRead = db.one('SELECT categories, observed_at FROM video_home_category_snapshot WHERE singleton')
+            .then(row => {
+                if (row && Array.isArray(row.categories) && Number(row.observed_at) > lastObserved) {
+                    lastObserved = Number(row.observed_at);
+                    lastShelf = shelfOf(countsOf(row.categories));
+                }
+                return lastShelf;
+            }).catch(() => lastShelf).finally(() => { storedRead = null; });
+        return storedRead;
+    }
 
     // An answer past its five minutes but under an hour is served at once and refreshed behind the page, one refresh per
     // URL: the next visitor no longer waits for Search (Video's home at 0.25-0.96 s at the origin on a miss, 11-02).
@@ -55,10 +88,15 @@ function createSearchReads({ config, fetchImpl = globalThis.fetch, log = console
             if (!refreshing.has(url)) refreshing.set(url, load(url, entry).finally(() => refreshing.delete(url)));
             return entry.value;
         }
+        if (url === shelfUrl) {
+            if (!refreshing.has(url)) refreshing.set(url, load(url, entry).finally(() => refreshing.delete(url)));
+            return refreshing.get(url);
+        }
         return load(url, entry);
     }
 
     async function load(url, entry) {
+        const started = Date.now();
         try {
             const res = await fetchImpl(url, {
                 method: 'GET', headers: { Accept: 'application/json' }, credentials: 'omit', cache: 'no-store',
@@ -66,6 +104,10 @@ function createSearchReads({ config, fetchImpl = globalThis.fetch, log = console
             });
             if (!res.ok) throw new Error(`HTTP ${res.status}`);
             const body = await res.json();
+            if (url === shelfUrl) {
+                if (!Array.isArray(body?.facets?.category)) return entry?.value || null;
+                keepShelf(body.facets.category, started);
+            }
             cache.delete(url);
             cache.set(url, { at: Date.now(), value: body });
             if (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value);
@@ -97,6 +139,7 @@ function createSearchReads({ config, fetchImpl = globalThis.fetch, log = console
         /** Every background refresh in flight has finished (tests). */
         settled: () => Promise.all([...refreshing.values()]),
         enabled: Boolean(base),
+        knownShelf,
         KINDS,
         /**
          * Words across one kind: Live's recordings (optionally of one category), its clips, or Video's uploads, best
@@ -122,7 +165,7 @@ function createSearchReads({ config, fetchImpl = globalThis.fetch, log = console
         },
         /** { categories: [{ slug, label, icon, blurb, count }], channels: [{ username, count }] } or null. */
         async shelves() {
-            const body = await getJson(new URLSearchParams({ q: '', owner: 'live', type: 'vod', facets: 'category,channel', limit: '1' }));
+            const body = await getJson(shelfQuery);
             if (!body || !body.facets) return null;
             const categories = facetList(body.facets.category).filter((x) => isCategory(x.value))
                 .map((x) => ({ slug: x.value, ...CATEGORIES[x.value], count: x.count }));

@@ -19,6 +19,8 @@ const CLIPS = Array.from({ length: 5 }, (_, i) => ({ id: 100 + i, title: `Clip $
     thumbnail_url: null, username: 'clipper', streamer_username: 'streamer', streamer_display_name: 'Streamer', view_count: 1, visibility: 'public' }));
 const UPLOADS = [[1, 0.5], [2, 12.5], [3, 40.5]];
 let liveFlag = true;
+let facetGate;
+const fixtureFacets = [{ value: 'desktop', count: 3 }, { value: 'music', count: 0 }, { value: 'gaming', count: 27 }];
 
 function startLive() {
     return new Promise((resolve) => {
@@ -29,9 +31,13 @@ function startLive() {
             if (u.pathname === '/api/vods' && !u.searchParams.get('username')) return json(200, { vods: page(VODS), total: VODS.length });
             if (u.pathname === '/api/clips' && !u.searchParams.get('username')) return json(200, { clips: page(CLIPS), total: CLIPS.length });
             if (u.pathname === '/api/content/feed') return json(200, { items: [], next: null });
+            if (u.pathname === '/api/streams' && liveFlag === 'unavailable') return json(503, { error: 'busy' });
             if (u.pathname === '/api/streams') return json(200, { streams: liveFlag ? [{ username: 'fixturelive', title: 'Fixture live now', viewer_count: 3, category: 'gaming' }] : [] });
             if (u.pathname === '/api/v1/search') {
-                if (u.searchParams.has('facets')) return json(200, { results: [], facets: { category: [{ value: 'desktop', count: 3 }, { value: 'music', count: 0 }, { value: 'gaming', count: 27 }], channel: [] } });
+                if (u.searchParams.has('facets')) {
+                    const answer = () => json(200, { results: [], facets: { category: fixtureFacets, channel: [] } });
+                    return facetGate ? facetGate.then(answer) : answer();
+                }
                 const category = u.searchParams.get('facet.category'), rows = VODS.filter(v => v.stream_category === category);
                 const offset = u.searchParams.get('cursor') === 'page2' ? 24 : 0;
                 return json(200, { results: rows.slice(offset, offset + 24).map(v => ({ type: 'vod', id: v.id, title: v.title, published_at: v.created_at, facets: { channel: v.username, duration_seconds: v.duration_seconds } })), next_cursor: rows.length > offset + 24 ? 'page2' : null });
@@ -76,6 +82,23 @@ const nextOf = (text) => { const m = /<a class="ovv-btn" data-ovk-next="#feed-gr
                          VALUES ($1, $2, 'usr_kim', 'kim', $3, '', 'public', $4, 'video/mp4', 1000, 1000, 1, 1, 'ready', 'active', $5, $5, $5, 30)`,
         [id, `up${n}`, `Upload ${n}`, 9000 + n, at(h)]);
     }
+    await check('slow facets: the first HTML contains a usable stored category before Search answers', async () => {
+        await s.db.exec('INSERT INTO video_home_category_snapshot (singleton, categories, observed_at) VALUES (true, $1::jsonb, 1)',
+            [JSON.stringify([{ value: 'gaming', count: 19 }])]);
+        let release;
+        facetGate = new Promise(resolve => { release = resolve; });
+        try {
+            const home = await request(t.base, '/');
+            const link = /href="([^"]+)" title="19 recordings"/.exec(home.text);
+            assert.strictEqual(link?.[1], '/?category=gaming', 'native link before the source was released');
+            const filtered = await request(t.base, link[1]); // follow the actual SSR link; no script executed
+            assert.deepStrictEqual(cardsOf(filtered.text), VODS.slice(0, 24).filter(v => v.duration_seconds >= 15).map(v => `vod:${v.id}`));
+        } finally { release(); facetGate = null; }
+        const refreshed = await request(t.base, '/home/filter-bar');
+        assert.match(refreshed.text, /href="\/\?category=gaming"[^>]*title="27 recordings"/);
+        assert.doesNotMatch(refreshed.text, /category=music/, 'a confirmed zero is not shown');
+    });
+
     // Everything, newest first: what the pages together must show, each once.
     const expected = [
         ...VODS.map((v) => ({ k: `vod:${v.id}`, t: v.created_at })),
@@ -136,6 +159,14 @@ const nextOf = (text) => { const m = /<a class="ovv-btn" data-ovk-next="#feed-gr
         liveFlag = false; assert.ok(!(await request(t.base, '/')).text.includes('href="/?feed=live"'), 'no live chip without a known live stream');
     });
 
+    await check('Live empty is distinct from an unavailable Live source', async () => {
+        liveFlag = 'unavailable';
+        const failed = await request(t.base, '/?feed=live');
+        assert.doesNotMatch(failed.text, /Nobody is live right now/);
+        assert.match(failed.text, /Live streams cannot be read right now/);
+        liveFlag = false;
+        assert.match((await request(t.base, '/?feed=live')).text, /Nobody is live right now/);
+    });
     await done(t);
     live.server.close();
 })().catch((e) => { console.error(e); process.exit(1); });
