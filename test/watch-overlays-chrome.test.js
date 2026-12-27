@@ -92,6 +92,24 @@ function localVideo(route, bytes) {
     return route.fulfill({status:m?206:200,headers,body:req.method()==='HEAD'?'':bytes.subarray(first,last+1)});
 }
 
+// Every visible control must be the thing a pointer hits, and no overlay may cover one.
+const inspectPage = (pg) => pg.evaluate(() => {
+    const player = document.querySelector('.ov-player-bar');
+    const track = document.querySelector('.ovtl-track');
+    const visible = el => { const r=el.getBoundingClientRect(), s=getComputedStyle(el); return r.width>0 && r.height>0 && s.visibility!=='hidden' && s.display!=='none' && +s.opacity!==0; };
+    const hit = (el,x,y) => { const got=document.elementFromPoint(x,y); return got && el.contains(got) ? null : [el.className, got?.className?.toString(), x,y]; };
+    const box = track.getBoundingClientRect(), misses=[];
+    for(let i=0;i<=20;i++) { const bad=hit(track,box.left+2+(box.width-4)*i/20,box.top+box.height/2); if(bad) misses.push(bad); }
+    const buttons=[...player.closest('.ov-player').querySelectorAll('button,summary,input')].filter(el=>!el.closest('.ovv-overlay-plane,.ov-player-capmenu[hidden]') && visible(el) && getComputedStyle(el).pointerEvents!=='none');
+    for(const b of buttons) { const r=b.getBoundingClientRect(), bad=hit(b,r.left+r.width/2,r.top+r.height/2); if(bad) misses.push(bad); }
+    const intersects=(a,b)=>a.left<b.right&&a.right>b.left&&a.top<b.bottom&&a.bottom>b.top;
+    const controlBoxes=[box,...buttons.map(b=>b.getBoundingClientRect())];
+    const overlap=[...document.querySelectorAll('.ovv-agent-overlay,.ovc-card')].filter(visible).filter(el=>controlBoxes.some(b=>intersects(el.getBoundingClientRect(),b))).map(el=>({name:el.className, box:el.getBoundingClientRect().toJSON(), controls:[track,...buttons].filter(b=>intersects(el.getBoundingClientRect(),b.getBoundingClientRect())).map(b=>[b.className,b.getBoundingClientRect().toJSON()])}));
+    return { misses, overlap, buttons: buttons.length, caption: [...document.querySelectorAll('.ovc-card')].filter(visible).map(x=>x.textContent),
+        track: { x:box.left, y:box.top+box.height/2,w:box.width }, moment: !!document.querySelector('.ovv-moment'), scroll: document.documentElement.scrollWidth > innerWidth+1,
+        theme: document.documentElement.dataset.themeMode };
+});
+
 const bytes = fs.readFileSync(path.join(__dirname, 'fixtures/vod-main.webm'));
 const camera = fs.readFileSync(path.join(__dirname, 'fixtures/vod-pip.webm'));
 const started = Date.now();
@@ -150,22 +168,7 @@ const started = Date.now();
                 const rect = await pg.locator('.ov-player-bar').boundingBox();
                 await pg.mouse.move(rect.x + rect.width/2, rect.y + rect.height-10);
                 await pg.waitForFunction(()=>Number(getComputedStyle(document.querySelector('.ov-player-bar')).opacity)>.98);
-                const inspect = () => pg.evaluate(() => {
-                    const player = document.querySelector('.ov-player-bar');
-                    const track = document.querySelector('.ovtl-track');
-                    const visible = el => { const r=el.getBoundingClientRect(), s=getComputedStyle(el); return r.width>0 && r.height>0 && s.visibility!=='hidden' && s.display!=='none' && +s.opacity!==0; };
-                    const hit = (el,x,y) => { const got=document.elementFromPoint(x,y); return got && el.contains(got) ? null : [el.className, got?.className?.toString(), x,y]; };
-                    const box = track.getBoundingClientRect(), misses=[];
-                    for(let i=0;i<=20;i++) { const bad=hit(track,box.left+2+(box.width-4)*i/20,box.top+box.height/2); if(bad) misses.push(bad); }
-                    const buttons=[...player.closest('.ov-player').querySelectorAll('button,summary,input')].filter(el=>!el.closest('.ovv-overlay-plane,.ov-player-capmenu[hidden]') && visible(el) && getComputedStyle(el).pointerEvents!=='none');
-                    for(const b of buttons) { const r=b.getBoundingClientRect(), bad=hit(b,r.left+r.width/2,r.top+r.height/2); if(bad) misses.push(bad); }
-                    const intersects=(a,b)=>a.left<b.right&&a.right>b.left&&a.top<b.bottom&&a.bottom>b.top;
-                    const controlBoxes=[box,...buttons.map(b=>b.getBoundingClientRect())];
-                    const overlap=[...document.querySelectorAll('.ovv-agent-overlay,.ovc-card')].filter(visible).filter(el=>controlBoxes.some(b=>intersects(el.getBoundingClientRect(),b))).map(el=>({name:el.className, box:el.getBoundingClientRect().toJSON(), controls:[track,...buttons].filter(b=>intersects(el.getBoundingClientRect(),b.getBoundingClientRect())).map(b=>[b.className,b.getBoundingClientRect().toJSON()])}));
-                    return { misses, overlap, buttons: buttons.length, caption: [...document.querySelectorAll('.ovc-card')].filter(visible).map(x=>x.textContent),
-                        track: { x:box.left, y:box.top+box.height/2,w:box.width }, moment: !!document.querySelector('.ovv-moment'), scroll: document.documentElement.scrollWidth > innerWidth+1,
-                        theme: document.documentElement.dataset.themeMode };
-                });
+                const inspect = () => inspectPage(pg);
                 await pg.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
                 let result = await inspect();
                 assert.deepEqual(result.overlap, [], label + ' early decoration overlap ' + JSON.stringify(result));
@@ -201,6 +204,37 @@ const started = Date.now();
                 await pg.waitForSelector('.ov-player-bar');
                 assert.equal(await pg.locator('.ovv-agent-overlay,.ovv-stage-tape,.ovv-pip,.ovc-card').count(), 0, `missing optional data ${id}`);
             }
+            // native-captions-without-dom-track: an in-band or script-added captions
+            // TextTrack has real cues but no <track> element. It is still rendered,
+            // read hidden (no second native layer), and stays clear of the controls.
+            const openPlain = async (id) => {
+                await pg.goto(front.base+'/v/'+id+'?t=0&ov-try='+theme, { waitUntil: 'domcontentloaded' });
+                await pg.waitForFunction(() => document.querySelector('video[data-ovv-video]')?.readyState >= 1 && document.querySelector('.ov-player-bar'), null, { timeout: 10000 });
+                await pg.waitForSelector('.ovtl-track', { timeout: 10000 });
+                assert.equal(await pg.locator('video[data-ovv-video] track').count(), 0, `fixture ${id} has no DOM track`);
+                await pg.evaluate(() => { const v = document.querySelector('video[data-ovv-video]'); v.pause(); v.currentTime = 1; });
+                await pg.waitForFunction(() => Math.abs(document.querySelector('video[data-ovv-video]').currentTime - 1)<.25);
+            };
+            await openPlain(903);
+            await pg.evaluate(() => { const tr = document.querySelector('video[data-ovv-video]').addTextTrack('captions', 'In-band', 'en'); tr.mode = 'hidden'; tr.addCue(new VTTCue(0, 5, 'Native caption one')); });
+            await pg.waitForFunction(() => [...document.querySelectorAll('.ovc-card')].some(c=>c.textContent.includes('Native caption one')), null, { timeout: 5000 })
+                .catch(e => { throw new Error('native-captions-without-dom-track: populated in-band captions were not rendered ('+e.message+')'); });
+            const bar = await pg.locator('.ov-player-bar').boundingBox();
+            await pg.mouse.move(bar.x + bar.width/2, bar.y + bar.height-10);
+            await pg.waitForFunction(()=>Number(getComputedStyle(document.querySelector('.ov-player-bar')).opacity)>.98);
+            await pg.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+            const native = await inspectPage(pg);
+            assert.deepEqual(native.misses, [], 'native captions hit tests ' + JSON.stringify(native));
+            assert.deepEqual(native.overlap, [], 'native captions clear of controls ' + JSON.stringify(native));
+            assert.equal(await pg.evaluate(() => [...document.querySelector('video[data-ovv-video]').textTracks].filter(t => t.kind === 'captions' && t.mode === 'showing').length), 0, 'no native caption layer');
+            // The same track type filling later (HLS adds cues as it plays): attach when the first cue lands.
+            await openPlain(904);
+            await pg.evaluate(() => { const tr = document.querySelector('video[data-ovv-video]').addTextTrack('subtitles', 'In-band', 'en'); tr.mode = 'hidden'; window.__ovLateTrack = tr; });
+            await pg.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+            assert.equal(await pg.locator('.ovc').count(), 0, 'an empty in-band track draws no caption layer');
+            await pg.evaluate(() => window.__ovLateTrack.addCue(new VTTCue(0, 5, 'Late native cue')));
+            await pg.waitForFunction(() => [...document.querySelectorAll('.ovc-card')].some(c=>c.textContent.includes('Late native cue')), null, { timeout: 5000 });
+            process.stdout.write('ok native-captions-without-dom-track\n');
             }
             await ctx.close();
         }

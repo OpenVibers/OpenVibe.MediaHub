@@ -82,27 +82,41 @@
         // A WebVTT track may finish loading after video metadata. Attach only once
         // it has real cues, and update the same renderer when another track loads.
         // Empty, failed or not-yet-loaded tracks must not draw an empty layer.
+        // Every captions/subtitles TextTrack counts, not only <track> elements:
+        // an in-band (HLS) or script-added track has no element but real cues.
         let captions = null;
+        let shownKey = '';
         const watched = new WeakSet();
         const refreshCaptions = () => {
             if (!window.OVCaptions || !wrap) return;
             const tracks = [];
-            for (const node of video.querySelectorAll('track[kind="captions"],track[kind="subtitles"]')) {
-                if (!watched.has(node)) {
-                    watched.add(node);
-                    node.addEventListener('load', refreshCaptions);
+            const nodes = [...video.querySelectorAll('track')];
+            for (const track of video.textTracks || []) {
+                if (track.kind !== 'captions' && track.kind !== 'subtitles') continue;
+                if (!watched.has(track)) {
+                    watched.add(track);
+                    const node = nodes.find((n) => n.track === track);
+                    if (node) node.addEventListener('load', refreshCaptions);
+                    // Cues added later (an in-band track fills as it plays).
+                    track.addEventListener('cuechange', refreshCaptions);
                     // Setting mode hidden requests the cues without creating a
                     // second native caption layer over Shared's controls.
-                    if (node.track.mode !== 'hidden') node.track.mode = 'hidden';
+                    try { if (track.mode !== 'hidden') track.mode = 'hidden'; } catch { /* */ }
                 }
                 const cues = [];
-                for (const c of node.track.cues || []) {
-                    const text = String(c.text || '').replace(/<[^>]+>/g, '').trim();
-                    if (text) cues.push({ from: c.startTime * 1000, to: c.endTime * 1000, text });
-                }
-                if (cues.length) tracks.push({ lang: node.track.language || 'und', label: node.track.label || 'Captions', cues });
+                try {
+                    for (const c of track.cues || []) {
+                        const text = String(c.text || '').replace(/<[^>]+>/g, '').trim();
+                        if (text) cues.push({ from: c.startTime * 1000, to: c.endTime * 1000, text });
+                    }
+                } catch { /* not loaded yet */ }
+                if (cues.length) tracks.push({ lang: track.language || 'und', label: track.label || 'Captions', cues });
             }
             if (!tracks.length) return;
+            // cuechange fires on every cue boundary: rebuild only when the cues changed.
+            const key = JSON.stringify(tracks);
+            if (key === shownKey) return;
+            shownKey = key;
             if (captions) captions.setTracks(tracks);
             else {
                 captions = window.OVCaptions.attach(wrap, { video, tracks });
