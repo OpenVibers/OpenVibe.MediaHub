@@ -111,6 +111,7 @@ ${render(o.body)}
 </main>`;
     return shell.page({
         name: SITE_NAME,
+        firstPaint: true,
         lang: 'en',
         title,
         titleSuffix: o.title ? ` · ${SITE_NAME}` : '',
@@ -131,6 +132,14 @@ ${render(o.body)}
         navLinks: NAV_LINKS,
         navbar: {
             service: 'media-hub',
+            // The response knows this person already; reserve the avatar slot before navbar.js starts.
+            user: signedIn ? {
+                subject_id: viewer.subject,
+                username: viewer.username,
+                display_name: viewer.displayName,
+                role: viewer.role,
+                avatar_url: viewer.avatarUrl || null,
+            } : null,
             apiBase: NETWORK_URL,
             // openvibe-shared 4.184.0 puts these links in the first HTML (frame.serverNav) from this list; a
             // noscript-only link is now a hidden one, so the no-JavaScript bar keeps it and the scripted bar does not.
