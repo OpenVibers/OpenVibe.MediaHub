@@ -88,6 +88,37 @@ const json = (value, status = 200) => new Response(JSON.stringify(value), { stat
         assert.equal((await get(`/faces/${object}/withdraw`, { as: owner, form: {} })).status, 303);
         assert.equal(live, false);
         assert.ok(writes.some((w) => w.method === 'DELETE' && w.path === `/api/v1/profile-pictures/${object}`));
+        // Synthetic public Pics rows only (no bytes, no account data): one by the selected author, tagged #fixture.
+        const other = t.network.addUser('Someone_Else');
+        const publicPic = async (id, slug, who, tagList) => {
+            await t.ctx.s.db.exec(`INSERT INTO pics_images (id, slug, owner, title, object_id, mime_type, ext, width, height, bytes, sha256, source_sha256, dhash, created_at, updated_at, listed, state, audience, tags, published_at, author_name)
+                VALUES ($1, $2, $3, $2, $4, 'image/png', 'png', 4, 4, 1, $1, $1, '0123456789abcdef', $5, $5, true, 'active', 'public', $6, $7::timestamptz, $2)`,
+            [id, slug, `user:${who.subject}`, `med_${id.slice(4)}`, '2026-12-26T06:00:00.000Z', JSON.stringify(tagList), '2026-12-26T06:00:00.000Z']);
+            await t.ctx.s.db.exec(`INSERT INTO shares (service, kind, resource_id, owner_subject, audience) VALUES ('mediahub', 'picture', $1, $2, 'public')`,
+                [id, JSON.stringify({ kind: 'user', subject: who.subject })]);
+        };
+        const tagLinks = (text) => [...text.matchAll(/class="ovp-tag" href="([^"]+)"/g)].map((m) => m[1].replace(/&amp;/g, '&'));
+        // author-tag-scope: a tag on a selected author's gallery stays with that author; the home gallery's stays global.
+        await publicPic('pic_01J0000000000000000000FACE', 'FaceTag1', owner, ['fixture']);
+        r = await get(`/new-faces?by=${owner.subject}`);
+        assert.ok(r.text.includes('FaceTag1'), 'the selected author\'s public picture is listed');
+        assert.deepStrictEqual(tagLinks(r.text), [`/new-faces?by=${owner.subject}&sort=new&tag=fixture`], 'author-tag-scope: the tag link keeps /new-faces and the selected author');
+        const tagged = await get(tagLinks(r.text)[0]);
+        assert.ok(tagged.text.includes('FaceTag1') && tagged.text.includes('Tagged <b>#fixture</b>'), 'author-tag-scope: following it filters the same author by the tag');
+        assert.ok(tagged.text.includes(`href="/new-faces?by=${owner.subject}&amp;sort=new&amp;q="`), 'author-tag-scope: Clear keeps the author');
+        assert.deepStrictEqual(tagLinks((await get('/')).text), ['/?tag=fixture'], 'author-tag-scope: the home gallery\'s tag link stays global');
+        assert.deepStrictEqual(tagLinks((await get('/?sort=new')).text), ['/?sort=new&tag=fixture'], 'author-tag-scope: the global control keeps only the order');
+        // author-empty: a selected author with no public Pics while the site has others is not an empty site.
+        await publicPic('pic_01J0000000000000000000FAC2', 'OtherPic', other, ['fixture']);
+        r = await get(`/new-faces?by=${reader.subject}`);
+        assert.equal(r.status, 200);
+        assert.ok(!r.text.includes('FaceTag1') && !r.text.includes('OtherPic'), 'author-empty: no other author\'s picture leaks in');
+        assert.ok(r.text.includes('No public pictures by them yet'), 'author-empty: the empty state names the selected author');
+        assert.ok(!r.text.includes('The gallery is waiting for its first picture'), 'author-empty: not the global empty state');
+        const emptyBlock = r.text.slice(r.text.indexOf('ovp-gallery-empty'), r.text.indexOf('data-gallery-status'));
+        assert.ok(emptyBlock.length > 0 && !emptyBlock.includes('/mine') && !emptyBlock.includes('Your pictures'), 'author-empty: no call to the visitor\'s own pictures');
+        r = await get(`/new-faces?by=${reader.subject}&tag=fixture`);
+        assert.ok(r.text.includes('No public pictures match yet') && r.text.includes(`href="/new-faces?by=${reader.subject}"`), 'author-empty: clearing a search stays with the author');
         process.stdout.write('Pics uses one Media image, the original Community thread and Media view reference; follows, withdrawal and failure states pass\n');
     } finally { await new Promise((r) => front.close(r)); await t.close(); }
 })().catch((e) => { process.stderr.write(e.stack + '\n'); process.exit(1); });

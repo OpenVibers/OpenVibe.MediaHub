@@ -81,26 +81,35 @@ const wire = (pics, row) => ({ ...pics.toWire(row), author: row.author_name || '
 const compact = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(n >= 1e7 ? 0 : 1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(n >= 1e4 ? 0 : 1)}K` : String(n)).replace('.0', '');
 const glyph = (name, size = 14) => raw(`<span class="ovp-gc-ic" aria-hidden="true">${glyphs.svg(name, { size })}</span>`);
 const count = (n, one, many, name) => html`<span class="ovp-gc-n" title="${n} ${n === 1 ? one : many}">${glyph(name)}<span aria-hidden="true">${compact(n)}</span><span class="ovp-sr">${n} ${n === 1 ? one : many}</span></span>`;
-/** A tag link keeps the order the person chose (Popular is the default, so it stays out of the address). */
-const tagHref = (t, sort) => `/?${new URLSearchParams({ ...(sort && sort !== 'popular' ? { sort } : {}), tag: t })}`;
+/** Where a gallery lives: the whole site's on the home page, one author's on /new-faces?by=, so every link stays in it. */
+const scopeOf = (by) => (by ? { path: '/new-faces', params: { by } } : { path: '/', params: {} });
+/** A tag link keeps the author and the order the person chose (Popular is the default, so it stays out of the address). */
+const tagHref = (t, sort, by = '') => { const scope = scopeOf(by);
+    return `${scope.path}?${new URLSearchParams({ ...scope.params, ...(sort && sort !== 'popular' ? { sort } : {}), tag: t })}`; };
 // The picture is a link too (a second way in, out of the tab order); the title is the card's one link a keyboard meets.
 // The title and name are cut to one line on a card, so each carries its whole text as a tooltip.
-const card = (pics, row, sort) => html`<article class="ovp-gallery-card"${row.public_view_ref ? html` data-ov-view="media:object:${row.public_view_ref}"` : ''}${labelsUi.attrs(labelsUi.inForce(row), { owner: row.owner })}><a class="ovp-gc-pic" href="/i/${row.slug}" tabindex="-1"><img src="/i/${row.slug}/thumb.webp" alt="${pics.altOf(row)}" width="${row.width}" height="${row.height}" loading="lazy" decoding="async"></a>
+const card = (pics, row, sort, by) => html`<article class="ovp-gallery-card"${row.public_view_ref ? html` data-ov-view="media:object:${row.public_view_ref}"` : ''}${labelsUi.attrs(labelsUi.inForce(row), { owner: row.owner })}><a class="ovp-gc-pic" href="/i/${row.slug}" tabindex="-1"><img src="/i/${row.slug}/thumb.webp" alt="${pics.altOf(row)}" width="${row.width}" height="${row.height}" loading="lazy" decoding="async"></a>
 <div class="ovp-gc-body"><h3 class="ovp-gc-title"><a href="/i/${row.slug}" title="${row.title || 'Untitled picture'}">${row.title || 'Untitled picture'}</a></h3>
 <p class="ovp-gc-meta"><span class="ovp-gc-by" title="${row.author_name || 'OpenVibe member'}">${row.author_name || 'OpenVibe member'}</span>${count(Number(row.views || 0), 'view', 'views', 'eye')}${count(Number(row.likes || 0), 'like', 'likes', 'heart')}</p>
-${tags(row).length ? html`<p class="ovp-gc-tags">${tags(row).map((t) => html`<a class="ovp-tag" href="${tagHref(t, sort)}">#${t}</a>`)}</p>` : ''}</div></article>`;
-const cards = (pics, rows, sort) => rows.map((row) => card(pics, row, sort));
+${tags(row).length ? html`<p class="ovp-gc-tags">${tags(row).map((t) => html`<a class="ovp-tag" href="${tagHref(t, sort, by)}">#${t}</a>`)}</p>` : ''}</div></article>`;
+const cards = (pics, rows, sort, by = '') => rows.map((row) => card(pics, row, sort, by));
 function render(pics, result) {
-    const href = (sort, cursor = '') => `${result.by ? '/new-faces' : '/'}?${new URLSearchParams({ ...(result.by ? { by: result.by } : {}), sort, q: result.q, tag: result.tag, ...(cursor ? { cursor } : {}) })}`;
+    const scope = scopeOf(result.by);
+    const href = (sort, cursor = '') => `${scope.path}?${new URLSearchParams({ ...scope.params, sort, q: result.q, tag: result.tag, ...(cursor ? { cursor } : {}) })}`;
+    // An author with nothing public yet is not an empty site, and the visitor's own pictures are not theirs to add.
+    const empty = result.q || result.tag
+        ? kit.empty({ icon: 'search', title: 'No public pictures match yet', text: result.by ? 'Try another word or tag, or see every picture they have published.' : 'Try another word or tag, or see everything published so far.',
+            action: { href: result.by ? `${scope.path}?${new URLSearchParams(scope.params)}` : '/', label: 'Clear the search', icon: 'image' } })
+        : result.by
+            ? kit.empty({ icon: 'image', title: 'No public pictures by them yet', text: 'They have not published a picture to the gallery yet.', action: { href: '/', label: 'See the whole gallery', icon: 'image' } })
+            : kit.empty({ icon: 'image', title: 'The gallery is waiting for its first picture', text: 'Upload a picture, then choose Publish to gallery on its page. Until you do, it stays out of the gallery.', action: { href: '/mine', label: 'Your pictures', icon: 'image' } });
     return html`<section class="ovp-section sc-sec" aria-labelledby="sc-discover-pictures"><h2 id="sc-discover-pictures">${raw(headIcon('image'))}<span>Discover pictures</span></h2>
 <p class="sc-lede">Pictures people chose to share with everyone. An upload stays out of the gallery until its owner publishes it.</p>
-<div class="ovp-gallery-bar"><form class="ovp-gallery-search" action="${result.by ? '/new-faces' : '/'}" method="get" role="search">${result.by ? html`<input type="hidden" name="by" value="${result.by}">` : ''}${glyph('search', 17)}<label class="ovp-sr" for="gallery-search">Search pictures and tags</label><input id="gallery-search" name="q" value="${result.q}" type="search" maxlength="120" placeholder="Search pictures or tags">${result.sort !== 'popular' ? html`<input type="hidden" name="sort" value="${result.sort}">` : ''}${result.tag ? html`<input type="hidden" name="tag" value="${result.tag}">` : ''}<button type="submit">Search</button></form>
+<div class="ovp-gallery-bar"><form class="ovp-gallery-search" action="${scope.path}" method="get" role="search">${result.by ? html`<input type="hidden" name="by" value="${result.by}">` : ''}${glyph('search', 17)}<label class="ovp-sr" for="gallery-search">Search pictures and tags</label><input id="gallery-search" name="q" value="${result.q}" type="search" maxlength="120" placeholder="Search pictures or tags">${result.sort !== 'popular' ? html`<input type="hidden" name="sort" value="${result.sort}">` : ''}${result.tag ? html`<input type="hidden" name="tag" value="${result.tag}">` : ''}<button type="submit">Search</button></form>
 <nav class="ovp-gallery-tabs" aria-label="Gallery order">${['popular', 'new', 'rising'].map((sort) => html`<a href="${href(sort)}" ${sort === result.sort ? raw('aria-current="page"') : ''}>${sort[0].toUpperCase() + sort.slice(1)}</a>`)}</nav></div>
 ${result.tag ? html`<p class="ovp-gallery-tagged">Tagged <b>#${result.tag}</b> <a href="${href(result.sort).replace(/&?tag=[^&]*/, '')}">Clear</a></p>` : ''}
-<div class="ovp-gallery" data-gallery>${cards(pics, result.rows, result.sort)}</div>
-${!result.rows.length ? raw(`<div class="ovp-gallery-empty">${result.q || result.tag
-    ? kit.empty({ icon: 'search', title: 'No public pictures match yet', text: 'Try another word or tag, or see everything published so far.', action: { href: '/', label: 'Clear the search', icon: 'image' } })
-    : kit.empty({ icon: 'image', title: 'The gallery is waiting for its first picture', text: 'Upload a picture, then choose Publish to gallery on its page. Until you do, it stays out of the gallery.', action: { href: '/mine', label: 'Your pictures', icon: 'image' } })}</div>`) : ''}
+<div class="ovp-gallery" data-gallery>${cards(pics, result.rows, result.sort, result.by)}</div>
+${!result.rows.length ? raw(`<div class="ovp-gallery-empty">${empty}</div>`) : ''}
 ${result.next ? html`<a class="ovp-btn" data-gallery-next href="${href(result.sort, result.next)}">More pictures</a>` : ''}<p role="status" data-gallery-status></p></section>`;
 }
 module.exports = { PUBLIC, isPublic, tags, parseTags, options, browse, publicViewRefs, pictureViewSnapshot, counts, publish, wire, cards, render };
