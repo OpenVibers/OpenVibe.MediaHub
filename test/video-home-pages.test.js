@@ -14,10 +14,11 @@ const T0 = Date.parse('2026-12-12T12:00:00.000Z');
 const at = (h) => new Date(T0 - h * HOUR).toISOString();
 // Recordings every hour back from T0 (vod 1 the newest); clips at 2.5, 7.5 … hours; uploads at 0.5, 12.5, 40.5 hours.
 const VODS = Array.from({ length: 30 }, (_, i) => ({ id: i + 1, title: `Recording ${i + 1}`, created_at: at(i), duration_seconds: i === 4 ? 2 : 600,
-    thumbnail_url: null, username: 'streamer', display_name: 'Streamer', view_count: i, visibility: 'public' }));
+    thumbnail_url: null, username: 'streamer', display_name: 'Streamer', view_count: i, visibility: 'public', stream_category: i < 27 ? 'gaming' : 'desktop' }));
 const CLIPS = Array.from({ length: 5 }, (_, i) => ({ id: 100 + i, title: `Clip ${i}`, created_at: at(2.5 + i * 5), duration_seconds: 20,
     thumbnail_url: null, username: 'clipper', streamer_username: 'streamer', streamer_display_name: 'Streamer', view_count: 1, visibility: 'public' }));
 const UPLOADS = [[1, 0.5], [2, 12.5], [3, 40.5]];
+let liveFlag = true;
 
 function startLive() {
     return new Promise((resolve) => {
@@ -28,6 +29,14 @@ function startLive() {
             if (u.pathname === '/api/vods' && !u.searchParams.get('username')) return json(200, { vods: page(VODS), total: VODS.length });
             if (u.pathname === '/api/clips' && !u.searchParams.get('username')) return json(200, { clips: page(CLIPS), total: CLIPS.length });
             if (u.pathname === '/api/content/feed') return json(200, { items: [], next: null });
+            if (u.pathname === '/api/streams') return json(200, { streams: liveFlag ? [{ username: 'fixturelive', title: 'Fixture live now', viewer_count: 3, category: 'gaming' }] : [] });
+            if (u.pathname === '/api/v1/search') {
+                if (u.searchParams.has('facets')) return json(200, { results: [], facets: { category: [{ value: 'desktop', count: 3 }, { value: 'music', count: 0 }, { value: 'gaming', count: 27 }], channel: [] } });
+                const category = u.searchParams.get('facet.category'), rows = VODS.filter(v => v.stream_category === category);
+                const offset = u.searchParams.get('cursor') === 'page2' ? 24 : 0;
+                return json(200, { results: rows.slice(offset, offset + 24).map(v => ({ type: 'vod', id: v.id, title: v.title, published_at: v.created_at, facets: { channel: v.username, duration_seconds: v.duration_seconds } })), next_cursor: rows.length > offset + 24 ? 'page2' : null });
+            }
+            const m = /^\/api\/vods\/(\d+)$/.exec(u.pathname); if (m) { const v = VODS.find(x => x.id === +m[1]); return v ? json(200, { vod: v, clips: [] }) : json(404, {}); }
             return json(404, { error: 'not found' });
         });
         server.listen(0, '127.0.0.1', () => resolve({ url: `http://127.0.0.1:${server.address().port}`, server }));
@@ -59,7 +68,7 @@ const nextOf = (text) => { const m = /<a class="ovv-btn" data-ovk-next="#feed-gr
 
 (async () => {
     const live = await startLive();
-    const t = await boot({ env: { MEDIAHUB_VIDEO_URL: 'https://openvibe.video', MEDIAHUB_LIVE_URL: live.url, MEDIAHUB_LIVE_PUBLIC_URL: 'https://openvibe.live', MEDIAHUB_VIDEO_SEARCH: 'off' } });
+    const t = await boot({ env: { MEDIAHUB_VIDEO_URL: 'https://openvibe.video', MEDIAHUB_LIVE_URL: live.url, MEDIAHUB_LIVE_PUBLIC_URL: 'https://openvibe.live', MEDIAHUB_SEARCH_URL: live.url, MEDIAHUB_VIDEO_SEARCH: 'off' } });
     const s = t.ctx.s;
     for (const [n, h] of UPLOADS) {
         const id = `vup_01M9A${'0'.repeat(20)}${4 - n}`;   // ids are time-ordered (ULIDs): the newest is the largest
@@ -93,7 +102,7 @@ const nextOf = (text) => { const m = /<a class="ovv-btn" data-ovk-next="#feed-gr
         const r = await request(t.base, '/?feed=uploads');
         assert.deepStrictEqual(cardsOf(r.text), ['upload:1', 'upload:2', 'upload:3']);
         assert.ok(!r.text.includes('No videos here yet'));
-        assert.ok(r.text.includes('aria-current="page">Uploads</a>'));
+        assert.match(r.text, /data-ovv-chip="uploads"[^>]*aria-current="page"/);
     });
 
     await check('Streams and Clips: one kind each, paged the same way', async () => {
@@ -105,6 +114,26 @@ const nextOf = (text) => { const m = /<a class="ovv-btn" data-ovk-next="#feed-gr
         const clips = await request(t.base, '/?feed=clips');
         assert.deepStrictEqual(cardsOf(clips.text), CLIPS.map((c) => `clip:${c.id}`));
         assert.strictEqual(nextOf(clips.text), null);
+    });
+
+    await check('home category chips and the category page share the same counted filter and cursor', async () => {
+        const home = await request(t.base, '/');
+        const chipRow = /<nav[^>]*data-ovv-filter-bar[^>]*>([\s\S]*?)<\/nav>/.exec(home.text);
+        assert.ok(chipRow, 'one server-rendered filter rail');
+        assert.match(chipRow[1], /href="\/\?category=gaming"[^>]*title="27 recordings"/);
+        assert.ok(chipRow[1].indexOf('category=gaming') < chipRow[1].indexOf('category=desktop'), 'largest categories first');
+        assert.ok(!chipRow[1].includes('category=music') && !chipRow[1].includes('feed=following'), 'empty and unavailable guest filters omitted');
+        assert.ok(chipRow[1].includes('feed=live') && chipRow[1].includes('data-ov-icon="game"'));
+        const filtered = await request(t.base, '/?category=gaming');
+        assert.strictEqual(filtered.status, 200); assert.deepStrictEqual(cardsOf(filtered.text), VODS.slice(0, 24).filter(v => v.duration_seconds >= 15).map(v => `vod:${v.id}`));
+        assert.match(filtered.text, /href="\/\?category=gaming"[^>]*aria-current="page"/);
+        const link = nextOf(filtered.text); assert.strictEqual(link, '/?category=gaming&after=page2');
+        assert.deepStrictEqual(cardsOf((await request(t.base, link)).text), VODS.slice(24, 27).map(v => `vod:${v.id}`));
+        assert.deepStrictEqual(cardsOf((await request(t.base, '/category/gaming')).text), cardsOf(filtered.text), 'legacy category address renders the same records');
+        assert.deepStrictEqual(cardsOf((await request(t.base, '/?category=no-such-category')).text), cardsOf(home.text), 'unknown category is plain home');
+        const search = await request(t.base, '/search'); assert.ok(/data-ovv-filter-bar/.test(search.text) && search.text.includes('title="27 recordings"'), 'same chip renderer under search');
+        const livePage = await request(t.base, '/?feed=live'); assert.ok(livePage.text.includes('Fixture live now') && !cardsOf(livePage.text).some(x => x.startsWith('vod:')));
+        liveFlag = false; assert.ok(!(await request(t.base, '/')).text.includes('href="/?feed=live"'), 'no live chip without a known live stream');
     });
 
     await done(t);
