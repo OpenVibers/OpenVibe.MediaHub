@@ -615,6 +615,6 @@ is not in the pinned Shared release yet; Pics retains its existing drop/paste/ch
 
 <!-- versions:start -->
 - openvibe-contracts: v0.512.0
-- openvibe-sdk: v0.259.0
+- openvibe-sdk: v0.260.0
 - openvibe-shared: v4.542.0
 <!-- versions:end -->
