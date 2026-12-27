@@ -22,9 +22,45 @@
         window.history.replaceState(null, '', u.pathname + '?' + u.searchParams.toString());
     }
 
-    function agentOverlay(video) {
+    // One safe plane for the recording's optional picture layers. The
+    // Shared bar's gradient is not a control; measure the actual content
+    // below its top padding, including a late-mounted timeline or wrapped row.
+    // Without the element interface there is no plane, and the chat, seek and
+    // resume wiring that follows still registers (as followShape does).
+    function overlayPlane(video) {
+        const wrap = typeof video.closest === 'function' ? video.closest('.ovv-player-wrap') : null;
+        if (!wrap) return null;
+        const player = video.closest('.ov-player') || wrap;
+        const bar = player.querySelector('.ov-player-bar');
+        if (bar) {
+            const measure = function () {
+                const style = getComputedStyle(bar);
+                const height = Math.ceil(bar.offsetHeight - (parseFloat(style.paddingTop) || 0)) + 8;
+                if (height > 8 && wrap.style.getPropertyValue('--ovv-controls-space') !== height + 'px') {
+                    wrap.style.setProperty('--ovv-controls-space', height + 'px');
+                }
+            };
+            measure();
+            if (typeof ResizeObserver === 'function') {
+                const observer = new ResizeObserver(function () {
+                    if (!wrap.isConnected) { observer.disconnect(); return; }
+                    measure();
+                });
+                observer.observe(bar);
+                observer.observe(player);
+            } else window.addEventListener('resize', measure);
+        }
+        if (!wrap.querySelector('[data-ovv-agent], [data-ovv-stage], [data-ovv-pips]')) return null;
+        const layer = document.createElement('div');
+        layer.className = 'ovv-overlay-plane';
+        player.appendChild(layer);
+        return layer;
+    }
+
+    function agentOverlay(video, layer) {
         const box = document.querySelector('[data-ovv-agent]');
         if (!box || !video) return;
+        if (layer) layer.appendChild(box);
         let steps;
         try { steps = JSON.parse(box.getAttribute('data-ovv-agent')); } catch { return; }
         if (!Array.isArray(steps) || !steps.length) { box.hidden = true; return; }
@@ -848,7 +884,8 @@
                 }
             }
         } catch (e) { /* counting is optional */ }
-        agentOverlay(video);
+        const overlay = overlayPlane(video);
+        agentOverlay(video, overlay);
         // Keep one local resume point for the app home. The URL and time stay on this device.
         let lastResumeWrite = 0;
         video.addEventListener('timeupdate', function () {
@@ -905,9 +942,9 @@
             video.setAttribute('data-ovv-source', source);
             if (t != null) seek(video, t);
             // The PIPs the recording's stream had on screen play over it, in sync (public/js/vod-pip.js).
-            if (window.VodPip) window.VodPip.attach(video, { attachSource: attachSource });
+            if (window.VodPip) window.VodPip.attach(video, { attachSource: attachSource, root: overlay || undefined });
             // The robot's stage game plays over it too, in step (public/js/vod-stage.js).
-            if (window.VodStage) window.VodStage.attach(video);
+            if (window.VodStage) window.VodStage.attach(video, { root: overlay || undefined });
         });
 
         // A view counts on OpenVibe.Live once playback starts, from this browser (so the viewer's own address is the

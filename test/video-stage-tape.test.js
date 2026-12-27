@@ -80,7 +80,7 @@ const get = (base, p) => new Promise((resolve, reject) => {
 
         await check('video.js hands the player to vod-stage.js, which frames it see-through and tells it the time from this page only', () => {
             const video = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'video.js'), 'utf8');
-            assert.match(video, /if \(window\.VodStage\) window\.VodStage\.attach\(video\);/);
+            assert.match(video, /if \(window\.VodStage\) window\.VodStage\.attach\(video, \{ root: overlay \|\| undefined \}\);/);
             const js = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'vod-stage.js'), 'utf8');
             assert.match(js, /frame\.contentWindow\.postMessage\(msg, origin\)/, 'to Bot\'s origin, never *');
             assert.match(js, /frame\.className = 'ovv-stage-tape';/, 'not .ovv-stage: that is the watch page\'s own layout (display: contents on a phone)');

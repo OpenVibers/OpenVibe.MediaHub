@@ -110,7 +110,7 @@
 .ovv-reconnecting[hidden] { display: none; }
 .ovv-reconnecting p { margin: 0; padding: 8px 16px; border-radius: 999px; background: color-mix(in srgb, var(--bg-card, #131c2e) 82%, transparent); border: 1px solid var(--ovv-line, #26344d); font-size: .9rem; font-weight: 600; }
 .ovv-reconnecting span { opacity: .75; font-weight: 500; }
-.ovv-player-wrap { position: relative; border-radius: 14px; background: #000; border: 1px solid var(--ovv-line); box-shadow: 0 18px 40px rgba(0, 0, 0, .35); }
+.ovv-player-wrap { --ovv-controls-space: 84px; --ovv-caption-space: 0px; --ovc-bottom: var(--ovv-controls-space); position: relative; border-radius: 14px; background: #000; border: 1px solid var(--ovv-line); box-shadow: 0 18px 40px rgba(0, 0, 0, .35); }
 /* The page around the watch pages (owner, 2026-10-27, on a screenshot: the glow "gets clipped on the left side", the
    navbar's links sit on the glow, and the footer floated mid-screen):
    - The glow spills out to the window's edges: the page clips sideways at the window, not at the grid (which cut it
@@ -128,6 +128,25 @@ body:has(> main.ovv-page) .openvibe-navbar.ovnav-top { background-color: var(--b
 /* A robot's stage game over its stream's recording (public/js/vod-stage.js): see-through and the player's taps pass
    through. Light, as Bot's tape page is: Chrome paints a frame solid when its scheme differs from its document's, and
    a frame left `normal` takes this dark page's. Its own class: .ovv-stage is the watch page's layout (contents on phones). */
+/* Every recording decoration lives in the same layer inside the Shared
+   player, below its own bar (z-index 3). The dock keeps its interactive
+   pictures out of the measured controls and captions use the same clearance.
+   Without data no overlay plane is mounted. */
+.ovv-overlay-plane { position: absolute; inset: 0 0 var(--ovv-controls-space) 0; z-index: 2; isolation: isolate; pointer-events: none; }
+.ovv-overlay-plane > .ovv-pip { pointer-events: auto; }
+.ovv-overlay-plane > .ovv-agent-overlay { box-sizing: border-box; max-height: calc(100% - 16px); overflow: hidden; }
+/* Preserve the robot's full picture coordinates. Its transparent, inert
+   frame stays below the controls even at the bottom of the picture. */
+.ovv-overlay-plane > .ovv-stage-tape { height: calc(100% + var(--ovv-controls-space)); }
+.ovv-player-wrap.ovv-captions-fill-picture .ov-player-big { display: none; }
+/* Before first play or after ending, the large play button is also a control.
+   Put it in the free picture above the measured caption stack, not on the words. */
+.ovv-player-wrap:has(.ovc-card) .ov-player-big {
+  top: max(34px, calc((100% - var(--ovv-controls-space) - var(--ovv-caption-space)) / 2));
+}
+@media (max-width: 600px) {
+  .ovv-player-wrap:has(.ovc-card) .ov-player-big { width: 44px; height: 44px; top: max(22px, calc((100% - var(--ovv-controls-space) - var(--ovv-caption-space)) / 2)); }
+}
 .ovv-stage-tape { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: transparent; color-scheme: light; pointer-events: none; z-index: 1; }
 /* In the top corner, as wide as its words: the timeline, the buttons and the captions are at the bottom. */
 .ovv-agent-overlay { position: absolute; z-index: 4; left: 12px; top: 12px; max-width: min(340px, calc(100% - 24px)); display: grid; gap: 3px; padding: 8px 12px; border-radius: 10px; background: rgba(7, 13, 26, .86); color: #fff; font-size: 13px; pointer-events: none; }
