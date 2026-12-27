@@ -39,7 +39,7 @@ const { asyncRouter } = require('../http/router');
 const { sameOrigin } = require('../http/principal');
 const { html, raw, notice, askAgent } = require('../render/html');
 const { iconUnder } = require('./thumb-fallback');
-const { markAttr, SUBJECT_RE } = require('../render/name-mark');
+const { markAttr, handleSpelling, SUBJECT_RE } = require('../render/name-mark');
 const { draftScope, draftSavedPath } = require('./manage-draft');
 const { createProfilePin, addressesOf, pinButton } = require('./profile-pin');
 
@@ -775,7 +775,7 @@ function cardPlaceholder(o, icon) {
 }
 
 function card(o) {
-    const channel = o.channel ? html`<a href="${o.channelHref}"${markAttr({ username: o.channel })}>@${o.display_name || o.channel}</a>` : null;
+    const channel = o.channel ? html`<a href="${o.channelHref}"${markAttr({ username: o.channel })}>@${handleSpelling(o.channel, o.display_name)}</a>` : null;
     const icon = o.live ? 'live' : (o.kind === 'clip' ? 'scissors' : 'video');
     const labels = o.labels || [];
     const viewRef = o.viewRef ? html` data-ov-view="${o.viewRef}"` : '';
@@ -1237,7 +1237,7 @@ function createVideoRoutes(ctx) {
         const own = isOwnChannel(req, username, subject);
         const channel = `${livePublic}/@${username}`;
         const count = Number(followers);
-        return html`<div class="ovv-byline"><a class="ovv-avatar" href="${channel}" aria-hidden="true" tabindex="-1">${String(name || username).slice(0, 1).toUpperCase()}${live.isUsername(String(username)) ? html`<img src="${config.networkUrl}/avatar/${username}" alt="" loading="lazy">` : ''}</a><div class="ovv-byline-text"><span class="ovv-channel-identity" title="@${username}"><a class="ovv-channel-name" href="${channel}"${markAttr({ username, subject })}>@${name || username}</a></span>${Number.isSafeInteger(count) && count >= 0 ? html`<span class="ovv-meta">${count.toLocaleString('en-US')} ${count === 1 ? 'follower' : 'followers'}</span>` : ''}</div>${own ? '' : html`<a class="ovv-btn ovv-follow" href="${channel}" data-ovv-follow="${username}" title="Follow ${name || username}"><i class="ovg-fill" data-ov-icon="plus" aria-hidden="true"></i> <span class="ovv-follow-w">Follow</span></a>`}</div>`;
+        return html`<div class="ovv-byline"><a class="ovv-avatar" href="${channel}" aria-hidden="true" tabindex="-1">${String(name || username).slice(0, 1).toUpperCase()}${live.isUsername(String(username)) ? html`<img src="${config.networkUrl}/avatar/${username}" alt="" loading="lazy">` : ''}</a><div class="ovv-byline-text"><span class="ovv-channel-identity" title="@${username}"><a class="ovv-channel-name" href="${channel}"${markAttr({ username, subject })}>@${handleSpelling(username, name)}</a></span>${Number.isSafeInteger(count) && count >= 0 ? html`<span class="ovv-meta">${count.toLocaleString('en-US')} ${count === 1 ? 'follower' : 'followers'}</span>` : ''}</div>${own ? '' : html`<a class="ovv-btn ovv-follow" href="${channel}" data-ovv-follow="${username}" title="Follow ${name || username}"><i class="ovg-fill" data-ov-icon="plus" aria-hidden="true"></i> <span class="ovv-follow-w">Follow</span></a>`}</div>`;
     };
     // More: what the row has no room for (11-17, Maticus: "some weird horizontal scroll bar with a bunch of shit in it";
     // eight buttons scrolled sideways, cut off even at 1280 px). Download is a row of its own here on a phone, where the
@@ -3218,9 +3218,11 @@ ${more || ''}
 
         const identity = await channelIdentity;
         const subject = identity?.subject;
-        const person = vods.find(v => sameName(v.username, username) && v.display_name)
-            || clips.find(c => sameName(c.source_streamer_username, username) && c.source_streamer_display_name);
-        const displayName = identity?.display_name || (person && (person.source_streamer_display_name || person.display_name)) || username;
+        // The first spelling that is this handle in other capitals; Live's free-text display names never stand in.
+        const displayName = handleSpelling(username, [identity?.display_name,
+            ...vods.filter(v => sameName(v.username, username)).map(v => v.display_name),
+            ...clips.filter(c => sameName(c.source_streamer_username, username)).map(c => c.source_streamer_display_name)]
+            .find(d => d && handleSpelling(username, d) === d));
         const playlistOwner = subject || identity?.cachedPublicSubject;
         let lists = [];
         if (pageNum === 1 && playlistOwner) {
@@ -3334,7 +3336,7 @@ ${rows.length ? html`<ul class="ovv-playlist-list">${rows.map(playlistRow)}</ul>
         const ownerIdentity = ownerUsername ? await identityOf(ownerUsername) : null;
         const ownerDisplayName = ownerIdentity && ownerIdentity.subject === String(pl.owner).slice(5) ? ownerIdentity.display_name : null;
         const ownerBy = ownerIsPerson
-            ? (ownerUsername ? html`<a class="ovv-channel-name" href="/@${ownerUsername}"${markAttr({ username: ownerUsername })}>@${ownerDisplayName || ownerUsername}</a>` : 'an OpenVibe member')
+            ? (ownerUsername ? html`<a class="ovv-channel-name" href="/@${ownerUsername}"${markAttr({ username: ownerUsername })}>@${handleSpelling(ownerUsername, ownerDisplayName)}</a>` : 'an OpenVibe member')
             : 'an app';
 
         const items = await playlists.items(pl.id);
@@ -3351,7 +3353,7 @@ ${rows.length ? html`<ul class="ovv-playlist-list">${rows.map(playlistRow)}</ul>
             listLd.push({ '@type': 'ListItem', position: listLd.length + 1, url: `${base}${href}`, name: String(title).slice(0, 110) });
             rows.push(html`<li class="ovv-item-row">
 <a class="ovv-item-media" href="${href}" tabindex="-1" aria-hidden="true">${thumb ? html`${iconUnder(info.icon)}${thumbImg(thumb, '132px')}` : html`<span class="ovv-card-placeholder"><i class="ovg-fill" data-ov-icon="${info.icon}"></i></span>`}${dur != null ? html`<span class="ovv-dur">${durationLabel(dur)}</span>` : ''}</a>
-<div class="ovv-playlist-main"><a class="ovv-item-title" href="${href}">${title}</a>${channel ? html`<span class="ovv-meta"${markAttr({ username: channel })}>@${displayName || channel}</span>` : ''}</div>
+<div class="ovv-playlist-main"><a class="ovv-item-title" href="${href}">${title}</a>${channel ? html`<span class="ovv-meta"${markAttr({ username: channel })}>@${handleSpelling(channel, displayName)}</span>` : ''}</div>
 ${isOwner ? itemControls(pl.id, it) : ''}
 </li>`);
         }

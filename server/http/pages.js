@@ -40,7 +40,7 @@ const { createDiscoveryRoutes, homeJsonLd, homeDescription } = require('./discov
 const { TWIN_PATHS } = require('../drive/agent-pages');
 const { sameOrigin } = require('./principal');
 const { html, raw, table, notice, time, badge, shareButton, askAgent } = require('../render/html');
-const { markAttr } = require('../render/name-mark');
+const { markAttr, handleSpelling } = require('../render/name-mark');
 const { send } = require('../render/layout');
 const rules = require('../drive/rules');
 const ui = require('../drive/ui');
@@ -968,8 +968,8 @@ ${agentGrants.length ? html`<h3 class="fv-h3">Agent grants for this file</h3><ul
         const share = await openShare(req, res);
         if (!share) return undefined;
         const mine = signedIn(req) && share.owner === requesterOf(req);
-        const identity = share.owner_username && ctx.identity?.lookup ? await ctx.identity.lookup(share.owner_username).catch(() => null) : null;
-        const ownerDisplayName = identity?.status === 'found' && identity.id === String(share.owner).slice(5) ? identity.display_name : null;
+        const identity = share.owner_username && ctx.identity?.cachedLookup ? await ctx.identity.cachedLookup(share.owner_username).catch(() => null) : null;
+        const ownerDisplayName = identity?.status === 'found' && identity.id === String(share.owner).slice(5) ? handleSpelling(share.owner_username, identity.display_name) : null;
         if (share.file_id) {
             const file = await fileById(share);
             if (!file) return shareGone(req, res, share);
