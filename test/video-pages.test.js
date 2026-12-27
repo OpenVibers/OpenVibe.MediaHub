@@ -520,6 +520,14 @@ function countOccurrences(haystack, needle) {
     });
     const getVideo = (p) => request(t.base, p, 'openvibe.video');
     const getDownload = (p) => request(t.base, p, 'openvibe.download');
+    await check('cards and channel bylines use display spelling in initial HTML', async () => {
+        const home = await getVideo('/');
+        assert.match(home.text, /href="\/@streamer"[^>]*>@Streamer<\/a>/);
+        assert.ok(!/href="\/@streamer"[^>]*>@streamer<\/a>/.test(home.text));
+        const channel = await getVideo('/@streamer');
+        assert.match(channel.text, /class="ovv-channel-name"[^>]*>@Streamer<\/span>/);
+        assert.ok(channel.text.includes('/avatar/streamer'), 'addresses keep the lowercase handle');
+    });
 
     // The watch route reads its comments after the entry clip/source pair and before its
     // final authority check. Change the fixture at that real boundary, not at an estimated
@@ -596,8 +604,8 @@ function countOccurrences(haystack, needle) {
         assert.match(clip.text, /class="ovv-avatar" href="https:\/\/openvibe[.]live\/@streamer"[^>]*>S<img src="[^"]*\/avatar\/streamer"/, 'clip byline links to the source streamer and shows their face');
         assert.ok(!clipPlayer.includes(' poster='), 'no thumbnail, no poster');
         // The subject face sits beside main's identity group: name and subject badge together, Follow for a guest.
-        assert.match(clip.text, new RegExp(`class="ovv-channel-identity" title="@streamer"><a class="ovv-channel-name"[^>]*data-ov-subject="${S1}"[^>]*>@streamer</a>`), 'clip byline groups the source streamer name with their subject');
-        assert.match(vod.text, new RegExp(`class="ovv-channel-identity" title="@streamer"><a class="ovv-channel-name"[^>]*data-ov-subject="${S1}"[^>]*>@streamer</a>`), 'recording byline groups the streamer name with their subject');
+        assert.match(clip.text, new RegExp(`class="ovv-channel-identity" title="@streamer"><a class="ovv-channel-name"[^>]*data-ov-subject="${S1}"[^>]*>@Streamer</a>`), 'clip byline groups the source streamer name with their subject');
+        assert.match(vod.text, new RegExp(`class="ovv-channel-identity" title="@streamer"><a class="ovv-channel-name"[^>]*data-ov-subject="${S1}"[^>]*>@Streamer</a>`), 'recording byline groups the streamer name with their subject');
         assert.ok(clip.text.includes('data-ovv-follow="streamer"') && vod.text.includes('data-ovv-follow="streamer"'), 'a guest still gets Follow');
     });
 
@@ -2602,7 +2610,7 @@ function countOccurrences(haystack, needle) {
         try {
             const page = (await getDuringClipRender('/c/201', () => live.setClip201Subjects({ channel_subject_id: S3, creator_subject_id: S4 }))).text;
             assert.match(page, /class="ovv-avatar" href="https:\/\/openvibe[.]live\/@streamer"[^>]*>S<img src="[^"]*\/avatar\/streamer"/, 'the byline face is the streamer\'s handle');
-            assert.match(page, new RegExp(`class="ovv-channel-name"[^>]*data-ov-subject="${S3}"[^>]*>@streamer</a>`), 'the byline name carries the same subject');
+            assert.match(page, new RegExp(`class="ovv-channel-name"[^>]*data-ov-subject="${S3}"[^>]*>@Streamer</a>`), 'the byline name carries the same subject');
             const player = page.match(/<video class="ovv-player"[^>]*>/)?.[0] || '';
             assert.match(player, /data-ov-avatar="[^"]*\/avatar\/clipper"/, 'the player face is the clipper\'s handle');
             assert.ok(player.includes(`data-ovv-subject="${S4}"`), 'the views subject is the final clipper subject');

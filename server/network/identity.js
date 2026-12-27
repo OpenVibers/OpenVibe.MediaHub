@@ -25,7 +25,7 @@ function createIdentity({ config, fetchImpl = globalThis.fetch, log = console })
     }) : null;
 
     /**
-     * One username → { status: 'found', id } | { status: 'unknown' } (Network answered 404) | { status: 'error' } (not
+     * One username → { status: 'found', id, display_name? } | { status: 'unknown' } (Network answered 404) | { status: 'error' } (not
      * configured, or Network could not be asked). Only 'unknown' says nobody has the name.
      */
     async function lookup(username) {
@@ -42,7 +42,7 @@ function createIdentity({ config, fetchImpl = globalThis.fetch, log = console })
             }
             const data = await res.json().catch(() => null);
             const id = data && data.subject && data.subject.id;
-            return typeof id === 'string' && id.startsWith('usr_') ? { status: 'found', id } : { status: 'error' };
+            return typeof id === 'string' && id.startsWith('usr_') ? { status: 'found', id, ...(typeof data.display_name === 'string' ? { display_name: data.display_name } : {}) } : { status: 'error' };
         } catch (err) {
             log.warn('[MediaHub] identity.resolve failed:', (err && err.message) || '');
             return { status: 'error' };
