@@ -291,12 +291,15 @@ function startLive() {
         }
         const agentSteps = /^\/api\/vods\/(\d+)\/agent-steps$/.exec(p);
         if (agentSteps) {
-            if (agentSteps[1] === '104') return json(200, { task: 'Fix checkout', steps: [
+            if (agentSteps[1] === '104') return json(200, { task: 'Fix checkout', stream_id: 'fixture-agent-stream', steps: [
                 { offset_seconds: state.agent104FirstAt, title: 'Run checkout tests', status: 'started' },
                 { offset_seconds: 8, title: 'A test failed', status: 'failed' },
                 { offset_seconds: 15, title: 'Try again', status: 'started' },
             ] });
-            return json(200, { task: null, stream_id: null, steps: [] });   // what Live answers when no agent worked in it
+            if (agentSteps[1] === '1201') return json(404, { error: 'VOD not found' });
+            if (agentSteps[1] === '1202') return json(200, null); // defensive missing answer, not Live's normal empty shape
+            if (agentSteps[1] === '1203') await new Promise((r) => setTimeout(r, 80));
+            return json(200, { task: null, stream_id: null, steps: [] });   // Live server/media-proxy/vods.js:725
         }
         // Live's stream history: stream 1001 (VOD 101) was streamed upright from a phone, then turned sideways later.
         const history = /^\/api\/streams\/(\d+)\/history$/.exec(p);
@@ -306,6 +309,9 @@ function startLive() {
         }
         const vodDetail = /^\/api\/vods\/(\d+)$/.exec(p);
         if (vodDetail) {
+            if (['1201', '1202', '1203'].includes(vodDetail[1])) {
+                return json(200, { vod: { ...secondVod, id: Number(vodDetail[1]), pips: [] }, clips: [] });
+            }
             if (vodDetail[1] === '103') return json(404, { error: 'not found' });
             if (vodDetail[1] === '6027') return json(200, { vod: { id: 6027, title: 'Skipped middle part', description: '', duration_seconds: 300, created_at: '2026-10-26T20:54:07.000Z', thumbnail_url: null, playback_url: 'https://openvibe.media/v/6027', file_url: 'https://openvibe.media/v/6027', visibility: 'public', username: 'Maticus', display_name: 'Maticus', stream_started_at: '2026-10-26 20:53:39', recording: { id: 'med_REC7', vod_id: 6027, joined: true, duration_seconds: 300, start_sec: 0, parts: [{ vod_id: 6027, start_sec: 0, duration_sec: 100, stream_offset_sec: 10 }, { vod_id: 6028, start_sec: 100, duration_sec: 100, stream_offset_sec: '' }, { vod_id: 6029, start_sec: 200, duration_sec: 100, stream_offset_sec: 210 }] } }, clips: [] });
             if (vodDetail[1] === '6025') return json(200, { vod: { id: 6025, title: 'BIRD DRAMA', description: '', duration_seconds: 1899, created_at: '2026-10-26T20:54:07.000Z', thumbnail_url: null, playback_url: 'https://openvibe.media/v/6025', file_url: 'https://openvibe.media/v/6025', visibility: state.vod6025Private ? 'private' : 'public', username: 'Maticus', display_name: 'Maticus', stream_started_at: '2026-10-26 20:53:39', recording: { id: 'med_REC', vod_id: 6025, joined: true, duration_seconds: 1899, start_sec: 0, parts: [{ vod_id: 6025, start_sec: 0, duration_sec: 678, stream_offset_sec: 28 }, { vod_id: 6026, start_sec: 678, duration_sec: 1221, stream_offset_sec: 709 }] } }, clips: [] });
@@ -735,8 +741,14 @@ function countOccurrences(haystack, needle) {
         assert.strictEqual(page.status, 200);
         assert.ok(page.text.includes('data-ovv-video'), 'the player is there');
         assert.ok(!page.text.includes('data-ovv-agent') && !page.text.includes('class="ovv-agent-overlay"'), 'an empty list of steps draws nothing');
+        for (const id of [1201, 1202, 1203]) {
+            const absent = await getVideo('/v/' + id);
+            assert.strictEqual(absent.status, 200, 'the watch page survives the optional answer');
+            assert.ok(absent.text.includes('data-ovv-video'), 'the video is still served');
+            assert.ok(!/data-ovv-agent|class="ovv-agent-overlay"|data-ovv-pips|data-ovv-stage/.test(absent.text), 'missing or late empty optional data has no markup');
+        }
         const css = require('fs').readFileSync(require('path').join(__dirname, '../public/css/video.css'), 'utf8');
-        const box = /\.ovv-agent-overlay \{([^}]*)\}/.exec(css)[1];
+        const box = /(?:^|\n)\.ovv-agent-overlay \{([^}]*)\}/.exec(css)[1];
         assert.ok(/top:/.test(box) && !/bottom:/.test(box), 'where there is one, it stays off the timeline and the captions');
     });
 

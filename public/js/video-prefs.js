@@ -79,18 +79,65 @@
             }
             if (!seenHls && ++hlsTries > 60) clearInterval(hlsWatch);
         }, 500);
-        // Captions through the shared renderer once the video carries a captions track.
-        let capTried = false;
-        const tryCaptions = () => {
-            if (capTried || !window.OVCaptions || !wrap) return;
-            const has = [...(video.textTracks || [])].some((t) => t.kind === 'captions' || t.kind === 'subtitles');
-            if (!has) return;
-            capTried = true;
-            window.OVCaptions.attach(wrap, { video });
+        // A WebVTT track may finish loading after video metadata. Attach only once
+        // it has real cues, and update the same renderer when another track loads.
+        // Empty, failed or not-yet-loaded tracks must not draw an empty layer.
+        let captions = null;
+        const watched = new WeakSet();
+        const refreshCaptions = () => {
+            if (!window.OVCaptions || !wrap) return;
+            const tracks = [];
+            for (const node of video.querySelectorAll('track[kind="captions"],track[kind="subtitles"]')) {
+                if (!watched.has(node)) {
+                    watched.add(node);
+                    node.addEventListener('load', refreshCaptions);
+                    // Setting mode hidden requests the cues without creating a
+                    // second native caption layer over Shared's controls.
+                    if (node.track.mode !== 'hidden') node.track.mode = 'hidden';
+                }
+                const cues = [];
+                for (const c of node.track.cues || []) {
+                    const text = String(c.text || '').replace(/<[^>]+>/g, '').trim();
+                    if (text) cues.push({ from: c.startTime * 1000, to: c.endTime * 1000, text });
+                }
+                if (cues.length) tracks.push({ lang: node.track.language || 'und', label: node.track.label || 'Captions', cues });
+            }
+            if (!tracks.length) return;
+            if (captions) captions.setTracks(tracks);
+            else {
+                captions = window.OVCaptions.attach(wrap, { video, tracks });
+                const lines = captions && captions.element.querySelector('.ovc-lines');
+                if (lines && typeof ResizeObserver === 'function') {
+                    const measure = function () {
+                        const padding = parseFloat(getComputedStyle(lines).paddingBottom) || 0;
+                        const height = Math.max(0, Math.ceil(lines.offsetHeight - padding));
+                        if (wrap.style.getPropertyValue('--ovv-caption-space') !== height + 'px') wrap.style.setProperty('--ovv-caption-space', height + 'px');
+                        const controls = parseFloat(getComputedStyle(wrap).getPropertyValue('--ovv-controls-space')) || 84;
+                        const centreSize = wrap.clientWidth <= 600 ? 44 : 68;
+                        // The small picture can be almost all caption text.
+                        // Keep the bar's Play, but don't paint the redundant
+                        // centre Play on top of it when there is no safe room.
+                        const full = height > 0 && wrap.clientHeight - controls - height < centreSize + 8;
+                        if (full && document.activeElement === wrap.querySelector('.ov-player-big')) {
+                            const play = wrap.querySelector('.ov-player-play');
+                            if (play) play.focus({ preventScroll: true });
+                        }
+                        wrap.classList.toggle('ovv-captions-fill-picture', full);
+                    };
+                    const observer = new ResizeObserver(function () {
+                        if (!wrap.isConnected) { observer.disconnect(); return; }
+                        measure();
+                    });
+                    observer.observe(lines);
+                    observer.observe(wrap);
+                    measure();
+                }
+            }
         };
-        video.addEventListener('loadedmetadata', tryCaptions);
-        try { if (video.textTracks) video.textTracks.addEventListener('addtrack', tryCaptions); } catch { /* */ }
-        tryCaptions();
+        video.addEventListener('loadedmetadata', refreshCaptions);
+        try { if (video.textTracks) video.textTracks.addEventListener('addtrack', refreshCaptions); } catch { /* */ }
+        refreshCaptions();
+
     }
 
     function init() {

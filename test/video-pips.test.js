@@ -82,7 +82,7 @@ const get = (base, p) => new Promise((resolve, reject) => {
         assert.ok(/\/shared\/ov-float-ui\.js\?v=/.test(r.text), 'the shared floating chrome is on the page');
         assert.ok(r.text.indexOf('/js/vod-pip.js?v=') < r.text.indexOf('/js/video.js?v='), 'the PIP engine loads before the page script');
         const js = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'video.js'), 'utf8');
-        assert.ok(js.includes('if (window.VodPip) window.VodPip.attach(video, { attachSource: attachSource });'), 'started once the main video has its source');
+        assert.ok(js.includes('if (window.VodPip) window.VodPip.attach(video, { attachSource: attachSource, root: overlay || undefined });'), 'started once the main video has its source');
         const pip = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'vod-pip.js'), 'utf8');
         assert.ok(pip.includes('window.OVFloat.attach(it.box'), 'the box uses the shared float system');
         assert.ok(pip.includes("main.addEventListener('seeked'") && pip.includes('sync(true)'), 'a seek on the main seeks the PIP');
