@@ -12,7 +12,12 @@ const json = (value, status = 200) => new Response(JSON.stringify(value), { stat
         const u = new URL(url);
         if (u.pathname.startsWith('/api/v1/profile-pictures')) {
             if (offline) throw new Error('Network unavailable');
-            if (opts.method === 'DELETE') { writes.push({ path: u.pathname, method: opts.method, headers: opts.headers }); live = false; return json({ ok: true }); }
+            if (opts.method === 'DELETE') {
+                writes.push({ path: u.pathname, method: opts.method, headers: opts.headers });
+                const token = (new Headers(opts.headers).get('authorization') || '').split('.')[1];
+                if (!token || JSON.parse(Buffer.from(token, 'base64url')).subject_id !== picture.subject) return json({ error: 'No public picture' }, 404);
+                live = false; return json({ ok: true });
+            }
             if (u.pathname === '/api/v1/profile-pictures') return json({ pictures: live && (!u.searchParams.get('by') || u.searchParams.get('by') === picture.subject) ? [picture] : [] });
             return live ? json(picture) : json({ error: 'No public picture' }, 404);
         }
@@ -85,6 +90,13 @@ const json = (value, status = 200) => new Response(JSON.stringify(value), { stat
         assert.ok((await get('/new-faces')).text.includes('could not be loaded'), 'an outage is not an empty gallery');
         assert.ok((await get(`/faces/${object}`)).status >= 500, 'an unavailable authority is not claimed to be absent');
         offline = false; live = true;
+        // reader-withdraw: a reader's withdraw goes to Network with the reader's own token, and its refusal is not shown as success.
+        const asked = writes.length;
+        r = await get(`/faces/${object}/withdraw`, { as: reader, form: {} });
+        assert.equal(r.status, 404, 'reader-withdraw: Network refuses a reader and Pics passes the refusal on');
+        assert.equal(live, true, 'reader-withdraw: the picture stays public');
+        const sent = writes.slice(asked).find((w) => w.method === 'DELETE');
+        assert.equal(JSON.parse(Buffer.from(new Headers(sent.headers).get('authorization').split('.')[1], 'base64url')).subject_id, reader.subject, 'reader-withdraw: the reader\'s token, never a service token');
         assert.equal((await get(`/faces/${object}/withdraw`, { as: owner, form: {} })).status, 303);
         assert.equal(live, false);
         assert.ok(writes.some((w) => w.method === 'DELETE' && w.path === `/api/v1/profile-pictures/${object}`));
@@ -102,12 +114,39 @@ const json = (value, status = 200) => new Response(JSON.stringify(value), { stat
         await publicPic('pic_01J0000000000000000000FACE', 'FaceTag1', owner, ['fixture']);
         r = await get(`/new-faces?by=${owner.subject}`);
         assert.ok(r.text.includes('FaceTag1'), 'the selected author\'s public picture is listed');
-        assert.deepStrictEqual(tagLinks(r.text), [`/new-faces?by=${owner.subject}&sort=new&tag=fixture`], 'author-tag-scope: the tag link keeps /new-faces and the selected author');
+        assert.deepStrictEqual(tagLinks(r.text), [`/new-faces?by=${owner.subject}&tag=fixture`], 'author-tag-scope: the tag link keeps /new-faces and the selected author');
         const tagged = await get(tagLinks(r.text)[0]);
         assert.ok(tagged.text.includes('FaceTag1') && tagged.text.includes('Tagged <b>#fixture</b>'), 'author-tag-scope: following it filters the same author by the tag');
         assert.ok(tagged.text.includes(`href="/new-faces?by=${owner.subject}&amp;sort=new&amp;q="`), 'author-tag-scope: Clear keeps the author');
         assert.deepStrictEqual(tagLinks((await get('/')).text), ['/?tag=fixture'], 'author-tag-scope: the home gallery\'s tag link stays global');
         assert.deepStrictEqual(tagLinks((await get('/?sort=new')).text), ['/?sort=new&tag=fixture'], 'author-tag-scope: the global control keeps only the order');
+        // author-sort: an author's gallery opens on New, and a chosen Popular survives a tag, a search and clearing the search.
+        const current = (text) => (text.match(/aria-current="page">(\w+)</) || [])[1];
+        const searchOf = (text) => { const form = text.match(/<form class="ovp-gallery-search" action="([^"]+)"[\s\S]*?<\/form>/);
+            const params = new URLSearchParams([...form[0].matchAll(/<input[^>]*name="(\w+)"[^>]*value="([^"]*)"/g)].map((m) => [m[1], m[2]]));
+            return (q) => { params.set('q', q); return `${new URL(form[1], 'https://openvibe.pics').pathname}?${params}`; }; };
+        assert.equal(current(r.text), 'New', 'author-sort: no order in the address means New');
+        r = await get(`/new-faces?by=${owner.subject}&sort=popular`);
+        assert.equal(current(r.text), 'Popular');
+        assert.deepStrictEqual(tagLinks(r.text), [`/new-faces?by=${owner.subject}&sort=popular&tag=fixture`], 'author-sort: the tag link names Popular');
+        r = await get(tagLinks(r.text)[0]);
+        assert.ok(r.text.includes('FaceTag1') && r.text.includes('Tagged <b>#fixture</b>'));
+        assert.equal(current(r.text), 'Popular', 'author-sort: Popular survives the tag');
+        r = await get(searchOf(r.text)('FaceTag1'));
+        assert.ok(r.text.includes('FaceTag1') && r.text.includes('Tagged <b>#fixture</b>'), 'author-sort: the search keeps the author and the tag');
+        assert.equal(current(r.text), 'Popular', 'author-sort: Popular survives the search');
+        r = await get(searchOf(r.text)('nothing-like-this'));
+        assert.equal(current(r.text), 'Popular');
+        const emptySearch = r.text.slice(r.text.indexOf('ovp-gallery-empty'), r.text.indexOf('data-gallery-status'));
+        const clear = emptySearch.includes('Clear the search') && emptySearch.match(/href="([^"]+)"/);
+        assert.ok(clear, 'author-sort: the empty search offers Clear the search');
+        const clearUrl = new URL(clear[1].replace(/&amp;/g, '&'), 'https://openvibe.pics');
+        assert.equal(clearUrl.pathname + clearUrl.search, `/new-faces?by=${owner.subject}&sort=popular`, 'author-sort: Clear the search keeps the author and Popular');
+        const cleared = await get(clearUrl.pathname + clearUrl.search);
+        assert.ok(cleared.text.includes('FaceTag1'), 'author-sort: clearing stays with the author');
+        assert.equal(current(cleared.text), 'Popular', 'author-sort: Popular survives clearing the search');
+        r = await get(searchOf((await get(`/new-faces?by=${owner.subject}`)).text)('FaceTag1'));
+        assert.equal(current(r.text), 'New', 'author-sort: a search from the default stays New');
         // author-empty: a selected author with no public Pics while the site has others is not an empty site.
         await publicPic('pic_01J0000000000000000000FAC2', 'OtherPic', other, ['fixture']);
         r = await get(`/new-faces?by=${reader.subject}`);

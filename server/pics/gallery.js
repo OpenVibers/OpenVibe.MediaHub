@@ -23,8 +23,11 @@ function headIcon(name) {
     const key = glyphs.NAMES.includes(name) ? name : (glyphs.fromFa ? glyphs.fromFa(name) : null);
     return key && glyphs.path(key) ? `<span class="sc-h-ic" aria-hidden="true">${glyphs.svg(key, { size: 18 })}</span>` : '';
 }
+/** The order a gallery shows when the address names none: the whole site's is Popular, one author's is New. */
+const defaultSort = (by) => (by ? 'new' : 'popular');
 function options(query = {}) {
-    return { by: /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(query.by || '')) ? String(query.by) : '', sort: ['popular', 'new', 'rising'].includes(query.sort) ? query.sort : 'popular',
+    const by = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(query.by || '')) ? String(query.by) : '';
+    return { by, sort: ['popular', 'new', 'rising'].includes(query.sort) ? query.sort : defaultSort(by),
         q: String(query.q || '').trim().slice(0, 120), tag: String(query.tag || '').trim().toLowerCase().slice(0, 32),
         offset: Math.min(10000, Math.max(0, parseInt(query.cursor, 10) || 0)), limit: Math.min(30, Math.max(1, parseInt(query.limit, 10) || 30)) };
 }
@@ -83,9 +86,13 @@ const glyph = (name, size = 14) => raw(`<span class="ovp-gc-ic" aria-hidden="tru
 const count = (n, one, many, name) => html`<span class="ovp-gc-n" title="${n} ${n === 1 ? one : many}">${glyph(name)}<span aria-hidden="true">${compact(n)}</span><span class="ovp-sr">${n} ${n === 1 ? one : many}</span></span>`;
 /** Where a gallery lives: the whole site's on the home page, one author's on /new-faces?by=, so every link stays in it. */
 const scopeOf = (by) => (by ? { path: '/new-faces', params: { by } } : { path: '/', params: {} });
-/** A tag link keeps the author and the order the person chose (Popular is the default, so it stays out of the address). */
-const tagHref = (t, sort, by = '') => { const scope = scopeOf(by);
-    return `${scope.path}?${new URLSearchParams({ ...scope.params, ...(sort && sort !== 'popular' ? { sort } : {}), tag: t })}`; };
+/** The scope's address with the order the person chose; only that scope's own default order stays out of it. */
+const sortParam = (sort, by) => (sort && sort !== defaultSort(by) ? { sort } : {});
+const scopeHref = (by, sort, extra = {}) => { const scope = scopeOf(by);
+    const query = new URLSearchParams({ ...scope.params, ...sortParam(sort, by), ...extra }).toString();
+    return query ? `${scope.path}?${query}` : scope.path; };
+/** A tag link keeps the author and the order the person chose. */
+const tagHref = (t, sort, by = '') => scopeHref(by, sort, { tag: t });
 // The picture is a link too (a second way in, out of the tab order); the title is the card's one link a keyboard meets.
 // The title and name are cut to one line on a card, so each carries its whole text as a tooltip.
 const card = (pics, row, sort, by) => html`<article class="ovp-gallery-card"${row.public_view_ref ? html` data-ov-view="media:object:${row.public_view_ref}"` : ''}${labelsUi.attrs(labelsUi.inForce(row), { owner: row.owner })}><a class="ovp-gc-pic" href="/i/${row.slug}" tabindex="-1"><img src="/i/${row.slug}/thumb.webp" alt="${pics.altOf(row)}" width="${row.width}" height="${row.height}" loading="lazy" decoding="async"></a>
@@ -99,13 +106,13 @@ function render(pics, result) {
     // An author with nothing public yet is not an empty site, and the visitor's own pictures are not theirs to add.
     const empty = result.q || result.tag
         ? kit.empty({ icon: 'search', title: 'No public pictures match yet', text: result.by ? 'Try another word or tag, or see every picture they have published.' : 'Try another word or tag, or see everything published so far.',
-            action: { href: result.by ? `${scope.path}?${new URLSearchParams(scope.params)}` : '/', label: 'Clear the search', icon: 'image' } })
+            action: { href: scopeHref(result.by, result.sort), label: 'Clear the search', icon: 'image' } })
         : result.by
             ? kit.empty({ icon: 'image', title: 'No public pictures by them yet', text: 'They have not published a picture to the gallery yet.', action: { href: '/', label: 'See the whole gallery', icon: 'image' } })
             : kit.empty({ icon: 'image', title: 'The gallery is waiting for its first picture', text: 'Upload a picture, then choose Publish to gallery on its page. Until you do, it stays out of the gallery.', action: { href: '/mine', label: 'Your pictures', icon: 'image' } });
     return html`<section class="ovp-section sc-sec" aria-labelledby="sc-discover-pictures"><h2 id="sc-discover-pictures">${raw(headIcon('image'))}<span>Discover pictures</span></h2>
 <p class="sc-lede">Pictures people chose to share with everyone. An upload stays out of the gallery until its owner publishes it.</p>
-<div class="ovp-gallery-bar"><form class="ovp-gallery-search" action="${scope.path}" method="get" role="search">${result.by ? html`<input type="hidden" name="by" value="${result.by}">` : ''}${glyph('search', 17)}<label class="ovp-sr" for="gallery-search">Search pictures and tags</label><input id="gallery-search" name="q" value="${result.q}" type="search" maxlength="120" placeholder="Search pictures or tags">${result.sort !== 'popular' ? html`<input type="hidden" name="sort" value="${result.sort}">` : ''}${result.tag ? html`<input type="hidden" name="tag" value="${result.tag}">` : ''}<button type="submit">Search</button></form>
+<div class="ovp-gallery-bar"><form class="ovp-gallery-search" action="${scope.path}" method="get" role="search">${result.by ? html`<input type="hidden" name="by" value="${result.by}">` : ''}${glyph('search', 17)}<label class="ovp-sr" for="gallery-search">Search pictures and tags</label><input id="gallery-search" name="q" value="${result.q}" type="search" maxlength="120" placeholder="Search pictures or tags">${result.sort !== defaultSort(result.by) ? html`<input type="hidden" name="sort" value="${result.sort}">` : ''}${result.tag ? html`<input type="hidden" name="tag" value="${result.tag}">` : ''}<button type="submit">Search</button></form>
 <nav class="ovp-gallery-tabs" aria-label="Gallery order">${['popular', 'new', 'rising'].map((sort) => html`<a href="${href(sort)}" ${sort === result.sort ? raw('aria-current="page"') : ''}>${sort[0].toUpperCase() + sort.slice(1)}</a>`)}</nav></div>
 ${result.tag ? html`<p class="ovp-gallery-tagged">Tagged <b>#${result.tag}</b> <a href="${href(result.sort).replace(/&?tag=[^&]*/, '')}">Clear</a></p>` : ''}
 <div class="ovp-gallery" data-gallery>${cards(pics, result.rows, result.sort, result.by)}</div>

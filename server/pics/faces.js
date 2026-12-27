@@ -53,7 +53,7 @@ ${pictures === null ? html`<p>New faces could not be loaded. <a href="/new-faces
     r.get('/new-faces', async (req, res) => {
         const by = String(req.query.by || '');
         if (by && !SUBJECT.test(by)) return notFound(req, res);
-        const more = by ? await gallery.browse(ctx.s, { ...req.query, by, sort: req.query.sort || 'new' }) : null;
+        const more = by ? await gallery.browse(ctx.s, { ...req.query, by }) : null;
         const pictures = await list(by);
         return page(req, res, { title: by ? 'More by them' : 'New faces', train: false,
             sharedScripts: ['ov-views.js'], body: html`${renderList(req, pictures)}${more ? html`<h2>More public pictures by them</h2>${raw(gallery.render(ctx.pics, more))}` : ''}` });
