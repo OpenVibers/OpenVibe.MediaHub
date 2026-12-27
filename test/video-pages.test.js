@@ -734,7 +734,7 @@ function countOccurrences(haystack, needle) {
         const page = await getVideo('/v/101');
         assert.strictEqual(page.status, 200);
         assert.ok(page.text.includes('data-ovv-video'), 'the player is there');
-        assert.ok(!page.text.includes('data-ovv-agent') && !page.text.includes('AI agent'), 'an empty list of steps draws nothing');
+        assert.ok(!page.text.includes('data-ovv-agent') && !page.text.includes('class="ovv-agent-overlay"'), 'an empty list of steps draws nothing');
         const css = require('fs').readFileSync(require('path').join(__dirname, '../public/css/video.css'), 'utf8');
         const box = /\.ovv-agent-overlay \{([^}]*)\}/.exec(css)[1];
         assert.ok(/top:/.test(box) && !/bottom:/.test(box), 'where there is one, it stays off the timeline and the captions');
