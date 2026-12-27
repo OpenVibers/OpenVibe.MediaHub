@@ -129,7 +129,10 @@ body:has(> main.ovv-page) .openvibe-navbar.ovnav-top { background-color: var(--b
    through. Light, as Bot's tape page is: Chrome paints a frame solid when its scheme differs from its document's, and
    a frame left `normal` takes this dark page's. Its own class: .ovv-stage is the watch page's layout (contents on phones). */
 .ovv-stage-tape { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: transparent; color-scheme: light; pointer-events: none; z-index: 1; }
-.ovv-agent-overlay { position: absolute; z-index: 4; left: 12px; right: 12px; bottom: 48px; display: grid; gap: 3px; padding: 10px 13px; border-radius: 10px; background: rgba(7, 13, 26, .86); color: #fff; font-size: 13px; pointer-events: none; }
+/* In the top corner, as wide as its words: the timeline, the buttons and the captions are at the bottom. */
+.ovv-agent-overlay { position: absolute; z-index: 4; left: 12px; top: 12px; max-width: min(340px, calc(100% - 24px)); display: grid; gap: 3px; padding: 8px 12px; border-radius: 10px; background: rgba(7, 13, 26, .86); color: #fff; font-size: 13px; pointer-events: none; }
+.ovv-agent-overlay[hidden] { display: none; }
+.ovv-agent-overlay > * { min-width: 0; }
 .ovv-agent-overlay strong { font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: #a9c6ff; }
 .ovv-agent-task { font-weight: 650; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .ovv-agent-current { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
@@ -139,7 +142,7 @@ body:has(> main.ovv-page) .openvibe-navbar.ovnav-top { background-color: var(--b
 .ovv-agent-ticks { display: flex; gap: 3px; height: 3px; }
 .ovv-agent-tick { flex: 1; background: #60a5fa; border-radius: 2px; }
 .ovv-agent-meta { color: #b8c6d9; font-size: 11px; }
-@media (max-width: 600px) { .ovv-agent-overlay { bottom: 40px; padding: 7px 9px; } .ovv-agent-overlay strong, .ovv-agent-task, .ovv-agent-ticks, .ovv-agent-meta { display: none; } }
+@media (max-width: 600px) { .ovv-agent-overlay { left: 8px; top: 8px; max-width: calc(100% - 16px); padding: 6px 9px; } .ovv-agent-overlay strong, .ovv-agent-task, .ovv-agent-ticks, .ovv-agent-meta { display: none; } }
 .ovv-player-wrap.ov-player-host { box-shadow: none; border-color: transparent; }
 /* The picture's shape once it plays (video.js followShape: --ovv-ar), eased when a recording turns mid-stream; 16:9
    before that. The height is capped so the title under the player stays on screen. */

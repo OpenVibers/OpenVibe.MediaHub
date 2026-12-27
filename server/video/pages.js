@@ -2541,7 +2541,8 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
             ownerRealOf(req, res, 'vod', id, vod),
         ]);
         const mems = chapterRes.chapters || [];
-        const agentSteps = agent !== fail && agent && Array.isArray(agent.steps) ? agent.steps : null;
+        // Live answers every recording, with an empty list when no agent worked in it: the box is for the ones with steps.
+        const agentSteps = agent !== fail && agent && Array.isArray(agent.steps) && agent.steps.length ? agent.steps : null;
         const chapterNote = chapterRes.counts.own || chapterRes.counts.rundown || chapterRes.counts.events
             ? chapterSourceNote(chapterRes.counts) : '';
         const ownChaptersText = (storedChapters && storedChapters.length ? storedChapters : mems)
