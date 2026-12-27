@@ -903,7 +903,7 @@ html.ov-nav-hidden .ovv-app-home > .ovv-filter-bar { top: 0; }
 .ovv-filter-prev { left: 0; box-shadow: 10px 0 18px 8px var(--bg-primary); }
 .ovv-filter-next { right: 0; box-shadow: -10px 0 18px 8px var(--bg-primary); }
 .ovv-filter-bar.is-dragging .ovv-filter-scroll { cursor: grabbing; user-select: none; }
-.ovv-filter-enter { animation: ovv-filter-in .18s ease-out both; }
+.ovv-filter-enter { animation: ovv-filter-in .18s ease-out backwards; }
 @keyframes ovv-filter-in { from { opacity: .65; } to { opacity: 1; } }
 @media (pointer: coarse), (max-width: 699px) { .ovv-filter-chip, .ovv-filter-edge { min-height: 44px; min-width: 44px; } }
 html[data-ov-motion="calm"] .ovv-filter-chip, html[data-ov-motion="calm"] .ovv-filter-icon { transition-duration: .1s; }
