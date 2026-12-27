@@ -296,7 +296,7 @@ function startLive() {
                 { offset_seconds: 8, title: 'A test failed', status: 'failed' },
                 { offset_seconds: 15, title: 'Try again', status: 'started' },
             ] });
-            return json(404, { error: 'not an agent recording' });
+            return json(200, { task: null, stream_id: null, steps: [] });   // what Live answers when no agent worked in it
         }
         // Live's stream history: stream 1001 (VOD 101) was streamed upright from a phone, then turned sideways later.
         const history = /^\/api\/streams\/(\d+)\/history$/.exec(p);
@@ -728,6 +728,16 @@ function countOccurrences(haystack, needle) {
         assert.ok(track.text.includes('Run checkout tests'));
         assert.ok(track.text.includes('Try again'));
         assert.ok(!track.text.includes('A test failed'));
+    });
+
+    await check('a recording no agent worked in has no agent box over its picture', async () => {
+        const page = await getVideo('/v/101');
+        assert.strictEqual(page.status, 200);
+        assert.ok(page.text.includes('data-ovv-video'), 'the player is there');
+        assert.ok(!page.text.includes('data-ovv-agent') && !page.text.includes('AI agent'), 'an empty list of steps draws nothing');
+        const css = require('fs').readFileSync(require('path').join(__dirname, '../public/css/video.css'), 'utf8');
+        const box = /\.ovv-agent-overlay \{([^}]*)\}/.exec(css)[1];
+        assert.ok(/top:/.test(box) && !/bottom:/.test(box), 'where there is one, it stays off the timeline and the captions');
     });
 
     await check('the clip watch page attributes its maker and links the full recording', async () => {

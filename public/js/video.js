@@ -27,7 +27,7 @@
         if (!box || !video) return;
         let steps;
         try { steps = JSON.parse(box.getAttribute('data-ovv-agent')); } catch { return; }
-        if (!Array.isArray(steps)) return;
+        if (!Array.isArray(steps) || !steps.length) { box.hidden = true; return; }
         const current = box.querySelector('.ovv-agent-current');
         const timeline = box.querySelector('.ovv-agent-ticks');
         const meta = box.querySelector('.ovv-agent-meta');
@@ -47,7 +47,9 @@
             if (meta && meta.textContent !== line) meta.textContent = line;
             if (index === shown) return;
             shown = index;
-            current.textContent = step ? step.title : 'Waiting for the first step';
+            // Nothing to say before the first step: the picture stays free.
+            box.hidden = !step;
+            current.textContent = step ? step.title : '';
             current.setAttribute('data-status', step ? step.status : 'started');
             timeline.replaceChildren();
             steps.slice(Math.max(0, index - 11), index + 1).forEach(function (item) {
