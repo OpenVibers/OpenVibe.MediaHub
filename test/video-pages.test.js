@@ -947,7 +947,8 @@ function countOccurrences(haystack, needle) {
         const r = await getVideo('/');
         assert.strictEqual(r.status, 200);
         assert.strictEqual((r.text.match(/<h1[\s>]/g) || []).length, 1, 'one h1');
-        for (const label of ['All', 'Streams', 'Clips', 'Uploads', 'Following']) assert.ok(r.text.includes('>' + label + '</a>'), label);
+        for (const label of ['All', 'New', 'Clips', 'Uploads']) assert.ok(r.text.includes('>' + label + '</span></a>'), label);
+        assert.ok(!r.text.includes('href="/?feed=following"'), 'unavailable following feed is not offered to a guest');
         assert.ok(r.text.includes('class="ovv-app-home"') && r.text.includes('class="ovv-app-feed"'));
         assert.ok(r.text.includes('href="/auth/login?next=%2F"'), 'a sign-in chip');
         assert.ok(!r.text.includes('class="ovv-hero"') && !r.text.includes('ovv-hero-actions'), 'no marketing hero');
@@ -958,7 +959,7 @@ function countOccurrences(haystack, needle) {
         const ld = graphOf(r.text);
         assert.ok(ld.some((x) => x['@type'] === 'ItemList' && x.itemListElement.some((it) => it.url === 'https://openvibe.video/v/101')));
         const clips = await getVideo('/?feed=clips');
-        assert.ok(clips.text.includes('aria-current="page">Clips</a>'));
+        assert.match(clips.text, /data-ovv-chip="clips"[^>]*aria-current="page"/);
         const clipFeed = clips.text.slice(clips.text.indexOf('class="ovv-app-feed"'));
         assert.ok(clipFeed.includes('/c/201') && !clipFeed.includes('href="/v/101"'));
         const following = await getVideo('/?feed=following');
@@ -1561,7 +1562,7 @@ function countOccurrences(haystack, needle) {
         assert.ok(r.text.includes('href="/search?q=robot&amp;type=vod"') && r.text.includes('More stream recordings'), 'more of one kind');
         assert.ok(r.text.includes('href="/search?q=robot&amp;type=vod&amp;category=gaming"') && !r.text.includes('category=nope'), 'known categories only');
         const one = await getVideo('/search?q=robot&type=vod&category=gaming');
-        assert.match(one.text, /href="\/search\?q=robot&amp;type=vod&amp;category=gaming" aria-current="true"/);
+        assert.match(one.text, /href="\/search\?q=robot&amp;type=vod&amp;category=gaming"[^>]*aria-current="true"/);
         assert.ok(one.text.includes('after=page2') && one.text.includes('More results'), 'the next page');
         const none = await getVideo('/search?q=%3Cscript%3Ealert(1)%3C%2Fscript%3E');
         assert.ok(none.text.includes('Nothing matched') && !none.text.includes('<script>alert(1)'), 'nothing found, and the words are escaped');
@@ -2767,7 +2768,7 @@ function countOccurrences(haystack, needle) {
     // own list, so /search names every one of them then, without counts.
     for (const [why, answer] of [['answers 503 for the counts', () => new Response('{}', { status: 503 })],
         ['answers no category counts', () => Response.json({ results: [], next_cursor: null, facets: { category: [], channel: [] } })]]) {
-        await check(`/search#categories lists every category when Search ${why}`, async () => {
+        await check(`/search#categories distinguishes unknown counts from empty counts when Search ${why}`, async () => {
             const shelvesRead = (u) => u.pathname === '/api/v1/search' && u.searchParams.get('facets') === 'category,channel';
             const t2 = await boot({
                 env: { MEDIAHUB_VIDEO_URL: 'https://openvibe.video', MEDIAHUB_LIVE_URL: live.url, MEDIAHUB_LIVE_PUBLIC_URL: 'https://openvibe.live',
@@ -2782,8 +2783,11 @@ function countOccurrences(haystack, needle) {
                 assert.strictEqual(list.status, 200);
                 const part = /<section class="ovv-section" id="categories"[^>]*>(.*?)<\/section>/s.exec(list.text);
                 assert.ok(part, '/search has the #categories part');
-                for (const slug of ['gaming', 'irl', 'music', 'other']) assert.ok(part[1].includes(`href="/category/${slug}"`), `it lists ${slug}`);
-                assert.ok(!/ovv-shelf-count/.test(part[1]), 'no made-up counts');
+                for (const slug of ['gaming', 'irl', 'music', 'other']) {
+                    if (why.includes('503')) assert.ok(part[1].includes(`href="/category/${slug}"`), `unknown counts keep ${slug} discoverable`);
+                    else assert.ok(!part[1].includes(`href="/category/${slug}"`), `measured-empty ${slug} is not shown`);
+                }
+                assert.ok(!/title="[\d,]+ recordings?"/.test(part[1]), 'no made-up counts');
             } finally { await t2.close(); }
         });
     }
