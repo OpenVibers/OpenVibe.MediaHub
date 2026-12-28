@@ -3365,6 +3365,15 @@ ${more || ''}
             return notFound(req, res);
         }
 
+        // What the page lists, in the order its cards draw: the public uploads, recordings and clips, each at the card's
+        // own address. Read from the cards' rows, so a channel with only clips (or only uploads) still says what it lists
+        // and a mixed one names every card, not only the recordings (review of #912, 12-28).
+        const listed = [
+            ...uploaded.map((x) => ({ name: x.title || 'Video', url: `${base}${watchHref('upload', x.id, x.watch_id)}` })),
+            ...vods.map((v) => ({ name: v.title || 'Stream recording', url: `${base}${watchHref('vod', v.id, v.watch_id)}` })),
+            ...clips.map((c) => ({ name: c.title || 'Clip', url: `${base}${watchHref('clip', c.id, c.watch_id)}` })),
+        ];
+
         return page(req, res, {
             // The person's own page: their switch, by the subject read above (page 1) or the one kept from it (later pages).
             // Only while the switch is on: keptSubjectOf looks a cold name up, which a later page did not do before.
@@ -3379,7 +3388,7 @@ ${more || ''}
             jsonLd: [
                 { '@context': 'https://schema.org', '@type': 'ProfilePage', name: `@${username}`, url: `${base}/@${username}`,
                     mainEntity: { '@type': 'Person', name: `@${username}`, url: `${livePublic}/@${username}` } },
-                ...(vods.length ? [seo.jsonLd.itemList(`@${username}`, vods.map((v) => ({ name: v.title || 'Stream recording', url: `${base}${v.watch_id ? `/watch?v=${v.watch_id}` : `/v/${v.id}`}` })), { url: `${base}/@${username}` })] : []),
+                ...(listed.length ? [seo.jsonLd.itemList(`@${username}`, listed, { url: `${base}/@${username}` })] : []),
             ],
             body: html`${req.query.deleted === '1' ? notice('Deleted on OpenVibe.Live.', 'ok') : ''}<header class="ovv-channel-head"><span class="ovv-avatar ovv-avatar--big" aria-hidden="true">${username.slice(0, 1).toUpperCase()}<img src="${config.networkUrl}/avatar/${username}" alt="" loading="lazy"></span><div><h1><span class="ovv-channel-identity" title="@${username}"><span class="ovv-channel-name"${markAttr({ username, subject })}>@${username}</span></span></h1><p class="ovv-meta">Recordings and clips from this channel's streams on OpenVibe.Live.<span data-ovv-followers="${username}" hidden></span></p><div class="ovv-channel-acts">${isOwnChannel(req, username, subject) ? '' : html`<a class="ovv-btn ovv-follow" href="${livePublic}/@${username}" data-ovv-follow="${username}" title="Follow @${username}"><i class="ovg-fill" data-ov-icon="plus" aria-hidden="true"></i> <span class="ovv-follow-w">Follow</span></a>`}${raw(shareButton({ url: `${base}/@${username}`, title: `@${username}`, text: `Videos, recordings and clips from @${username} on OpenVibe.Video.`, image: `${config.networkUrl}/avatar/${username}` }))}</div></div><a class="ovv-btn" href="${livePublic}/@${username}"><i class="ovg-fill" data-ov-icon="live" aria-hidden="true"></i> Channel on OpenVibe.Live</a></header>
 ${uploaded.length ? html`<section class="ovv-section" aria-labelledby="h-uploads"><h2 id="h-uploads">Videos</h2>${grid(uploaded.map(uploadCard))}</section>` : ''}
