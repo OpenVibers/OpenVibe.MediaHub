@@ -718,12 +718,13 @@ async function vodSoundCues(live, id, lines = []) {
 }
 
 /** The cues that cover none of the lines the captions show, compared in whole milliseconds as the track writes them;
- *  a cue that only touches a line's edge is in the silence beside it. */
+ *  a cue that only touches a line's edge is in the silence beside it, and a line that rounds to an empty span covers nothing. */
 function offShownLines(cues, lines) {
     const ms = (x) => Math.round(x * 1000);
     const spans = [];
     for (const l of (lines || []).map(shownCue).filter(Boolean).sort((a, b) => a.from - b.from)) {
         const from = ms(l.from), to = ms(l.to), last = spans[spans.length - 1];
+        if (to <= from) continue;   // rounds to no milliseconds: the track's line occupies no time, so it covers no sound
         if (last && from <= last.to) last.to = Math.max(last.to, to); else spans.push({ from, to });
     }
     return cues.filter((c) => {
