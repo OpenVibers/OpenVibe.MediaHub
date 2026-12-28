@@ -1334,3 +1334,9 @@ html[data-ov-motion=off] .ovv-follow--pop { animation: none; }
    preview paints above it, without catching taps meant for the playback controls. */
 .ovv-timelinebar .ovtl-preview { z-index: 31; pointer-events: none; }
 .ovv-timelinebar.is-storyboard-covered .ovtl-thumb { background-image: none !important; }
+
+/* The released server bar draws the Search button before Shared's full navbar rules load.
+   On a phone give that printed control the same 44px target as Menu and Sign in. */
+@media (max-width: 400px) {
+    #navbar-mount > .openvibe-navbar[data-ov-hydrate] .ovnav-search { box-sizing: border-box; display: inline-grid; place-items: center; flex: none; width: 44px; height: 44px; padding: 0; }
+}
