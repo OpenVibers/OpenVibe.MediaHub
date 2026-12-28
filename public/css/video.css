@@ -233,7 +233,10 @@ a.ovv-channel-name:hover { text-decoration: underline; }
 .ovv-pagination { display: flex; gap: 10px; margin-top: 1.2rem; }
 /* /search and the home hero's search box; the kind and category filters are chips. */
 .ovv-search { display: flex; flex-wrap: wrap; gap: 8px; margin: 1rem 0; max-width: 640px; }
-.ovv-search input[type=search] { flex: 1 1 220px; min-width: 0; font: inherit; min-height: 40px; padding: 8px 12px; border-radius: 10px; border: 1px solid var(--ovv-line-strong); background: var(--bg-input, var(--bg-secondary, #0f1729)); color: inherit; }
+.ovv-recent-searches h2 { font-size: 16px; margin: 0 0 8px; }
+.ovv-recent-searches .ovv-chips a, .ovv-search .ovv-btn { min-height: 44px; }
+.ovv-recent-searches .ovv-chips a:focus-visible, .ovv-search .ovv-btn:focus-visible { outline: 2px solid var(--ovv-accent); outline-offset: 2px; }
+.ovv-search input[type=search] { flex: 1 1 220px; min-width: 0; font: inherit; min-height: 44px; padding: 8px 12px; border-radius: 10px; border: 1px solid var(--ovv-line-strong); background: var(--bg-input, var(--bg-secondary, #0f1729)); color: inherit; }
 .ovv-chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 1rem; }
 .ovv-chips a { display: inline-flex; align-items: center; gap: 6px; min-height: 34px; padding: 5px 12px; border-radius: 999px; border: 1px solid var(--ovv-line); color: inherit; text-decoration: none; font-size: .88rem; font-weight: 600; }
 .ovv-chips a span { color: var(--text-secondary, #96a7c2); font-weight: 500; }
@@ -878,15 +881,39 @@ html[data-ov-motion=off] .ovv-stat:hover{transform: none}
 /* Video's app home: one feed, with touch-sized filters and the same cards on every width. */
 .ovv-app-home { min-width: 0; }
 .ovv-app-head { display: flex; align-items: center; gap: 16px; margin: 2px 0 20px; }
-.ovv-app-head h1 { margin: 0; font-size: clamp(20px, 2.6vw, 26px); line-height: 1.2; }
-.ovv-feed-signin { display: inline-flex; align-items: center; min-height: 44px; margin-left: auto; padding: 8px 18px; border: 1px solid var(--ovv-line); border-radius: 999px; color: inherit; font-weight: 700; text-decoration: none; }
-/* Every category in sight: the chips wrap instead of scrolling off a phone's edge (Codex's UI note #110, 12-08: Following was
-   past the right edge with nothing to say so). */
-.ovv-feed-chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 28px; padding: 0 0 5px; }
-.ovv-feed-chips::-webkit-scrollbar { display: none; }
-.ovv-feed-chips a { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 9px 18px; flex: none; border: 1px solid var(--ovv-line); border-radius: 999px; background: var(--ovv-card); color: inherit; text-decoration: none; font-size: 14px; font-weight: 700; }
-.ovv-feed-chips a[aria-current="page"] { border-color: var(--accent-strong, #2563eb); background: var(--accent-strong, #2563eb); color: var(--on-accent-strong, #fff); }
-.ovv-feed-chips a:hover, .ovv-feed-signin:hover { border-color: var(--ovv-accent); }
+.ovv-app-head h1 { flex: 1 1 0; min-width: 0; margin: 0; font-size: clamp(20px, 2.6vw, 26px); line-height: 1.2; }
+.ovv-feed-signin { flex: 0 0 auto; white-space: nowrap; display: inline-flex; align-items: center; min-height: 44px; margin-left: auto; padding: 8px 18px; border: 1px solid var(--ovv-line); border-radius: 999px; color: inherit; font-weight: 700; text-decoration: none; }
+/* One small, scrollable filter rail on home and search; plain anchors without JavaScript. */
+.ovv-filter-bar { position: relative; min-width: 0; max-width: 100%; margin: 0 0 14px; padding: 4px 0; background: var(--bg-primary); }
+.ovv-app-home > .ovv-filter-bar { position: sticky; top: var(--ovv-filter-top, 52px); z-index: 25; }
+html.ov-nav-hidden .ovv-app-home > .ovv-filter-bar { top: 0; }
+.ovv-filter-scroll { display: flex; flex-wrap: nowrap; gap: 8px; overflow-x: auto; overflow-y: hidden; min-width: 0; padding: 2px 1px 4px; scrollbar-width: none; overscroll-behavior-x: contain; }
+.ovv-filter-scroll::-webkit-scrollbar { display: none; }
+.ovv-filter-chip { --chip-tint: var(--text-secondary, var(--ovv-dim)); flex: none; display: inline-flex; align-items: center; gap: 7px; min-height: 36px; padding: 4px 12px 4px 9px; border: 1px solid var(--ovv-line); border-radius: 10px; background: var(--ovv-card); color: var(--text-primary) !important; white-space: nowrap; text-decoration: none; font-size: 13px; font-weight: 650; transition: background-color .14s, border-color .14s; }
+.ovv-filter-chip .ovv-filter-icon { width: 21px; height: 21px; flex: none; display: grid; place-items: center; border-radius: 6px; color: var(--chip-tint); background: color-mix(in srgb, var(--chip-tint) 12%, transparent); }
+.ovv-filter-chip > span { text-box: trim-both cap alphabetic; translate: 0 calc((1ex - 1cap) / 4); }
+.ovv-filter-chip[data-ovv-chip="category:gaming"], .ovv-filter-chip[data-ovv-chip="category:robot"] { --chip-tint: var(--info, var(--text-secondary)); }
+.ovv-filter-chip[data-ovv-chip="category:irl"], .ovv-filter-chip[data-ovv-chip="category:travel"], .ovv-filter-chip[data-ovv-chip="category:outdoors"] { --chip-tint: var(--success, var(--text-secondary)); }
+.ovv-filter-chip[data-ovv-chip="category:music"], .ovv-filter-chip[data-ovv-chip="category:building"] { --chip-tint: var(--warning, var(--text-secondary)); }
+.ovv-filter-chip[data-ovv-chip="live"] { --chip-tint: var(--danger-text, var(--danger, var(--text-secondary))); }
+.ovv-filter-chip[aria-current] { background: var(--accent-strong); border-color: var(--accent-strong); color: var(--on-accent-strong, #fff) !important; }
+.ovv-filter-chip[aria-current] .ovv-filter-icon { color: inherit; background: color-mix(in srgb, currentColor 16%, transparent); }
+.ovv-filter-chip:hover, .ovv-filter-chip:focus-visible, .ovv-feed-signin:hover { border-color: var(--ovv-accent); }
+.ovv-filter-chip:focus-visible, .ovv-filter-edge:focus-visible { outline: 2px solid var(--ovv-accent); outline-offset: -2px; }
+.ovv-filter-edge { position: absolute; top: 50%; transform: translateY(-50%); z-index: 1; display: grid; place-items: center; width: 32px; height: 32px; border: 1px solid var(--ovv-line); border-radius: 50%; background: var(--bg-primary); color: var(--text-primary); cursor: pointer; }
+.ovv-filter-edge[hidden] { display: none; }
+.ovv-filter-prev { left: 0; box-shadow: 10px 0 18px 8px var(--bg-primary); }
+.ovv-filter-next { right: 0; box-shadow: -10px 0 18px 8px var(--bg-primary); }
+.ovv-filter-bar.is-dragging .ovv-filter-scroll { cursor: grabbing; user-select: none; }
+.ovv-filter-enter { animation: ovv-filter-in .18s ease-out backwards; }
+@keyframes ovv-filter-in { from { opacity: .65; } to { opacity: 1; } }
+@media (pointer: coarse), (max-width: 699px) { .ovv-filter-chip, .ovv-filter-edge { min-height: 44px; min-width: 44px; } }
+html[data-ov-motion="calm"] .ovv-filter-chip, html[data-ov-motion="calm"] .ovv-filter-icon { transition-duration: .1s; }
+html[data-ov-motion="calm"] .ovv-filter-chip:hover .ovv-filter-icon { transform: none; }
+html[data-ov-motion="calm"] .ovv-filter-enter { animation-duration: .1s; }
+html[data-ov-motion="off"] .ovv-filter-chip, html[data-ov-motion="off"] .ovv-filter-icon { transition: none; transform: none !important; }
+html[data-ov-motion="off"] .ovv-filter-enter { animation: none; }
+@media (prefers-reduced-motion: reduce) { .ovv-filter-chip, .ovv-filter-icon { transition: none; transform: none !important; } .ovv-filter-enter { animation: none; } }
 .ovv-app-feed h2, .ovv-continue h2 { margin: 0 0 14px; font-size: 19px; }
 .ovv-app-feed .ovv-grid { grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr)); gap: 26px 16px; }
 .ovv-card-body { display: flex; gap: 10px; }
@@ -1119,6 +1146,41 @@ html[data-ov-motion=off] .ovv-stat:hover{transform: none}
   .ovv-watch .ovv-more-actions > .ovv-more-dl { display: flex; }
 }
 
+/* Watch actions use the site's own opaque button pair. Shared small actions pick this up
+   once its row-colour opt-in ships; other pages and the owner's separate controls keep their defaults. */
+.ovv-watch .ovv-actions {
+  --ov-row-paper: var(--bg-tertiary, #16223a);
+  --ov-row-ink: var(--text-primary, #e6edf7);
+  --ov-row-line: var(--ovv-line-strong);
+}
+.ovv-watch .ovv-actions > .ovv-btn:not(:is(.ov-save,[data-ov-save],[data-ov-share-sheet])),
+.ovv-watch .ovv-actions > details > summary.ovv-btn {
+  background: var(--ov-row-paper); border-color: var(--ov-row-line); box-shadow: none; transition: transform .12s ease;
+}
+.ovv-watch .ovv-actions > .ovv-btn:not(:is(.ov-save,[data-ov-save],[data-ov-share-sheet])):is(:hover,:active),
+.ovv-watch .ovv-actions > details > summary.ovv-btn:is(:hover,:active) {
+  background: var(--ov-row-paper); border-color: var(--ov-row-ink); box-shadow: none;
+}
+.ovv-watch .ovv-actions > .ovv-btn:not(:is(.ov-save,[data-ov-save],[data-ov-share-sheet])):focus-visible,
+.ovv-watch .ovv-actions > details > summary.ovv-btn:focus-visible {
+  outline: 2px solid currentColor; outline-offset: -4px;
+  box-shadow: 0 0 0 2px var(--ov-row-paper), 0 0 0 4px var(--ov-row-ink);
+}
+.ovv-watch .ovv-actions > .ovv-btn:is(:disabled,[aria-disabled="true"]),
+.ovv-watch .ovv-actions > details > summary.ovv-btn:is(:disabled,[aria-disabled="true"]) { cursor: default; opacity: 1; filter: none; }
+.ovv-watch .ovv-actions > .ovv-btn:is([aria-busy="true"],[data-state="busy"]),
+.ovv-watch .ovv-actions > details > summary.ovv-btn:is([aria-busy="true"],[data-state="busy"]) { cursor: progress; opacity: 1; filter: none; }
+html[data-ov-motion=off] .ovv-watch .ovv-actions > details > summary.ovv-btn { transition: none; }
+/* The site's legacy important foreground must not hide the Shared inverse saved state. */
+.ovv-watch .ovv-actions > .ovv-btn:is(.ov-save,[data-ov-save],[data-ov-share-sheet]):is([aria-pressed="true"],.is-on,.is-done) { color: var(--ov-row-paper) !important; }
+.ovv-watch .ovv-actions > .ovv-like[aria-pressed="true"] { color: var(--danger-text, var(--live-red, #ef4444)) !important; border-color: color-mix(in srgb, var(--live-red, #ef4444) 35%, transparent); }
+
+@media (forced-colors: active) {
+  .ovv-watch .ovv-actions { --ov-row-paper: Canvas; --ov-row-ink: CanvasText; --ov-row-line: CanvasText; }
+  .ovv-watch .ovv-actions > .ovv-btn,
+  .ovv-watch .ovv-actions > details > summary.ovv-btn { color: CanvasText !important; }
+}
+
 /* The owner's controls: the visibility chip, Edit and Delete as three plain 44 px buttons on the title row — no
    panel behind them (owner 12-20). The title line puts them at its right and wraps them under a long title,
    right-aligned; "Your recording" is for screen readers (staff keep their "As staff · @name's …" label). */
@@ -1287,9 +1349,11 @@ html[data-ov-motion=off] .ovv-follow--pop { animation: none; }
    contents and its parts are ordered; the related strip had none, so it went first. After the video, its About and Up next. */
 @media (max-width: 1000px) { .ovv-watch .ovv-related { order: 5; } }
 
-/* Task 110 (12-16): watch page footer, chips and compact controls reach 44 px on touch (#496, #658, #1493). */
+/* Task 110 (12-16): watch page chips and compact controls reach 44 px on touch (#496, #658, #1493). The footer is
+   Shared's: it sizes its own links on touch, and its stats are a 48 px grid, number over label; a `#ov-footer a` here
+   outranked `.ovf-stat` and put each number beside its word in a phone's quarter column (MediaHub#904). */
 @media (pointer: coarse) {
-  #ov-footer a, .ovv-chips a, .ovv-dl-format, .ovv-btn--small, .ovv-search input[type=search], .ovv-channel-name { display: inline-flex; align-items: center; min-height: 44px; }
+  .ovv-chips a, .ovv-dl-format, .ovv-btn--small, .ovv-search input[type=search], .ovv-channel-name { display: inline-flex; align-items: center; min-height: 44px; }
 }
 
 /* Watch/clip timeline replaces the Shared scrubber inside the same player bar. */
@@ -1334,6 +1398,9 @@ html[data-ov-motion=off] .ovv-follow--pop { animation: none; }
    preview paints above it, without catching taps meant for the playback controls. */
 .ovv-timelinebar .ovtl-preview { z-index: 31; pointer-events: none; }
 .ovv-timelinebar.is-storyboard-covered .ovtl-thumb { background-image: none !important; }
+
+/* The filter row is the first home content, immediately below the shared bar. */
+.ovv-page:has(.ovv-app-home) { padding-top: 8px; }
 
 /* The released server bar draws the Search button before Shared's full navbar rules load.
    On a phone give that printed control the same 44px target as Menu and Sign in. */

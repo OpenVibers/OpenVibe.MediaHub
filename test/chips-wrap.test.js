@@ -1,12 +1,14 @@
 'use strict';
-// The .ovv-feed-chips chips wrap instead of scrolling off a phone's edge (Codex's UI note #110, 12-08: options were cut off at the
-// right edge with nothing to say there were more).
+// The former wrapped filters now deliberately form one self-scrolling row (the owner, #887).
+// Overflow stays inside the row; mounted geometry, focus and edge controls are checked in video-home-filters-chrome.
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const css = fs.readFileSync(path.join(__dirname, '..', 'public/css/video.css'), 'utf8');
-const rule = new RegExp('\\.ovv-feed-chips \\{([^}]*)\\}').exec(css);
-assert.ok(rule, '.ovv-feed-chips has a rule');
-assert.match(rule[1], /flex-wrap:\s*wrap/, 'the chips wrap');
-assert.ok(!/overflow-x:\s*auto/.test(rule[1]), 'nothing scrolls sideways out of sight');
-console.log('chips-wrap: .ovv-feed-chips wraps; every option is in sight on a phone');
+const rule = /\.ovv-filter-scroll\s*\{([^}]*)\}/.exec(css);
+assert.ok(rule, 'a dedicated filter rail');
+assert.match(rule[1], /flex-wrap:\s*nowrap/, 'one line');
+assert.match(rule[1], /overflow-x:\s*auto/, 'only the rail scrolls sideways');
+assert.match(rule[1], /min-width:\s*0/, 'the rail does not expand its parent');
+assert.match(css, /\.ovv-filter-edge\[hidden\]\s*\{\s*display:\s*none/, 'no useless edge arrow');
+console.log('chips-wrap: one contained, scrollable row with conditional edge controls');
