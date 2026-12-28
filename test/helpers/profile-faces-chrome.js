@@ -36,7 +36,7 @@ module.exports = async ({ t, object, reader }) => {
     try {
         fs.mkdirSync(process.env.PICS_SHOT_DIR, { recursive: true });
         for (const width of [390, 1280]) for (const mode of ['dark', 'light']) {
-            const context = await browser.newContext({ viewport: { width, height: 1000 }, colorScheme: mode, deviceScaleFactor: 1 });
+            const context = await browser.newContext({ viewport: { width, height: width >= 1280 ? 860 : 1000 }, colorScheme: mode, deviceScaleFactor: 1 });
             try {
                 await context.addCookies([{ name: 'media-hub_at', value: t.network.userToken(reader), domain: 'openvibe.pics', path: '/', secure: true, sameSite: 'Lax' }]);
                 await context.addInitScript(() => localStorage.setItem('ov_display', JSON.stringify({ scheme: 'auto', at: Date.now() })));
@@ -63,6 +63,19 @@ module.exports = async ({ t, object, reader }) => {
                     assert.ok(got.text.includes('Bula_Mukhi') && got.text.includes('Follow'));
                     assert.ok(got.images.length && got.images.every(Boolean));
                     for (const b of got.buttons) { assert.ok(b.height >= 44, JSON.stringify(b)); assert.ok(b.font >= 12); }
+                    if (name === 'pics-picture') {
+                        const box = await page.evaluate(() => Object.fromEntries(Object.entries({ picture: '.ovp-face-picture', who: '.ovp-face-who', actions: '.ovp-face-actions', views: '.ovp-face-views', box: '#comments textarea, #comments form, #comments' })
+                            .map(([k, sel]) => { const r = document.querySelector(sel).getBoundingClientRect(); return [k, { top: r.top, bottom: r.bottom, left: r.left, right: r.right }]; })));
+                        const where = `${name}/${width}/${mode}: ${JSON.stringify(box)}`;
+                        if (width >= 1280) {
+                            // Picture left, everything else beside it and above the fold of 1280×860.
+                            for (const k of ['who', 'actions', 'views', 'box']) assert.ok(box[k].left >= box.picture.right, `${k} beside the picture ${where}`);
+                            assert.ok(box.who.bottom <= box.actions.top && box.box.top < 860, `person, actions and the comment box above the fold ${where}`);
+                        } else {
+                            // One column: picture, the actions, the person, then comments.
+                            assert.ok(box.picture.bottom <= box.actions.top && box.actions.bottom <= box.who.top && box.who.bottom <= box.box.top, where);
+                        }
+                    }
                     assert.deepStrictEqual(errors, [], `${name}/${width}/${mode}`);
                     await page.screenshot({ path: path.join(process.env.PICS_SHOT_DIR, `${name}-${width}-${mode}.png`), fullPage: true });
                 }

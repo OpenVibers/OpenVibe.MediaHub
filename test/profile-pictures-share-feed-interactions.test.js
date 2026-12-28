@@ -6,7 +6,7 @@ const object = 'med_01KZK5GRQ088Y3CW1TMEF4Z4RN';
 const ref = { service: 'network', type: 'avatar', id: '71' };
 const json = (value, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'content-type': 'application/json' } });
 (async () => {
-    let live = true, offline = false, withdrawDuringRead = false, picture, writes = [], refs = [];
+    let live = true, offline = false, withdrawDuringRead = false, picture, second, writes = [], refs = [];
     const realFetch = globalThis.fetch;
     const fetchImpl = async (url, opts = {}) => {
         const u = new URL(url);
@@ -18,7 +18,7 @@ const json = (value, status = 200) => new Response(JSON.stringify(value), { stat
                 if (!token || JSON.parse(Buffer.from(token, 'base64url')).subject_id !== picture.subject) return json({ error: 'No public picture' }, 404);
                 live = false; return json({ ok: true });
             }
-            if (u.pathname === '/api/v1/profile-pictures') return json({ pictures: live && (!u.searchParams.get('by') || u.searchParams.get('by') === picture.subject) ? [picture] : [] });
+            if (u.pathname === '/api/v1/profile-pictures') return json({ pictures: [...(live && (!u.searchParams.get('by') || u.searchParams.get('by') === picture.subject) ? [picture] : []), ...(!u.searchParams.get('by') ? [second] : [])] });
             return live ? json(picture) : json({ error: 'No public picture' }, 404);
         }
         if (u.pathname.startsWith('/api/v1/me/follows/') || u.pathname.startsWith('/api/v1/follows/')) {
@@ -37,6 +37,8 @@ const json = (value, status = 200) => new Response(JSON.stringify(value), { stat
     const t = await boot({ fetchImpl });
     const owner = t.network.addUser('Bula_Mukhi'), reader = t.network.addUser('Reader');
     picture = { object_id: object, url: `https://openvibe.media/o/${object}`, page: `https://openvibe.pics/faces/${object}`, name: 'Bula_Mukhi', subject: owner.subject, at: '2026-12-26T06:00:00Z', ref };
+    const secondId = 'med_01KZK5GRQ088Y3CW1TMEF4Z4RP';
+    second = { object_id: secondId, url: `https://openvibe.media/o/${secondId}`, page: `https://openvibe.pics/faces/${secondId}`, name: 'Second_Face', subject: reader.subject, at: '2026-12-26T05:00:00Z', ref: { service: 'network', type: 'avatar', id: '72' } };
     // Use the production app and Pics host routing, without reaching any live service.
     const front = http.createServer((req, res) => { req.headers.host = 'openvibe.pics'; t.app(req, res); });
     await new Promise((r) => front.listen(0, '127.0.0.1', r));
@@ -57,12 +59,33 @@ const json = (value, status = 200) => new Response(JSON.stringify(value), { stat
             assert.match(r.headers.get('cache-control'), /no-store/);
         }
         assert.ok(!(await get(`/new-faces?by=${reader.subject}`)).text.includes('Bula_Mukhi'));
+        // faces-redirect: /faces is the list's address too, kept for good, with its query.
+        {
+            const moved = await get('/faces');
+            assert.equal(moved.status, 301, 'faces-redirect: /faces answers, not 404');
+            assert.equal(moved.headers.get('location'), '/new-faces');
+            assert.equal((await get(`/faces?by=${owner.subject}`)).headers.get('location'), `/new-faces?by=${owner.subject}`, 'faces-redirect: the query goes along');
+        }
+        assert.match((await get('/')).text, /href="\/">Explore<\/a><a data-ov-nav-link="true" href="\/new-faces">New faces<\/a>/, 'New faces is in the navbar beside Explore');
         let r = await get(`/faces/${object}`, { as: reader });
         assert.equal(r.status, 200, r.text.slice(-1000));
         assert.ok(r.text.includes('Liked · 4'), 'reads the feed item section, never a Pics like counter');
         assert.ok(r.text.includes('data-ov-view-open="network:avatar:71"'), 'the existing Media view reference is unchanged');
         assert.ok(r.text.includes('href="https://openvibe.studio/photo"'), 'no image is passed without a reuse permission');
         assert.ok(!r.text.includes('Remove from both public pages'));
+        // face-page: picture and side column, one kind of button for every action, no words about how it is built.
+        assert.ok(!r.text.includes('The feed and this page share') && !r.text.includes('is not passed to it'), 'face-page: the builder\'s note is gone');
+        assert.ok(r.text.indexOf('class="ovp-face-picture"') < r.text.indexOf('class="ovp-face-side"'), 'face-page: the picture comes first, the rest beside it');
+        const acts = r.text.slice(r.text.indexOf('class="ovp-face-actions"'), r.text.indexOf('class="ovp-face-views"'));
+        for (const word of ['Liked · 4', 'Follow', 'Share', 'Make one like it']) assert.ok(acts.includes(word), `face-page: ${word} is in the actions`);
+        assert.equal((acts.match(/<(?:a|button)[^>]* class="ovk-btn ovk-btn--quiet"/g) || []).length, 4, 'face-page: four actions, all the shared button');
+        assert.ok(!/<a href=/.test(acts), 'face-page: no loose links among the actions');
+        assert.ok(r.text.includes(`href="https://openvibe.network/u/${owner.subject}">Their channel</a>`), 'face-page: the person\'s channel');
+        assert.ok(r.text.includes(`<h1 data-ov-subject="${owner.subject}">Bula_Mukhi</h1>`), 'face-page: the name carries their badges');
+        assert.ok(r.text.includes(`data-ov-view-count="network:avatar:71"`), 'face-page: the views');
+        assert.ok(r.text.includes('More new faces') && r.text.includes(`href="/faces/${secondId}"`), 'face-page: more new faces below');
+        assert.equal((r.text.match(new RegExp(`href="/faces/${object}"`, 'g')) || []).length, 0, 'face-page: the open picture is not in its own grid');
+        assert.ok(!r.text.includes('aria-labelledby="more-by"'), 'face-page: no empty More by section');
         assert.ok((await get(`/faces/${object}`, { as: owner })).text.includes('Remove from both public pages'));
         assert.equal((await get(`/faces/${object}/like`, { form: { value: '1' } })).status, 401);
         assert.equal((await get(`/faces/${object}/like`, { as: reader, form: { value: '1' }, same: false })).status, 403);
@@ -112,6 +135,10 @@ const json = (value, status = 200) => new Response(JSON.stringify(value), { stat
         const tagLinks = (text) => [...text.matchAll(/class="ovp-tag" href="([^"]+)"/g)].map((m) => m[1].replace(/&amp;/g, '&'));
         // author-tag-scope: a tag on a selected author's gallery stays with that author; the home gallery's stays global.
         await publicPic('pic_01J0000000000000000000FACE', 'FaceTag1', owner, ['fixture']);
+        live = true;
+        r = await get(`/faces/${object}`, { as: reader });
+        assert.ok(r.text.includes('More by Bula_Mukhi') && r.text.includes('href="/i/FaceTag1"'), 'face-page: their public pictures below');
+        live = false;
         r = await get(`/new-faces?by=${owner.subject}`);
         assert.ok(r.text.includes('FaceTag1'), 'the selected author\'s public picture is listed');
         assert.deepStrictEqual(tagLinks(r.text), [`/new-faces?by=${owner.subject}&tag=fixture`], 'author-tag-scope: the tag link keeps /new-faces and the selected author');
