@@ -9,6 +9,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const { boot, check, done } = require('./helpers/boot');
 const { assetVersion } = require('../server/video/layout');
+const scripts = require('../server/http/scripts');
 
 function get(base, p, host) {
     const u = new URL(base + p);
@@ -43,6 +44,16 @@ function get(base, p, host) {
                 assert.equal((await get(t.base, '/js/no-such-script.js', host)).status, 404);
             });
         }
+        // Any caller, signed out too, can ask for /js/<any name>.js: a name that is not a file is not remembered, or
+        // every new name would hold memory for the life of the process.
+        await check('a missing script is not kept in the cache, however many names are asked for', async () => {
+            const before = scripts.cachedScripts();
+            for (let i = 0; i < 200; i++) {
+                assert.equal((await get(t.base, `/js/no-such-${i}-${'x'.repeat(2000)}.js`, 'openvibe.video')).status, 404);
+            }
+            assert.equal(scripts.cachedScripts(), before, 'every miss left an entry behind');
+            assert.equal((await get(t.base, '/js/video-timeline.js', 'openvibe.video')).status, 200);
+        });
     } finally { await t.close(); }
     done();
 })().catch((e) => { console.error(e); process.exit(1); });

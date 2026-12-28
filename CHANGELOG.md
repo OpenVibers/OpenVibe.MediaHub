@@ -12,7 +12,10 @@ What changed in OpenVibe.MediaHub, newest first. Each site also publishes its pa
   label and age gate. The speed is the prefs part's. The same controls as before at 390 and 1280 px. The float engine
   loads only on a recording with PIP spans, and our own scripts are minified as `/shared` is, so a page asks for fewer
   bytes before the first press than before (recording 1,701,736 → 1,592,821; clip 1,619,357 → 1,571,010 in the test).
-  Test: `test/video-one-player-chrome.test.js`.
+  Test: `test/video-one-player-chrome.test.js`. A gate that closes while Media's snapshot is still on its way (or
+  between a failed answer and its retry) still puts its ranges, gaps and markers on the bar, without pictures
+  (`test/watch-storyboard-gates.test.js`); a script name that is not a file is not kept in the minified-script cache, so
+  no caller can grow it one name at a time (`test/minified-scripts.test.js`).
 
 - My files says how many times a file shared with Everyone was seen, beside its time (the owner, 12-25: "views on
   everything"). The card already counted its impressions under Media's ref for the file (`media:object:<object_id>`,

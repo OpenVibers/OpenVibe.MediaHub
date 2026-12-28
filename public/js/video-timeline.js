@@ -331,17 +331,17 @@
         function syncGate() {
             const allowed = mayShowStoryboard(wrap);
             if (allowed === previewAllowed) return;
-            const first = previewAllowed === undefined;
             previewAllowed = allowed;
             barEl.classList.toggle('is-storyboard-covered', !allowed);
             if (!allowed) {
-                if (preview) preview.stop();
-                if (epoch) epoch.abort();
                 // setTimeline controls the next gesture, not an already-open preview.
                 const thumb = barEl.querySelector('.ovtl-thumb');
                 if (thumb) { thumb.style.removeProperty('background-image'); thumb.classList.add('is-empty'); }
             }
-            if (first || allowed) look();
+            // Every decision starts a new look (look() stops the last one and aborts its picture requests). A closed
+            // one still reads the time: a snapshot still on its way, or between a failed answer and its retry, when
+            // the gate closed would otherwise never put its ranges, gaps and markers on the bar.
+            look();
             ensureTl();
         }
 
