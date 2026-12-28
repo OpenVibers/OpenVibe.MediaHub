@@ -1,7 +1,7 @@
 /* OpenVibe.Video — player preferences on the watch/clip player (M25): OVPlayerPrefs (openvibe-shared)
  * applied to the <video> and watched both ways — a choice made here (volume, mute, quality, captions) is the
- * choice on the next video and, signed in, on every site. The speed is the one player's prefs part
- * (ov-player-core.js); captions are its captions part, which this file hands the video's tracks as they load.
+ * choice on the next video and, signed in, on every site. The speed and the captions are the one player's prefs and
+ * captions parts (ov-player-core.js), both Video's own, below; without ov-player-core.js they mount here directly.
  */
 (function () {
     'use strict';
@@ -37,9 +37,11 @@
         video._ovvPrefs = true;
         const wrap = video.closest('.ovv-player-wrap') || video.parentElement;
         apply(video);
+        // ov-player-core.js did not load (video-timeline.js builds no player): the same parts, on the video itself.
+        if (!window.OVPlayer) { speedPart({ media: video }); captionsPart({ media: video, box: wrap, player: null }); }
         window.OVPlayerPrefs.on((k) => {
             if (k === 'volume' || k === 'mute' || k === 'quality') apply(video);
-            // A speed chosen on another tab or site (the prefs part applies it once, at the start).
+            // A speed chosen on another tab or site (the speed part applies it once, at the start).
             if (k === 'rate' && Math.abs((video.playbackRate || 1) - window.OVPlayerPrefs.get('rate')) > 0.01) video.playbackRate = window.OVPlayerPrefs.get('rate');
         });
         // Native controls write back (debounced; only real differences stamp a change).
@@ -73,6 +75,24 @@
             }
             if (!seenHls && ++hlsTries > 60) clearInterval(hlsWatch);
         }, 500);
+    }
+
+    // The one player's prefs part on this page: the saved speed applies at the start, and only a speed the person
+    // picks is stored. Applying a saved speed (or one adopted from another tab or the account) fires ratechange too;
+    // storing that again would stamp the old value as the newest choice, so a newer speed chosen on another device
+    // would lose to it when the account's copy arrives, and be overwritten there. Shared's own part (4.565.0) does.
+    function speedPart(ctx) {
+        const video = ctx.media, prefs = window.OVPlayerPrefs;
+        try {
+            const r = prefs.get('rate');
+            if (Math.abs((video.playbackRate || 1) - r) > 0.01) video.playbackRate = r;
+        } catch { /* */ }
+        const onRate = () => {
+            const r = video.playbackRate;
+            if (Math.abs(r * 4 - Math.round(r * 4)) < 0.01 && Math.abs(prefs.get('rate') - r) > 0.01) prefs.set('rate', r);
+        };
+        video.addEventListener('ratechange', onRate);
+        return () => video.removeEventListener('ratechange', onRate);
     }
 
     // The one player's captions part on this page (OVPlayer.create in video-timeline.js): the shared ov-captions
@@ -155,6 +175,7 @@
             if (captions) captions.destroy();
         } };
     }
+    if (window.OVPlayer) window.OVPlayer.use('prefs', { files: ['player-prefs.js'], mount: speedPart });
     if (window.OVPlayer) window.OVPlayer.use('captions', { files: ['player-prefs.js', 'ov-captions.js'], mount: captionsPart });
 
     function init() {
