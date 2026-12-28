@@ -419,6 +419,7 @@ function videoLd({ base, path, item, title, description, chapterList, partOf }) 
         ...(all[i + 1] ? { endOffset: all[i + 1].offset_seconds } : (Number(item.duration_seconds) > m.offset_seconds ? { endOffset: Math.floor(Number(item.duration_seconds)) } : {})),
         url: `${pageUrl}${cut}t=${m.offset_seconds}`,
     }));
+    const transcript = transcriptText(item);
     return {
         ...seo.jsonLd.video({
             name: title, url: pageUrl, description: String(description || title).slice(0, 500),
@@ -434,6 +435,7 @@ function videoLd({ base, path, item, title, description, chapterList, partOf }) 
             : { '@type': 'Organization', name: 'OpenVibe.Video', url: `${base}/` },
         publisher: { '@type': 'Organization', name: 'OpenVibe', url: 'https://openvibe.network' },
         ...(parts.length ? { hasPart: parts } : {}),
+        ...(transcript ? { transcript } : {}),
         ...(partOf ? { isPartOf: { '@type': 'VideoObject', url: `${base}${partOf}` } } : {}),
     };
 }
@@ -640,6 +642,12 @@ function fmtChapterTime(sec) {
     const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), rest = s % 60;
     const p = (n) => String(n).padStart(2, '0');
     return h ? `${h}:${p(m)}:${p(rest)}` : `${m}:${p(rest)}`;
+}
+
+/** The recording's own words, for a search engine's transcript (Google reads `transcript` on a VideoObject): at most 5,000 characters. */
+function transcriptText(item) {
+    const text = transcriptSegments(item).map((s) => String(s.text || '')).join(' ').replace(/\s+/g, ' ').trim();
+    return text ? text.slice(0, 5000) : '';
 }
 
 function transcriptSegments(vod) {
@@ -2148,11 +2156,11 @@ ${kind === 'vod' && showChapters ? html`<form class="ovv-owner-form" method="pos
                 },
                 seo.jsonLd.organization(),
                 seo.jsonLd.webPage({ name: 'OpenVibe.Video', url: `${base}/`, description, siteUrl: base }),
-                ...(listed.length ? [seo.jsonLd.itemList('Latest stream recordings on OpenVibe.Video', listed, { url: `${base}/` })] : []),
+                ...(listed.length ? [seo.jsonLd.itemList(feedTitle, listed, { url: `${base}/` })] : []),
             ],
             body: html`<div class="ovv-app-home" data-ovv-home>
 ${homeRail(rail, filter)}${!rail.shelf && rail.pending ? html`<noscript><a href="/search#categories">Browse categories</a></noscript>` : ''}
-<header class="ovv-app-head"><h1>${signedIn(req) ? 'Your video feed' : 'Watch OpenVibe recordings, catch up on streams, or upload a video to share.'}</h1>${signedIn(req) ? '' : html`<a class="ovv-feed-signin" href="/auth/login?next=%2F">Sign in</a>`}</header>
+<header class="ovv-app-head"><h1>${signedIn(req) ? 'Your video feed' : 'Watch OpenVibe recordings, catch up on streams, or upload a video to share.'}</h1>${signedIn(req) ? '' : html`<p class="ovv-meta">${description}</p><a class="ovv-feed-signin" href="/auth/login?next=%2F">Sign in</a>`}</header>
 <section class="ovv-continue" id="continue-watching" aria-label="Continue watching" hidden></section>
 <section class="ovv-app-feed" data-ovv-home-feed aria-labelledby="feed-title" aria-live="polite" data-ovv-selected="${filter.selected}"><h2 id="feed-title">${feedTitle}</h2>
 ${feedKind === 'following' ? html`<p class="muted">No videos from the channels you follow yet. <a href="${livePublic}/channels">Browse channels</a> on OpenVibe.Live.</p>` : feedGrid(filteredCards, filteredNext, empty)}
@@ -3357,6 +3365,15 @@ ${more || ''}
             return notFound(req, res);
         }
 
+        // What the page lists, in the order its cards draw: the public uploads, recordings and clips, each at the card's
+        // own address. Read from the cards' rows, so a channel with only clips (or only uploads) still says what it lists
+        // and a mixed one names every card, not only the recordings (review of #912, 12-28).
+        const listed = [
+            ...uploaded.map((x) => ({ name: x.title || 'Video', url: `${base}${watchHref('upload', x.id, x.watch_id)}` })),
+            ...vods.map((v) => ({ name: v.title || 'Stream recording', url: `${base}${watchHref('vod', v.id, v.watch_id)}` })),
+            ...clips.map((c) => ({ name: c.title || 'Clip', url: `${base}${watchHref('clip', c.id, c.watch_id)}` })),
+        ];
+
         return page(req, res, {
             // The person's own page: their switch, by the subject read above (page 1) or the one kept from it (later pages).
             // Only while the switch is on: keptSubjectOf looks a cold name up, which a later page did not do before.
@@ -3366,6 +3383,13 @@ ${more || ''}
             title: `@${username}`,
             styles: ['kit.css'],
             description: `Videos, recordings and clips from @${username} on OpenVibe.Video.`,
+            crumbs: [{ label: 'Home', href: '/' }, { label: `@${username}` }],
+            // The page says whose it is, where it sits and what it lists (the owner, 12-27: pages say what they belong to).
+            jsonLd: [
+                { '@context': 'https://schema.org', '@type': 'ProfilePage', name: `@${username}`, url: `${base}/@${username}`,
+                    mainEntity: { '@type': 'Person', name: `@${username}`, url: `${livePublic}/@${username}` } },
+                ...(listed.length ? [seo.jsonLd.itemList(`@${username}`, listed, { url: `${base}/@${username}` })] : []),
+            ],
             body: html`${req.query.deleted === '1' ? notice('Deleted on OpenVibe.Live.', 'ok') : ''}<header class="ovv-channel-head"><span class="ovv-avatar ovv-avatar--big" aria-hidden="true">${username.slice(0, 1).toUpperCase()}<img src="${config.networkUrl}/avatar/${username}" alt="" loading="lazy"></span><div><h1><span class="ovv-channel-identity" title="@${username}"><span class="ovv-channel-name"${markAttr({ username, subject })}>@${username}</span></span></h1><p class="ovv-meta">Recordings and clips from this channel's streams on OpenVibe.Live.<span data-ovv-followers="${username}" hidden></span></p><div class="ovv-channel-acts">${isOwnChannel(req, username, subject) ? '' : html`<a class="ovv-btn ovv-follow" href="${livePublic}/@${username}" data-ovv-follow="${username}" title="Follow @${username}"><i class="ovg-fill" data-ov-icon="plus" aria-hidden="true"></i> <span class="ovv-follow-w">Follow</span></a>`}${raw(shareButton({ url: `${base}/@${username}`, title: `@${username}`, text: `Videos, recordings and clips from @${username} on OpenVibe.Video.`, image: `${config.networkUrl}/avatar/${username}` }))}</div></div><a class="ovv-btn" href="${livePublic}/@${username}"><i class="ovg-fill" data-ov-icon="live" aria-hidden="true"></i> Channel on OpenVibe.Live</a></header>
 ${uploaded.length ? html`<section class="ovv-section" aria-labelledby="h-uploads"><h2 id="h-uploads">Videos</h2>${grid(uploaded.map(uploadCard))}</section>` : ''}
 <section class="ovv-section" aria-labelledby="h-vods"><h2 id="h-vods">Recordings</h2>${grid(vods.map(vodCard), { title: 'No recordings yet', text: 'Recordings of this channel’s streams appear here.' })}${prevLink || nextLink ? html`<nav class="ovv-pagination" aria-label="Pages">${prevLink ? html`<a href="${prevLink}"><i data-ov-icon="arrow-left" aria-hidden="true"></i> Newer</a>` : ''}${nextLink ? html`<a href="${nextLink}">Older <i data-ov-icon="arrow-right" aria-hidden="true"></i></a>` : ''}</nav>` : ''}</section>

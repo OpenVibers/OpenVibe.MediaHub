@@ -15,6 +15,7 @@ const WATCH_102 = crypto.createHash('sha256').update('watch:102').digest('base64
 /** Seed the stand-in Media server's watch-id table with one VOD, as a real upload/recording would be. */
 const seedWatch = (media, id, title) => media.vods.set(id, { id, watch_id: WATCH_102, title, visibility: 'public', status: 'ready', user_id: 1, deleted: false });
 
+const LONG_NAME = 'a'.repeat(31) + 'z';   // 32 characters, the longest name Live gives a channel
 const usernameOf = (auth) => {
     const tok = String(auth || '').replace(/^Bearer /, '');
     try { return JSON.parse(Buffer.from(tok.split('.')[1], 'base64url').toString('utf8')).username || null; } catch { return null; }
@@ -25,6 +26,9 @@ function startLive() {
         101: { id: 101, title: 'Kim stream', description: 'First', duration_seconds: 3600, created_at: '2026-10-12T10:00:00.000Z', playback_url: 'https://openvibe.media/v/101', visibility: 'public', username: 'kim', display_name: 'Kim' },
         102: { id: 102, watch_id: WATCH_102, title: 'Kim watch stream', description: 'Second', duration_seconds: 600, created_at: '2026-10-12T10:30:00.000Z', playback_url: 'https://openvibe.media/v/102', visibility: 'public', username: 'kim', display_name: 'Kim' },
         103: { id: 103, title: 'Kim private', description: '', duration_seconds: 20, created_at: '2026-10-12T09:00:00.000Z', playback_url: 'https://openvibe.media/v/103', visibility: 'private', username: 'kim', display_name: 'Kim' },
+        // Channels at Live's shortest and longest names (1-32 characters, live-client.js isUsername).
+        104: { id: 104, title: 'Ki stream', description: '', duration_seconds: 20, created_at: '2026-10-11T09:00:00.000Z', playback_url: 'https://openvibe.media/v/104', visibility: 'public', username: 'ki', display_name: 'Ki' },
+        105: { id: 105, title: 'Long name stream', description: '', duration_seconds: 20, created_at: '2026-10-11T08:00:00.000Z', playback_url: 'https://openvibe.media/v/105', visibility: 'public', username: LONG_NAME, display_name: 'Long' },
     };
     const clips = {
         201: { id: 201, vod_id: 101, title: 'Kim clip', start_time: 5, end_time: 15, duration_seconds: 10, playback_url: 'https://openvibe.media/c/201', visibility: 'public', username: 'kim', display_name: 'Kim' },
@@ -42,8 +46,10 @@ function startLive() {
         }
         if (url.pathname === '/api/vods/101/memories') return json(200, { memories: [{ offset_seconds: 10, description: 'Intro setup' }, { offset_seconds: 30, description: 'The middle part' }] });
         if (url.pathname === '/api/vods/102/memories') return json(200, { memories: [{ offset_seconds: 10, description: 'Watch intro' }, { offset_seconds: 30, description: 'Watch middle' }] });
-        if (url.pathname === '/api/vods') return json(200, { vods: Object.values(vods).filter((v) => v.visibility === 'public'), hasMore: false });
-        if (url.pathname === '/api/clips') return json(200, { clips: Object.values(clips).filter((c) => c.visibility === 'public') });
+        // A channel's list is that person's (?username=), as Live answers it; without one, everyone's.
+        const byName = (x) => !url.searchParams.get('username') || x.username === url.searchParams.get('username');
+        if (url.pathname === '/api/vods') return json(200, { vods: Object.values(vods).filter((v) => v.visibility === 'public' && byName(v)), hasMore: false });
+        if (url.pathname === '/api/clips') return json(200, { clips: Object.values(clips).filter((c) => c.visibility === 'public' && byName(c)) });
         return json(404, { error: 'not found' });
     });
     return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({ url: `http://127.0.0.1:${server.address().port}`, close: () => new Promise((r) => server.close(r)), setVisibility: (id, v) => { if (vods[id]) vods[id].visibility = v; } })));
@@ -193,6 +199,32 @@ function vreq(base, path, { method = 'GET', cookie, host = 'openvibe.video', acc
         assert.strictEqual((await vreq(t.base, '/v/999.md')).status, 404, 'nor is a missing one');
         assert.strictEqual((await vreq(t.base, '/v/999')).status, 404, 'and the page is a real 404');
         assert.strictEqual((await vreq(t.base, '/v/103')).status, 404, 'a private recording\'s page is a 404 to anyone else, as the manifest says');
+    });
+
+    await check('every channel Live answers has a Markdown copy, and only those', async () => {
+        // Live's names are 1-32 of A-Z a-z 0-9 _ (live-client.js isUsername); the copy took only 3-24 before.
+        for (const name of ['kim', 'ki', LONG_NAME]) {
+            const page = await vreq(t.base, `/@${name}`);
+            assert.strictEqual(page.status, 200, `/@${name}`);
+            assert.ok(page.text.includes(`<link rel="alternate" type="text/markdown" href="https://openvibe.video/@${name}.md">`), `/@${name}: the head names its Markdown copy`);
+            assert.ok(String(page.headers.link || '').includes(`<https://openvibe.video/@${name}.md>; rel="alternate"; type="text/markdown"`), `/@${name}: and the Link header`);
+            const twin = await vreq(t.base, `/@${name}.md`);
+            assert.strictEqual(twin.status, 200, `/@${name}.md`);
+            assert.ok(/^text\/markdown/.test(twin.headers['content-type']), `/@${name}.md is Markdown`);
+            assert.ok(twin.text.includes(`canonical: "https://openvibe.video/@${name}"`), `/@${name}.md names its page`);
+        }
+        // A name Live does not answer has no copy (the layer's plain 404): a dot, a doubled .md, 33 characters, a path below.
+        for (const path of ['/@a.b.md', '/@kim.md.md', `/@${LONG_NAME}x.md`, '/@kim/more.md']) {
+            const r = await vreq(t.base, path);
+            assert.strictEqual(r.status, 404, path);
+            assert.ok(!r.text.includes('canonical:') && !r.text.includes('@kim'), `${path} is a plain not-found, not a copy of a page`);
+        }
+        const tooLong = await vreq(t.base, `/@${LONG_NAME}x`);
+        assert.strictEqual(tooLong.status, 404, 'a 33-character name has no page');
+        assert.ok(!String(tooLong.headers.link || '').includes('text/markdown'), 'and claims no copy');
+        const { isTwinPath } = require('../server/video/agent-pages');
+        for (const p of ['/@k', '/@ki', '/@kim', `/@${LONG_NAME}`, `/@${LONG_NAME}.md`]) assert.ok(isTwinPath(p), p);
+        for (const p of ['/@', '/@a.b', `/@${LONG_NAME}x`, '/@kim/more', '/@ki-m']) assert.ok(!isTwinPath(p), p);
     });
 
     await live.close();

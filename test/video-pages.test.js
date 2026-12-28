@@ -253,6 +253,9 @@ function startLive() {
             const username = url.searchParams.get('username');
             if (!username) return json(200, { vods: agentFeed ? [vodListItem, { ...secondVod, watch_id: null }] : feedExtra ? [vodListItem, { ...vodListItem, id: 102, title: 'An unlisted recording', visibility: 'unlisted', watch_id: null, created_at: '2026-10-13T00:00:00.000Z' }, { ...vodListItem, id: 103, title: 'A private recording', visibility: 'private', watch_id: null, created_at: '2026-10-13T01:00:00.000Z' }] : [vodListItem], total: 812, hasMore: true });
             if (username === 'streamer') return json(200, { vods: [vodListItem], total: 1, hasMore: false });
+            // The channel ItemList checks: a channel of clips only, and one with a recording and a clip.
+            if (username === 'cliponly') return json(200, { vods: [], total: 0, hasMore: false });
+            if (username === 'mixedchannel') return json(200, { vods: [{ ...vodListItem, id: 11, title: 'Recording eleven', username: 'mixedchannel' }], total: 1, hasMore: false });
             // A channel with 14 recordings (the third private), for "More from"'s next pages.
             if (username === 'longchannel') {
                 const all = Array.from({ length: 14 }, (_, i) => ({ ...vodListItem, id: 900 + i, watch_id: null, title: `Long ${i}`, username: 'longchannel', visibility: i === 2 ? 'private' : 'public' }));
@@ -265,6 +268,8 @@ function startLive() {
             const username = url.searchParams.get('username');
             if (!username) return json(200, { clips: feedExtra ? [feedClip(), { ...clipListItem, id: 202, title: 'A private clip', visibility: 'private', watch_id: null, created_at: '2026-10-13T02:00:00.000Z' }] : [feedClip()], total: 399, hasMore: true });
             if (username === 'streamer') return json(200, { clips: [feedClip()], total: 1, hasMore: false });
+            if (username === 'cliponly') return json(200, { clips: [{ ...clipListItem, id: 12, title: 'Clip twelve', username: 'cliponly' }, { ...clipListItem, id: 13, title: 'A private clip', visibility: 'private', username: 'cliponly' }], total: 2, hasMore: false });
+            if (username === 'mixedchannel') return json(200, { clips: [{ ...clipListItem, id: 12, title: 'Clip twelve', username: 'mixedchannel' }], total: 1, hasMore: false });
             return json(200, { clips: [], total: 0, hasMore: false });
         }
         // What was heard (Live's sound cues, C15): a laugh, and two cues that must never reach the captions.
@@ -776,12 +781,14 @@ function countOccurrences(haystack, needle) {
         const fracLd = graphOf((await getVideo('/c/215')).text).find((x) => x['@type'] === 'Clip');
         assert.ok(fracLd && fracLd.startOffset === 5.5 && fracLd.endOffset === 15.25, 'fractional Clip offsets stay exact, never floored');
         assert.strictEqual(graphOf((await getVideo('/c/216')).text).find((x) => x['@type'] === 'Clip'), undefined, 'a clip with no mappable window carries no Clip node');
-        const unlistedPage = (await getVideo('/c/214')).text;
-        assert.ok(!unlistedPage.includes('application/ld+json'), 'an unlisted clip carries no structured data at all: no Clip node (20:41) and no VideoObject source claim');
+        // An unlisted clip says nothing about itself: no Clip node (20:41) and no VideoObject source claim. The head may
+        // still name the site and OpenVibe, which describe the site and not the clip.
+        const saysNothingOfTheClip = (html) => { const t = graphOfAny(html).map((x) => x['@type']); return !t.includes('Clip') && !t.includes('VideoObject'); };
+        assert.ok(saysNothingOfTheClip((await getVideo('/c/214')).text), 'an unlisted clip carries no Clip node and no VideoObject source claim');
         live.setVod101Private(true);
         try {
             const revokedPage = (await getVideo('/c/201')).text;
-            assert.ok(!revokedPage.includes('application/ld+json'), 'a source that becomes private after warm-up drops the Clip node and the VideoObject source link together (fresh read)');
+            assert.ok(saysNothingOfTheClip(revokedPage), 'a source that becomes private after warm-up drops the Clip node and the VideoObject source link together (fresh read)');
         } finally { live.setVod101Private(false); }
         // Ring re-check: warm the public clip (r above), then unlist ONLY the clip -- the
         // final authority reads its visibility fresh, so both relationships disappear even
@@ -789,7 +796,7 @@ function countOccurrences(haystack, needle) {
         live.setClip201Visibility('unlisted');
         try {
             const clipUnlistedPage = (await getVideo('/c/201')).text;
-            assert.ok(!clipUnlistedPage.includes('application/ld+json'), 'a clip unlisted after warm-up drops partOfVideo and isPartOf together');
+            assert.ok(saysNothingOfTheClip(clipUnlistedPage), 'a clip unlisted after warm-up drops partOfVideo and isPartOf together');
         } finally { live.setClip201Visibility(null); }
         assert.strictEqual(cld.duration, 'PT10S');
         assert.ok(r.text.includes('src="https://openvibe.media/c/201"'), 'the clip playback url');
@@ -2791,6 +2798,68 @@ function countOccurrences(haystack, needle) {
             } finally { await t2.close(); }
         });
     }
+
+    // The owner, 12-27: pages say what they belong to. Read from the page itself, at the pinned openvibe-shared: the
+    // crawler check (openvibe-shared/crawler-readability, Shared #1317) is not in a released Shared yet, and the
+    // WebSite and Organization nodes every page gets come with that release's seo.js, not from this repository.
+    await check('a channel page and a watch page say what they belong to', async () => {
+        const channel = await getVideo('/@streamer');
+        assert.strictEqual(channel.status, 200);
+        const nodes = graphOf(channel.text);
+        const profile = nodes.find((x) => x['@type'] === 'ProfilePage');
+        assert.ok(profile, 'the channel page is a ProfilePage: ' + nodes.map((x) => x['@type']).join(', '));
+        assert.strictEqual(profile.url, 'https://openvibe.video/@streamer');
+        assert.deepStrictEqual(profile.mainEntity, { '@type': 'Person', name: '@streamer', url: 'https://openvibe.live/@streamer' }, 'about the person whose channel it is');
+        const trail = nodes.find((x) => x['@type'] === 'BreadcrumbList');
+        assert.ok(trail, 'the channel page carries its breadcrumbs');
+        assert.deepStrictEqual(trail.itemListElement.map((x) => [x.name, x.item]), [['Home', 'https://openvibe.video/'], ['@streamer', 'https://openvibe.video/@streamer']]);
+        assert.match(channel.text, /<nav class="crumbs" aria-label="Breadcrumbs"><a href="\/">Home<\/a> \/ @streamer<\/nav>/, 'and shows the same trail');
+        const list = nodes.find((x) => x['@type'] === 'ItemList');
+        assert.ok(list && list.itemListElement.length >= 1, 'an ItemList of what the page lists');
+        for (const item of list.itemListElement) {
+            const path = new URL(item.url).pathname + new URL(item.url).search;
+            assert.ok(channel.text.includes(`href="${path}"`), `the listed ${item.url} is a link on the page, not only in the schema`);
+        }
+        assert.ok(channel.text.includes('<link rel="alternate" type="text/markdown" href="https://openvibe.video/@streamer.md">'), 'the head names its Markdown copy');
+        assert.ok(String(channel.headers.link || '').includes('<https://openvibe.video/@streamer.md>; rel="alternate"; type="text/markdown"'), 'and the Link header');
+        const twin = await getVideo('/@streamer.md');
+        assert.strictEqual(twin.status, 200, 'the Markdown copy it names is there');
+        assert.match(String(twin.headers['content-type']), /^text\/markdown/);
+        assert.ok(twin.text.includes('canonical: "https://openvibe.video/@streamer"'), 'and names its page');
+
+        const watch = await getVideo('/v/101');
+        assert.strictEqual(watch.status, 200);
+        const watchNodes = graphOf(watch.text);
+        const video = watchNodes.find((x) => x['@type'] === 'VideoObject');
+        assert.strictEqual(video.transcript, 'Hi & bye <tag> --> here Second line --> done', 'the VideoObject carries the words on the page');
+        const watchTrail = watchNodes.find((x) => x['@type'] === 'BreadcrumbList');
+        assert.ok(watchTrail, 'the watch page carries its breadcrumbs');
+        assert.deepStrictEqual(watchTrail.itemListElement.slice(0, 2).map((x) => [x.name, x.item]), [['Home', 'https://openvibe.video/'], ['@streamer', 'https://openvibe.video/@streamer']], 'under the channel it belongs to');
+    });
+
+    // channel-public-clip-only-item-list (review of #912, 12-28): the ItemList is what the page draws as cards, so a channel
+    // with only clips lists its public clip, a mixed one lists the recording and the clip, and an empty one has none.
+    await check('channel-public-clip-only-item-list: a channel ItemList names every public card it draws, clips too', async () => {
+        const itemsOf = (text) => {
+            const list = graphOf(text).find((x) => x['@type'] === 'ItemList');
+            return list ? list.itemListElement.map((x) => x.url) : null;
+        };
+        const clipOnly = await getVideo('/@cliponly');
+        assert.strictEqual(clipOnly.status, 200, clipOnly.text);
+        assert.ok(clipOnly.text.includes('href="/c/12"'), 'the clip is a card on the page');
+        assert.ok(!clipOnly.text.includes('/c/13'), 'the private clip is not');
+        assert.deepStrictEqual(itemsOf(clipOnly.text), ['https://openvibe.video/c/12'], 'a clip-only channel lists its visible clip, and only it');
+
+        const mixed = await getVideo('/@mixedchannel');
+        assert.strictEqual(mixed.status, 200, mixed.text);
+        assert.deepStrictEqual(itemsOf(mixed.text), ['https://openvibe.video/v/11', 'https://openvibe.video/c/12'], 'a mixed channel lists the recording and the clip');
+        for (const path of ['/v/11', '/c/12']) assert.ok(mixed.text.includes(`href="${path}"`), `${path} is a card on the page`);
+
+        t.network.addUser('emptychannel');
+        const empty = await getVideo('/@emptychannel');
+        assert.strictEqual(empty.status, 200, empty.text);
+        assert.strictEqual(itemsOf(empty.text), null, 'a channel with nothing to show has no ItemList');
+    });
 
     await t.close();
     await live.close();
