@@ -1407,3 +1407,9 @@ html[data-ov-motion=off] .ovv-follow--pop { animation: none; }
 @media (max-width: 400px) {
     #navbar-mount > .openvibe-navbar[data-ov-hydrate] .ovnav-search { box-sizing: border-box; display: inline-grid; place-items: center; flex: none; width: 44px; height: 44px; padding: 0; }
 }
+
+/* The first paint (Shared frame.inlineIcons) prints each page icon as a 24x24 SVG without the .ovg class ov-glyphs.css
+   sizes, and ov-glyphs.js keeps that drawing: give it the box the browser-drawn glyph has (.ovg, 1.15em). :where()
+   keeps this at zero specificity, so every rule that already sizes an icon, here or in Shared, still wins. */
+:where(i[data-ov-drawn]) { display: inline-block; width: 1.15em; height: 1.15em; line-height: 1; vertical-align: -.18em; font-style: normal; }
+:where(i[data-ov-drawn]) > svg { display: block; width: 100%; height: 100%; overflow: visible; }
