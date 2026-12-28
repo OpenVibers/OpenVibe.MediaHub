@@ -61,11 +61,17 @@ function miniAcrossAttr(hosts) {
     return list.length ? ` data-across="${list.join(' ')}"` : '';
 }
 
+// A verified Network access token is a JWT: base64url parts and dots, nothing that could end the init script.
+const JWT_SHAPE = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
+
 function renderPage(o) {
     // The front page's title says what the site is (search results show it; at most 60 characters).
     const title = o.title || (o.path === '/' ? `${SITE_NAME}: upload, record and watch, with AI captions` : SITE_NAME);
     const viewer = o.viewer || { kind: 'anonymous' };
     const signedIn = viewer.kind === 'user';
+    // send() says whether this response may hold the viewer's token (no store keeps it). Anything else prints the guest
+    // bar and lets navbar.js read the session (/auth/me, /auth/navbar-token) as before.
+    const preset = signedIn && o.sessionInPage === true && typeof viewer.token === 'string' && JWT_SHAPE.test(viewer.token);
     const pathNow = o.path || '/';
     // A watch page's address is /watch?v=<watch id>, so its canonical cannot drop the query (the default below does).
     const canonical = o.canonical || `${String(o.baseUrl).replace(/\/+$/, '')}${pathNow.split('?')[0]}`;
@@ -132,14 +138,17 @@ ${render(o.body)}
         navLinks: NAV_LINKS,
         navbar: {
             service: 'media-hub',
-            // The response knows this person already; reserve the avatar slot before navbar.js starts.
-            user: signedIn ? {
+            // The response knows this person already; reserve the avatar slot before navbar.js starts. A preset user
+            // makes navbar.js skip its /auth/me + tokenUrl read, the only other way it gets a token, and without one it
+            // mounts no presence dot, Dock or bell: the preset carries the token, so it goes only into a no-store page.
+            user: preset ? {
                 subject_id: viewer.subject,
                 username: viewer.username,
                 display_name: viewer.displayName,
                 role: viewer.role,
                 avatar_url: viewer.avatarUrl || null,
             } : null,
+            ...(preset ? { token: viewer.token } : {}),
             apiBase: NETWORK_URL,
             // openvibe-shared 4.184.0 puts these links in the first HTML (frame.serverNav) from this list; a
             // noscript-only link is now a hidden one, so the no-JavaScript bar keeps it and the scripted bar does not.
@@ -181,6 +190,8 @@ const GUEST_HTML = 'public, max-age=0, must-revalidate';
 /** Send a video page. Signed-out pages are public but always revalidated; a session cookie makes a page private, no-store. */
 function send(res, status, o) {
     if (!res.get('Cache-Control')) res.set('Cache-Control', o.cache || (o.private ? cache.htmlHeaders({ private: true }) : GUEST_HTML));
+    // The signed-in first paint prints the viewer's token for navbar.js; only a response no cache may keep holds it.
+    const sessionInPage = /(?:^|,)\s*no-store\s*(?:,|$)/i.test(String(res.get('Cache-Control') || ''));
     res.set('Vary', 'Host');
     // The same no as the robots meta, in the header (after the route's own X-Robots-Tag, which stays).
     if (o.train !== undefined && o.train !== true) agentLayer.noTraining(res);
@@ -190,7 +201,7 @@ function send(res, status, o) {
         const canonical = o.canonical || `${String(o.baseUrl || '').replace(/\/+$/, '')}${String(o.path || '/').split('?')[0]}`;
         res.set('Link', seo.linkHeaderTags(canonical, '/llms.txt').header);
     }
-    res.status(status).type('html').send(renderPage(o));
+    res.status(status).type('html').send(renderPage({ ...o, sessionInPage }));
 }
 
 module.exports = { renderPage, send, asset, assetVersion, SITE_NAME, TAGLINE, raw, html, hasTwin };

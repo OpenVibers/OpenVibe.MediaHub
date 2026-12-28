@@ -40,14 +40,37 @@ test('marker shape rejects missing, empty, old literal, malformed or unrelated a
     // A valid-shaped value is not proof of runtime reuse.
     assert.ok(finishedNav('<nav class="openvibe-navbar" data-ov-hydrate="abc-1">Public fixture</nav>'));
 });
-test('avatar slot is printed from inert presentation metadata, without a session or account read', () => {
-    const viewer = { kind: 'user', subject: 'fixture-subject', username: 'fixture', displayName: 'Fixture', avatarUrl: null };
-    const html = publicPage('/search', viewer), nav = finishedNav(html);
+// An inert, made-up token: three base64url parts (the shape layout.js accepts), signed by nobody.
+const FIXTURE_TOKEN = 'fixture-header.fixture-payload.fixture-signature';
+const navbarInit = html => JSON.parse(/OpenVibeNavbar\.init\((\{[\s\S]*?\})\); OVWebRuntime/.exec(html)[1]);
+test('avatar slot is printed with the token navbar.js needs, only for a response that may hold it', () => {
+    const viewer = { kind: 'user', subject: 'fixture-subject', username: 'fixture', displayName: 'Fixture', avatarUrl: null, token: FIXTURE_TOKEN };
+    const html = publicPage('/search', viewer, { sessionInPage: true }), nav = finishedNav(html);
     assert.ok(nav);
     const { document: d } = parseHTML(html);
     assert.ok(d.querySelector('nav[data-ov-hydrate] .openvibe-navbar-avatar'));
     assert.equal(d.querySelector('nav[data-ov-hydrate] #openvibe-login-btn'), null);
+    // A preset user skips navbar.js's session read; the token rides with it or the dot, Dock and bell never mount.
+    const init = navbarInit(html);
+    assert.equal(init.user.subject_id, 'fixture-subject');
+    assert.equal(init.token, FIXTURE_TOKEN);
     assert.ok(parseHTML(publicPage('/search')).document.querySelector('nav[data-ov-hydrate] #openvibe-login-btn'), 'guest control is distinct');
+});
+test('a cacheable or tokenless signed-in render prints the guest bar and lets navbar.js read the session', () => {
+    const viewer = { kind: 'user', subject: 'fixture-subject', username: 'fixture', displayName: 'Fixture', avatarUrl: null, token: FIXTURE_TOKEN };
+    for (const [label, who, opts] of [
+        ['cacheable response', viewer, {}],
+        ['no token', { ...viewer, token: null }, { sessionInPage: true }],
+        ['not a JWT', { ...viewer, token: 'a</script><script>x' }, { sessionInPage: true }],
+    ]) {
+        const html = publicPage('/search', who, opts), init = navbarInit(html);
+        assert.equal(init.user, null, label);
+        assert.equal('token' in init, false, label);
+        assert.equal(init.sessionUrl, '/auth/me', label);
+        assert.equal(init.tokenUrl, '/auth/navbar-token', label);
+        assert.equal(html.includes(FIXTURE_TOKEN), false, label);
+        assert.ok(parseHTML(html).document.querySelector('nav[data-ov-hydrate] #openvibe-login-btn'), label + ': guest bar');
+    }
 });
 test('prior-good public body, canonical and destinations survive either shell', () => {
     const { document: d } = parseHTML(publicPage('/search'));

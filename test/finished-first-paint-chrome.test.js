@@ -1,6 +1,7 @@
 'use strict';
 // Real public Video document, released Paper/Vibe tokens and local CSS. No media, accounts,
 // app boot or client execution. The native tab order alone is exercised; no control is invoked.
+// /member is the one scripted page: the released navbar.js on a signed-in first paint, its Network unreachable.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -8,6 +9,10 @@ const path = require('node:path');
 const http = require('node:http');
 const { SHARED, OWN_LINKS, publicPage } = require('./helpers/finished-first-paint-fixture');
 const { BUILTIN_THEMES } = require('openvibe-shared/builtin-themes');
+const sharedFiles = require('openvibe-shared/serve').handler();
+// An inert, made-up token (three base64url parts) signed by nobody; the Network it would go to is unreachable here.
+const FIXTURE_TOKEN = 'fixture-header.fixture-payload.fixture-signature';
+const MEMBER = { kind: 'user', subject: 'fixture-subject', username: 'fixture', displayName: 'Fixture', role: 'user', avatarUrl: null, token: FIXTURE_TOKEN };
 const h = require('openvibe-shared/browser-harness');
 if (process.env.OV_SKIP_BROWSER === '1' || !h.findChrome()) {
     console.log('finished-first-paint-chrome: skipped (no Chrome)'); process.exit(0);
@@ -22,6 +27,16 @@ const server = http.createServer((req, res) => {
             res.writeHead(200, { 'content-type': file.endsWith('.css') ? 'text/css' : file.endsWith('.woff2') ? 'font/woff2' : 'image/svg+xml' });
             return res.end(fs.readFileSync(file));
         }
+    }
+    if (p.startsWith('/shared/')) {
+        req.path = p.slice('/shared'.length);
+        return sharedFiles(req, res, () => { res.writeHead(404); res.end(); });
+    }
+    if (p === '/member' || p === '/guest') {
+        const html = p === '/member' ? publicPage('/search', MEMBER, { sessionInPage: true }) : publicPage('/search');
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'private, no-store',
+            'content-security-policy': "default-src 'none'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; script-src 'self' 'unsafe-inline'; connect-src 'self'" });
+        return res.end(html);
     }
     if (!['/', '/search'].includes(p)) { res.writeHead(404); return res.end(); }
     const theme = BUILTIN_THEMES.find(t => t.slug === u.searchParams.get('theme'));
@@ -85,6 +100,34 @@ const inspect = `(() => {
                 assert.equal(m.nav.h,0,label);
                 assert.ok(m.fallback.bottom<=m.main.top+1 && m.fallback.h>0,label);
                 assert.ok(OWN_LINKS.every(x=>m.fallbackLinks.includes(x)),label);
+            }
+            await context.dispose();
+        }
+        // The signed-in first paint keeps navbar.js's mounts: a preset user skips its session read, so the token must
+        // come with it, or mountPresence/mountDock/mountNotifications refuse and the dot, Dock and bell never appear.
+        for (const who of ['member', 'guest']) {
+            const context=await browser.newContext();
+            const p=await h.openPage(browser,context,{width:1280,height:844,js:true});
+            // A status presence.js already knows (its own cache), so its dot paints without the unreachable Network.
+            await p.send('Page.addScriptToEvaluateOnNewDocument',{source:"try{localStorage.setItem('ov-presence-me:fixture',JSON.stringify({view:{state:'online'},at:Date.now()}))}catch(e){}"});
+            await p.goto(base+'/'+who,{maxMs:15000});
+            const read=`({ token: window.OpenVibeNavbar ? OpenVibeNavbar.viewerToken() : null,
+                avatar: !!document.querySelector('nav.openvibe-navbar #openvibe-avatar-btn'), dot: !!document.querySelector('nav.openvibe-navbar .ovp-dot'),
+                presence: !!document.getElementById('ov-presence-loader'), dock: !!document.getElementById('ov-dock-loader'), bell: !!document.getElementById('ov-notify-loader') })`;
+            // The member's dot paints once presence.js has loaded: wait for that mutation, not for a fixed time.
+            const m=who==='guest' ? await p.evaluate(read) : await p.evaluate(`new Promise(ok => {
+                const read = () => ${read}, now = read();
+                if (now.dot) return ok(now);
+                new MutationObserver((_, obs) => { const r = read(); if (r.dot) { obs.disconnect(); ok(r); } }).observe(document.documentElement, { childList: true, subtree: true });
+            })`,15000).catch(async e=>({error:e.message, ...(await p.evaluate(read))}));
+            const label='scripted '+who+': '+JSON.stringify(m);
+            console.log('finished-first-paint-chrome: '+label);
+            if(who==='member') {
+                assert.equal(m.token,FIXTURE_TOKEN,label);
+                assert.ok(m.avatar && m.presence && m.dock && m.bell,label);
+                assert.ok(m.dot,'presence dot on the printed avatar: '+label);
+            } else {
+                assert.ok(!m.token && !m.avatar && !m.dot && !m.presence && !m.dock && !m.bell,label);
             }
             await context.dispose();
         }

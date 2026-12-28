@@ -134,7 +134,8 @@ function createSso({ config, keys, fetchImpl = globalThis.fetch, now = () => Dat
             // The navbar's avatar and colour (Network's token claims; the avatar is an https image on openvibe.media).
             avatarUrl: typeof claims.avatar_url === 'string' && /^https:\/\/[^\s"'<>]{1,500}$/.test(claims.avatar_url) ? claims.avatar_url : null,
             profileColor: typeof claims.profile_color === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(claims.profile_color) ? claims.profile_color : null,
-            // The person's Network access token: used for server-side Network calls, never rendered.
+            // The person's Network access token: used for server-side Network calls. Only that person's browser gets it:
+            // /auth/navbar-token, or a no-store video page's navbar init (video/layout.js), never a cacheable page.
             token,
         };
     }
