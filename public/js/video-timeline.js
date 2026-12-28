@@ -1,86 +1,13 @@
-/* OpenVibe.Video — one seek surface in the watch/clip player:
- * keep the Shared player's other controls, but replace its basic scrubber with the richer
- * Shared timeline. If enhancement is unavailable, the native or basic scrubber still works.
- *
- * Times are elapsed milliseconds on the media object, anchored at the video's own zero, so
- * bindVideo maps currentTime straight across. The D17 timeline snapshot behind the same URL
- * (M27) also carries the gaps and markers the bar draws (restart ticks, gap reasons), and the
- * page's own chapters ride a data attribute; when the playhead sits in a gap the wrapper shows
- * its reconnecting chip over the last frame. The frames index (frames-json-format-1217)
- * comes from the data-ovv-frames-url the page renders (Media's GET /v1/timelines/<objectId>,
- * once those land; until then or on any fetch failure the bar draws the duration range and
- * previews show the time on the quiet glyph). One pending retry: an index still being built
- * usually answers ready on the next look.
+/* OpenVibe.Video — the watch and clip player is the one shared player (openvibe-shared ov-player-core.js):
+ * OVPlayer.create(wrap, { preset: 'recording' | 'clip' }) mounts its parts (prefs, player, captions, timeline).
+ * The timeline part here is Video's: the Shared timeline takes the Shared scrubber's place in the player's bar,
+ * with its actions in an options menu, the current chapter, and the reconnecting chip over a gap. Its hover
+ * pictures, ranges, gaps and markers come from Media's snapshot (data-ovv-frames-url) through OVSeekPreview;
+ * the pictures only while the player may show them (labels and age gate). Times are elapsed milliseconds on the
+ * media object. If a script is missing, the Shared scrubber (or the native one) stays the seek control.
  */
 (function () {
     'use strict';
-
-        // A WebVTT storyboard (image#xywh cues) -> Shared ov-timeline sheets.
-        function storyboardFrames(text, vttUrl) {
-            const ts = (v) => {
-                const m = /^(?:(\d+):)?(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?$/.exec(String(v).trim());
-                return m ? (((+m[1] || 0) * 3600 + (+m[2]) * 60 + (+m[3])) * 1000 + (+(m[4] || 0))) : null;
-            };
-            const byUrl = new Map();
-            for (const block of String(text || '').split(/\r?\n\r?\n/)) {
-                const lines = block.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-                const tLine = lines.find((l) => l.includes('-->'));
-                const imgLine = lines.find((l) => l.includes('#xywh='));
-                if (!tLine || !imgLine) continue;
-                const at = ts(tLine.split('-->')[0]);
-                const m = /^(.*)#xywh=(\d+),(\d+),(\d+),(\d+)$/.exec(imgLine);
-                if (at == null || !m) continue;
-                let url;
-                try { url = new URL(m[1], vttUrl).toString(); } catch { continue; }
-                if (!byUrl.has(url)) byUrl.set(url, []);
-                byUrl.get(url).push({ at, x: +m[2], y: +m[3], w: +m[4], h: +m[5] });
-            }
-            const sheets = [];
-            for (const [url, cues] of byUrl) {
-                cues.sort((a, b) => a.at - b.at);
-                const tile_w = cues[0].w || 160;
-                const tile_h = cues[0].h || 90;
-                const cols = Math.max(...cues.map((c) => Math.round(c.x / tile_w))) + 1;
-                const rows = Math.max(...cues.map((c) => Math.round(c.y / tile_h))) + 1;
-                sheets.push({
-                    url, tile_w, tile_h, cols, rows,
-                    // The explicit sprite coordinates, not cue order (08:26): a skipped tile
-                    // keeps its hole, and a cue's grid slot is where the sheet actually is.
-                    // x/y ride along so the sheet can be re-indexed once its true size is
-                    // measured (measureSheets): the guess below is only the first paint.
-                    tiles: cues.map((c) => ({ index: Math.round(c.y / tile_h) * cols + Math.round(c.x / tile_w), at_ms: c.at, x: c.x, y: c.y })),
-                });
-            }
-            return sheets.length ? { status: 'ready', sheets, recent: [] } : null;
-        }
-
-    function absolutize(frames, base) {
-        if (!frames || !base) return frames;
-        const fix = (u) => {
-            if (!u || /^(https?:|data:|blob:)/i.test(u)) return u;
-            try { return new URL(u, base).toString(); } catch { return u; }
-        };
-        for (const sh of frames.sheets || []) sh.url = fix(sh.url);
-        for (const fr of frames.recent || []) fr.url = fix(fr.url);
-        frames.frame_url_template = fix(frames.frame_url_template);
-        return frames;
-    }
-
-    // Only a bare same-timeline storyboard asset on Media's origin may get a retry cache key.
-    // Any query, signed/opaque route, or external asset keeps its exact URL on every attempt.
-    function sheetRetryUrl(src, storyboard, timeline, attempt) {
-        if (!attempt) return src;
-        try {
-            const endpoints = [src, storyboard, timeline].map((url) => new URL(url));
-            const [asset, , snapshot] = endpoints;
-            const dir = snapshot.pathname.replace(/\/$/, '') + '/';
-            if (!/^https?:$/.test(asset.protocol) || endpoints.some((u) =>
-                u.origin !== snapshot.origin || u.username || u.password || /[?#]/.test(u.href))) return src;
-            if (!asset.pathname.startsWith(dir) || !/^[a-z0-9_-]+\.(?:jpe?g|png|webp|avif)$/i.test(asset.pathname.slice(dir.length))) return src;
-            asset.searchParams.set('mv', String(attempt));
-            return asset.href;
-        } catch { return src; }
-    }
 
     // Plan-dvr §1/§4: Share at this moment copies a wall-clock ?t=<ISO> link when the page carries the verified
     // copy-time map (M71's "mediaFromMs:mediaToMs:wallBaseMs[, …]" triples); outside every bounded range or with
@@ -227,30 +154,28 @@
             && ((subject && owner === subject) || (name && owner.toLowerCase() === name)));
     }
 
-    function mount(barEl) {
-        if (barEl.dataset.ovvTimelineMounted || !window.OpenVibeTimeline || !window.OpenVibePlayer) return;
-        // Served in a hidden fold after the player wrap (#767), or inside the wrap; either way only this player's video.
-        const fold = barEl.closest('.ovv-timeline-fold');
-        const sibling = fold?.previousElementSibling;
-        const wrap = barEl.closest('.ovv-player-wrap') || (sibling?.matches('.ovv-player-wrap') ? sibling : null);
-        const video = wrap && wrap.querySelector('video[data-ov-player]');
-        if (!video) return;
-        barEl.dataset.ovvTimelineMounted = '1';
-        const framesUrl = barEl.getAttribute('data-ovv-frames-url') || '';
-        let chapterList = [];
+    function chaptersOf(barEl) {
         try {
             const parsed = JSON.parse(barEl.getAttribute('data-ovv-chapters') || '[]');
-            if (Array.isArray(parsed)) chapterList = parsed.filter((c) => c && Number.isFinite(+c.at_ms) && typeof c.title === 'string').map((c) => ({ at_ms: +c.at_ms, title: c.title.slice(0, 120) }));
-        } catch { chapterList = []; }
+            return Array.isArray(parsed) ? parsed.filter((c) => c && Number.isFinite(+c.at_ms) && typeof c.title === 'string').map((c) => ({ at_ms: +c.at_ms, title: c.title.slice(0, 120) })) : [];
+        } catch { return []; }
+    }
+
+    /** The timeline part: ctx is OVPlayer's (media, box = the .ovv-player-wrap, player, data.bar = the served mount). */
+    function mountTimeline(ctx, o) {
+        const barEl = ctx.data.bar, video = ctx.media, wrap = ctx.box;
+        if (!barEl || barEl.dataset.ovvTimelineMounted || !window.OpenVibeTimeline) return null;
+        barEl.dataset.ovvTimelineMounted = '1';
+        // Served in a hidden fold after the player wrap (#767), or inside the wrap.
+        const fold = barEl.closest('.ovv-timeline-fold');
+        const framesUrl = ctx.data.framesUrl || '';
+        const chapterList = o.chapters === false ? [] : ctx.data.chapters || [];
         let tl = null;
-        let framesCache = null;
-        let storyboardUrl = null, storyboardLoad = null;
-        let serverRanges = null;
-        let serverGaps = null;
-        let serverMarkers = null;
-        let serverBroadcast = null;
+        // The snapshot's answer (OVSeekPreview): ranges, gaps, markers, broadcast, and its pictures.
+        const snap = {};
+        let pictures = null, preview = null, epoch = null;
         let showChapter = null, chapterStops = [];
-        let placed = false, styleWait = false;
+        let placed = false, styleWait = false, gone = false;
         function paintChapter() {
             if (!showChapter || !tl) return;
             const at = tl.position();
@@ -273,8 +198,7 @@
             chip.textContent = 'Reconnecting… ';
             chip.appendChild(overlayText);
             overlay.appendChild(chip);
-            // Shared wraps video before this runs; the next sibling belongs to that player,
-            // not the outer MediaHub wrapper. Keeping it inside also covers fullscreen.
+            // Inside the Shared player, so it covers fullscreen too.
             video.after(overlay);
         }
         const GAP_WORDS = { restart: 'Stream restarted', network: 'Network lost', away: 'Unreachable', unavailable: 'No recording there' };
@@ -291,14 +215,14 @@
             start: 0,
             // A snapshot that answered with ranges (even an empty list: nothing watchable yet) is
             // authoritative; only a snapshot not yet loaded falls back to the file's own span.
-            ranges: serverRanges !== null ? serverRanges : [{ from: 0, to: durationMs }],
+            ranges: snap.ranges || [{ from: 0, to: durationMs }],
             liveEdge: durationMs,
             windowEnd: durationMs,
-            ...(serverGaps && serverGaps.length ? { gaps: serverGaps } : {}),
-            ...(serverBroadcast ? { broadcast: serverBroadcast } : {}),
-            markers: serverMarkers || [],
+            ...(snap.gaps && snap.gaps.length ? { gaps: snap.gaps } : {}),
+            ...(snap.broadcast ? { broadcast: snap.broadcast } : {}),
+            markers: snap.markers || [],
             ...(chapterList.length ? { chapters: chapterList } : {}),
-            ...(framesCache && mayShowStoryboard(wrap) ? { frames: framesCache } : {}),
+            ...(pictures && mayShowStoryboard(wrap) ? pictures : {}),
         });
 
         // Without the timeline's stylesheet (or the Shared player's bar) the Shared scrubber stays the seek control.
@@ -351,7 +275,7 @@
 
         function ensureTl() {
             const durationMs = Number.isFinite(video.duration) && video.duration > 0 ? video.duration * 1000 : 0;
-            if (!durationMs || barEl.dataset.ovvTimelineState === 'basic') return;
+            if (gone || !durationMs || barEl.dataset.ovvTimelineState === 'basic') return;
             if (!tl) {
                 if (!playerControls(video)) return; // No second seek bar alongside the native or basic player.
                 // M29: resume is keyed to the broadcast (the timeline's object id, from its URL), not
@@ -378,142 +302,64 @@
             paintChapter();
         }
 
-        // A sheet's true grid comes from the image itself (08:35): guessing cols from the
-        // occupied cells shrinks the painted sheet, and Shared's scale then shows pixels
-        // from the wrong column. The synth is withheld until every sheet has decoded and
-        // been measured (08:49) -- installing guessed dimensions first let the wrong crop
-        // reach the already-open hover, which a bar redraw does not repaint. Until decode
-        // the preview stays on its placeholder (the time on the quiet glyph).
-        function measureSheets(frames, storyboard, allowed, done) {
-            const sheets = (frames && frames.sheets) || [];
-            let pending = sheets.length;
-            const settled = () => { if (--pending <= 0) done(frames); };
-            if (!pending) { done(frames); return; }
-            for (const sh of sheets) {
-                const original = sh.url;
-                let attempt = 0;
-                const tryLoad = () => {
-                    if (!allowed()) return;
-                    const src = sheetRetryUrl(original, storyboard, framesUrl, attempt);
-                    const im = new Image();
-                    im.onload = () => {
-                        if (!allowed()) return;
-                        const cols = Math.round(im.naturalWidth / sh.tile_w);
-                        const rows = Math.round(im.naturalHeight / sh.tile_h);
-                        if (cols >= 1 && rows >= 1) {
-                            sh.cols = cols; sh.rows = rows;
-                            for (const t of sh.tiles || []) {
-                                if (Number.isFinite(t.x) && Number.isFinite(t.y)) t.index = Math.round(t.y / sh.tile_h) * cols + Math.round(t.x / sh.tile_w);
-                            }
-                            // Keep the exact decoded variant. The first URI may still be failing or negatively cached.
-                            sh.url = src;
-                            sh.verified = true;
-                        }
-                        settled();
-                    };
-                    // A transient failure retries; a sheet that never decodes stays unverified
-                    // and is dropped at publish time -- never painted at guessed dimensions.
-                    im.onerror = () => { if (++attempt < 3) tryLoad(); else settled(); };
-                    im.src = src;
-                };
-                tryLoad();
-            }
-        }
-
-        function stopStoryboard() {
-            if (storyboardLoad) storyboardLoad.abort();
-            storyboardLoad = null;
-        }
-
-        function loadStoryboard() {
-            if (!storyboardUrl || framesCache || storyboardLoad || !mayShowStoryboard(wrap)) return;
-            const request = new AbortController();
-            storyboardLoad = request;
-            const url = storyboardUrl;
-            const allowed = () => storyboardLoad === request && barEl.isConnected && mayShowStoryboard(wrap);
-            const finish = () => { if (storyboardLoad === request) storyboardLoad = null; };
-            fetch(url, { credentials: 'same-origin', signal: request.signal })
-                .then((r) => (r.ok && allowed() ? r.text() : ''))
-                .then((txt) => {
-                    if (!allowed()) { finish(); return; }
-                    const synth = storyboardFrames(txt, url);
-                    if (!synth) { finish(); return; }
-                    measureSheets(synth, url, allowed, (fr) => {
-                        if (allowed()) {
-                            const verified = (fr.sheets || []).filter((sh) => sh.verified);
-                            if (verified.length) { fr.sheets = verified; framesCache = fr; }
-                            ensureTl();
-                        }
-                        finish();
-                    });
-                })
-                .catch(finish); // only preview media failed; the bar still seeks
+        // One look at the snapshot per gate decision. Its ranges, gaps and markers are time, read whatever the
+        // gate says; its storyboard and sheets are pictures, asked for only while this player may show them: a
+        // closed gate answers the storyboard with nothing, aborts one in flight, and decodes no sheet.
+        function look() {
+            if (preview) preview.stop();
+            if (epoch) epoch.abort();
+            preview = null;
+            if (!framesUrl || !window.OVSeekPreview || gone) return;
+            const mine = epoch = new AbortController();
+            const open = mayShowStoryboard(wrap);
+            const allowed = () => open && epoch === mine && barEl.isConnected && mayShowStoryboard(wrap);
+            preview = window.OVSeekPreview.load(framesUrl, {
+                fetch: (url, init) => (url === framesUrl ? fetch(url, init)
+                    : allowed() ? fetch(url, { ...init, signal: mine.signal })
+                        : Promise.resolve({ ok: true, text: async () => '' })),
+                Image: function GatedImage() { return allowed() ? new Image() : {}; },
+                onChange: (r) => {
+                    if (epoch !== mine) return;
+                    for (const k of ['ranges', 'gaps', 'markers', 'broadcast']) if (r[k]) snap[k] = r[k];
+                    if (r.frames || r.thumbs) pictures = { ...(r.frames ? { frames: r.frames } : {}), ...(r.thumbs ? { thumbs: r.thumbs } : {}) };
+                    ensureTl();
+                },
+            });
         }
 
         let previewAllowed;
-        function syncStoryboardGate() {
+        function syncGate() {
             const allowed = mayShowStoryboard(wrap);
             if (allowed === previewAllowed) return;
+            const first = previewAllowed === undefined;
             previewAllowed = allowed;
             barEl.classList.toggle('is-storyboard-covered', !allowed);
-            if (allowed) loadStoryboard();
-            else {
-                stopStoryboard();
+            if (!allowed) {
+                if (preview) preview.stop();
+                if (epoch) epoch.abort();
                 // setTimeline controls the next gesture, not an already-open preview.
                 const thumb = barEl.querySelector('.ovtl-thumb');
                 if (thumb) { thumb.style.removeProperty('background-image'); thumb.classList.add('is-empty'); }
             }
+            if (first || allowed) look();
             ensureTl();
-        }
-
-        function loadFrames(retryPending) {
-            if (!framesUrl) return;
-            fetch(framesUrl, { credentials: 'same-origin', headers: { accept: 'application/json' } })
-                .then((r) => (r.ok ? r.json() : null))
-                .then((body) => {
-                    if (!body) return;
-                    const frames = body.frames || null;
-                    if (Array.isArray(body.ranges)) {
-                        serverRanges = body.ranges
-                            .map((r) => ({ from: Number.isFinite(+r.from_ms) ? +r.from_ms : +r.from, to: Number.isFinite(+r.to_ms) ? +r.to_ms : +r.to }))
-                            .filter((r) => Number.isFinite(r.from) && Number.isFinite(r.to) && r.to > r.from);
-                    }
-                    if (Array.isArray(body.gaps)) {
-                        serverGaps = body.gaps
-                            .map((g) => ({ from: +g.from_ms, to: +g.to_ms, ...(g.reason ? { reason: String(g.reason) } : {}) }))
-                            .filter((g) => Number.isFinite(g.from) && Number.isFinite(g.to) && g.to > g.from);
-                    }
-                    if (Array.isArray(body.markers)) {
-                        serverMarkers = body.markers
-                            .filter((m) => m && Number.isFinite(+m.at_ms))
-                            .map((m) => ({ at_ms: +m.at_ms, ...(m.kind ? { kind: String(m.kind) } : {}), ...(m.label || m.title ? { label: String(m.label || m.title) } : {}), ...(m.id ? { id: String(m.id) } : {}) }));
-                    }
-                    if (body.broadcast && typeof body.broadcast === 'object') serverBroadcast = body.broadcast;
-                    if (frames) {
-                        stopStoryboard();
-                        storyboardUrl = null;
-                        framesCache = absolutize(frames, framesUrl);
-                    } else if (body.thumbnails && body.thumbnails.vtt_url) {
-                        storyboardUrl = new URL(body.thumbnails.vtt_url, framesUrl).toString();
-                        loadStoryboard();
-                    }
-                    ensureTl();
-                    if (retryPending && framesCache && framesCache.status === 'pending') {
-                        setTimeout(() => loadFrames(false), 30000);
-                    }
-                })
-                .catch(() => { /* no index yet: the bar stays, previews show the time */ });
         }
 
         video.addEventListener('loadedmetadata', ensureTl);
         video.addEventListener('durationchange', ensureTl);
-        syncStoryboardGate();
+        syncGate();
+        let watch = null;
         if (wrap && typeof MutationObserver === 'function') {
-            new MutationObserver(syncStoryboardGate).observe(wrap, { attributes: true, attributeFilter: [
-                'data-ov-labels', 'data-ov-labels-state', 'data-ov-gate', 'data-ov-gate-state',
-            ] });
+            watch = new MutationObserver(syncGate);
+            watch.observe(wrap, { attributes: true, attributeFilter: ['data-ov-labels', 'data-ov-labels-state', 'data-ov-gate', 'data-ov-gate-state'] });
         }
-        loadFrames(true);
+        return { api: { get timeline() { return tl; } }, destroy() {
+            gone = true;
+            if (watch) watch.disconnect();
+            if (preview) preview.stop();
+            if (epoch) epoch.abort();
+            if (tl) tl.destroy();
+        } };
     }
 
     // Polish V1: the fold's button (collapsed by default in the markup). The fold is served hidden and only
@@ -526,9 +372,25 @@
             btn.setAttribute('aria-expanded', String(!folded));
         });
     });
+
+    /** One player per watch wrap: a clip page's is preset clip, every other is recording. */
+    function create(video) {
+        const wrap = video.closest('.ovv-player-wrap');
+        if (!wrap || video.__ovvPlayer) return;
+        const next = wrap.nextElementSibling;
+        const bar = wrap.querySelector('[data-ovv-timeline]') || (next && next.matches('.ovv-timeline-fold') ? next.querySelector('[data-ovv-timeline]') : null);
+        // Its captions part is video-prefs.js's (it attaches once a track has cues); its timeline part is the one below.
+        video.__ovvPlayer = window.OVPlayer.create(wrap, {
+            preset: wrap.closest('.ovv-watch--clip') ? 'clip' : 'recording',
+            controls: { timeline: !!bar },
+            data: bar ? { bar, framesUrl: bar.getAttribute('data-ovv-frames-url') || '', chapters: chaptersOf(bar) } : {},
+        });
+    }
     const mountAll = () => {
         bindFolds();
-        document.querySelectorAll('[data-ovv-timeline]').forEach(mount);
+        if (!window.OVPlayer) return;   // the Shared player's own scrubber stays
+        window.OVPlayer.use('timeline', { files: ['ov-seek-preview.js', 'ov-timeline.js'], mount: mountTimeline });
+        document.querySelectorAll('.ovv-player-wrap video[data-ov-player]').forEach(create);
     };
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mountAll, { once: true });
     else mountAll();

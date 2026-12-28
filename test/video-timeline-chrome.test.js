@@ -72,7 +72,12 @@ const page0 = `<!doctype html><html__HTML__><meta charset="utf-8"><title>Timelin
 .ovv-player-wrap>video{display:block;width:100%}</style>
 <div class="ovv-player-wrap"><video id="main" class="ovv-player"__AR__ data-ov-player src="/main.webm" controls preload="metadata" playsinline muted></video></div><div class="ovv-timeline-fold is-folded" hidden><button type="button" class="ovv-timeline-toggle" data-ovv-timeline-toggle aria-expanded="false" aria-label="Seek controls"><span class="ovv-timeline-toggle-t" aria-hidden="true">Seek</span></button><div class="ovv-timelinebar" hidden data-ovv-timeline data-ovv-frames-url="__MEDIA_BASE__/v1/timelines/med_test" data-ovv-chapters='[{"at_ms":1000,"title":"Opening"},{"at_ms":4500,"title":"Late chapter"}]'></div></div>
 <script src="/ov-timeline.js" defer></script>
+<script src="/player-prefs.js" defer></script>
+<script src="/ov-captions.js" defer></script>
+<script src="/ov-seek-preview.js" defer></script>
+<script src="/ov-player-core.js" defer></script>
 <script src="/player.js" defer></script>
+<script src="/video-prefs.js" defer></script>
 <script src="/video-timeline.js" defer></script>
 <script>
 window.__hoverFrac = (frac, commit) => {
@@ -170,6 +175,13 @@ const server = http.createServer((req, res) => {
     if (p === '/ov-timeline.js' || p === '/player.js' || p === '/video-timeline.js') {
         res.writeHead(200, { 'content-type': 'application/javascript' });
         res.end(fs.readFileSync(p === '/ov-timeline.js' ? timelineJs : p === '/player.js' ? playerJs : path.join(root, 'public', 'js', 'video-timeline.js')));
+        return;
+    }
+    // The rest of the watch page's player (pages.js): the one shared player's core, its prefs, captions and hover
+    // pictures, and Video's prefs/captions part.
+    if (['/player-prefs.js', '/ov-captions.js', '/ov-captions.css', '/ov-seek-preview.js', '/ov-player-core.js', '/video-prefs.js'].includes(p)) {
+        res.writeHead(200, { 'content-type': p.endsWith('.css') ? 'text/css' : 'application/javascript' });
+        res.end(fs.readFileSync(p === '/video-prefs.js' ? path.join(root, 'public', 'js', 'video-prefs.js') : path.join(path.dirname(timelineJs), p)));
         return;
     }
     if (p === '/ov-timeline.css' || p === '/player.css' || p === '/video.css') {

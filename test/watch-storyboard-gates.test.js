@@ -1,10 +1,12 @@
 'use strict';
-// This is the watch mount's own controller with inert synthetic metadata, not actual media.
+// This is the watch mount's own controller with inert synthetic metadata, not actual media: Video's timeline part,
+// mounted the way OVPlayer.create mounts it, with the shared OVSeekPreview reading the snapshot.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const js = fs.readFileSync(path.join(__dirname, '../public/js/video-timeline.js'), 'utf8');
+const seekPreview = fs.readFileSync(path.join(__dirname, '../node_modules/openvibe-shared/ov-seek-preview.js'), 'utf8');
 const origin = 'https://media.fixture.invalid';
 const index = origin + '/v1/timelines/fake';
 const vtt = origin + '/fake.vtt';
@@ -25,24 +27,35 @@ function rig({ labels = '', state, gate, owner, user, direct, hold } = {}) {
     const scrub = node(), row = node();
     const player = node({ querySelector: (k) => k === '.ov-player-bar > .ov-player-scrub' ? scrub : k === '.ov-player-bar > .ov-player-row' ? row : null });
     row.closest = () => player;
-    const video = { duration: 12, readyState: 1, currentTime: 0, addEventListener() {}, closest: (k) => k === '.ov-player' ? player : null };
-    const wrap = { getAttribute: (k) => attrs.get(k) ?? null, hasAttribute: (k) => attrs.has(k), matches: () => true, querySelector: (k) => k === '.ovv-player-wrap' ? wrap : video };
+    let wrap;
+    const video = { duration: 12, readyState: 1, currentTime: 0, addEventListener() {}, closest: (k) => k === '.ov-player' ? player : k === '.ovv-player-wrap' ? wrap : null };
     const thumb = { style: { backgroundImage: '', removeProperty() { this.backgroundImage = ''; } }, classList: { add() {} } };
-    const fold = { previousElementSibling: wrap, removed: false, contains: () => false, remove() { this.removed = true; } };
+    const fold = { previousElementSibling: null, removed: false, contains: () => false, remove() { this.removed = true; },
+        matches: (k) => k === '.ovv-timeline-fold', querySelector: (k) => k === '[data-ovv-timeline]' ? bar : null };
+    wrap = { getAttribute: (k) => attrs.get(k) ?? null, hasAttribute: (k) => attrs.has(k), matches: () => true, nextElementSibling: fold,
+        closest: () => null, querySelector: () => null };
     const parts = { '.ovtl-thumb': thumb, '.ovtl-track': node(), '.ovtl-controls': node(), '.ovtl-behind': node() };
     const bar = node({ isConnected: true, covered: false, classList: { toggle(k, v) { bar.covered = v; } },
         closest: (k) => k === '.ovv-timeline-fold' ? fold : null, querySelector: (k) => parts[k] || null,
         getAttribute: (k) => k === 'data-ovv-frames-url' ? index : null });
-    const views = [], requests = [], waits = [], sprites = [];
+    const views = [], requests = [], waits = [], sprites = [], created = [];
     let observe;
-    const window = { OpenVibeNavbar: { session: { user } }, OpenVibePlayer: {}, addEventListener() {}, OpenVibeTimeline: {
+    // OVPlayer as the page has it: the preset's timeline part is the one video-timeline.js registers.
+    const registered = new Map();
+    const OVPlayer = { use(name, part) { registered.set(name, part); return OVPlayer; }, create(box, o) {
+        created.push(o);
+        const ctx = { box, media: video, data: o.data, player, preset: o.preset };
+        const t = o.controls.timeline && registered.get('timeline').mount(ctx, { mode: 'vod' });
+        return { preset: o.preset, ready: Promise.resolve(), part: (k) => (k === 'timeline' && t ? t.api : null) };
+    } };
+    const window = { OpenVibeNavbar: { session: { user } }, OpenVibePlayer: {}, OVPlayer, addEventListener() {}, setTimeout: () => 0, clearTimeout() {}, OpenVibeTimeline: {
         create(_el, o) {
             views.push(o.timeline);
             return { setTimeline: (t) => views.push(t), bindVideo() {}, position: () => 0, setPosition() {}, chapters: () => [], destroy() {} };
         },
     } };
     const document = { readyState: 'complete', activeElement: null, createElement: () => node(), getElementById: () => null,
-        querySelectorAll: (s) => s === '[data-ovv-timeline]' ? [bar] : [], querySelector: (k) => k === '.ovv-player-wrap' ? wrap : video };
+        querySelectorAll: (s) => s === '.ovv-player-wrap video[data-ov-player]' ? [video] : [], querySelector: () => null };
     const fetch = async (url, o) => {
         requests.push(url);
         if (url === index) return { ok: true, json: async () => ({
@@ -63,9 +76,11 @@ function rig({ labels = '', state, gate, owner, user, direct, hold } = {}) {
         observe(target, o) { assert.equal(target, wrap); assert.ok(o.attributeFilter.includes('data-ov-gate-state')); }
     }
     // The timeline's stylesheet has applied: its slider has a height, so the timeline replaces the scrubber.
-    vm.runInNewContext(js, { window, document, location: new URL('https://video.fixture.invalid/'), getComputedStyle: () => ({ height: '28px' }),
+    const context = vm.createContext({ window, document, location: new URL('https://video.fixture.invalid/'), getComputedStyle: () => ({ height: '28px' }),
         URL, AbortController, fetch, MutationObserver: FakeObserver, Image: FakeImage, setTimeout() {} });
-    return { requests, waits, sprites, thumb, bar, fold, frames: () => views.at(-1)?.frames,
+    vm.runInContext(seekPreview, context);
+    vm.runInContext(js, context);
+    return { requests, waits, sprites, thumb, bar, fold, created, frames: () => views.at(-1)?.frames,
         state(label, age) {
             attrs.set('data-ov-labels-state', label);
             if (age) { attrs.set('data-ov-gate-state', age); attrs.set('data-ov-gate', 'adult'); }
@@ -76,6 +91,7 @@ function rig({ labels = '', state, gate, owner, user, direct, hold } = {}) {
 (async () => {
     for (const direct of [true, false]) for (const state of [undefined, 'blur', 'hide']) {
         const f = rig({ labels: 'spoilers', state, direct }); await flush();
+        assert.equal(f.created[0].preset, 'recording', 'the player is OVPlayer.create with preset recording');
         assert.equal(f.bar.dataset.ovvTimelineState, 'on', 'the timeline took the scrubber\'s place in the paired player');
         assert.equal(f.fold.removed, true, 'its emptied fold went with it');
         assert.equal(f.bar.covered, true, 'unresolved/blur/hidden follows the real paired player');
@@ -83,7 +99,7 @@ function rig({ labels = '', state, gate, owner, user, direct, hold } = {}) {
         assert.deepEqual(f.requests, [index], 'time metadata may load without a storyboard fetch');
         assert.equal(f.sprites.length, 0);
         f.state('shown'); await flush();
-        if (!direct) { assert.equal(f.frames(), undefined, 'decode first'); f.sprites[0].onload(); }
+        if (!direct) { assert.equal(f.frames(), undefined, 'decode first'); f.sprites[0].onload(); await flush(); }
         assert.ok(f.frames());
         f.thumb.style.backgroundImage = 'url(solid-green-fixture.svg)';
         f.state('blur');
@@ -114,12 +130,12 @@ function rig({ labels = '', state, gate, owner, user, direct, hold } = {}) {
     late.waits[1].resolve(); await flush();
     assert.equal(late.sprites.length, 1);
     late.state('blur', 'open');
-    late.sprites[0].onload(); late.sprites[0].onerror();
+    late.sprites[0].onload(); late.sprites[0].onerror(); await flush();
     assert.equal(late.frames(), undefined, 'late decoder does not repaint');
     assert.equal(late.sprites.length, 1, 'late error cannot retry behind cover');
     late.state('shown', 'open'); await flush();
     late.waits[2].resolve(); await flush();
-    late.sprites[1].onload();
+    late.sprites[1].onload(); await flush();
     assert.ok(late.frames()?.sheets[0]?.verified);
     console.log('watch storyboard gates: cold, hide/blur/Show, 18+ combined, owner, plain, relock, and delayed VTT/sprite passed');
 })().catch((e) => { console.error(e); process.exitCode = 1; });

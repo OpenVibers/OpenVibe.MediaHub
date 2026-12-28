@@ -270,6 +270,7 @@ async function createApp(opts = {}) {
 
     // ── Static assets (content-hashed ?v= → immutable) ──────
     app.use('/shared', require('openvibe-shared/serve').handler());
+    { const { minifiedScripts, SCRIPT_PATH } = require('./http/scripts'); app.get(SCRIPT_PATH, minifiedScripts(PUBLIC_DIR, assetVersion)); }
     app.use(express.static(PUBLIC_DIR, {
         index: false, redirect: false,
         setHeaders(res, filePath) {
