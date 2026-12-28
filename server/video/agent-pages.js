@@ -1,15 +1,16 @@
 'use strict';
-// The Markdown twins of openvibe.video's public pages (openvibe-shared/agent-layer): the home, API docs and
-// watch pages of a recording or clip, at /watch?v=<watch id> (and the numbered /v/:id, /c/:id pages it still answers).
+// The Markdown twins of openvibe.video's public pages (openvibe-shared/agent-layer): the home, API docs, channel pages
+// and watch pages of a recording or clip, at /watch?v=<watch id> (and the numbered /v/:id, /c/:id pages it still answers).
 //
 // A twin is the page's own render: the video router answers the request in-process, signed out, so a
 // twin cannot drift from the page a browser gets and never carries a signed-in person's view. A page
-// that is not public (a private recording, a missing item) has no twin.
-const TWIN_PATH_RE = /^(?:\/(?:v|c)\/\d+|\/watch|\/@[A-Za-z0-9_]{3,24})$/;
+// that is not public (a private recording, a missing item) has no twin. A channel page (/@name) has one for every name
+// Live answers (live-client.js isUsername, 1-32 of A-Z a-z 0-9 _): 3-24 left the shortest and longest channels without.
+const TWIN_PATH_RE = /^(?:\/(?:v|c)\/\d+|\/watch|\/@[A-Za-z0-9_]{1,32})$/;
 
 /**
- * The pages with a Markdown twin: the home, API docs and every watch page (a recording's, clip's or upload's
- * /watch?v=<watch id>, and the numbered /v/:id, /c/:id pages still answered for an id without one). One predicate
+ * The pages with a Markdown twin: the home, API docs, every channel page (/@name) and every watch page (a recording's,
+ * clip's or upload's /watch?v=<watch id>, and the numbered /v/:id, /c/:id pages still answered for an id without one). One predicate
  * for the twin renderer and the HTML page's head/Link discovery, so a page never claims a twin it does not have.
  */
 function isTwinPath(path) {

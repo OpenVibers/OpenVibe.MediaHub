@@ -2794,21 +2794,42 @@ function countOccurrences(haystack, needle) {
         });
     }
 
-    // The owner, 12-27: pages say what they belong to. Read as a crawler with openvibe-shared/crawler-readability.
+    // The owner, 12-27: pages say what they belong to. Read from the page itself, at the pinned openvibe-shared: the
+    // crawler check (openvibe-shared/crawler-readability, Shared #1317) is not in a released Shared yet, and the
+    // WebSite and Organization nodes every page gets come with that release's seo.js, not from this repository.
     await check('a channel page and a watch page say what they belong to', async () => {
-        const audit = require('openvibe-shared/crawler-readability');
         const channel = await getVideo('/@streamer');
         assert.strictEqual(channel.status, 200);
-        const codes = audit.page(channel.text, { url: 'https://openvibe.video/@streamer', type: 'profile' }).problems.map((p) => p.code);
-        for (const code of ['no-structured-data', 'no-website', 'no-organization', 'no-breadcrumbs', 'wrong-type', 'no-markdown-link', 'schema-not-on-page']) {
-            assert.ok(!codes.includes(code), 'the channel page is not missing ' + code + ' (found: ' + codes.join(', ') + ')');
+        const nodes = graphOf(channel.text);
+        const profile = nodes.find((x) => x['@type'] === 'ProfilePage');
+        assert.ok(profile, 'the channel page is a ProfilePage: ' + nodes.map((x) => x['@type']).join(', '));
+        assert.strictEqual(profile.url, 'https://openvibe.video/@streamer');
+        assert.deepStrictEqual(profile.mainEntity, { '@type': 'Person', name: '@streamer', url: 'https://openvibe.live/@streamer' }, 'about the person whose channel it is');
+        const trail = nodes.find((x) => x['@type'] === 'BreadcrumbList');
+        assert.ok(trail, 'the channel page carries its breadcrumbs');
+        assert.deepStrictEqual(trail.itemListElement.map((x) => [x.name, x.item]), [['Home', 'https://openvibe.video/'], ['@streamer', 'https://openvibe.video/@streamer']]);
+        assert.match(channel.text, /<nav class="crumbs" aria-label="Breadcrumbs"><a href="\/">Home<\/a> \/ @streamer<\/nav>/, 'and shows the same trail');
+        const list = nodes.find((x) => x['@type'] === 'ItemList');
+        assert.ok(list && list.itemListElement.length >= 1, 'an ItemList of what the page lists');
+        for (const item of list.itemListElement) {
+            const path = new URL(item.url).pathname + new URL(item.url).search;
+            assert.ok(channel.text.includes(`href="${path}"`), `the listed ${item.url} is a link on the page, not only in the schema`);
         }
+        assert.ok(channel.text.includes('<link rel="alternate" type="text/markdown" href="https://openvibe.video/@streamer.md">'), 'the head names its Markdown copy');
+        assert.ok(String(channel.headers.link || '').includes('<https://openvibe.video/@streamer.md>; rel="alternate"; type="text/markdown"'), 'and the Link header');
+        const twin = await getVideo('/@streamer.md');
+        assert.strictEqual(twin.status, 200, 'the Markdown copy it names is there');
+        assert.match(String(twin.headers['content-type']), /^text\/markdown/);
+        assert.ok(twin.text.includes('canonical: "https://openvibe.video/@streamer"'), 'and names its page');
+
         const watch = await getVideo('/v/101');
         assert.strictEqual(watch.status, 200);
-        const watchCodes = audit.page(watch.text, { url: 'https://openvibe.video/v/101', type: 'video' }).problems.map((p) => p.code);
-        for (const code of ['no-website', 'no-organization', 'schema-incomplete', 'no-breadcrumbs']) {
-            assert.ok(!watchCodes.includes(code), 'the watch page is not missing ' + code + ' (found: ' + watchCodes.join(', ') + ')');
-        }
+        const watchNodes = graphOf(watch.text);
+        const video = watchNodes.find((x) => x['@type'] === 'VideoObject');
+        assert.strictEqual(video.transcript, 'Hi & bye <tag> --> here Second line --> done', 'the VideoObject carries the words on the page');
+        const watchTrail = watchNodes.find((x) => x['@type'] === 'BreadcrumbList');
+        assert.ok(watchTrail, 'the watch page carries its breadcrumbs');
+        assert.deepStrictEqual(watchTrail.itemListElement.slice(0, 2).map((x) => [x.name, x.item]), [['Home', 'https://openvibe.video/'], ['@streamer', 'https://openvibe.video/@streamer']], 'under the channel it belongs to');
     });
 
     await t.close();
