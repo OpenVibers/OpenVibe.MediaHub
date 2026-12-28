@@ -700,18 +700,39 @@ function soundCues(list) {
  * The sound cues for a VOD's captions, fitted between its spoken lines (`?fit=speech`): "[laughter]" waits for a
  * silence, as the audio description does, instead of covering what someone says. Live's answer says which it is:
  * - `fit: "speech"`: fitted; a sound with no silence near it is left out (the spoken line carries that moment).
+ *   Live fits against its own speech timeline, which is not always the lines Video shows (after the full pass they
+ *   are vod_ai_state's), so a fitted cue that still falls on one of `lines` is left out too.
  * - `fit: "unknown"` (or any other word): Live cannot place the speech yet (still recording, a read failed). Then the
  *   cues as heard, as before, never fitted as if nobody spoke.
  * - no `fit`: a Live without the option (or a VOD with no stream) answered the cues as heard; they are used as they are.
  * Live down or refusing: speech only, and it is not asked a second time.
  */
-async function vodSoundCues(live, id) {
+async function vodSoundCues(live, id, lines = []) {
     let out;
     try { out = await live.vodSounds(id, { fit: 'speech' }); } catch { return []; }
     if (out && typeof out === 'object' && out.fit !== undefined && out.fit !== 'speech') {
         try { out = await live.vodSounds(id); } catch { return []; }
     }
-    return soundCues(out && out.cues);
+    const cues = soundCues(out && out.cues);
+    return out && out.fit === 'speech' ? offShownLines(cues, lines) : cues;
+}
+
+/** The cues that cover none of the lines the captions show, compared in whole milliseconds as the track writes them;
+ *  a cue that only touches a line's edge is in the silence beside it, and a line that rounds to an empty span covers nothing. */
+function offShownLines(cues, lines) {
+    const ms = (x) => Math.round(x * 1000);
+    const spans = [];
+    for (const l of (lines || []).map(shownCue).filter(Boolean).sort((a, b) => a.from - b.from)) {
+        const from = ms(l.from), to = ms(l.to), last = spans[spans.length - 1];
+        if (to <= from) continue;   // rounds to no milliseconds: the track's line occupies no time, so it covers no sound
+        if (last && from <= last.to) last.to = Math.max(last.to, to); else spans.push({ from, to });
+    }
+    return cues.filter((c) => {
+        const from = ms(c.start), to = ms(c.end);
+        let lo = 0, hi = spans.length;   // the first span that ends after the cue starts
+        while (lo < hi) { const mid = (lo + hi) >> 1; if (spans[mid].to <= from) lo = mid + 1; else hi = mid; }
+        return !(lo < spans.length && spans[lo].from < to);
+    });
 }
 
 /** The spoken lines and the sounds, in time order: a sound's cue shows beside the line it falls in. */
@@ -719,16 +740,22 @@ function withSounds(segs, sounds) {
     return [...segs, ...sounds].sort((a, b) => a.start - b.start || a.end - b.end);
 }
 
+/** A line as the captions track writes it ({ from, to, text }), or null when the track leaves it out. */
+function shownCue(s) {
+    if (!s) return null;
+    const from = Number(s.start != null ? s.start : s.from);
+    const to = Number(s.end != null ? s.end : s.to);
+    if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) return null;
+    const text = cueText((typeof s.translation === 'string' && s.translation.trim()) ? s.translation : s.text);
+    return text ? { from, to, text } : null;
+}
+
 function renderCaptionsVtt(segs) {
     const lines = ['WEBVTT', ''];
-    for (const s of segs || []) {
-        const from = Number(s.start != null ? s.start : s.from);
-        const to = Number(s.end != null ? s.end : s.to);
-        if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) continue;
-        const text = (typeof s.translation === 'string' && s.translation.trim()) ? s.translation : s.text;
-        if (!cueText(text)) continue;
-        lines.push(`${vttTime(from)} --> ${vttTime(to)}`);
-        lines.push(cueText(text));
+    for (const c of (segs || []).map(shownCue)) {
+        if (!c) continue;
+        lines.push(`${vttTime(c.from)} --> ${vttTime(c.to)}`);
+        lines.push(c.text);
         lines.push('');
     }
     return lines.join('\n');
@@ -2344,7 +2371,7 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         const segs = transcriptSegments(data.vod);
         if (!segs.length) return notFoundVtt(req, res);
         // What was heard rides along, in the silences between the lines: "[laughter]", "[applause]", "[music]".
-        const sounds = await vodSoundCues(live, id);
+        const sounds = await vodSoundCues(live, id, segs);
         const decided = await vodTrackDecision(req, res, id);
         return decided.serve ? sendVtt(res, renderCaptionsVtt(withSounds(segs, sounds)), !decided.cacheable) : notFoundVtt(req, res);
     });
