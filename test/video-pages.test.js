@@ -776,12 +776,14 @@ function countOccurrences(haystack, needle) {
         const fracLd = graphOf((await getVideo('/c/215')).text).find((x) => x['@type'] === 'Clip');
         assert.ok(fracLd && fracLd.startOffset === 5.5 && fracLd.endOffset === 15.25, 'fractional Clip offsets stay exact, never floored');
         assert.strictEqual(graphOf((await getVideo('/c/216')).text).find((x) => x['@type'] === 'Clip'), undefined, 'a clip with no mappable window carries no Clip node');
-        const unlistedPage = (await getVideo('/c/214')).text;
-        assert.ok(!unlistedPage.includes('application/ld+json'), 'an unlisted clip carries no structured data at all: no Clip node (20:41) and no VideoObject source claim');
+        // An unlisted clip says nothing about itself: no Clip node (20:41) and no VideoObject source claim. The head may
+        // still name the site and OpenVibe, which describe the site and not the clip.
+        const saysNothingOfTheClip = (html) => { const t = graphOfAny(html).map((x) => x['@type']); return !t.includes('Clip') && !t.includes('VideoObject'); };
+        assert.ok(saysNothingOfTheClip((await getVideo('/c/214')).text), 'an unlisted clip carries no Clip node and no VideoObject source claim');
         live.setVod101Private(true);
         try {
             const revokedPage = (await getVideo('/c/201')).text;
-            assert.ok(!revokedPage.includes('application/ld+json'), 'a source that becomes private after warm-up drops the Clip node and the VideoObject source link together (fresh read)');
+            assert.ok(saysNothingOfTheClip(revokedPage), 'a source that becomes private after warm-up drops the Clip node and the VideoObject source link together (fresh read)');
         } finally { live.setVod101Private(false); }
         // Ring re-check: warm the public clip (r above), then unlist ONLY the clip -- the
         // final authority reads its visibility fresh, so both relationships disappear even
@@ -789,7 +791,7 @@ function countOccurrences(haystack, needle) {
         live.setClip201Visibility('unlisted');
         try {
             const clipUnlistedPage = (await getVideo('/c/201')).text;
-            assert.ok(!clipUnlistedPage.includes('application/ld+json'), 'a clip unlisted after warm-up drops partOfVideo and isPartOf together');
+            assert.ok(saysNothingOfTheClip(clipUnlistedPage), 'a clip unlisted after warm-up drops partOfVideo and isPartOf together');
         } finally { live.setClip201Visibility(null); }
         assert.strictEqual(cld.duration, 'PT10S');
         assert.ok(r.text.includes('src="https://openvibe.media/c/201"'), 'the clip playback url');
@@ -2791,6 +2793,23 @@ function countOccurrences(haystack, needle) {
             } finally { await t2.close(); }
         });
     }
+
+    // The owner, 12-27: pages say what they belong to. Read as a crawler with openvibe-shared/crawler-readability.
+    await check('a channel page and a watch page say what they belong to', async () => {
+        const audit = require('openvibe-shared/crawler-readability');
+        const channel = await getVideo('/@streamer');
+        assert.strictEqual(channel.status, 200);
+        const codes = audit.page(channel.text, { url: 'https://openvibe.video/@streamer', type: 'profile' }).problems.map((p) => p.code);
+        for (const code of ['no-structured-data', 'no-website', 'no-organization', 'no-breadcrumbs', 'wrong-type', 'no-markdown-link', 'schema-not-on-page']) {
+            assert.ok(!codes.includes(code), 'the channel page is not missing ' + code + ' (found: ' + codes.join(', ') + ')');
+        }
+        const watch = await getVideo('/v/101');
+        assert.strictEqual(watch.status, 200);
+        const watchCodes = audit.page(watch.text, { url: 'https://openvibe.video/v/101', type: 'video' }).problems.map((p) => p.code);
+        for (const code of ['no-website', 'no-organization', 'schema-incomplete', 'no-breadcrumbs']) {
+            assert.ok(!watchCodes.includes(code), 'the watch page is not missing ' + code + ' (found: ' + watchCodes.join(', ') + ')');
+        }
+    });
 
     await t.close();
     await live.close();

@@ -5,7 +5,7 @@
 // A twin is the page's own render: the video router answers the request in-process, signed out, so a
 // twin cannot drift from the page a browser gets and never carries a signed-in person's view. A page
 // that is not public (a private recording, a missing item) has no twin.
-const TWIN_PATH_RE = /^(?:\/(?:v|c)\/\d+|\/watch)$/;
+const TWIN_PATH_RE = /^(?:\/(?:v|c)\/\d+|\/watch|\/@[A-Za-z0-9_]{3,24})$/;
 
 /**
  * The pages with a Markdown twin: the home, API docs and every watch page (a recording's, clip's or upload's
