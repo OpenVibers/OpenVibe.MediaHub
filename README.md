@@ -614,7 +614,7 @@ this change. Cam already posts captured pictures to the existing upload endpoint
 is not in the pinned Shared release yet; Pics retains its existing drop/paste/choose uploader.
 
 <!-- versions:start -->
-- openvibe-contracts: v0.517.0
-- openvibe-sdk: v0.262.0
-- openvibe-shared: v4.562.0
+- openvibe-contracts: v0.519.0
+- openvibe-sdk: v0.263.0
+- openvibe-shared: v4.567.0
 <!-- versions:end -->

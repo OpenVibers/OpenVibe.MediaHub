@@ -8,6 +8,8 @@ const { asyncRouter } = require('../http/router');
 const { createCommentsClient } = require('./comments-client');
 const { renderThread } = require('openvibe-shared/thread');
 const { multipart, readCommentForm } = require('../comments/form');
+const { shareButton } = require('../render/html');
+const { markAttr } = require('../render/name-mark');
 const gallery = require('./gallery');
 const ID = /^med_[0-9A-Za-z]{26}$/;
 const SUBJECT = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
@@ -37,19 +39,25 @@ function createFaces(ctx, { page, sameSite, signedIn, mustSignIn, budgeted, notF
         try { const p = await call(`/api/v1/profile-pictures/${id}`); return valid(p) ? p : null; }
         catch (err) { if (err.status === 404) return null; throw err; }
     }
-    const login = (back, label) => html`<a class="ovp-btn" href="/auth/login?next=${encodeURIComponent(back)}">${label}</a>`;
+    const login = (back, label, cls = 'ovp-btn') => html`<a class="${cls}" href="/auth/login?next=${encodeURIComponent(back)}">${label}</a>`;
     const follow = (req, p) => req.viewer?.subject === p.subject ? '' : signedIn(req)
         ? html`<form method="post" action="/faces/${p.object_id}/follow"><button class="ovp-btn" type="submit">Follow</button></form>`
         : login(`/faces/${p.object_id}`, 'Follow');
+    const faceCards = (req, pictures) => html`<div class="ovp-faces">${pictures.map((p) => html`<article class="ovp-face" data-ov-view="${viewRef(p)}" data-ov-view-creator="${p.subject}">
+<a href="/faces/${p.object_id}"><img src="${p.url}?w=640&amp;fmt=webp" width="320" height="320" loading="lazy" alt="${p.name}'s profile picture"></a>
+<div class="ovp-face-name"><a href="/new-faces?by=${p.subject}"${markAttr(p)}>${p.name}</a>${follow(req, p)}</div><span data-ov-view-count></span></article>`)}</div>`;
     function renderList(req, pictures) {
         return html`<section class="ovp-section" aria-labelledby="new-faces"><div class="ovp-section-head"><h2 id="new-faces">New faces</h2><a href="/new-faces">See all</a></div>
 <p class="muted">New public profile pictures. One picture and one conversation, here and in the feed.</p>
-${pictures === null ? html`<p>New faces could not be loaded. <a href="/new-faces">Try again</a>.</p>` : pictures.length ? html`<div class="ovp-faces">${pictures.map((p) => html`<article class="ovp-face" data-ov-view="${viewRef(p)}" data-ov-view-creator="${p.subject}">
-<a href="/faces/${p.object_id}"><img src="${p.url}?w=640&amp;fmt=webp" width="320" height="320" loading="lazy" alt="${p.name}'s profile picture"></a>
-<div class="ovp-face-name"><a href="/new-faces?by=${p.subject}">${p.name}</a>${follow(req, p)}</div><span data-ov-view-count></span></article>`)}</div>` : html`<p>No new public profile pictures yet.</p>`}</section>`;
+${pictures === null ? html`<p>New faces could not be loaded. <a href="/new-faces">Try again</a>.</p>` : pictures.length ? faceCards(req, pictures) : html`<p>No new public profile pictures yet.</p>`}</section>`;
     }
     async function home(req) { return renderList(req, (await list())?.slice(0, 8) ?? null); }
     r.use(['/new-faces', '/faces'], (_req, res, next) => { res.set('Cache-Control', 'private, no-store'); next(); });
+    // The list lives at /new-faces; /faces (what a picture's address suggests) sends people there for good.
+    r.get('/faces', (req, res) => {
+        const at = req.originalUrl.indexOf('?');
+        res.redirect(301, `/new-faces${at < 0 ? '' : req.originalUrl.slice(at)}`);
+    });
     r.get('/new-faces', async (req, res) => {
         const by = String(req.query.by || '');
         if (by && !SUBJECT.test(by)) return notFound(req, res);
@@ -62,10 +70,12 @@ ${pictures === null ? html`<p>New faces could not be loaded. <a href="/new-faces
         let p = await picture(req.params.id);
         if (!p) return notFound(req, res);
         const token = req.viewer?.token;
-        const [discussion, reactions, followed] = await Promise.all([
+        const [discussion, reactions, followed, newest, theirs] = await Promise.all([
             comments.read(p.ref.id, token, { sort: req.query.sort, after: req.query.after }, req.ip),
             comments.sections(p.ref.id, token, req.ip),
             signedIn(req) ? call(`/api/v1/follows/channel/${p.subject}`, token).catch(() => null) : null,
+            list(),
+            gallery.browse(ctx.s, { by: p.subject, sort: 'new', limit: 6 }).catch(() => null),
         ]);
         const counts = reactions.body?.sections?.item;
         const liked = counts?.mine === 1;
@@ -78,6 +88,8 @@ ${pictures === null ? html`<p>New faces could not be loaded. <a href="/new-faces
         // Do not render a public snapshot withdrawn while the other services answered.
         p = await picture(req.params.id);
         if (!p) return notFound(req, res);
+        const others = (newest || []).filter((f) => f.object_id !== p.object_id).slice(0, 8);
+        const btn = 'ovk-btn ovk-btn--quiet';
         const undoId = signedIn(req) && /^\d{1,15}$/.test(String(req.query.deleted || '')) ? String(req.query.deleted) : null;
         const undo = undoId ? html`<form method="post" action="${base}/comments/restore" role="status"><input type="hidden" name="comment_id" value="${undoId}"><span>Comment deleted.</span><button class="ovp-btn" type="submit">Undo</button><small>You can bring it back for two minutes.</small></form>` : '';
         const thread = discussion.status === 200 ? renderThread({ answer: discussion.body, base,
@@ -87,15 +99,20 @@ ${pictures === null ? html`<p>New faces could not be loaded. <a href="/new-faces
             : '<section id="comments"><h2>Comments</h2><p>Comments are unavailable right now.</p></section>';
         return page(req, res, { title: `${p.name}'s profile picture`, train: false,
             styles: ['kit.css', 'thread.css', 'thread-inline.css'], scripts: ['js/comments.js'], sharedScripts: ['kit-web.js', 'ov-thread.js', 'ov-views.js'],
-            body: html`<p><a href="/new-faces">New faces</a> · From <a href="https://openvibe.network/u/${p.subject}">OpenVibe.Network</a></p>
-<h1>${p.name}'s profile picture</h1>
-<figure class="ovp-face-picture" data-ov-view-open="${viewRef(p)}" data-ov-view-creator="${p.subject}"><img src="${p.url}" width="640" height="640" alt="${p.name}'s profile picture"><figcaption><span data-ov-view-count="${viewRef(p)}"></span></figcaption></figure>
-<div class="ovp-face-actions">${signedIn(req) ? html`<form method="post" action="${base}/like"><input type="hidden" name="value" value="${liked ? '0' : '1'}"><button class="ovp-btn" type="submit" aria-pressed="${liked}">${liked ? 'Liked' : 'Like'}${counts ? ` · ${counts.up}` : ''}</button></form>` : login(base, 'Like')}
-${owner ? '' : signedIn(req) ? html`<form method="post" action="${base}/follow"><input type="hidden" name="following" value="${followed?.following ? '0' : '1'}"><button class="ovp-btn" type="submit">${followed?.following ? 'Following · Unfollow' : 'Follow'}</button></form>` : follow(req, p)}
-<a href="${editor}">Make one like it</a><a href="/new-faces?by=${p.subject}">More by them</a>
-${owner || staff ? html`<form method="post" action="${base}/withdraw"><button class="ovp-btn" type="submit">Remove from both public pages</button></form>` : ''}</div>
-<p class="muted">The feed and this page share the same comments, likes and views. The editor opens with a blank picture; this person's photo is not passed to it.</p>
-<div data-ovc-skin="flat">${undo}${raw(thread)}</div>` });
+            body: html`<div class="ovp-face-page">
+<figure class="ovp-face-picture" data-ov-view-open="${viewRef(p)}" data-ov-view-creator="${p.subject}"><img src="${p.url}" width="640" height="640" alt="${p.name}'s profile picture"></figure>
+<div class="ovp-face-side">
+<div class="ovp-face-who"><h1${markAttr(p)}>${p.name}</h1><p class="muted">New profile picture</p>
+<p class="ovp-face-links"><a href="https://openvibe.network/u/${p.subject}">Their channel</a><a href="/new-faces?by=${p.subject}">More by them</a></p></div>
+<div class="ovp-face-actions">${signedIn(req) ? html`<form method="post" action="${base}/like"><input type="hidden" name="value" value="${liked ? '0' : '1'}"><button class="${btn}" type="submit" aria-pressed="${liked}">${liked ? 'Liked' : 'Like'}${counts ? ` · ${counts.up}` : ''}</button></form>` : login(base, 'Like', btn)}
+${owner ? '' : signedIn(req) ? html`<form method="post" action="${base}/follow"><input type="hidden" name="following" value="${followed?.following ? '0' : '1'}"><button class="${btn}" type="submit">${followed?.following ? 'Following · Unfollow' : 'Follow'}</button></form>` : login(base, 'Follow', btn)}
+${raw(shareButton({ url: `${ctx.config.pics.url}${base}`, title: `${p.name}'s profile picture`, cls: btn }))}
+<a class="${btn}" href="${editor}">Make one like it</a>
+${owner || staff ? html`<form method="post" action="${base}/withdraw"><button class="${btn}" type="submit">Remove from both public pages</button></form>` : ''}</div>
+<p class="ovp-face-views"><span data-ov-view-count="${viewRef(p)}"></span></p>
+<div data-ovc-skin="flat">${undo}${raw(thread)}</div></div></div>
+${others.length ? html`<section class="ovp-section" aria-labelledby="more-faces"><div class="ovp-section-head"><h2 id="more-faces">More new faces</h2><a href="/new-faces">See all</a></div>${faceCards(req, others)}</section>` : ''}
+${theirs?.rows?.length ? html`<section class="ovp-section" aria-labelledby="more-by"><div class="ovp-section-head"><h2 id="more-by">More by ${p.name}</h2><a href="/new-faces?by=${p.subject}">See all</a></div><div class="ovp-gallery">${gallery.cards(ctx.pics, theirs.rows, 'new', p.subject)}</div></section>` : ''}` });
     });
     const guard = [mustSignIn('Sign in to interact with a picture.'), budgeted('pics.image.write')];
     async function current(req, res) {
