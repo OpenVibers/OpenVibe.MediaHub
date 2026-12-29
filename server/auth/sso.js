@@ -26,6 +26,11 @@ const REFRESH_COOKIE = 'media-hub_rt';
 const HINT_COOKIE = 'ov_sso_hint';
 const SDK_ACCESS_COOKIE = 'ov_token';
 const SDK_REFRESH_COOKIE = 'ov_refresh';
+// Every cookie that is a session here: the SDK's (what /auth/callback and a refresh write) and the legacy pair it still
+// reads. A page answered with any of them was rendered for a person, so it goes out private, never publicly cacheable.
+const SESSION_COOKIES = [SDK_ACCESS_COOKIE, SDK_REFRESH_COOKIE, ACCESS_COOKIE, REFRESH_COOKIE];
+/** Whether the request carries a session cookie (the cache policy's question; req.viewer says who it verified as). */
+const hasSessionCookie = (req) => Boolean(req && req.cookies && SESSION_COOKIES.some((name) => req.cookies[name]));
 
 /** This service's own origins: the drive (BASE_URL), OpenVibe.Video and OpenVibe.Pics. */
 function ownOrigins(config) {
@@ -261,4 +266,4 @@ function createSso({ config, keys, fetchImpl = globalThis.fetch, now = () => Dat
     return { middleware, routes, asViewer, tokenGrant: sso.tokenGrant, pkcePair, client: sso };
 }
 
-module.exports = { createSso, pkcePair, sanitizeNext, ownOrigins, ACCESS_COOKIE, REFRESH_COOKIE };
+module.exports = { createSso, pkcePair, sanitizeNext, ownOrigins, hasSessionCookie, ACCESS_COOKIE, REFRESH_COOKIE };

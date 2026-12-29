@@ -72,6 +72,8 @@ function renderPage(o) {
     // send() says whether this response may hold the viewer's token (no store keeps it). Anything else prints the guest
     // bar and lets navbar.js read the session (/auth/me, /auth/navbar-token) as before.
     const preset = signedIn && o.sessionInPage === true && typeof viewer.token === 'string' && JWT_SHAPE.test(viewer.token);
+    // The no-JavaScript bar names the person only in a response no shared cache may keep (send: private or no-store).
+    const named = signedIn && (o.sessionInPage === true || o.personalInPage === true);
     const pathNow = o.path || '/';
     // A watch page's address is /watch?v=<watch id>, so its canonical cannot drop the query (the default below does).
     const canonical = o.canonical || `${String(o.baseUrl).replace(/\/+$/, '')}${pathNow.split('?')[0]}`;
@@ -105,7 +107,7 @@ ${(o.styles || []).map((name) => `<link rel="stylesheet" href="${ovServe.url(nam
 ${(o.sharedScripts || []).map((name) => `<script src="${ovServe.url(name)}" defer></script>`).join('\n')}
 ${(o.localStyles || []).map((rel) => `<link rel="stylesheet" href="${asset(rel)}">\n`).join('')}<script src="${ovServe.url('mini.js')}"${miniAcrossAttr(o.miniAcross)} defer></script>
 ${o.player ? `<link rel="stylesheet" href="${ovServe.url('player.css')}">\n<script src="${ovServe.url('player.js')}" defer></script>\n` : ''}${o.path === '/record' ? `<script src="${CAM_KIT_URL}" integrity="${CAM_KIT_SRI}" crossorigin="anonymous" defer></script>\n` : ''}${(o.scripts || []).map((rel) => `<script src="${asset(rel)}" defer></script>`).join('\n')}`;
-    const account = signedIn
+    const account = named
         ? html`Signed in as <strong${markAttr({ subject: viewer.subject, username: viewer.username })}>${viewer.displayName || viewer.username || 'you'}</strong> · <a href="/auth/logout?next=${encodeURIComponent(pathNow)}">Sign out</a>`
         : html`<a href="/auth/login?next=${encodeURIComponent(pathNow)}">Sign in with OpenVibe</a>`;
     const body = `<a class="skip" href="#main">Skip to content</a>
@@ -147,6 +149,8 @@ ${render(o.body)}
                 display_name: viewer.displayName,
                 role: viewer.role,
                 avatar_url: viewer.avatarUrl || null,
+                // The initials' colour when the avatar image fails (navbar.js), as /auth/me hands it over.
+                profile_color: viewer.profileColor || null,
             } : null,
             ...(preset ? { token: viewer.token } : {}),
             apiBase: NETWORK_URL,
@@ -192,6 +196,8 @@ function send(res, status, o) {
     if (!res.get('Cache-Control')) res.set('Cache-Control', o.cache || (o.private ? cache.htmlHeaders({ private: true }) : GUEST_HTML));
     // The signed-in first paint prints the viewer's token for navbar.js; only a response no cache may keep holds it.
     const sessionInPage = /(?:^|,)\s*no-store\s*(?:,|$)/i.test(String(res.get('Cache-Control') || ''));
+    // A private response may name the viewer in the no-JavaScript bar; a public one (a Bearer read) prints Sign in.
+    const personalInPage = sessionInPage || /(?:^|,)\s*private\s*(?:,|$)/i.test(String(res.get('Cache-Control') || ''));
     res.set('Vary', 'Host');
     // The same no as the robots meta, in the header (after the route's own X-Robots-Tag, which stays).
     if (o.train !== undefined && o.train !== true) agentLayer.noTraining(res);
@@ -201,7 +207,7 @@ function send(res, status, o) {
         const canonical = o.canonical || `${String(o.baseUrl || '').replace(/\/+$/, '')}${String(o.path || '/').split('?')[0]}`;
         res.set('Link', seo.linkHeaderTags(canonical, '/llms.txt').header);
     }
-    res.status(status).type('html').send(renderPage({ ...o, sessionInPage }));
+    res.status(status).type('html').send(renderPage({ ...o, sessionInPage, personalInPage }));
 }
 
 module.exports = { renderPage, send, asset, assetVersion, SITE_NAME, TAGLINE, raw, html, hasTwin };
