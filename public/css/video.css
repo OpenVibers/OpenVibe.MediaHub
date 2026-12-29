@@ -884,8 +884,11 @@ html[data-ov-motion=off] .ovv-stat:hover{transform: none}
 
 /* Video's app home: one feed, with touch-sized filters and the same cards on every width. */
 .ovv-app-home { min-width: 0; }
-.ovv-app-head { display: flex; align-items: center; gap: 16px; margin: 2px 0 20px; }
-.ovv-app-head h1 { flex: 1 1 0; min-width: 0; margin: 0; font-size: clamp(20px, 2.6vw, 26px); line-height: 1.2; }
+/* The title, what the site is under it, Sign in beside both (12-28: the line of text took the row, the title stood one letter wide). */
+.ovv-app-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 16px; margin: 2px 0 20px; }
+.ovv-app-head > .ovv-meta { grid-column: 1; margin: 0; max-width: 78ch; text-wrap: pretty; }
+.ovv-app-head > .ovv-feed-signin { grid-area: 1 / 2 / span 2; }
+.ovv-app-head h1 { min-width: 0; margin: 0; text-wrap: balance; font-size: clamp(20px, 2.6vw, 26px); line-height: 1.2; }
 .ovv-feed-signin { flex: 0 0 auto; white-space: nowrap; display: inline-flex; align-items: center; min-height: 44px; margin-left: auto; padding: 8px 18px; border: 1px solid var(--ovv-line); border-radius: 999px; color: inherit; font-weight: 700; text-decoration: none; }
 /* One small, scrollable filter rail on home and search; plain anchors without JavaScript. */
 .ovv-filter-bar { position: relative; min-width: 0; max-width: 100%; margin: 0 0 14px; padding: 4px 0; background: var(--bg-primary); }
@@ -931,7 +934,9 @@ html[data-ov-motion="off"] .ovv-filter-enter { animation: none; }
 .ovv-record-file { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
 @media (max-width: 599px) {
   .ovv-page:has(.ovv-app-home) { padding: 16px 16px 90px; }
-  .ovv-app-head { margin-bottom: 16px; }.ovv-app-head h1 { font-size: 18px; }
+  .ovv-app-head { margin-bottom: 16px; row-gap: 8px; }.ovv-app-head h1 { font-size: 18px; }
+  .ovv-app-head > .ovv-meta { grid-column: 1 / -1; }
+  .ovv-app-head > .ovv-feed-signin { grid-area: 1 / 2; }
   .ovv-app-feed .ovv-grid { grid-template-columns: minmax(0, 1fr); gap: 24px; }
   .ovv-app-feed .ovv-card-title { font-size: 16px; }
 }

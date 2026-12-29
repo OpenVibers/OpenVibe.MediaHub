@@ -138,7 +138,7 @@ const topicEnvelope=(trending,at=now(),site='openvibe.video')=>({trending,update
                 const home=await p.evaluate(`(()=>{const r=n=>{const b=n.getBoundingClientRect(),s=getComputedStyle(n);return {left:b.left,top:b.top,right:b.right,bottom:b.bottom,w:b.width,h:b.height,white:s.whiteSpace,shrink:s.flexShrink,lineHeight:parseFloat(s.lineHeight)}};return {width:document.documentElement.clientWidth,scroll:document.documentElement.scrollWidth,heading:r(document.querySelector('.ovv-app-head h1')),sign:r(document.querySelector('.ovv-feed-signin'))}})()`);
                 assert.equal(home.scroll,home.width);assert.equal(home.sign.white,'nowrap');assert.equal(home.sign.shrink,'0');
                 assert.ok(home.sign.h>=44&&home.sign.right<=home.width&&home.sign.left>=home.heading.right,'sign in is alongside and fits');
-                assert.ok(home.heading.w>0&&home.heading.h+1>=home.heading.lineHeight&&home.sign.w>=44,'headline fills remaining space');print(width,mode,'no-JS cards12, overflow0, Sign in',home.sign.w.toFixed(1)+'×'+home.sign.h.toFixed(1),'headline',home.heading.w.toFixed(1));
+                assert.ok(home.heading.w>=Math.min(200,width*.5)&&home.heading.h<=home.heading.lineHeight*4+1&&home.sign.w>=44,`the headline has the row beside Sign in (${home.heading.w.toFixed(0)} px wide, ${home.heading.h.toFixed(0)} high)`);print(width,mode,'no-JS cards12, overflow0, Sign in',home.sign.w.toFixed(1)+'×'+home.sign.h.toFixed(1),'headline',home.heading.w.toFixed(1));
             }finally{await p.close();await context.dispose();}
         }
     }finally{if(browser)await browser.close();if(server)await new Promise(r=>{server.closeAllConnections();server.close(r);});if(t)await t.close();if(tmp)fs.rmSync(tmp,{recursive:true,force:true});}
