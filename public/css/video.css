@@ -91,6 +91,10 @@
 .ovv-thumb-under svg { width: 1em; height: 1em; }
 .ovv-dur, .ovv-tag { position: absolute; bottom: 8px; padding: 1px 7px; border-radius: 6px; background: rgba(5, 8, 15, .82); color: #fff; font-size: .75rem; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.5; }
 .ovv-dur { right: 8px; }
+/* The shared card preview (openvibe-shared ov-card-preview.css) plays over the picture, the face placeholder included,
+   and under the length, the LIVE tag and its own progress line. */
+:is(.ovv-card-media, .ovv-item-media) > .ovcp-media { z-index: 1; }
+:is(.ovv-card-media, .ovv-item-media) > :is(.ovv-dur, .ovv-tag, .ovcp-bar) { z-index: 2; }
 .ovv-tag { left: 8px; background: var(--accent-strong, color-mix(in srgb, var(--ovv-accent) 85%, #000)); color: var(--on-accent-strong, #fff); }   /* the readable fill pair: a light accent (October's orange) failed 4.5:1 under white text */
 .ovv-tag--inline { position: static; display: inline-block; margin-right: 4px; vertical-align: 1px; }
 .ovv-card-body { min-width: 0; }

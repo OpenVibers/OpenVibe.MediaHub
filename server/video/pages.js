@@ -810,13 +810,28 @@ function cardPlaceholder(o, icon) {
     return html`<span class="ovv-card-placeholder"><i class="ovg-fill" data-ov-icon="${icon}"></i></span>`;
 }
 
+/**
+ * The one moving preview every OpenVibe video card plays (openvibe-shared ov-card-preview.js, the owner's ask 57; loaded
+ * by layout.js where a card has these): a recording's or clip's 6-second muted preview_url (MP4) and preview_webm_url,
+ * or a live stream's DVR playlist (Live's preview_url, HLS) that plays by itself while the card is on screen. A
+ * labelled card gets none: the viewer may have chosen to blur or hide its picture. Nothing to play, nothing here.
+ */
+function previewAttrs({ preview, previewWebm, live = false, labels = [] }) {
+    const src = httpsUrl(preview);
+    if (!src || labels.length) return '';
+    if (live) return /\.m3u8([?#]|$)/i.test(src) ? html` data-ov-preview-hls="${src}" data-ov-preview-auto` : '';
+    const webm = httpsUrl(previewWebm);
+    return html` data-ov-preview="${src}"${webm ? html` data-ov-preview-webm="${webm}"` : ''}`;
+}
+
 function card(o) {
     const channel = o.channel ? html`<a href="${o.channelHref}"${markAttr({ username: o.channel })}>@${o.channel}</a>` : null;
     const icon = o.live ? 'live' : (o.kind === 'clip' ? 'scissors' : 'video');
     const labels = o.labels || [];
     const viewRef = o.viewRef ? html` data-ov-view="${o.viewRef}"` : '';
-    const media = html`<a class="ovv-card-media" href="${o.href}" tabindex="-1" aria-hidden="true">${o.thumb ? html`${iconUnder(icon)}${thumbImg(o.thumb, CARD_SIZES)}` : cardPlaceholder(o, icon)}${o.duration ? html`<span class="ovv-dur">${o.duration}</span>` : ''}${o.badge ? html`<span class="ovv-tag${o.live ? ' ovv-tag--live' : ''}">${o.badge}</span>` : ''}</a>`;
-    return html`<article class="ovv-card"${viewRef}${labelsUi.attrs(labels, { owner: o.owner || o.channel })}>
+    const preview = previewAttrs({ ...o, labels });
+    const media = html`<a class="ovv-card-media" href="${o.href}" tabindex="-1" aria-hidden="true"${preview ? raw(' data-ov-preview-box') : ''}>${o.thumb ? html`${iconUnder(icon)}${thumbImg(o.thumb, CARD_SIZES)}` : cardPlaceholder(o, icon)}${o.duration ? html`<span class="ovv-dur">${o.duration}</span>` : ''}${o.badge ? html`<span class="ovv-tag${o.live ? ' ovv-tag--live' : ''}">${o.badge}</span>` : ''}</a>`;
+    return html`<article class="ovv-card"${viewRef}${preview}${labelsUi.attrs(labels, { owner: o.owner || o.channel })}>
 ${labels.length ? html`<div class="ovv-card-cover" data-ov-labels-media>${media}</div>` : media}
 <div class="ovv-card-body">${o.channel && faceBase && /^[A-Za-z0-9_]{1,32}$/.test(o.channel) ? html`<a class="ovv-card-avatar" href="${o.channelHref}" tabindex="-1" aria-hidden="true"><img src="${faceBase}/avatar/${o.channel}?s=80" alt="" loading="lazy" width="36" height="36"></a>` : ''}<div class="ovv-card-copy">
 <h3 class="ovv-card-title"><a href="${o.href}">${o.title}</a></h3>
@@ -836,6 +851,7 @@ function feedCard(item, { views = false } = {}) {
         badge: item.ai ? 'AI clip' : (item.audio_only === true || item.audio_only === 1 ? 'Audio' : null),
         labels: labelsUi.inForce(item),
         thumb: httpsUrl(item.thumbnail_url),
+        preview: item.preview_url, previewWebm: item.preview_webm_url,
         title: item.title || (item.kind === 'clip' ? 'Clip' : 'Stream recording'),
         channel: item.channel && item.channel.username ? item.channel.username : null,
         channelHref: item.channel && item.channel.username ? `/@${item.channel.username}` : null,
@@ -854,6 +870,7 @@ function vodCard(v) {
         labels: labelsUi.inForce(v),
         owner: v.username || null,
         thumb: httpsUrl(v.thumbnail_url),
+        preview: v.preview_url, previewWebm: v.preview_webm_url,
         title: v.title || 'Stream recording',
         duration: v.duration_seconds != null ? durationLabel(v.duration_seconds) : null,
         date: dateLabel(v.created_at) || null,
@@ -878,6 +895,7 @@ function clipCard(c) {
         labels: labelsUi.inForce(c),
         owner: c.username || null,
         thumb: httpsUrl(c.thumbnail_url),
+        preview: c.preview_url, previewWebm: c.preview_webm_url,
         title: c.title || 'Clip',
         duration: dur != null ? durationLabel(dur) : null,
         date: dateLabel(c.created_at) || null,
@@ -1859,6 +1877,7 @@ ${kind === 'vod' && showChapters ? html`<form class="ovv-owner-form" method="pos
             channel: info.username || info.display_name || null,
             duration: info.duration_seconds != null ? info.duration_seconds : info.duration,
             icon: kind === 'clip' ? 'scissors' : 'video',
+            preview: previewAttrs({ preview: info.preview_url, previewWebm: info.preview_webm_url, labels: labelsUi.inForce(info) }),
         };
     }
 
@@ -1997,6 +2016,7 @@ ${kind === 'vod' && showChapters ? html`<form class="ovv-owner-form" method="pos
                     href: `${livePublic}/@${s.username}`, live: true, badge: 'Live',
                     labels: labelsUi.inForce(s),
                     thumb: LIVE_THUMB.test(String(s.thumbnail_url || '')) ? httpsUrl(`${livePublic}${s.thumbnail_url}`) : `https://openvibe.media/live/@${s.username}/frame.jpg?w=640`,
+                    preview: s.preview_url,
                     title: s.title || `${s.display_name || s.username} is live`,
                     channel: s.username, channelHref: `${livePublic}/@${s.username}`,
                     extra: [cat ? cat.label : null, watching > 0 ? `${watching.toLocaleString('en-US')} watching` : null].filter(Boolean).join(' · ') || null,
@@ -2080,7 +2100,7 @@ ${kind === 'vod' && showChapters ? html`<form class="ovv-owner-form" method="pos
             if (!it) {
                 const d = await settle(live.vod(String(x.id)));
                 const v = d && d.vod;
-                if (v && v.visibility === 'public') it = { id: x.id, kind: 'vod', title: v.title, thumbnail_url: v.thumbnail_url, duration_seconds: v.duration_seconds, created_at: v.created_at, channel: { username: v.username } };
+                if (v && v.visibility === 'public') it = { id: x.id, kind: 'vod', title: v.title, thumbnail_url: v.thumbnail_url, preview_url: v.preview_url, preview_webm_url: v.preview_webm_url, duration_seconds: v.duration_seconds, created_at: v.created_at, channel: { username: v.username } };
             }
             return it || { id: x.id, kind: 'vod', title: x.title, thumbnail_url: null, duration_seconds: x.duration_seconds, created_at: x.published_at, channel: { username: x.channel } };
         }));
@@ -3489,10 +3509,10 @@ ${rows.length ? html`<ul class="ovv-playlist-list">${rows.map(playlistRow)}</ul>
                 if (isOwner) rows.push(html`<li class="ovv-item-row ovv-item-row--gone"><div class="ovv-playlist-main"><span class="ovv-item-title">No longer available</span><span class="ovv-meta">${it.kind} ${itemId}</span></div>${itemControls(pl.id, it)}</li>`);
                 continue;
             }
-            const { href, thumb, title, channel, duration: dur } = info;
+            const { href, thumb, title, channel, duration: dur, preview = '' } = info;
             listLd.push({ '@type': 'ListItem', position: listLd.length + 1, url: `${base}${href}`, name: String(title).slice(0, 110) });
-            rows.push(html`<li class="ovv-item-row">
-<a class="ovv-item-media" href="${href}" tabindex="-1" aria-hidden="true">${thumb ? html`${iconUnder(info.icon)}${thumbImg(thumb, '132px')}` : html`<span class="ovv-card-placeholder"><i class="ovg-fill" data-ov-icon="${info.icon}"></i></span>`}${dur != null ? html`<span class="ovv-dur">${durationLabel(dur)}</span>` : ''}</a>
+            rows.push(html`<li class="ovv-item-row"${preview}>
+<a class="ovv-item-media" href="${href}" tabindex="-1" aria-hidden="true"${preview ? raw(' data-ov-preview-box') : ''}>${thumb ? html`${iconUnder(info.icon)}${thumbImg(thumb, '132px')}` : html`<span class="ovv-card-placeholder"><i class="ovg-fill" data-ov-icon="${info.icon}"></i></span>`}${dur != null ? html`<span class="ovv-dur">${durationLabel(dur)}</span>` : ''}</a>
 <div class="ovv-playlist-main"><a class="ovv-item-title" href="${href}">${title}</a>${channel ? html`<span class="ovv-meta"${markAttr({ username: channel })}>@${channel}</span>` : ''}</div>
 ${isOwner ? itemControls(pl.id, it) : ''}
 </li>`);

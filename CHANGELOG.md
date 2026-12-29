@@ -4,6 +4,15 @@ What changed in OpenVibe.MediaHub, newest first. Each site also publishes its pa
 
 ## Unreleased
 
+- Every video card on openvibe.video plays the one shared moving preview (openvibe-shared `ov-card-preview.js`, the
+  owner's ask 57: one player and one preview everywhere). A recording's or clip's card, and a playlist's row, carry
+  Live's 6-second `preview_url` (and `preview_webm_url`); a live card carries its DVR playlist and plays by itself while
+  it is on screen, through the vendored `hls.light.min.js` where the browser has no HLS of its own. A mouse resting on
+  a card plays it, a finger holding its picture plays it and letting go opens nothing; one at a time, muted; Motion Off
+  plays nothing by itself. A card without a preview, or with a content label, stays a picture. The seconds a preview
+  really played count as a preview view (`OpenVibeViews.preview`, from the `ov:card-preview` event, as Live counts).
+  Tests: `test/video-card-preview.test.js`, `test/video-card-preview-chrome.test.js`.
+
 - My files says how many times a file shared with Everyone was seen, beside its time (the owner, 12-25: "views on
   everything"). The card already counted its impressions under Media's ref for the file (`media:object:<object_id>`,
   the same as its page and the Network feed); it now carries openvibe-shared's count place too (4.531.0), with Media's

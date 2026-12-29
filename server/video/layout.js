@@ -90,6 +90,14 @@ function renderPage(o) {
     // A "busy, try again" page (pages.js busyPage) reloads itself after Live's Retry-After; it works without JavaScript.
     const refresh = o.refresh && Number.isSafeInteger(o.refresh.seconds) && /^\/(?!\/)/.test(String(o.refresh.url || ''))
         ? `<meta http-equiv="refresh" content="${o.refresh.seconds};url=${esc(o.refresh.url)}">\n` : '';
+    // A page with a card that has a moving preview (pages.js previewAttrs) loads the one shared preview, after this
+    // site's video-cards.js, which names the vendored hls.js for live cards and counts preview views.
+    const mainHtml = render(o.body);
+    // The home too: a filter brings its cards in later.
+    const previews = /\sdata-ov-preview(-hls)?="|\sdata-ovv-home[\s>]/.test(mainHtml)
+        ? `<link rel="stylesheet" href="${ovServe.url('ov-card-preview.css')}">
+<script src="${asset('js/video-cards.js')}" data-hls-src="${asset('vendor/hls.light.min.js')}" defer></script>
+<script src="${ovServe.url('ov-card-preview.js')}" defer></script>\n` : '';
     const head = `${refresh}<meta name="referrer" content="strict-origin-when-cross-origin">
 ${appIcon.headTags({ site: 'media-hub' })}
 ${feedLinks}
@@ -97,7 +105,7 @@ ${feedLinks}
 <link rel="stylesheet" href="${asset('css/video.css')}">
 ${(o.styles || []).map((name) => `<link rel="stylesheet" href="${ovServe.url(name)}">`).join('\n')}
 ${(o.sharedScripts || []).map((name) => `<script src="${ovServe.url(name)}" defer></script>`).join('\n')}
-${(o.localStyles || []).map((rel) => `<link rel="stylesheet" href="${asset(rel)}">\n`).join('')}<script src="${ovServe.url('mini.js')}"${miniAcrossAttr(o.miniAcross)} defer></script>
+${(o.localStyles || []).map((rel) => `<link rel="stylesheet" href="${asset(rel)}">\n`).join('')}${previews}<script src="${ovServe.url('mini.js')}"${miniAcrossAttr(o.miniAcross)} defer></script>
 ${o.player ? `<link rel="stylesheet" href="${ovServe.url('player.css')}">\n<script src="${ovServe.url('player.js')}" defer></script>\n` : ''}${o.path === '/record' ? `<script src="${CAM_KIT_URL}" integrity="${CAM_KIT_SRI}" crossorigin="anonymous" defer></script>\n` : ''}${(o.scripts || []).map((rel) => `<script src="${asset(rel)}" defer></script>`).join('\n')}`;
     const account = signedIn
         ? html`Signed in as <strong${markAttr({ subject: viewer.subject, username: viewer.username })}>${viewer.displayName || viewer.username || 'you'}</strong> · <a href="/auth/logout?next=${encodeURIComponent(pathNow)}">Sign out</a>`
@@ -107,7 +115,7 @@ ${o.player ? `<link rel="stylesheet" href="${ovServe.url('player.css')}">\n<scri
 <noscript><div class="account-bar" role="navigation" aria-label="Account">${render(account)}</div></noscript>
 <main id="main" class="page ovv-page">
 ${render(crumbs)}
-${render(o.body)}
+${mainHtml}
 </main>`;
     return shell.page({
         name: SITE_NAME,
