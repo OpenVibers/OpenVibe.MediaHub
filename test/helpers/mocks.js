@@ -63,14 +63,18 @@ async function startNetwork({ sandboxAudiences = ['openvibe.events', 'openvibe.m
 
     const problem = (json, status, code, detail) => json(status, { type: `https://openvibe.network/problems/${code}`, title: 'Error', status, code, detail, error: detail, request_id: `req_${crypto.randomBytes(6).toString('hex')}` }, { 'Content-Type': 'application/problem+json' });
 
-    function addUser(username, { role = 'user' } = {}) {
-        const u = { id: nextUserId++, subject: ids.newId('user'), username, display_name: username, role };
+    // profile_color / avatar_url: the navbar claims Network's token carries; a user made without them gets none.
+    function addUser(username, { role = 'user', profile_color, avatar_url } = {}) {
+        const u = { id: nextUserId++, subject: ids.newId('user'), username, display_name: username, role,
+            ...(profile_color ? { profile_color } : {}), ...(avatar_url ? { avatar_url } : {}) };
         st.users.set(u.id, u); st.byUsername.set(username, u);
         return u;
     }
     function userToken(u, { ttl = 3600, iat = null } = {}) {
         const now = iat != null ? iat : Math.floor(Date.now() / 1000);
-        return signJwt({ iss: issuer, sub: u.id, subject_id: u.subject, username: u.username, display_name: u.display_name, role: u.role, aud: ['openvibe.network'], iat: now, exp: now + ttl }, privatePem);
+        return signJwt({ iss: issuer, sub: u.id, subject_id: u.subject, username: u.username, display_name: u.display_name, role: u.role,
+            ...(u.profile_color ? { profile_color: u.profile_color } : {}), ...(u.avatar_url ? { avatar_url: u.avatar_url } : {}),
+            aud: ['openvibe.network'], iat: now, exp: now + ttl }, privatePem);
     }
     function userFrom(req) {
         const h = String(req.headers.authorization || '');

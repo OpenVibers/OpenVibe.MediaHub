@@ -34,7 +34,7 @@ const { boundaryOf, readFormData } = require('../http/form-upload');
 const { formatBytes } = require('../drive/rules');
 const { html, raw, esc, notice, time, shareButton, askAgent } = require('../render/html');
 const labelsUi = require('../render/labels-ui');
-const { ACCESS_COOKIE, REFRESH_COOKIE } = require('../auth/sso');
+const { hasSessionCookie } = require('../auth/sso');
 const { send, assetVersion, SITE_NAME, NAV_LINKS } = require('./layout');
 const store = require('./store');
 const { createPicsApi } = require('./api');
@@ -109,7 +109,6 @@ function createPicsRoutes(ctx) {
     const tagsOf = (row) => pics.tagsOf(row);
     const variants = createPicVariants({ media, maxBytes: Number(process.env.MEDIAHUB_PICS_VARIANT_CACHE_BYTES) || 64 * 1024 * 1024 });
 
-    const hasSessionCookie = (req) => Boolean(req.cookies && (req.cookies[ACCESS_COOKIE] || req.cookies[REFRESH_COOKIE]));
     const page = (req, res, o, status = 200) => send(res, status, {
         ...o, viewer: req.viewer, private: o.private !== false && hasSessionCookie(req), baseUrl: base, path: req.originalUrl,
     });

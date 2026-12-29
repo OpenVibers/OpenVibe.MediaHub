@@ -66,7 +66,7 @@ const { createVideoApiRoutes } = require('./api');
 const { createVideoFeedHandler } = require('./feed-source');
 const { createUploadApi, mountUploadPages } = require('./upload-routes');
 const { effectiveUploadChapters } = require('./upload-chapters');
-const { ACCESS_COOKIE, REFRESH_COOKIE } = require('../auth/sso');
+const { hasSessionCookie } = require('../auth/sso');
 const { mountDownloads, downloadMenu, chapterSourceText, translationEntriesFor } = require('./downloads');
 const { actionMenu, deleteAction, menuLinks, companion, momentAt, momentStrip, whatItIs, shareButton, lengthWords, dayLabel, streamDate } = require('./watch-ui');
 const { moments, chapters, chapterTitle, resolveChapters, chapterSourceNote, chapterSourceCounts, mergeChapters, streamEventTitle, rundownChaptersOf, eventChaptersOf, clipChaptersOf, clipWindowOf, clipMomentRows, seekOffset, seekRedirect, joinedPartsOf, currentChapterSources } = require('./chapters');
@@ -982,7 +982,6 @@ function createVideoRoutes(ctx) {
         return html`<a class="ovv-btn" href="https://openvibe.party/new?media=${encodeURIComponent(file)}&source_url=${encodeURIComponent(`${base}${path}`)}&title=${encodeURIComponent(String(title || 'Watch party'))}"><i class="ovg-fill" data-ov-icon="members" aria-hidden="true"></i> Watch together</a>`;
     };
 
-    const hasSessionCookie = (req) => Boolean(req.cookies && (req.cookies[ACCESS_COOKIE] || req.cookies[REFRESH_COOKIE]));
     // `people`: the Network subjects a page is about (its owner; a clip's maker and the streamer). Their AI training
     // switch decides `train` (server/ai-training.js): from the answer kept here, never waiting on Network; off unless
     // MEDIAHUB_AI_TRAINING_SIGNALS is on. A page that names nobody is unchanged.
