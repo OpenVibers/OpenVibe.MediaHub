@@ -1369,6 +1369,9 @@ html[data-ov-motion=off] .ovv-follow--pop { animation: none; }
 .ovv-timelinebar[hidden] { display: none; }
 .ovv-timelinebar .ovtl-trackwrap { padding: 0 2px; }
 .ovv-timelinebar .ovtl-times { display: none; }
+/* The one slim row on a phone (openvibe-shared ov-player-row.css) lays the bar's children in a line; Video's timeline is in its own
+   box there, so it takes the whole line above the buttons (12-29: beside them the seek bar was 51 px wide at 390 px). */
+.ov-player.is-one-row .ov-player-bar > .ovv-timelinebar { flex: 0 0 100%; order: -2; }
 .ovv-timeline-status { display: flex; justify-content: space-between; gap: 8px; min-height: 1.25rem; padding: 0 2px; color: #fff; font-size: 0.75rem; }
 .ovv-timeline-status .ovtl-behind { margin-inline-start: auto; color: inherit; white-space: nowrap; }
 .ovv-timeline-chapter { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
