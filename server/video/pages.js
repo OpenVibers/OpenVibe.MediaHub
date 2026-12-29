@@ -215,6 +215,9 @@ const PREFS_SHARED = (() => {
 /** ov-timeline.js joins the shared scripts only when the pinned openvibe-shared carries it (4.464.0):
  * ovServe.url throws for a file the pin lacks. It flips on by itself at the pin bump. */
 const TIMELINE_SHARED = (() => { try { ovServe.url('ov-timeline.js'); return ['ov-timeline.js']; } catch { return []; } })();
+/** The one shared player (openvibe-shared 4.565.0): video-timeline.js builds the watch and clip player with
+ * OVPlayer.create, and the hover pictures come through OVSeekPreview. Without them the Shared scrubber stays. */
+const ONE_PLAYER_SHARED = ['ov-seek-preview.js', 'ov-player-core.js'];
 
 function timelineBarAttrs(item, mediaPublicUrl, chapterRows = []) {
     const oid = /^med_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(item.object_id || '')) ? item.object_id : '';
@@ -1529,6 +1532,7 @@ ${kind === 'vod' && showChapters ? html`<form class="ovv-owner-form" method="pos
     // The shell's navbar/footer scripts come from the site's own /shared copy, and the one
     // product stylesheet/script live in public/.
     r.use('/shared', ovServe.handler());
+    { const { minifiedScripts, SCRIPT_PATH } = require('../http/scripts'); r.get(SCRIPT_PATH, minifiedScripts(PUBLIC_DIR, assetVersion)); }
     r.use(express.static(PUBLIC_DIR, {
         index: false, redirect: false,
         setHeaders(res, filePath) {
@@ -2795,7 +2799,8 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
             }),
             // ov-thread.js joins the comment box with the shared composer (GIFs, emoji, the + sheet, voice; the owner, 12-05:
             // "use unified"), keeping the look of the comments under videos.
-            sharedScripts: ['ov-views.js', 'ov-float.js', 'ov-float-ui.js', 'ov-thread.js', ...PREFS_SHARED, ...TIMELINE_SHARED],
+            // The float engine and its chrome only where vod-pip.js floats a PIP; mini.js loads them itself when it needs them.
+            sharedScripts: ['ov-views.js', ...(pips.length ? ['ov-float.js', 'ov-float-ui.js'] : []), 'ov-thread.js', ...PREFS_SHARED, ...TIMELINE_SHARED, ...ONE_PLAYER_SHARED],
             scripts: ['js/vod-pip.js', 'js/vod-stage.js', 'js/video.js', 'js/video-prefs.js', 'js/video-timeline.js', 'js/comments.js'],
             localStyles: [...(manageable ? ['css/labels.css'] : [])],
             player: true,
@@ -3100,7 +3105,7 @@ ${more || ''}
                 jsonLd: [videoLd({ base, path: watchPath, item: clip, title: clip.title || 'Clip', description: clip.ai_overview || factualDescription('clip', clip) || attribution, chapterList: [], partOf: sourceHref }), clipLd({ base, path: watchPath, item: clip, title: clip.title || 'Clip', description: clip.ai_overview || factualDescription('clip', clip) || attribution, partOf: sourceHref })].filter(Boolean),
                 image: thumbVariant(clip.thumbnail_url) || undefined, ogType: 'video.other',
             }),
-            sharedScripts: ['ov-views.js', 'ov-thread.js', ...PREFS_SHARED, ...TIMELINE_SHARED],
+            sharedScripts: ['ov-views.js', 'ov-thread.js', ...PREFS_SHARED, ...TIMELINE_SHARED, ...ONE_PLAYER_SHARED],
             scripts: ['js/video.js', 'js/video-prefs.js', 'js/video-timeline.js', 'js/comments.js'],
             localStyles: [...(manageable ? ['css/labels.css'] : [])],
             player: true,

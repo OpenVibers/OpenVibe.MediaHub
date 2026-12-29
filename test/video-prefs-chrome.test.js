@@ -29,8 +29,9 @@ function findShared(envName, pkg) {
     try {
         const p = require.resolve(pkg);
         if (fs.existsSync(p)) return p;
-    } catch { /* not in the pin yet */ }
-    return null;
+    } catch { /* the pin's exports map may not name the subpath */ }
+    const onDisk = path.join(root, 'node_modules', pkg);
+    return fs.existsSync(onDisk) ? onDisk : null;
 }
 const prefsJs = findShared('OV_PLAYER_PREFS_JS', 'openvibe-shared/player-prefs.js');
 const captionsJs = findShared('OV_CAPTIONS_JS', 'openvibe-shared/ov-captions.js');
@@ -46,9 +47,13 @@ const page0 = `<!doctype html><meta charset="utf-8"><title>Prefs test</title>
 .ovv-player-wrap>video{display:block;width:100%}</style>
 <script>localStorage.setItem('ov_player_prefs', JSON.stringify({ v: { volume: 0.4, rate: 1.5 }, at: { volume: 1000, rate: 1000 } }));</script>
 <div class="ovv-player-wrap"><video id="main" data-ov-player src="/main.webm" controls preload="metadata" playsinline muted><track kind="captions" src="/caps.vtt" srclang="en" label="English" default></video></div>
+<link rel="stylesheet" href="/player.css">
 <script src="/player-prefs.js"></script>
 <script src="/ov-captions.js"></script>
-<script src="/video-prefs.js"></script>`;
+<script src="/player.js"></script>
+<script src="/ov-player-core.js"></script>
+<script src="/video-prefs.js"></script>
+<script src="/video-timeline.js"></script>`;
 
 const VTT = 'WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nHello from VTT.\n\n00:00:03.000 --> 00:00:05.000\nSecond line here.\n';
 const server = http.createServer((req, res) => {
@@ -66,10 +71,12 @@ const server = http.createServer((req, res) => {
         return res.end(data);
     }
     if (p === '/caps.vtt') { res.writeHead(200, { 'content-type': 'text/vtt' }); return res.end(VTT); }
-    if (p === '/player-prefs.js' || p === '/ov-captions.js' || p === '/video-prefs.js') {
-        res.writeHead(200, { 'content-type': 'application/javascript' });
-        const file = p === '/video-prefs.js' ? path.join(root, 'public/js/video-prefs.js') : (p === '/player-prefs.js' ? prefsJs : captionsJs);
-        return res.end(fs.readFileSync(file));
+    // As on the watch page: the one shared player (OVPlayer.create in video-timeline.js) with Video's captions part.
+    const local = { '/video-prefs.js': 'public/js/video-prefs.js', '/video-timeline.js': 'public/js/video-timeline.js' }[p];
+    const shared = ['/player-prefs.js', '/ov-captions.js', '/ov-captions.css', '/player.js', '/player.css', '/ov-player-core.js'].includes(p) && path.join(path.dirname(prefsJs), p);
+    if (local || shared) {
+        res.writeHead(200, { 'content-type': p.endsWith('.css') ? 'text/css' : 'application/javascript' });
+        return res.end(fs.readFileSync(local ? path.join(root, local) : shared));
     }
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
     res.end(page0);

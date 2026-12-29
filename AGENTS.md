@@ -34,8 +34,10 @@ npm test -- video-             # only test files whose name contains the word
 node --check <file.js>         # syntax check (no linter configured)
 ```
 
-No build step: pages are server-rendered; browser code is plain JS under [public/js/](public/js/) plus the vendored
-HLS player [public/vendor/hls.light.min.js](public/vendor/hls.light.min.js).
+No build step: pages are server-rendered; browser code is plain JS under [public/js/](public/js/) (minified when served,
+as `/shared` is: [server/http/scripts.js](server/http/scripts.js)) plus the vendored HLS player
+[public/vendor/hls.light.min.js](public/vendor/hls.light.min.js). The watch and clip player is openvibe-shared's
+`OVPlayer.create` (preset `recording` or `clip`), built in `public/js/video-timeline.js`.
 
 ## Architecture at a Glance
 

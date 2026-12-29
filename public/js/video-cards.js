@@ -22,6 +22,14 @@
         const m = /^([a-z]{1,20}):([a-z]{1,20}):([0-9]{1,15})$/.exec((card && card.getAttribute && card.getAttribute('data-ov-view')) || '');
         return m ? { service: m[1], kind: m[2], id: m[3] } : null;
     };
+    // Only a looping preview that jumps from near its end to near its start came round: any other step back is a seek, and
+    // played nothing (Live's card-preview-live.js counts by the same rule).
+    const wrapped = (video, prev, t) => {
+        const dur = Number(video.duration);
+        if (!video.loop || video.paused || !Number.isFinite(dur) || dur <= 0) return false;
+        const slack = Math.min(1, Math.max(0.25, dur * 0.2));
+        return prev >= dur - slack && t <= slack;
+    };
     let cur = null;   // { card, video, views, last, onTime }
     function end() {
         const c = cur;
@@ -47,7 +55,7 @@
                 c.views = api.preview(ref, Number.isFinite(dur) && dur > 0 ? dur : undefined);
             }
             let delta = t - c.last;
-            if (delta < 0) delta = video.loop ? t : 0;   // a loop came round: the new lap's seconds
+            if (delta < 0) delta = wrapped(video, c.last, t) ? t : 0;   // a loop came round: the new lap's seconds
             else if (delta > 2 || video.seeking) delta = 0;   // a jump, not played time
             c.last = t;
             if (delta > 0) { try { c.views.tick(delta); } catch (x) { /* counting is optional */ } }

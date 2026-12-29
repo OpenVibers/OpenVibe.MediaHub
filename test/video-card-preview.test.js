@@ -122,6 +122,23 @@ const loadsPreview = (text) => /<script src="\/shared\/ov-card-preview\.js\?v=[^
         assert.doesNotMatch(r.text, /ov-card-preview\.js|video-cards\.js/);
     });
 
+    await check('the seconds that count are the ones that played: a seek back adds none, a loop that came round does', () => {
+        const file = require('path').join(__dirname, '..', 'public', 'js', 'video-cards.js');
+        const on = {}; let counted = 0;
+        const document = { currentScript: null, addEventListener: (n, f) => { on[n] = f; } };
+        const window = { addEventListener() {}, OpenVibeViews: { preview: () => ({ tick: (s) => { counted += s; }, stop() {} }) } };
+        require('vm').runInNewContext(require('fs').readFileSync(file, 'utf8'), { window, document });
+        const card = { getAttribute: (n) => (n === 'data-ov-view' ? 'live:vod:1' : null) };
+        const video = { loop: true, paused: false, seeking: false, duration: 6, currentTime: 0, addEventListener(n, f) { this.tell = f; }, removeEventListener() {} };
+        const at = (t, state = {}) => { Object.assign(video, { paused: false, seeking: false, currentTime: t }, state); video.tell(); };
+        on['ov:card-preview']({ target: card, detail: { on: true, video } });
+        at(1); at(2); assert.strictEqual(counted, 2);
+        at(1, { paused: true, seeking: true }); assert.strictEqual(counted, 2, 'a paused seek back played nothing');
+        at(2); at(1); assert.strictEqual(counted, 3, 'a step back in the middle played nothing either');
+        at(2.9); at(4.8); at(5.8); const before = counted;
+        at(0.4); assert.ok(Math.abs(counted - before - 0.4) < 1e-9, 'the loop came round: the new lap counts');
+    });
+
     live.server.close();
     await done(t);
 })();
