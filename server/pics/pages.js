@@ -151,6 +151,7 @@ function createPicsRoutes(ctx) {
 
     // ── The shell's /shared copy and this site's stylesheet and script (public/) ──
     r.use('/shared', ovServe.handler());
+    { const { minifiedScripts, SCRIPT_PATH } = require('../http/scripts'); r.get(SCRIPT_PATH, minifiedScripts(PUBLIC_DIR, assetVersion)); }
     r.use(express.static(PUBLIC_DIR, {
         index: false, redirect: false,
         setHeaders(res, filePath) {

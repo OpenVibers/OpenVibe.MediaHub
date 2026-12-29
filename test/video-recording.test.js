@@ -16,8 +16,9 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 
-// The watch page's own timeline script, mounted on an inert player bar: returns the shareUrl it hands ov-timeline,
-// with the Copy link at time map taken from the served page exactly as the browser would find it.
+// The watch page's own timeline script, mounted on an inert player bar (by OVPlayer.create, with Video's timeline
+// part): returns the shareUrl it hands ov-timeline, with the Copy link at time map taken from the served page exactly
+// as the browser would find it.
 const timelineJs = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'video-timeline.js'), 'utf8');
 function timelineShareOf(pageHtml, href) {
     const map = (/<button[^>]*data-ovv-copy-time="[^"]*"[^>]*data-ovv-copy-time-map="([^"]+)"/.exec(pageHtml) || [])[1];
@@ -28,19 +29,26 @@ function timelineShareOf(pageHtml, href) {
     const scrub = node(), row = node();
     const player = node({ querySelector: (k) => (k === '.ov-player-bar > .ov-player-scrub' ? scrub : k === '.ov-player-bar > .ov-player-row' ? row : null) });
     row.closest = () => player;
-    const video = node({ duration: 1899, readyState: 1, currentTime: 0, closest: (k) => (k === '.ov-player' ? player : null) });
-    const wrap = node({ matches: () => true, hasAttribute: () => false, querySelector: (k) => (k === 'video[data-ov-player]' ? video : null) });
+    let wrap = null, bar = null;
+    const video = node({ duration: 1899, readyState: 1, currentTime: 0, closest: (k) => (k === '.ov-player' ? player : k === '.ovv-player-wrap' ? wrap : null) });
+    wrap = node({ matches: () => true, hasAttribute: () => false, closest: () => null, nextElementSibling: null,
+        querySelector: (k) => (k === 'video[data-ov-player]' ? video : k === '[data-ovv-timeline]' ? bar : null) });
     const parts = { '.ovtl-track': node(), '.ovtl-controls': node(), '.ovtl-behind': node() };
-    const bar = node({ closest: (k) => (k === '.ovv-player-wrap' ? wrap : null), querySelector: (k) => parts[k] || null });
+    bar = node({ closest: (k) => (k === '.ovv-player-wrap' ? wrap : null), querySelector: (k) => parts[k] || null });
+    const registered = new Map();
+    const OVPlayer = { use(name, part) { registered.set(name, part); return OVPlayer; }, create(box, o) {
+        if (o.controls.timeline) registered.get('timeline').mount({ box, media: video, data: o.data, player, preset: o.preset }, { mode: 'vod' });
+        return { preset: o.preset, ready: Promise.resolve(), part: () => null };
+    } };
     let opts = null;
     const u = new URL(href);
     vm.runInNewContext(timelineJs, {
         URL, Date, Number, String, JSON, Math, setTimeout() {}, getComputedStyle: () => ({ height: '28px' }), MutationObserver: class { observe() {} },
         location: { href, search: u.search, origin: u.origin },
         document: { readyState: 'complete', activeElement: null, createElement: () => node(), getElementById: () => null,
-            querySelectorAll: (sel) => (sel === '[data-ovv-timeline]' ? [bar] : []),
+            querySelectorAll: (sel) => (sel === '.ovv-player-wrap video[data-ov-player]' ? [video] : []),
             querySelector: (sel) => (sel === '[data-ovv-copy-time-map]' && map ? { getAttribute: (k) => (k === 'data-ovv-copy-time-map' ? map : null) } : null) },
-        window: { addEventListener() {}, OpenVibePlayer: {}, OpenVibeTimeline: {
+        window: { addEventListener() {}, OpenVibePlayer: {}, OVPlayer, OpenVibeTimeline: {
             create: (_el, o) => { opts = o; return { position: () => 0, setPosition() {}, setTimeline() {}, bindVideo() {}, seek() {}, chapters: () => [], destroy() {} }; },
         } },
     });
