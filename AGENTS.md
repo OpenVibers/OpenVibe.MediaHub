@@ -61,7 +61,7 @@ as `/shared` is: [server/http/scripts.js](server/http/scripts.js)) plus the vend
 - **Frontend:** server-rendered through [server/render/](server/render/) and `openvibe-shared/shell|frame`, with
   assets [public/css/](public/css/) (`app`, `drive`, `video`, `pics`, `comments`, `labels`, `radio`) and
   [public/js/](public/js/) (`upload`, `video`, `video-upload`, `video-record`, `pics`, `pics-gallery`, `drop`,
-  `comments`, `my-videos`, `video-home`). Pages work without JavaScript; the one drive script is a progress meter.
+  `comments`, `my-videos`, `video-home`, `video-cards`: the shared card preview's hls.js and preview views). Pages work without JavaScript; the one drive script is a progress meter.
 - **Database:** [server/db.js](server/db.js) and [migrations/](migrations/) — drive (`mh_files`, `mh_folders`,
   `mh_shares`, `mh_reports`, `mh_usage`, `mh_uploads`, `mh_sync_keys`, `mh_drops`, `mh_agent_grants`,
   `mh_share_defaults`, `mh_drop_reports`, `mh_drop_blocklist`), video (`video_uploads`, `video_playlists`,
