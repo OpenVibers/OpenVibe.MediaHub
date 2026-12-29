@@ -50,6 +50,33 @@ const { createSearchReads } = require('../server/video/search-reads');
         const before = calls;
         await ask();
         assert.strictEqual(calls, before + 1, 'older than an hour: fetched while the visitor waits');
+
+        let stored = null, storeReads = 0, release;
+        const db = {
+            one: async () => { storeReads++; return stored; },
+            exec: async (_, [rows, stamp]) => { stored = { categories: JSON.parse(rows), observed_at: stamp }; },
+        };
+        const config = { search: { url: 'http://search.test' } };
+        const fixture = rows => ({ ok: true, json: async () => ({ facets: { category: rows } }) });
+        let answer = fixture([{ value: 'gaming', count: 7 }, { value: 'music', count: 0 }]);
+        const opts = { config, db, fetchImpl: async () => answer };
+        const warm = createSearchReads(opts);
+        await warm.shelves();
+        assert.deepStrictEqual(stored.categories, [{value:'gaming',count:7}], 'only positive public category counts are stored');
+        now += 2 * 60 * 60_000;
+        answer = new Promise(resolve => { release = resolve; });
+        const inFlight = warm.shelves();
+        assert.strictEqual((await warm.knownShelf()).categories[0].count, 7);
+        assert.strictEqual(storeReads, 0, 'memory is used without a database read while the refresh is blocked');
+        const restart = createSearchReads(opts);
+        assert.strictEqual((await restart.knownShelf()).categories[0].count, 7);
+        assert.strictEqual(storeReads, 1, 'a new reader gets the stored copy');
+        release(fixture([])); await inFlight;
+        assert.deepStrictEqual((await warm.knownShelf()).categories, [], 'confirmed empty replaces stale positives');
+        assert.deepStrictEqual(stored.categories, [], 'the stored copy also loses the old category');
+        now += 2 * 60 * 60_000;
+        answer = {ok:false,status:503}; await warm.shelves();
+        assert.deepStrictEqual(stored.categories, [], 'failure does not overwrite the snapshot');
     } finally {
         Date.now = realNow;
     }

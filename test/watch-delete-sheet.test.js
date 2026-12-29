@@ -87,7 +87,7 @@ function vreq(base, p, { cookie, method = 'GET', form } = {}) {
         assert.ok(/\.ovv-deleter \.ovv-pop-title \{ display: flex; align-items: center; gap: 8px; color: var\(--danger-text/.test(css), 'the title is danger red');
         const mine = await vreq(t.base, '/v/101', { cookie: kimCookie });
         assert.strictEqual(mine.status, 200);
-        assert.ok(/class="ovv-pop ovv-deleter"[\s\S]*?<p class="ovv-pop-title"><i class="ovg-fill" data-ov-icon="trash" aria-hidden="true"><\/i> Delete this recording\?<\/p>/.test(mine.text), 'the sheet asks, with its glyph');
+        assert.ok(/class="ovv-pop ovv-deleter"[\s\S]*?<p class="ovv-pop-title"><i\s+class="ovg-fill" data-ov-icon="trash" aria-hidden="true" data-ov-drawn="icon:trash"><svg [^>]*aria-hidden="true">(?:(?!<\/svg>)[\s\S])*<\/svg><\/i> Delete this recording\?<\/p>/.test(mine.text), 'the sheet asks, with its glyph');
         assert.ok(/<form method="post" action="\/v\/101\/delete"><input type="hidden" name="confirm" value="1">/.test(mine.text), 'the form still confirms itself');
     });
 

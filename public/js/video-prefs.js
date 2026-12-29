@@ -1,7 +1,7 @@
 /* OpenVibe.Video — player preferences on the watch/clip player (M25): OVPlayerPrefs (openvibe-shared)
- * applied to the <video> and watched both ways — a choice made here (volume, mute, speed, quality,
- * captions) is the choice on the next video and, signed in, on every site. Captions render through
- * ov-captions on the video's own captions track when it has one.
+ * applied to the <video> and watched both ways — a choice made here (volume, mute, quality, captions) is the
+ * choice on the next video and, signed in, on every site. The speed and the captions are the one player's prefs and
+ * captions parts (ov-player-core.js), both Video's own, below; without ov-player-core.js they mount here directly.
  */
 (function () {
     'use strict';
@@ -29,10 +29,6 @@
     function apply(video) {
         try { video.volume = window.OVPlayerPrefs.get('volume'); } catch { /* */ }
         try { video.muted = !!window.OVPlayerPrefs.get('mute'); } catch { /* */ }
-        try {
-            const r = window.OVPlayerPrefs.get('rate');
-            if (Math.abs((video.playbackRate || 1) - r) > 0.01) video.playbackRate = r;
-        } catch { /* */ }
         applyQuality(video);
     }
 
@@ -41,8 +37,12 @@
         video._ovvPrefs = true;
         const wrap = video.closest('.ovv-player-wrap') || video.parentElement;
         apply(video);
+        // ov-player-core.js did not load (video-timeline.js builds no player): the same parts, on the video itself.
+        if (!window.OVPlayer) { speedPart({ media: video }); captionsPart({ media: video, box: wrap, player: null }); }
         window.OVPlayerPrefs.on((k) => {
-            if (k === 'volume' || k === 'mute' || k === 'rate' || k === 'quality') apply(video);
+            if (k === 'volume' || k === 'mute' || k === 'quality') apply(video);
+            // A speed chosen on another tab or site (the speed part applies it once, at the start).
+            if (k === 'rate' && Math.abs((video.playbackRate || 1) - window.OVPlayerPrefs.get('rate')) > 0.01) video.playbackRate = window.OVPlayerPrefs.get('rate');
         });
         // Native controls write back (debounced; only real differences stamp a change).
         let volTimer = 0;
@@ -52,10 +52,6 @@
                 if (Math.abs(window.OVPlayerPrefs.get('volume') - video.volume) > 0.005) window.OVPlayerPrefs.set('volume', video.volume);
                 if (window.OVPlayerPrefs.get('mute') !== !!video.muted) window.OVPlayerPrefs.set('mute', !!video.muted);
             }, 300);
-        });
-        video.addEventListener('ratechange', () => {
-            const r = video.playbackRate;
-            if (Math.abs(r * 4 - Math.round(r * 4)) < 0.01 && Math.abs(window.OVPlayerPrefs.get('rate') - r) > 0.01) window.OVPlayerPrefs.set('rate', r);
         });
         // Quality applies whenever HLS shows up — and again when the player is rebuilt around the same
         // <video> (a PIP swap replaces the instance): the watch follows the instance identity, not the
@@ -79,12 +75,34 @@
             }
             if (!seenHls && ++hlsTries > 60) clearInterval(hlsWatch);
         }, 500);
-        // A WebVTT track may finish loading after video metadata. Attach only once
-        // it has real cues, and update the same renderer when another track loads.
-        // Empty, failed or not-yet-loaded tracks must not draw an empty layer.
-        // Every captions/subtitles TextTrack counts, not only <track> elements:
-        // an in-band (HLS) or script-added track has no element but real cues.
-        let captions = null;
+    }
+
+    // The one player's prefs part on this page: the saved speed applies at the start, and only a speed the person
+    // picks is stored. Applying a saved speed (or one adopted from another tab or the account) fires ratechange too;
+    // storing that again would stamp the old value as the newest choice, so a newer speed chosen on another device
+    // would lose to it when the account's copy arrives, and be overwritten there. Shared's own part (4.565.0) does.
+    function speedPart(ctx) {
+        const video = ctx.media, prefs = window.OVPlayerPrefs;
+        try {
+            const r = prefs.get('rate');
+            if (Math.abs((video.playbackRate || 1) - r) > 0.01) video.playbackRate = r;
+        } catch { /* */ }
+        const onRate = () => {
+            const r = video.playbackRate;
+            if (Math.abs(r * 4 - Math.round(r * 4)) < 0.01 && Math.abs(prefs.get('rate') - r) > 0.01) prefs.set('rate', r);
+        };
+        video.addEventListener('ratechange', onRate);
+        return () => video.removeEventListener('ratechange', onRate);
+    }
+
+    // The one player's captions part on this page (OVPlayer.create in video-timeline.js): the shared ov-captions
+    // renderer on the player, attached once a track has real cues, and given the same renderer when another track
+    // loads. Empty, failed or not-yet-loaded tracks draw no layer and no CC button. Every captions/subtitles
+    // TextTrack counts, not only <track> elements: an in-band (HLS) or script-added track has no element but real cues.
+    function captionsPart(ctx) {
+        const video = ctx.media, wrap = ctx.box, offs = [];
+        const on = (t, type, f) => { t.addEventListener(type, f); offs.push(() => t.removeEventListener(type, f)); };
+        let captions = null, observer = null;
         let shownKey = '';
         const watched = new WeakSet();
         const refreshCaptions = () => {
@@ -96,9 +114,9 @@
                 if (!watched.has(track)) {
                     watched.add(track);
                     const node = nodes.find((n) => n.track === track);
-                    if (node) node.addEventListener('load', refreshCaptions);
+                    if (node) on(node, 'load', refreshCaptions);
                     // Cues added later (an in-band track fills as it plays).
-                    track.addEventListener('cuechange', refreshCaptions);
+                    on(track, 'cuechange', refreshCaptions);
                     // Setting mode hidden requests the cues without creating a
                     // second native caption layer over Shared's controls.
                     try { if (track.mode !== 'hidden') track.mode = 'hidden'; } catch { /* */ }
@@ -119,7 +137,7 @@
             shownKey = key;
             if (captions) captions.setTracks(tracks);
             else {
-                captions = window.OVCaptions.attach(wrap, { video, tracks });
+                captions = window.OVCaptions.attach(ctx.player || wrap, { video, tracks });
                 const lines = captions && captions.element.querySelector('.ovc-lines');
                 if (lines && typeof ResizeObserver === 'function') {
                     const measure = function () {
@@ -138,7 +156,7 @@
                         }
                         wrap.classList.toggle('ovv-captions-fill-picture', full);
                     };
-                    const observer = new ResizeObserver(function () {
+                    observer = new ResizeObserver(function () {
                         if (!wrap.isConnected) { observer.disconnect(); return; }
                         measure();
                     });
@@ -148,11 +166,17 @@
                 }
             }
         };
-        video.addEventListener('loadedmetadata', refreshCaptions);
-        try { if (video.textTracks) video.textTracks.addEventListener('addtrack', refreshCaptions); } catch { /* */ }
+        on(video, 'loadedmetadata', refreshCaptions);
+        try { if (video.textTracks) on(video.textTracks, 'addtrack', refreshCaptions); } catch { /* */ }
         refreshCaptions();
-
+        return { api: { get captions() { return captions; } }, destroy() {
+            offs.splice(0).forEach((off) => off());
+            if (observer) observer.disconnect();
+            if (captions) captions.destroy();
+        } };
     }
+    if (window.OVPlayer) window.OVPlayer.use('prefs', { files: ['player-prefs.js'], mount: speedPart });
+    if (window.OVPlayer) window.OVPlayer.use('captions', { files: ['player-prefs.js', 'ov-captions.js'], mount: captionsPart });
 
     function init() {
         document.querySelectorAll('video[data-ov-player]').forEach(mount);

@@ -34,7 +34,7 @@ const { boundaryOf, readFormData } = require('../http/form-upload');
 const { formatBytes } = require('../drive/rules');
 const { html, raw, esc, notice, time, shareButton, askAgent } = require('../render/html');
 const labelsUi = require('../render/labels-ui');
-const { ACCESS_COOKIE, REFRESH_COOKIE } = require('../auth/sso');
+const { hasSessionCookie } = require('../auth/sso');
 const { send, assetVersion, SITE_NAME, NAV_LINKS } = require('./layout');
 const store = require('./store');
 const { createPicsApi } = require('./api');
@@ -109,7 +109,6 @@ function createPicsRoutes(ctx) {
     const tagsOf = (row) => pics.tagsOf(row);
     const variants = createPicVariants({ media, maxBytes: Number(process.env.MEDIAHUB_PICS_VARIANT_CACHE_BYTES) || 64 * 1024 * 1024 });
 
-    const hasSessionCookie = (req) => Boolean(req.cookies && (req.cookies[ACCESS_COOKIE] || req.cookies[REFRESH_COOKIE]));
     const page = (req, res, o, status = 200) => send(res, status, {
         ...o, viewer: req.viewer, private: o.private !== false && hasSessionCookie(req), baseUrl: base, path: req.originalUrl,
     });
@@ -151,6 +150,7 @@ function createPicsRoutes(ctx) {
 
     // ── The shell's /shared copy and this site's stylesheet and script (public/) ──
     r.use('/shared', ovServe.handler());
+    { const { minifiedScripts, SCRIPT_PATH } = require('../http/scripts'); r.get(SCRIPT_PATH, minifiedScripts(PUBLIC_DIR, assetVersion)); }
     r.use(express.static(PUBLIC_DIR, {
         index: false, redirect: false,
         setHeaders(res, filePath) {
@@ -315,7 +315,10 @@ ${signedIn(req) ? html`<label>Who can open what you upload now <select name="aud
         { q: 'Can I get a different size or format?', a: `Yes. Every picture has links at ${variants.LADDER.join(', ')} pixels wide as WebP, AVIF, JPEG or PNG, made when first asked for.` },
         { q: 'What is not allowed?', a: 'Anything illegal, sexual content shared without consent, harassment, other people\'s private information, and spam. Every picture has a Report form, a child-safety report hides it at once, and copyright owners can use the DMCA page.' },
     ];
+    const faces = require('./faces').createFaces(ctx, { page, sameSite, signedIn, mustSignIn, budgeted, notFound });
+    r.use(faces.router);
     r.get('/', async (req, res) => {
+        res.set('Cache-Control', 'private, no-store');
         const discovery = await gallery.browse(s, req.query);
         const mine = signedIn(req) ? (await store.imagesOf(s, whoOf(req).requester, { limit: 12 })).rows : [];
         const canUpload = signedIn(req) || cfg.anonymous;
@@ -338,6 +341,7 @@ ${signedIn(req) ? html`<label>Who can open what you upload now <select name="aud
             discovery.rows = discovery.rows.map((row, i) => refs.has(row.id)
                 ? { ...snapshots[i], public_view_ref: refs.get(row.id) } : row);
         }
+        const newFaces = await faces.home(req);
         return page(req, res, {
             index: true,
             title: 'Share and embed pictures with a link',
@@ -359,6 +363,7 @@ ${signedIn(req) ? html`<label>Who can open what you upload now <select name="aud
                 visual: false,
             }))}
 ${canUpload ? uploadForm(req, { compact: true, defaultAudience: pictureDefault }) : html`<section class="ovp-drop ovp-drop--compact ovp-drop--signin"><div class="ovp-drop-inner"><p class="ovp-drop-title">Sign in to upload</p><p class="ovp-drop-hint">Your OpenVibe account keeps your pictures and albums together, so you can delete them whenever you like.</p><p>${signInLink('/')}</p></div></section>`}
+${newFaces}
 ${raw(gallery.render(pics, discovery))}
 ${signedIn(req) ? html`<section class="ovp-section" aria-labelledby="h-latest"><div class="ovp-section-head"><h2 id="h-latest">Your latest pictures</h2><a href="/mine">All of them</a></div>${grid(mine, 'Nothing yet: your uploads show up here.')}</section>` : ''}
 <p class="ovp-note">The hidden data is removed by us: your picture arrives with its GPS position, its camera and the time it was taken, and we take all of it out before anyone sees the picture. <a href="/exif">How that works</a>.</p>

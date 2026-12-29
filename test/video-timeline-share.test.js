@@ -50,8 +50,8 @@ function load(extra = {}) {
     const outsideUrl = new URL(api.shareMomentUrl(href, 12000, MAP));
     assert.strictEqual(outsideUrl.searchParams.get('t'), '12', 'outside map: plain elapsed seconds');
 
-    // The real mount (#743's Shared player bar around the video): ov-timeline receives a shareUrl that reads the
-    // page's map when Share is pressed.
+    // The real mount (#743's Shared player bar around the video, built by OVPlayer.create with Video's timeline part):
+    // ov-timeline receives a shareUrl that reads the page's map when Share is pressed.
     const node = (extra = {}) => ({ style: { setProperty() {}, removeProperty() {} }, classList: { add() {}, remove() {}, toggle() {} },
         dataset: {}, isConnected: true, setAttribute() {}, getAttribute: () => null, addEventListener() {}, append() {}, appendChild() {},
         prepend() {}, insertBefore() {}, replaceWith() {}, after() {}, focus() {}, querySelector: () => null, contains: () => true,
@@ -61,16 +61,24 @@ function load(extra = {}) {
         const scrub = node(), row = node();
         const player = node({ querySelector: (k) => (k === '.ov-player-bar > .ov-player-scrub' ? scrub : k === '.ov-player-bar > .ov-player-row' ? row : null) });
         row.closest = () => player;
-        const video = node({ duration: 10, readyState: 1, currentTime: 0, paused: true, closest: (k) => (k === '.ov-player' ? player : null) });
-        const wrap = node({ matches: () => true, hasAttribute: () => false, querySelector: (k) => (k === 'video[data-ov-player]' ? video : null) });
+        let wrap = null, bar = null;
+        const video = node({ duration: 10, readyState: 1, currentTime: 0, paused: true, closest: (k) => (k === '.ov-player' ? player : k === '.ovv-player-wrap' ? wrap : null) });
+        wrap = node({ matches: () => true, hasAttribute: () => false, closest: () => null, nextElementSibling: null,
+            querySelector: (k) => (k === 'video[data-ov-player]' ? video : k === '[data-ovv-timeline]' ? bar : null) });
         const parts = { '.ovtl-track': node(), '.ovtl-controls': node(), '.ovtl-behind': node() };
-        const bar = node({ closest: (k) => (k === '.ovv-player-wrap' ? wrap : null), querySelector: (k) => parts[k] || null });
+        bar = node({ closest: (k) => (k === '.ovv-player-wrap' ? wrap : null), querySelector: (k) => parts[k] || null });
+        const registered = new Map();
+        const OVPlayer = { use(name, part) { registered.set(name, part); return OVPlayer; }, create(box, o) {
+            const ctx = { box, media: video, data: o.data, player, preset: o.preset };
+            if (o.controls.timeline) registered.get('timeline').mount(ctx, { mode: 'vod' });
+            return { preset: o.preset, ready: Promise.resolve(), part: () => null };
+        } };
         load({
             document: { readyState: 'complete', activeElement: null, createElement: () => node(), getElementById: () => null,
-                querySelectorAll: (sel) => (sel === '[data-ovv-timeline]' ? [bar] : []), querySelector: mapQuery },
+                querySelectorAll: (sel) => (sel === '.ovv-player-wrap video[data-ov-player]' ? [video] : []), querySelector: mapQuery },
             location: { href: 'https://openvibe.video/v/5', search: '' },
             getComputedStyle: () => ({ height: '28px' }), setTimeout() {}, MutationObserver: class { observe() {} },
-            window: { addEventListener() {}, OpenVibePlayer: {}, OpenVibeTimeline: {
+            window: { addEventListener() {}, OpenVibePlayer: {}, OVPlayer, OpenVibeTimeline: {
                 create: (el, o) => { opts = o; return { position: () => 0, setPosition() {}, setTimeline() {}, bindVideo() {}, seek() {}, chapters: () => [], destroy() {} }; },
             } },
         });

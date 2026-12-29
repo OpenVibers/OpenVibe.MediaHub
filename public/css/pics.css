@@ -348,3 +348,32 @@ html[data-ov-motion=off] .ovp-gallery-card:hover .ovp-gc-pic img{transform: none
 
 /* Task 90 (12-16): at 320 px the album selector and Create button stack without overlap (#761). */
 @media (max-width: 400px) { .ovp-album-new { grid-template-columns: 1fr; } .ovp-album-new > label:not([for]), .ovp-album-new > button { grid-column: 1 / -1; width: 100%; } }
+
+/* Profile pictures use the same Media object and interaction reference as the feed. */
+.ovp-faces { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,220px),1fr)); gap:20px; }
+.ovp-face { min-width:0; border-radius:16px; overflow:hidden; background:var(--surface-2,var(--bg-card)); }
+.ovp-face img { display:block; width:100%; height:auto; aspect-ratio:1; object-fit:cover; }
+.ovp-face-name { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; padding:10px 12px; }
+.ovp-face-name a { overflow-wrap:anywhere; }
+.ovp-face [data-ov-view-count] { display:inline-flex; padding:0 12px 12px; }
+/* A face's page: on a phone one column (picture, actions, person, comments); from 900 px the picture stands left and
+   the rest beside it, so the person, the actions and the comment box are all above the fold at 1280×860. */
+.ovp-face-page { display:grid; grid-template-columns:minmax(0,1fr); gap:16px; margin:12px 0 32px; }
+.ovp-face-side { display:flex; flex-direction:column; gap:12px; min-width:0; }
+.ovp-face-actions { order:-1; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+.ovp-face-actions form,.ovp-face-name form { margin:0; }
+.ovp-face-actions .ovk-btn { width:100%; min-height:44px; }
+.ovp-face-name button { min-height:44px; }
+.ovp-face-who h1 { margin:0; font-size:1.6rem; overflow-wrap:anywhere; }
+.ovp-face-who p { margin:4px 0 0; }
+.ovp-face-links { display:flex; flex-wrap:wrap; gap:0 18px; }
+.ovp-face-links a { display:inline-flex; align-items:center; min-height:44px; }
+.ovp-face-views { margin:0; font-size:.85rem; color:var(--text-secondary); }
+.ovp-face-picture { margin:0; }
+.ovp-face-picture img { display:block; width:100%; height:auto; aspect-ratio:1; object-fit:cover; border-radius:16px; }
+@media (min-width: 900px) {
+  .ovp-face-page { grid-template-columns:minmax(0,min(540px,46%)) minmax(0,1fr); gap:28px; align-items:start; }
+  .ovp-face-picture { position:sticky; top:16px; }
+  .ovp-face-actions { order:0; display:flex; flex-wrap:wrap; }
+  .ovp-face-actions .ovk-btn { width:auto; }
+}

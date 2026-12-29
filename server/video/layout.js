@@ -61,11 +61,19 @@ function miniAcrossAttr(hosts) {
     return list.length ? ` data-across="${list.join(' ')}"` : '';
 }
 
+// A verified Network access token is a JWT: base64url parts and dots, nothing that could end the init script.
+const JWT_SHAPE = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
+
 function renderPage(o) {
     // The front page's title says what the site is (search results show it; at most 60 characters).
     const title = o.title || (o.path === '/' ? `${SITE_NAME}: upload, record and watch, with AI captions` : SITE_NAME);
     const viewer = o.viewer || { kind: 'anonymous' };
     const signedIn = viewer.kind === 'user';
+    // send() says whether this response may hold the viewer's token (no store keeps it). Anything else prints the guest
+    // bar and lets navbar.js read the session (/auth/me, /auth/navbar-token) as before.
+    const preset = signedIn && o.sessionInPage === true && typeof viewer.token === 'string' && JWT_SHAPE.test(viewer.token);
+    // The no-JavaScript bar names the person only in a response no shared cache may keep (send: private or no-store).
+    const named = signedIn && (o.sessionInPage === true || o.personalInPage === true);
     const pathNow = o.path || '/';
     // A watch page's address is /watch?v=<watch id>, so its canonical cannot drop the query (the default below does).
     const canonical = o.canonical || `${String(o.baseUrl).replace(/\/+$/, '')}${pathNow.split('?')[0]}`;
@@ -90,6 +98,14 @@ function renderPage(o) {
     // A "busy, try again" page (pages.js busyPage) reloads itself after Live's Retry-After; it works without JavaScript.
     const refresh = o.refresh && Number.isSafeInteger(o.refresh.seconds) && /^\/(?!\/)/.test(String(o.refresh.url || ''))
         ? `<meta http-equiv="refresh" content="${o.refresh.seconds};url=${esc(o.refresh.url)}">\n` : '';
+    // A page with a card that has a moving preview (pages.js previewAttrs) loads the one shared preview, after this
+    // site's video-cards.js, which names the vendored hls.js for live cards and counts preview views.
+    const mainHtml = render(o.body);
+    // The home too: a filter brings its cards in later.
+    const previews = /\sdata-ov-preview(-hls)?="|\sdata-ovv-home[\s>]/.test(mainHtml)
+        ? `<link rel="stylesheet" href="${ovServe.url('ov-card-preview.css')}">
+<script src="${asset('js/video-cards.js')}" data-hls-src="${asset('vendor/hls.light.min.js')}" defer></script>
+<script src="${ovServe.url('ov-card-preview.js')}" defer></script>\n` : '';
     const head = `${refresh}<meta name="referrer" content="strict-origin-when-cross-origin">
 ${appIcon.headTags({ site: 'media-hub' })}
 ${feedLinks}
@@ -97,9 +113,9 @@ ${feedLinks}
 <link rel="stylesheet" href="${asset('css/video.css')}">
 ${(o.styles || []).map((name) => `<link rel="stylesheet" href="${ovServe.url(name)}">`).join('\n')}
 ${(o.sharedScripts || []).map((name) => `<script src="${ovServe.url(name)}" defer></script>`).join('\n')}
-${(o.localStyles || []).map((rel) => `<link rel="stylesheet" href="${asset(rel)}">\n`).join('')}<script src="${ovServe.url('mini.js')}"${miniAcrossAttr(o.miniAcross)} defer></script>
+${(o.localStyles || []).map((rel) => `<link rel="stylesheet" href="${asset(rel)}">\n`).join('')}${previews}<script src="${ovServe.url('mini.js')}"${miniAcrossAttr(o.miniAcross)} defer></script>
 ${o.player ? `<link rel="stylesheet" href="${ovServe.url('player.css')}">\n<script src="${ovServe.url('player.js')}" defer></script>\n` : ''}${o.path === '/record' ? `<script src="${CAM_KIT_URL}" integrity="${CAM_KIT_SRI}" crossorigin="anonymous" defer></script>\n` : ''}${(o.scripts || []).map((rel) => `<script src="${asset(rel)}" defer></script>`).join('\n')}`;
-    const account = signedIn
+    const account = named
         ? html`Signed in as <strong${markAttr({ subject: viewer.subject, username: viewer.username })}>${viewer.displayName || viewer.username || 'you'}</strong> · <a href="/auth/logout?next=${encodeURIComponent(pathNow)}">Sign out</a>`
         : html`<a href="/auth/login?next=${encodeURIComponent(pathNow)}">Sign in with OpenVibe</a>`;
     const body = `<a class="skip" href="#main">Skip to content</a>
@@ -107,10 +123,11 @@ ${o.player ? `<link rel="stylesheet" href="${ovServe.url('player.css')}">\n<scri
 <noscript><div class="account-bar" role="navigation" aria-label="Account">${render(account)}</div></noscript>
 <main id="main" class="page ovv-page">
 ${render(crumbs)}
-${render(o.body)}
+${mainHtml}
 </main>`;
     return shell.page({
         name: SITE_NAME,
+        firstPaint: true,
         lang: 'en',
         title,
         titleSuffix: o.title ? ` · ${SITE_NAME}` : '',
@@ -131,6 +148,19 @@ ${render(o.body)}
         navLinks: NAV_LINKS,
         navbar: {
             service: 'media-hub',
+            // The response knows this person already; reserve the avatar slot before navbar.js starts. A preset user
+            // makes navbar.js skip its /auth/me + tokenUrl read, the only other way it gets a token, and without one it
+            // mounts no presence dot, Dock or bell: the preset carries the token, so it goes only into a no-store page.
+            user: preset ? {
+                subject_id: viewer.subject,
+                username: viewer.username,
+                display_name: viewer.displayName,
+                role: viewer.role,
+                avatar_url: viewer.avatarUrl || null,
+                // The initials' colour when the avatar image fails (navbar.js), as /auth/me hands it over.
+                profile_color: viewer.profileColor || null,
+            } : null,
+            ...(preset ? { token: viewer.token } : {}),
             apiBase: NETWORK_URL,
             // openvibe-shared 4.184.0 puts these links in the first HTML (frame.serverNav) from this list; a
             // noscript-only link is now a hidden one, so the no-JavaScript bar keeps it and the scripted bar does not.
@@ -172,6 +202,10 @@ const GUEST_HTML = 'public, max-age=0, must-revalidate';
 /** Send a video page. Signed-out pages are public but always revalidated; a session cookie makes a page private, no-store. */
 function send(res, status, o) {
     if (!res.get('Cache-Control')) res.set('Cache-Control', o.cache || (o.private ? cache.htmlHeaders({ private: true }) : GUEST_HTML));
+    // The signed-in first paint prints the viewer's token for navbar.js; only a response no cache may keep holds it.
+    const sessionInPage = /(?:^|,)\s*no-store\s*(?:,|$)/i.test(String(res.get('Cache-Control') || ''));
+    // A private response may name the viewer in the no-JavaScript bar; a public one (a Bearer read) prints Sign in.
+    const personalInPage = sessionInPage || /(?:^|,)\s*private\s*(?:,|$)/i.test(String(res.get('Cache-Control') || ''));
     res.set('Vary', 'Host');
     // The same no as the robots meta, in the header (after the route's own X-Robots-Tag, which stays).
     if (o.train !== undefined && o.train !== true) agentLayer.noTraining(res);
@@ -181,7 +215,7 @@ function send(res, status, o) {
         const canonical = o.canonical || `${String(o.baseUrl || '').replace(/\/+$/, '')}${String(o.path || '/').split('?')[0]}`;
         res.set('Link', seo.linkHeaderTags(canonical, '/llms.txt').header);
     }
-    res.status(status).type('html').send(renderPage(o));
+    res.status(status).type('html').send(renderPage({ ...o, sessionInPage, personalInPage }));
 }
 
 module.exports = { renderPage, send, asset, assetVersion, SITE_NAME, TAGLINE, raw, html, hasTwin };

@@ -84,6 +84,7 @@ function transcriptLines(segments) {
 }
 const RELATED_STOP = new Set(['this', 'that', 'with', 'from', 'your', 'have', 'what', 'when', 'into', 'about', 'video', 'videos', 'just', 'like', 'more', 'some']);
 const { UploadError, VISIBILITY, audienceOf } = require('./uploads');
+const { isId } = require('./live-client');
 const { ShareError } = require('openvibe-sdk/share');
 const { createCommentsClient, CommentError } = require('./comments-client');
 const { renderThread } = require('openvibe-shared/thread');
@@ -246,7 +247,7 @@ function createUploadApi({ ctx, config }) {
 
 /** The pages; `h` carries the video site's helpers (page, notFound, signedIn, ownerOf, mustSignIn, sameSite, isStaff, cards). */
 function mountUploadPages(r, h) {
-    const { ctx, page, notFound, signedIn, ownerOf, mustSignIn, sameSite, isStaff, visibilityOptions, visibilityLabel, durationLabel, dateLabel, httpsUrl, fileOf, hlsAttrs, grid, card, renderCaptionsVtt, renderChaptersVtt, vttTime, sendVtt, notFoundVtt, playlistForm, upNext, whatItIs, shareButton, renderVod, renderClip, parseClock,
+    const { ctx, live, page, notFound, signedIn, ownerOf, mustSignIn, sameSite, isStaff, visibilityOptions, visibilityLabel, durationLabel, dateLabel, httpsUrl, fileOf, hlsAttrs, grid, card, renderCaptionsVtt, renderChaptersVtt, vttTime, sendVtt, notFoundVtt, playlistForm, upNext, whatItIs, shareButton, renderVod, renderClip, parseClock,
         titleLine, watchFacts, watchAbout, watchMore, visibilityChoices, visibilityBadge, editButton, partyLink, likeButton, likesOf, videoLd, parseChaptersText, fmtChapterTime } = h;
     const up = ctx.videoUploads;
     /** The creator-saved chapters of an upload, re-checked against its current duration, or null. */
@@ -531,16 +532,33 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
      * Live recording or clip renders as it did on /v/:id or /c/:id. A local row answers even when Media is unreachable.
      */
     r.get('/watch', async (req, res) => {
+        const value = req.query.v;
+        if (value === undefined || value === '') return res.redirect(301, '/');
+        if (typeof value !== 'string') return notFound(req, res);
         // An old link with a second "?" (v=ID?t=20, Search Console 12-09: those answered 404) moves to its right form.
-        const merged = /^([A-Za-z0-9_-]{11})\?([^#]*)$/.exec(String(req.query.v || ''));
+        const merged = /^([A-Za-z0-9_-]{11})\?([^#]*)$/.exec(value);
         if (merged) {
             const q = new URL(req.originalUrl, 'http://x').searchParams;
             q.set('v', merged[1]);
             for (const [k, val] of new URLSearchParams(merged[2])) if (!q.has(k)) q.set(k, val);
             return res.redirect(301, `/watch?${q.toString()}`);
         }
-        const watchId = String(req.query.v || '');
-        if (!/^[A-Za-z0-9_-]{11}$/.test(watchId)) return notFound(req, res);
+        const watchId = value;
+        const opaque = /^[A-Za-z0-9_-]{11}$/.test(watchId);
+        // The established 11-character watch-id namespace wins even for all-digit IDs:
+        // an unresolved opaque ID must never turn into another numbered recording.
+        if (!opaque && isId(watchId)) {
+            // A legacy number is an address only for the same, currently public
+            // recording. The owner view and a cached or unproved answer cannot establish that.
+            const data = await live.currentVod(watchId).catch(() => null);
+            const vod = data && data.vod;
+            const same = vod && (typeof vod.id === 'number' || typeof vod.id === 'string') && isId(vod.id) && String(vod.id) === watchId;
+            if (!same || vod.visibility !== 'public' || data._freshProof !== true) return notFound(req, res);
+            res.set('Cache-Control', cache.htmlHeaders({ private: true }));
+            const tail = queryTail(req.query);
+            return res.redirect(301, `/v/${watchId}${tail ? '?' + tail.slice(1) : ''}`);
+        }
+        if (!opaque) return notFound(req, res);
         let row = await up.byWatchId(watchId);
         let ref = row ? { kind: 'vod', id: Number(row.media_vod_id) } : null;
         if (!ref) {
