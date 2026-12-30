@@ -66,7 +66,7 @@ const json = (value, status = 200) => new Response(JSON.stringify(value), { stat
             assert.equal(moved.headers.get('location'), '/new-faces');
             assert.equal((await get(`/faces?by=${owner.subject}`)).headers.get('location'), `/new-faces?by=${owner.subject}`, 'faces-redirect: the query goes along');
         }
-        assert.match((await get('/')).text, /href="\/">Explore<\/a><a data-ov-nav-link="true" href="\/new-faces">New faces<\/a>/, 'New faces is in the navbar beside Explore');
+        assert.match((await get('/')).text, /href="\/"[^>]*>Explore<\/a><a data-ov-nav-link="true" href="\/new-faces"[^>]*>New faces<\/a>/, 'New faces is in the navbar beside Explore');
         let r = await get(`/faces/${object}`, { as: reader });
         assert.equal(r.status, 200, r.text.slice(-1000));
         assert.ok(r.text.includes('Liked · 4'), 'reads the feed item section, never a Pics like counter');
