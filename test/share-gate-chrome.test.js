@@ -5,7 +5,6 @@
  * access, and the page has no console error and no CSP refusal. Skipped without Chrome.
  */
 const assert = require('assert');
-const fs = require('fs');
 const sharp = require('sharp');
 const http = require('http');
 const { boot, check, done } = require('./helpers/boot');
@@ -24,13 +23,10 @@ function sharedFile(url) {
     });
 }
 
-let playwright = null;
-try { playwright = require('playwright'); } catch {
-    try { playwright = require(process.env.PLAYWRIGHT_MODULE || '/home/workstation/openvibe/work/OpenVibe.Games/node_modules/playwright'); } catch { playwright = null; }
-}
-const CHROME = process.env.CHROME_BIN || '/usr/bin/google-chrome';
-if (process.env.OV_SKIP_BROWSER === '1' || !playwright || !fs.existsSync(CHROME)) {
-    console.log('share-gate-chrome: skipped (no Chrome; set CHROME_BIN)');
+const { skipReason, start, tab } = require('./helpers/chrome');
+const skip = skipReason('share-gate-chrome');
+if (skip) {
+    process.stdout.write(`share-gate-chrome: skipped (${skip})\n`);
     process.exit(0);
 }
 const REFUSED = /Content Security Policy|Refused to (?:load|execute|apply)|Uncaught SyntaxError/i;
@@ -53,54 +49,39 @@ const REFUSED = /Content Security Policy|Refused to (?:load|execute|apply)|Uncau
 
     let browser;
     const errors = [];
-    const watch = (p) => {
-        p.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
-        p.on('pageerror', (e) => errors.push(String(e)));
-    };
+    // The page's /shared assets come from the app itself, asked for with the pics Host.
+    const shared = { url: '*/shared/*', respond: async (req) => {
+        const res = await sharedFile(req.url);
+        const headers = { ...res.headers };
+        delete headers['content-encoding']; delete headers['content-length']; delete headers['transfer-encoding'];
+        return { status: res.status, headers, body: res.body };
+    } };
     const settled = async (p) => {
-        await p.waitForSelector('#share-gate .ov-share-gate', { timeout: 8000 });
+        await p.waitFor(() => !!document.querySelector('#share-gate .ov-share-gate'), undefined, { timeout: 8000 });
         return await p.$eval('#share-gate', (el) => el.textContent.replace(/\s+/g, ' ').trim());
     };
 
     try {
         await check('headless Chrome: the gate draws itself, signed out, with Sign in', async () => {
-            browser = await playwright.chromium.launch({
-                executablePath: CHROME, headless: true,
-                args: ['--no-sandbox', '--disable-dev-shm-usage', '--host-resolver-rules=MAP pics.test 127.0.0.1'],
-            });
-            const ctx = await browser.newContext();
-            const p = await ctx.newPage();
-            await p.route('**/shared/**', async (r) => {
-                const res = await sharedFile(r.request().url());
-                const headers = { ...res.headers };
-                delete headers['content-encoding']; delete headers['content-length']; delete headers['transfer-encoding'];
-                await r.fulfill({ status: res.status, headers, body: res.body });
-            });
-            watch(p);
-            const res = await p.goto(url, { waitUntil: 'load', timeout: 15000 });
-            const text = await settled(p);
-            assert.ok(/Sign in/.test(text), `signed out the gate offers Sign in, got: ${text}`);
-            const href = await p.$eval('#share-gate .ov-share-gate a', (a) => a.getAttribute('href'));
-            assert.match(href, /^\/auth\/login\?next=/);
-            await ctx.close();
+            browser = await start({ args: ['--host-resolver-rules=MAP pics.test 127.0.0.1'] });
+            const p = await tab(browser, { routes: [shared] });
+            try {
+                await p.goto(url, { timeout: 15000 });
+                const text = await settled(p);
+                assert.ok(/Sign in/.test(text), `signed out the gate offers Sign in, got: ${text}`);
+                const href = await p.$eval('#share-gate .ov-share-gate a', (a) => a.getAttribute('href'));
+                assert.match(href, /^\/auth\/login\?next=/);
+            } finally { errors.push(...p.errors()); await p.close(); }
         });
 
         await check('headless Chrome: a stranger is offered Ask for access', async () => {
-            const ctx = await browser.newContext();
-            await ctx.addCookies([{ name: cookieName, value: cookieRest.join('='), url: origin }]);
-            const p = await ctx.newPage();
-            await p.route('**/shared/**', async (r) => {
-                const res = await sharedFile(r.request().url());
-                const headers = { ...res.headers };
-                delete headers['content-encoding']; delete headers['content-length']; delete headers['transfer-encoding'];
-                await r.fulfill({ status: res.status, headers, body: res.body });
-            });
-            watch(p);
-            await p.goto(url, { waitUntil: 'load', timeout: 15000 });
-            const text = await settled(p);
-            assert.ok(/Ask for access/.test(text), `a stranger is offered Ask for access, got: ${text}`);
-            assert.ok(/@sam/.test(text), 'the gate names the account it is signed in as');
-            await ctx.close();
+            const p = await tab(browser, { routes: [shared], cookies: [{ name: cookieName, value: cookieRest.join('='), url: origin }] });
+            try {
+                await p.goto(url, { timeout: 15000 });
+                const text = await settled(p);
+                assert.ok(/Ask for access/.test(text), `a stranger is offered Ask for access, got: ${text}`);
+                assert.ok(/@sam/.test(text), 'the gate names the account it is signed in as');
+            } finally { errors.push(...p.errors()); await p.close(); }
         });
 
         await check('headless Chrome: no console error and no CSP refusal', async () => {

@@ -42,6 +42,13 @@ jobs:
       - run: OV_REQUIRE_BROWSER=1 node test/video-upload-targets-chrome.test.js
       - run: OV_REQUIRE_BROWSER=1 node test/video-download-sheet-chrome.test.js
       - run: OV_REQUIRE_BROWSER=1 node test/first-paint-icon-size-chrome.test.js
+      # Moved off a developer-folder Playwright onto openvibe-shared/browser-harness (12-30): they ran nowhere else before.
+      - run: OV_REQUIRE_BROWSER=1 node test/browser-harness-portability-chrome.test.js
+      - run: OV_REQUIRE_BROWSER=1 node test/share-gate-chrome.test.js
+      - run: OV_REQUIRE_BROWSER=1 node test/video-chapters-chrome.test.js
+      - run: OV_REQUIRE_BROWSER=1 node test/video-prefs-chrome.test.js
+      - run: OV_REQUIRE_BROWSER=1 node test/pics-browser.test.js
+      - run: OV_REQUIRE_BROWSER=1 node test/profile-pictures-share-feed-interactions.test.js
   # Secret scan (gitleaks) and dependency audit, shared by every OpenVibers repo (Track Q).
   security:
     uses: OpenVibers/OpenVibe.Shared/.github/workflows/security.yml@0584043496d2b737dc667380b1bf2f700aaafcda

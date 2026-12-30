@@ -155,6 +155,10 @@ upload/share/download/range, sync keys, agent grants, drops, video upload/record
 pics upload/gallery/album/labels/policy/sharing/rotate, radio, sharing, account data, host routing, no Font Awesome,
 no-looks, empty states, phone/contrast, secret-leak/redirect and size budgets. Run the narrowest file first, then the
 suite; `npm run test:pg` for the PostgreSQL path. Always `node --check` changed files.
+Browser checks drive the system Chrome through `openvibe-shared/browser-harness`
+([test/helpers/chrome.js](test/helpers/chrome.js): real mouse, touch and key input, polls instead of sleeps); they skip
+with a line without Chrome, `OV_REQUIRE_BROWSER=1` makes that a failure, and nothing is loaded from a home folder
+([test/no-developer-home-paths.test.js](test/no-developer-home-paths.test.js)).
 
 ## Documentation
 

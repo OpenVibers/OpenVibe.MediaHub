@@ -15,11 +15,19 @@ process.env.MEDIAHUB_API_RATE_LIMIT_PER_MIN = process.env.MEDIAHUB_API_RATE_LIMI
 const http = require('http');
 const { startNetwork } = require('./mocks');
 const { startMedia } = require('./media');
+const { skipsIn } = require('openvibe-shared/test-runner');
 
+// A `<label>: skipped (<why>)` line still reaches stdout: swallowed here, the runner never sees it and counts the
+// skipped file as passed (and OV_REQUIRE_CHROME=1 cannot fail a skipped *-chrome test).
 const captured = [];
 for (const m of ['log', 'info', 'warn', 'error']) {
     const orig = console[m].bind(console);
-    console[m] = (...a) => { captured.push(a.map(String).join(' ')); if (process.env.VERBOSE) orig(...a); };
+    console[m] = (...a) => {
+        const line = a.map(String).join(' ');
+        captured.push(line);
+        if (process.env.VERBOSE) orig(...a);
+        else for (const skip of skipsIn(line)) process.stdout.write(skip + '\n');
+    };
 }
 
 async function boot(opts = {}) {
