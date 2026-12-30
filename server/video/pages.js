@@ -39,7 +39,7 @@ const { asyncRouter } = require('../http/router');
 const { sameOrigin } = require('../http/principal');
 const { html, raw, notice, askAgent } = require('../render/html');
 const { iconUnder } = require('./thumb-fallback');
-const { markAttr, SUBJECT_RE } = require('../render/name-mark');
+const { markAttr, handleSpelling, SUBJECT_RE } = require('../render/name-mark');
 const { draftScope, draftSavedPath } = require('./manage-draft');
 const { createProfilePin, addressesOf, pinButton } = require('./profile-pin');
 
@@ -828,7 +828,7 @@ function previewAttrs({ preview, previewWebm, live = false, labels = [] }) {
 }
 
 function card(o) {
-    const channel = o.channel ? html`<a href="${o.channelHref}"${markAttr({ username: o.channel })}>@${o.channel}</a>` : null;
+    const channel = o.channel ? html`<a href="${o.channelHref}"${markAttr({ username: o.channel })}>@${handleSpelling(o.channel, o.display_name)}</a>` : null;
     const icon = o.live ? 'live' : (o.kind === 'clip' ? 'scissors' : 'video');
     const labels = o.labels || [];
     const viewRef = o.viewRef ? html` data-ov-view="${o.viewRef}"` : '';
@@ -857,6 +857,7 @@ function feedCard(item, { views = false } = {}) {
         preview: item.preview_url, previewWebm: item.preview_webm_url,
         title: item.title || (item.kind === 'clip' ? 'Clip' : 'Stream recording'),
         channel: item.channel && item.channel.username ? item.channel.username : null,
+        display_name: item.channel && item.channel.display_name,
         channelHref: item.channel && item.channel.username ? `/@${item.channel.username}` : null,
         duration: item.duration_seconds != null ? durationLabel(item.duration_seconds) : null,
         views: views ? item.views : null,
@@ -937,7 +938,7 @@ function createVideoRoutes(ctx) {
         if (hit) return hit;
         let r = { status: 'error' };
         try { if (ctx.identity && ctx.identity.lookup) r = await ctx.identity.lookup(username); } catch { /* a failed read isn't a refusal */ }
-        const entry = { at: Date.now(), ttl: r.status === 'found' ? 600_000 : 60_000, subject: r.status === 'found' ? r.id : null, unknown: r.status === 'unknown' };
+        const entry = { at: Date.now(), ttl: r.status === 'found' ? 600_000 : 60_000, subject: r.status === 'found' ? r.id : null, display_name: r.status === 'found' ? r.display_name : null, unknown: r.status === 'unknown' };
         // Do not replace or extend a good public lookup with a transient failure. Re-read the
         // cache after the await: a parallel lookup may have populated it. This is not the fresh
         // subject used to decide self-Follow for a signed-in visitor.
@@ -1292,7 +1293,7 @@ function createVideoRoutes(ctx) {
         const own = isOwnChannel(req, username, subject);
         const channel = `${livePublic}/@${username}`;
         const count = Number(followers);
-        return html`<div class="ovv-byline"><a class="ovv-avatar" href="${channel}" aria-hidden="true" tabindex="-1">${String(name || username).slice(0, 1).toUpperCase()}${live.isUsername(String(username)) ? html`<img src="${config.networkUrl}/avatar/${username}" alt="" loading="lazy">` : ''}</a><div class="ovv-byline-text"><span class="ovv-channel-identity" title="@${username}"><a class="ovv-channel-name" href="${channel}"${markAttr({ username, subject })}>@${username}</a></span>${Number.isSafeInteger(count) && count >= 0 ? html`<span class="ovv-meta">${count.toLocaleString('en-US')} ${count === 1 ? 'follower' : 'followers'}</span>` : ''}</div>${own ? '' : html`<a class="ovv-btn ovv-follow" href="${channel}" data-ovv-follow="${username}" title="Follow ${name || username}"><i class="ovg-fill" data-ov-icon="plus" aria-hidden="true"></i> <span class="ovv-follow-w">Follow</span></a>`}</div>`;
+        return html`<div class="ovv-byline"><a class="ovv-avatar" href="${channel}" aria-hidden="true" tabindex="-1">${String(name || username).slice(0, 1).toUpperCase()}${live.isUsername(String(username)) ? html`<img src="${config.networkUrl}/avatar/${username}" alt="" loading="lazy">` : ''}</a><div class="ovv-byline-text"><span class="ovv-channel-identity" title="@${username}"><a class="ovv-channel-name" href="${channel}"${markAttr({ username, subject })}>@${handleSpelling(username, name)}</a></span>${Number.isSafeInteger(count) && count >= 0 ? html`<span class="ovv-meta">${count.toLocaleString('en-US')} ${count === 1 ? 'follower' : 'followers'}</span>` : ''}</div>${own ? '' : html`<a class="ovv-btn ovv-follow" href="${channel}" data-ovv-follow="${username}" title="Follow ${name || username}"><i class="ovg-fill" data-ov-icon="plus" aria-hidden="true"></i> <span class="ovv-follow-w">Follow</span></a>`}</div>`;
     };
     // More: what the row has no room for (11-17, Maticus: "some weird horizontal scroll bar with a bunch of shit in it";
     // eight buttons scrolled sideways, cut off even at 1280 px). Download is a row of its own here on a phone, where the
@@ -1877,7 +1878,8 @@ ${kind === 'vod' && showChapters ? html`<form class="ovv-owner-form" method="pos
             href: watchHref(kind, itemId, info.watch_id),
             title: info.title || (kind === 'clip' ? 'Clip' : 'Stream recording'),
             thumb: httpsUrl(info.thumbnail_url),
-            channel: info.username || info.display_name || null,
+            channel: info.username || null,
+            display_name: info.display_name || info.username || null,
             duration: info.duration_seconds != null ? info.duration_seconds : info.duration,
             icon: kind === 'clip' ? 'scissors' : 'video',
             preview: previewAttrs({ preview: info.preview_url, previewWebm: info.preview_webm_url, labels: labelsUi.inForce(info) }),
@@ -2021,7 +2023,7 @@ ${kind === 'vod' && showChapters ? html`<form class="ovv-owner-form" method="pos
                     thumb: LIVE_THUMB.test(String(s.thumbnail_url || '')) ? httpsUrl(`${livePublic}${s.thumbnail_url}`) : `https://openvibe.media/live/@${s.username}/frame.jpg?w=640`,
                     preview: s.preview_url,
                     title: s.title || `${s.display_name || s.username} is live`,
-                    channel: s.username, channelHref: `${livePublic}/@${s.username}`,
+                    channel: s.username, display_name: s.display_name, channelHref: `${livePublic}/@${s.username}`,
                     extra: [cat ? cat.label : null, watching > 0 ? `${watching.toLocaleString('en-US')} watching` : null].filter(Boolean).join(' · ') || null,
                     date: started && !Number.isNaN(started.getTime()) ? `started ${relativeDate(started.toISOString())}` : null,
                     iso: started && !Number.isNaN(started.getTime()) ? started.toISOString() : null,
@@ -2103,7 +2105,7 @@ ${kind === 'vod' && showChapters ? html`<form class="ovv-owner-form" method="pos
             if (!it) {
                 const d = await settle(live.vod(String(x.id)));
                 const v = d && d.vod;
-                if (v && v.visibility === 'public') it = { id: x.id, kind: 'vod', title: v.title, thumbnail_url: v.thumbnail_url, preview_url: v.preview_url, preview_webm_url: v.preview_webm_url, duration_seconds: v.duration_seconds, created_at: v.created_at, channel: { username: v.username } };
+                if (v && v.visibility === 'public') it = { id: x.id, kind: 'vod', title: v.title, thumbnail_url: v.thumbnail_url, preview_url: v.preview_url, preview_webm_url: v.preview_webm_url, duration_seconds: v.duration_seconds, created_at: v.created_at, channel: { username: v.username, display_name: v.display_name } };
             }
             return it || { id: x.id, kind: 'vod', title: x.title, thumbnail_url: null, duration_seconds: x.duration_seconds, created_at: x.published_at, channel: { username: x.channel } };
         }));
@@ -3373,6 +3375,11 @@ ${more || ''}
 
         const identity = await channelIdentity;
         const subject = identity?.subject;
+        // The first spelling that is this handle in other capitals; Live's free-text display names never stand in.
+        const displayName = handleSpelling(username, [identity?.display_name,
+            ...vods.filter(v => sameName(v.username, username)).map(v => v.display_name),
+            ...clips.filter(c => sameName(c.source_streamer_username, username)).map(c => c.source_streamer_display_name)]
+            .find(d => d && handleSpelling(username, d) === d));
         const playlistOwner = subject || identity?.cachedPublicSubject;
         let lists = [];
         if (pageNum === 1 && playlistOwner) {
@@ -3404,17 +3411,17 @@ ${more || ''}
             people: ctx.aiTraining && ctx.aiTraining.enabled
                 ? [identity ? identity.subject || identity.cachedPublicSubject || null : keptSubjectOf(username)] : undefined,
             index: true,
-            title: `@${username}`,
+            title: `@${displayName}`,
             styles: ['kit.css'],
-            description: `Videos, recordings and clips from @${username} on OpenVibe.Video.`,
-            crumbs: [{ label: 'Home', href: '/' }, { label: `@${username}` }],
+            description: `Videos, recordings and clips from @${displayName} on OpenVibe.Video.`,
+            crumbs: [{ label: 'Home', href: '/' }, { label: `@${displayName}` }],
             // The page says whose it is, where it sits and what it lists (the owner, 12-27: pages say what they belong to).
             jsonLd: [
-                { '@context': 'https://schema.org', '@type': 'ProfilePage', name: `@${username}`, url: `${base}/@${username}`,
-                    mainEntity: { '@type': 'Person', name: `@${username}`, url: `${livePublic}/@${username}` } },
-                ...(listed.length ? [seo.jsonLd.itemList(`@${username}`, listed, { url: `${base}/@${username}` })] : []),
+                { '@context': 'https://schema.org', '@type': 'ProfilePage', name: `@${displayName}`, url: `${base}/@${username}`,
+                    mainEntity: { '@type': 'Person', name: `@${displayName}`, url: `${livePublic}/@${username}` } },
+                ...(listed.length ? [seo.jsonLd.itemList(`@${displayName}`, listed, { url: `${base}/@${username}` })] : []),
             ],
-            body: html`${req.query.deleted === '1' ? notice('Deleted on OpenVibe.Live.', 'ok') : ''}<header class="ovv-channel-head"><span class="ovv-avatar ovv-avatar--big" aria-hidden="true">${username.slice(0, 1).toUpperCase()}<img src="${config.networkUrl}/avatar/${username}" alt="" loading="lazy"></span><div><h1><span class="ovv-channel-identity" title="@${username}"><span class="ovv-channel-name"${markAttr({ username, subject })}>@${username}</span></span></h1><p class="ovv-meta">Recordings and clips from this channel's streams on OpenVibe.Live.<span data-ovv-followers="${username}" hidden></span></p><div class="ovv-channel-acts">${isOwnChannel(req, username, subject) ? '' : html`<a class="ovv-btn ovv-follow" href="${livePublic}/@${username}" data-ovv-follow="${username}" title="Follow @${username}"><i class="ovg-fill" data-ov-icon="plus" aria-hidden="true"></i> <span class="ovv-follow-w">Follow</span></a>`}${raw(shareButton({ url: `${base}/@${username}`, title: `@${username}`, text: `Videos, recordings and clips from @${username} on OpenVibe.Video.`, image: `${config.networkUrl}/avatar/${username}` }))}</div></div><a class="ovv-btn" href="${livePublic}/@${username}"><i class="ovg-fill" data-ov-icon="live" aria-hidden="true"></i> Channel on OpenVibe.Live</a></header>
+            body: html`${req.query.deleted === '1' ? notice('Deleted on OpenVibe.Live.', 'ok') : ''}<header class="ovv-channel-head"><span class="ovv-avatar ovv-avatar--big" aria-hidden="true">${username.slice(0, 1).toUpperCase()}<img src="${config.networkUrl}/avatar/${username}" alt="" loading="lazy"></span><div><h1><span class="ovv-channel-identity" title="@${username}"><span class="ovv-channel-name"${markAttr({ username, subject })}>@${displayName}</span></span></h1><p class="ovv-meta">Recordings and clips from this channel's streams on OpenVibe.Live.<span data-ovv-followers="${username}" hidden></span></p><div class="ovv-channel-acts">${isOwnChannel(req, username, subject) ? '' : html`<a class="ovv-btn ovv-follow" href="${livePublic}/@${username}" data-ovv-follow="${username}" title="Follow @${displayName}"><i class="ovg-fill" data-ov-icon="plus" aria-hidden="true"></i> <span class="ovv-follow-w">Follow</span></a>`}${raw(shareButton({ url: `${base}/@${username}`, title: `@${displayName}`, text: `Videos, recordings and clips from @${displayName} on OpenVibe.Video.`, image: `${config.networkUrl}/avatar/${username}` }))}</div></div><a class="ovv-btn" href="${livePublic}/@${username}"><i class="ovg-fill" data-ov-icon="live" aria-hidden="true"></i> Channel on OpenVibe.Live</a></header>
 ${uploaded.length ? html`<section class="ovv-section" aria-labelledby="h-uploads"><h2 id="h-uploads">Videos</h2>${grid(uploaded.map(uploadCard))}</section>` : ''}
 <section class="ovv-section" aria-labelledby="h-vods"><h2 id="h-vods">Recordings</h2>${grid(vods.map(vodCard), { title: 'No recordings yet', text: 'Recordings of this channel’s streams appear here.' })}${prevLink || nextLink ? html`<nav class="ovv-pagination" aria-label="Pages">${prevLink ? html`<a href="${prevLink}"><i data-ov-icon="arrow-left" aria-hidden="true"></i> Newer</a>` : ''}${nextLink ? html`<a href="${nextLink}">Older <i data-ov-icon="arrow-right" aria-hidden="true"></i></a>` : ''}</nav>` : ''}</section>
 ${clips.length ? html`<section class="ovv-section" aria-labelledby="h-clips"><h2 id="h-clips">Clips</h2>${grid(clips.map(clipCard), { title: 'No clips yet', text: 'Clips cut from this channel appear here.' })}</section>` : ''}
@@ -3499,8 +3506,10 @@ ${rows.length ? html`<ul class="ovv-playlist-list">${rows.map(playlistRow)}</ul>
 
         const ownerIsPerson = String(pl.owner || '').startsWith('user:');
         const ownerUsername = ownerIsPerson && pl.owner_username && live.isUsername(pl.owner_username) ? pl.owner_username : null;
+        const ownerIdentity = ownerUsername ? await identityOf(ownerUsername) : null;
+        const ownerDisplayName = ownerIdentity && ownerIdentity.subject === String(pl.owner).slice(5) ? ownerIdentity.display_name : null;
         const ownerBy = ownerIsPerson
-            ? (ownerUsername ? html`<a class="ovv-channel-name" href="/@${ownerUsername}"${markAttr({ username: ownerUsername })}>@${ownerUsername}</a>` : 'an OpenVibe member')
+            ? (ownerUsername ? html`<a class="ovv-channel-name" href="/@${ownerUsername}"${markAttr({ username: ownerUsername })}>@${handleSpelling(ownerUsername, ownerDisplayName)}</a>` : 'an OpenVibe member')
             : 'an app';
 
         const items = await playlists.items(pl.id);
@@ -3513,11 +3522,11 @@ ${rows.length ? html`<ul class="ovv-playlist-list">${rows.map(playlistRow)}</ul>
                 if (isOwner) rows.push(html`<li class="ovv-item-row ovv-item-row--gone"><div class="ovv-playlist-main"><span class="ovv-item-title">No longer available</span><span class="ovv-meta">${it.kind} ${itemId}</span></div>${itemControls(pl.id, it)}</li>`);
                 continue;
             }
-            const { href, thumb, title, channel, duration: dur, preview = '' } = info;
+            const { href, thumb, title, channel, display_name: displayName, duration: dur, preview = '' } = info;
             listLd.push({ '@type': 'ListItem', position: listLd.length + 1, url: `${base}${href}`, name: String(title).slice(0, 110) });
             rows.push(html`<li class="ovv-item-row"${preview}>
 <a class="ovv-item-media" href="${href}" tabindex="-1" aria-hidden="true"${preview ? raw(' data-ov-preview-box') : ''}>${thumb ? html`${iconUnder(info.icon)}${thumbImg(thumb, '132px')}` : html`<span class="ovv-card-placeholder"><i class="ovg-fill" data-ov-icon="${info.icon}"></i></span>`}${dur != null ? html`<span class="ovv-dur">${durationLabel(dur)}</span>` : ''}</a>
-<div class="ovv-playlist-main"><a class="ovv-item-title" href="${href}">${title}</a>${channel ? html`<span class="ovv-meta"${markAttr({ username: channel })}>@${channel}</span>` : ''}</div>
+<div class="ovv-playlist-main"><a class="ovv-item-title" href="${href}">${title}</a>${channel ? html`<span class="ovv-meta"${markAttr({ username: channel })}>@${handleSpelling(channel, displayName)}</span>` : ''}</div>
 ${isOwner ? itemControls(pl.id, it) : ''}
 </li>`);
         }

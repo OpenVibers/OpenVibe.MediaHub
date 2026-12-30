@@ -40,7 +40,7 @@ const { createDiscoveryRoutes, homeJsonLd, homeDescription } = require('./discov
 const { TWIN_PATHS } = require('../drive/agent-pages');
 const { sameOrigin } = require('./principal');
 const { html, raw, table, notice, time, badge, shareButton, askAgent } = require('../render/html');
-const { markAttr } = require('../render/name-mark');
+const { markAttr, handleSpelling } = require('../render/name-mark');
 const { send } = require('../render/layout');
 const rules = require('../drive/rules');
 const ui = require('../drive/ui');
@@ -968,18 +968,20 @@ ${agentGrants.length ? html`<h3 class="fv-h3">Agent grants for this file</h3><ul
         const share = await openShare(req, res);
         if (!share) return undefined;
         const mine = signedIn(req) && share.owner === requesterOf(req);
+        const identity = share.owner_username && ctx.identity?.cachedLookup ? await ctx.identity.cachedLookup(share.owner_username).catch(() => null) : null;
+        const ownerDisplayName = identity?.status === 'found' && identity.id === String(share.owner).slice(5) ? handleSpelling(share.owner_username, identity.display_name) : null;
         if (share.file_id) {
             const file = await fileById(share);
             if (!file) return shareGone(req, res, share);
             return page(req, res, {
-                title: `${file.name} · shared by ${share.owner_username || 'an OpenVibe member'}`,
+                title: `${file.name} · shared by ${ownerDisplayName || share.owner_username || 'an OpenVibe member'}`,
                 styles: ['kit.css'],
                 crumbs: [{ label: 'Home', href: '/' }, { label: 'Shared file' }],
                 body: html`<h1>${file.name}</h1>
-${notice(share.owner_username ? html`Shared ${share.public ? 'publicly' : 'with you'} by <span${markAttr({ username: share.owner_username })}>@${share.owner_username}</span>.` : `Shared ${share.public ? 'publicly' : 'with you'} by an OpenVibe member.`, 'info')}
+${notice(share.owner_username ? html`Shared ${share.public ? 'publicly' : 'with you'} by <span${markAttr({ username: share.owner_username })}>@${ownerDisplayName || share.owner_username}</span>.` : `Shared ${share.public ? 'publicly' : 'with you'} by an OpenVibe member.`, 'info')}
 ${rules.isPreviewable(file.content_type) ? html`<figure class="file-preview"><img src="/s/${share.slug}/preview?w=640" alt="${file.name}" decoding="async"></figure>` : ''}
 ${table(['Size', 'Type', 'Expires', 'Downloads'], [[fileSize(file), file.content_type, time(share.expires_at), String(Number(share.downloads) || 0)]])}
-<p><a class="sc-btn sc-primary" href="/s/${share.slug}/download">Download</a> ${raw(shareButton({ url: `${config.baseUrl}/s/${share.slug}`, title: file.name, text: `${file.name} — shared by ${share.owner_username ? `@${share.owner_username}` : 'an OpenVibe member'} on ${SITE_NAME}.`, image: rules.isPreviewable(file.content_type) ? `${config.baseUrl}/s/${share.slug}/preview?w=640` : '' }))} ${fileAsk(file, { mine })}</p>
+<p><a class="sc-btn sc-primary" href="/s/${share.slug}/download">Download</a> ${raw(shareButton({ url: `${config.baseUrl}/s/${share.slug}`, title: file.name, text: `${file.name} — shared by ${share.owner_username ? `@${ownerDisplayName || share.owner_username}` : 'an OpenVibe member'} on ${SITE_NAME}.`, image: rules.isPreviewable(file.content_type) ? `${config.baseUrl}/s/${share.slug}/preview?w=640` : '' }))} ${fileAsk(file, { mine })}</p>
 ${mine ? '' : reportForm(share)}
 <p class="small muted">${REPORT_NOTE}</p>`,
             });
@@ -988,12 +990,12 @@ ${mine ? '' : reportForm(share)}
             .map(async (f) => !f.share_v1 || await sharing.canView(req.viewer, 'download', f.id) ? f : null))).filter(Boolean);
         const folder = await drive.ownFolder(share.owner, share.folder_id);
         return page(req, res, {
-            title: `${folder ? folder.name : 'A folder'} · shared by ${share.owner_username || 'an OpenVibe member'}`,
+            title: `${folder ? folder.name : 'A folder'} · shared by ${ownerDisplayName || share.owner_username || 'an OpenVibe member'}`,
             styles: ['kit.css'],
             crumbs: [{ label: 'Home', href: '/' }, { label: 'Shared folder' }],
             body: html`<h1>${folder ? folder.name : 'A folder'}</h1>
-${notice(share.owner_username ? html`Shared ${share.public ? 'publicly' : 'with you'} by <span${markAttr({ username: share.owner_username })}>@${share.owner_username}</span>.` : `Shared ${share.public ? 'publicly' : 'with you'} by an OpenVibe member.`, 'info')}
-<p class="small muted">${files.length} file${files.length === 1 ? '' : 's'} · expires ${time(share.expires_at)} ${raw(shareButton({ url: `${config.baseUrl}/s/${share.slug}`, title: folder ? folder.name : 'A shared folder', text: `A folder shared by ${share.owner_username ? `@${share.owner_username}` : 'an OpenVibe member'} on ${SITE_NAME}.` }))}</p>
+${notice(share.owner_username ? html`Shared ${share.public ? 'publicly' : 'with you'} by <span${markAttr({ username: share.owner_username })}>@${ownerDisplayName || share.owner_username}</span>.` : `Shared ${share.public ? 'publicly' : 'with you'} by an OpenVibe member.`, 'info')}
+<p class="small muted">${files.length} file${files.length === 1 ? '' : 's'} · expires ${time(share.expires_at)} ${raw(shareButton({ url: `${config.baseUrl}/s/${share.slug}`, title: folder ? folder.name : 'A shared folder', text: `A folder shared by ${share.owner_username ? `@${ownerDisplayName || share.owner_username}` : 'an OpenVibe member'} on ${SITE_NAME}.` }))}</p>
 ${files.length ? html`<ul class="file-list">${files.map((f) => html`<li class="file"><span class="file-main"><span class="file-name">${f.name}</span><span class="file-meta small muted">${fileSize(f)} · ${f.content_type}</span></span><a class="sc-btn" href="/s/${share.slug}/f/${f.id}/download">Download</a></li>`)}</ul>` : html`<p class="muted">The folder is empty.</p>`}
 ${mine ? '' : reportForm(share)}`,
         });

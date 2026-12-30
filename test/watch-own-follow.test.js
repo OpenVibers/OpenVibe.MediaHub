@@ -139,6 +139,15 @@ function vreq(base, p, { cookie } = {}) {
             await checkPage(jump.headers.location, samCookie, 'NewMaticus');
             await checkPage(jump.headers.location, null, 'NewMaticus');
         });
+        await check('a free-text display name never stands in for the @handle', async () => {
+            // Live's display_name here is "New Maticus": not this handle in other capitals, so no "@New Maticus".
+            const watch = await checkPage(`/watch?v=${renamedWatch}`, null, 'NewMaticus');
+            assert.match(watch.text, /class="ovv-channel-name"[^>]*>@NewMaticus<\/a>/, 'the watch byline shows the handle');
+            const channel = await checkPage('/@NewMaticus', null, 'NewMaticus');
+            assert.match(channel.text, /<h1><span class="ovv-channel-identity"[^>]*><span class="ovv-channel-name"[^>]*>@NewMaticus<\/span>/, 'the channel heading shows the handle');
+            assert.match(channel.text, /<title>@NewMaticus\b/, 'the page title shows the handle');
+            assert.ok(!watch.text.includes('@New Maticus') && !channel.text.includes('@New Maticus'), 'no @ before a name that is not the handle');
+        });
         await check('a clip follows the displayed source, not the clip maker; standalone clips use the maker', async () => {
             const jump = await vreq(t.base, '/c/6027', { cookie: maticusCookie });
             assert.strictEqual(jump.status, 301);

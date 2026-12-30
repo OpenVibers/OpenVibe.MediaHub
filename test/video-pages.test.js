@@ -231,6 +231,10 @@ function startLive() {
             if (url.searchParams.get('facet.category') === 'gaming') {
                 return json(200, { results: [{ owner: 'live', type: 'vod', id: '101', title: 'A public recording', facets: { channel: 'streamer', category: 'gaming', duration_seconds: 45 }, published_at: '2026-10-12T10:00:00.000Z' }], next_cursor: null });
             }
+            // Music, when a test asks: a recording the Live catalog does not list, so its card comes from Live's /api/vods/104.
+            if (url.searchParams.get('facet.category') === 'music' && state.musicFallback) {
+                return json(200, { results: [{ owner: 'live', type: 'vod', id: '104', title: 'A long recording', facets: { channel: 'streamer', category: 'music', duration_seconds: 300 }, published_at: '2026-10-12T09:30:00.000Z' }], next_cursor: null });
+            }
             if (url.searchParams.get('facet.category')) return json(200, { results: [], next_cursor: null });
             return json(200, { results: [], next_cursor: null, facets: {
                 category: [{ value: 'gaming', count: 5 }, { value: 'not-a-category', count: 3 }, { value: 'music', count: 1 }],
@@ -452,6 +456,7 @@ function startLive() {
             setWarmCache: (v) => { state.warmCache = v; if (!v) state.warm.clear(); },
             setFreshUnsupported: (v) => { state.freshUnsupported = v; },
             setWithRevokedClip: (v) => { state.withRevokedClip = v; },
+            setMusicFallback: (v) => { state.musicFallback = v; },
             setClip201Thumb: (v) => { state.clip201Thumb = v; },
             setClip201VodId: (v) => { state.clip201VodId = v; },
             setClip201Subjects: (v) => { state.clip201Subjects = v; },
@@ -525,6 +530,14 @@ function countOccurrences(haystack, needle) {
     });
     const getVideo = (p) => request(t.base, p, 'openvibe.video');
     const getDownload = (p) => request(t.base, p, 'openvibe.download');
+    await check('cards and channel bylines use display spelling in initial HTML', async () => {
+        const home = await getVideo('/');
+        assert.match(home.text, /href="\/@streamer"[^>]*>@Streamer<\/a>/);
+        assert.ok(!/href="\/@streamer"[^>]*>@streamer<\/a>/.test(home.text));
+        const channel = await getVideo('/@streamer');
+        assert.match(channel.text, /class="ovv-channel-name"[^>]*>@Streamer<\/span>/);
+        assert.ok(channel.text.includes('/avatar/streamer'), 'addresses keep the lowercase handle');
+    });
 
     // The watch route reads its comments after the entry clip/source pair and before its
     // final authority check. Change the fixture at that real boundary, not at an estimated
@@ -601,8 +614,8 @@ function countOccurrences(haystack, needle) {
         assert.match(clip.text, /class="ovv-avatar" href="https:\/\/openvibe[.]live\/@streamer"[^>]*>S<img src="[^"]*\/avatar\/streamer"/, 'clip byline links to the source streamer and shows their face');
         assert.ok(!clipPlayer.includes(' poster='), 'no thumbnail, no poster');
         // The subject face sits beside main's identity group: name and subject badge together, Follow for a guest.
-        assert.match(clip.text, new RegExp(`class="ovv-channel-identity" title="@streamer"><a class="ovv-channel-name"[^>]*data-ov-subject="${S1}"[^>]*>@streamer</a>`), 'clip byline groups the source streamer name with their subject');
-        assert.match(vod.text, new RegExp(`class="ovv-channel-identity" title="@streamer"><a class="ovv-channel-name"[^>]*data-ov-subject="${S1}"[^>]*>@streamer</a>`), 'recording byline groups the streamer name with their subject');
+        assert.match(clip.text, new RegExp(`class="ovv-channel-identity" title="@streamer"><a class="ovv-channel-name"[^>]*data-ov-subject="${S1}"[^>]*>@Streamer</a>`), 'clip byline groups the source streamer name with their subject');
+        assert.match(vod.text, new RegExp(`class="ovv-channel-identity" title="@streamer"><a class="ovv-channel-name"[^>]*data-ov-subject="${S1}"[^>]*>@Streamer</a>`), 'recording byline groups the streamer name with their subject');
         assert.ok(clip.text.includes('data-ovv-follow="streamer"') && vod.text.includes('data-ovv-follow="streamer"'), 'a guest still gets Follow');
     });
 
@@ -1553,6 +1566,21 @@ function countOccurrences(haystack, needle) {
         const map = (await getVideo('/sitemap.xml')).text;
         assert.match(map, /<loc>https:\/\/openvibe\.video\/category\/gaming<\/loc>/, 'a category with four or more recordings is in the sitemap');
         assert.ok(!map.includes('/category/music'), 'a category with one is not');
+    });
+
+    // #890 after main's categoryItems(): a category recording the Live catalog does not list is read from Live's
+    // /api/vods/:id, and its card still names the channel in display spelling, on /category/:slug and /?category=.
+    await check('a category recording read from Live keeps the display spelling on both category views', async () => {
+        live.setMusicFallback(true);
+        try {
+            for (const p of ['/category/music', '/?category=music']) {
+                const r = await getVideo(p);
+                assert.strictEqual(r.status, 200, `${p}: ${r.text.slice(0, 200)}`);
+                const card = r.text.split('<article class="ovv-card"').find((c) => c.includes('href="/v/104"'));
+                assert.ok(card, `${p}: the recording Search lists is a card`);
+                assert.match(card, /<a href="\/@streamer" data-ov-user="streamer">@Streamer<\/a>/, `${p}: the channel in display spelling, linked by its handle`);
+            }
+        } finally { live.setMusicFallback(false); }
     });
 
     await check('/search finds recordings, clips and uploads through Search, filters recordings by category, and pages one kind', async () => {
@@ -2610,7 +2638,7 @@ function countOccurrences(haystack, needle) {
         try {
             const page = (await getDuringClipRender('/c/201', () => live.setClip201Subjects({ channel_subject_id: S3, creator_subject_id: S4 }))).text;
             assert.match(page, /class="ovv-avatar" href="https:\/\/openvibe[.]live\/@streamer"[^>]*>S<img src="[^"]*\/avatar\/streamer"/, 'the byline face is the streamer\'s handle');
-            assert.match(page, new RegExp(`class="ovv-channel-name"[^>]*data-ov-subject="${S3}"[^>]*>@streamer</a>`), 'the byline name carries the same subject');
+            assert.match(page, new RegExp(`class="ovv-channel-name"[^>]*data-ov-subject="${S3}"[^>]*>@Streamer</a>`), 'the byline name carries the same subject');
             const player = page.match(/<video class="ovv-player"[^>]*>/)?.[0] || '';
             assert.match(player, /data-ov-avatar="[^"]*\/avatar\/clipper"/, 'the player face is the clipper\'s handle');
             assert.ok(player.includes(`data-ovv-subject="${S4}"`), 'the views subject is the final clipper subject');
@@ -2809,11 +2837,14 @@ function countOccurrences(haystack, needle) {
         const profile = nodes.find((x) => x['@type'] === 'ProfilePage');
         assert.ok(profile, 'the channel page is a ProfilePage: ' + nodes.map((x) => x['@type']).join(', '));
         assert.strictEqual(profile.url, 'https://openvibe.video/@streamer');
-        assert.deepStrictEqual(profile.mainEntity, { '@type': 'Person', name: '@streamer', url: 'https://openvibe.live/@streamer' }, 'about the person whose channel it is');
+        // Names in Network's display spelling (@Streamer), addresses on the lowercase handle (#890).
+        assert.strictEqual(profile.name, '@Streamer');
+        assert.deepStrictEqual(profile.mainEntity, { '@type': 'Person', name: '@Streamer', url: 'https://openvibe.live/@streamer' }, 'about the person whose channel it is');
         const trail = nodes.find((x) => x['@type'] === 'BreadcrumbList');
         assert.ok(trail, 'the channel page carries its breadcrumbs');
-        assert.deepStrictEqual(trail.itemListElement.map((x) => [x.name, x.item]), [['Home', 'https://openvibe.video/'], ['@streamer', 'https://openvibe.video/@streamer']]);
-        assert.match(channel.text, /<nav class="crumbs" aria-label="Breadcrumbs"><a href="\/">Home<\/a> \/ @streamer<\/nav>/, 'and shows the same trail');
+        assert.deepStrictEqual(trail.itemListElement.map((x) => [x.name, x.item]), [['Home', 'https://openvibe.video/'], ['@Streamer', 'https://openvibe.video/@streamer']]);
+        assert.match(channel.text, /<nav class="crumbs" aria-label="Breadcrumbs"><a href="\/">Home<\/a> \/ @Streamer<\/nav>/, 'and shows the same trail');
+        assert.match(channel.text, /<h1><span class="ovv-channel-identity"[^>]*><span class="ovv-channel-name"[^>]*>@Streamer<\/span>/, 'the heading in the same spelling');
         const list = nodes.find((x) => x['@type'] === 'ItemList');
         assert.ok(list && list.itemListElement.length >= 1, 'an ItemList of what the page lists');
         for (const item of list.itemListElement) {

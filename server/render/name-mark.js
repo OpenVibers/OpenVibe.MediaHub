@@ -35,4 +35,13 @@ function markAttr(p) {
     return a ? raw(a) : '';
 }
 
-module.exports = { nameAttr, markAttr, subjectOf, usernameOf, SUBJECT_RE, USERNAME_RE };
+/**
+ * The spelling an @handle is shown in: the display name only when it is the same handle in other capitals (Network's
+ * own rule), else the username. Live's display_name fields are free text: "@Bob" must never stand for /@alice.
+ */
+function handleSpelling(username, displayName) {
+    const u = String(username || '');
+    return typeof displayName === 'string' && USERNAME_RE.test(displayName) && displayName.toLowerCase() === u.toLowerCase() ? displayName : u;
+}
+
+module.exports = { nameAttr, markAttr, subjectOf, usernameOf, handleSpelling, SUBJECT_RE, USERNAME_RE };

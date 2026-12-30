@@ -17,7 +17,7 @@ const VODS = [
     { id: 2, title: 'No preview' },
     { id: 3, title: 'Labelled', preview_url: `${P}/v3.mp4`, content_labels: { labels: ['graphic'] } },
     { id: 4, title: 'Bad address', preview_url: 'javascript:alert(1)' },
-].map((v, i) => ({ duration_seconds: 600, thumbnail_url: null, username: 'streamer', visibility: 'public', created_at: at(i * 2), ...v }));
+].map((v, i) => ({ duration_seconds: 600, thumbnail_url: null, username: 'streamer', display_name: 'Streamer', visibility: 'public', created_at: at(i * 2), ...v }));
 const CLIPS = [{ id: 100, title: 'A clip', preview_url: `${P}/c100.mp4`, duration_seconds: 20, thumbnail_url: null, username: 'clipper', streamer_username: 'streamer', visibility: 'public', created_at: at(1) }];
 const STREAMS = [
     { username: 'onair', title: 'On air', viewer_count: 9, preview_url: 'https://openvibe.media/v/77/dvr.m3u8' },
@@ -109,6 +109,8 @@ const loadsPreview = (text) => /<script src="\/shared\/ov-card-preview\.js\?v=[^
         const rows = cards(r.text, 'li class="ovv-item-row"', 'ovv-item-media', 'ovv-item-title" href="[^"]+">');
         assert.match(rows['With preview'].card, new RegExp(` data-ov-preview="${P}/v1\\.mp4" data-ov-preview-webm="${P}/v1\\.webm"`));
         assert.match(rows['With preview'].media, / data-ov-preview-box/);
+        // The same row names its channel in Live's display spelling, the handle in other capitals (#890).
+        assert.match(r.text, /<li class="ovv-item-row" data-ov-preview="[^"]*\/v1\.mp4"[^>]*>[\s\S]*?With preview<\/a><span class="ovv-meta" data-ov-user="streamer">@Streamer<\/span>/, 'the previewing row shows @Streamer');
         assert.match(rows['A clip'].card, new RegExp(` data-ov-preview="${P}/c100\\.mp4"`));
         assert.doesNotMatch(rows['No preview'].card, /data-ov-preview/);
         assert.doesNotMatch(rows.Labelled.card, /data-ov-preview/, 'a labelled item has no preview in a playlist either');

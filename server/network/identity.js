@@ -25,7 +25,7 @@ function createIdentity({ config, fetchImpl = globalThis.fetch, log = console })
     }) : null;
 
     /**
-     * One username → { status: 'found', id } | { status: 'unknown' } (Network answered 404) | { status: 'error' } (not
+     * One username → { status: 'found', id, display_name? } | { status: 'unknown' } (Network answered 404) | { status: 'error' } (not
      * configured, or Network could not be asked). Only 'unknown' says nobody has the name.
      */
     async function lookup(username) {
@@ -42,7 +42,7 @@ function createIdentity({ config, fetchImpl = globalThis.fetch, log = console })
             }
             const data = await res.json().catch(() => null);
             const id = data && data.subject && data.subject.id;
-            return typeof id === 'string' && id.startsWith('usr_') ? { status: 'found', id } : { status: 'error' };
+            return typeof id === 'string' && id.startsWith('usr_') ? { status: 'found', id, ...(typeof data.display_name === 'string' ? { display_name: data.display_name } : {}) } : { status: 'error' };
         } catch (err) {
             log.warn('[MediaHub] identity.resolve failed:', (err && err.message) || '');
             return { status: 'error' };
@@ -74,7 +74,41 @@ function createIdentity({ config, fetchImpl = globalThis.fetch, log = console })
         return { subjects: [...new Set(subjects)], names: [...new Set(names)], unresolved };
     }
 
-    return { configured, lookup, resolveUsername, resolveUsernames };
+    // A page that shows a person's name (a drive share page) must not wait on Network for every view: one answer
+    // per name is kept (found 10 min, else 1 min), parallel views share one request, and a page waits at most
+    // `waitMs` in all for it. Past that it renders with the username; the answer still lands in the cache.
+    const NAME_CACHE_MAX = 2000;
+    const names = new Map(); // lowercased username → { at, ttl, result }
+    const pending = new Map(); // lowercased username → { since, promise }
+    function remember(key, result) {
+        const prev = names.get(key);
+        // A failed read does not replace what Network last said; it only holds off the next try for a minute.
+        const kept = result.status === 'error' && prev && prev.result.status === 'found' ? prev.result : result;
+        names.delete(key);
+        names.set(key, { at: Date.now(), ttl: kept.status === 'found' && result.status === 'found' ? 600_000 : 60_000, result: kept });
+        while (names.size > NAME_CACHE_MAX) names.delete(names.keys().next().value);
+    }
+    /** One username → the lookup result (cached), or null when Network has not answered within the wait. */
+    async function cachedLookup(username, { waitMs = 500 } = {}) {
+        const key = String(username || '').toLowerCase();
+        if (!key) return null;
+        const hit = names.get(key);
+        if (hit && Date.now() - hit.at < hit.ttl) return hit.result;
+        let p = pending.get(key);
+        if (!p) {
+            p = { since: Date.now(), promise: lookup(username).catch(() => ({ status: 'error' })).then((r) => { remember(key, r); return r; }).finally(() => pending.delete(key)) };
+            pending.set(key, p);
+        }
+        const left = p.since + waitMs - Date.now();
+        if (left <= 0) return hit ? hit.result : null;
+        let timer;
+        const late = new Promise((resolve) => { timer = setTimeout(() => resolve(null), left); if (timer.unref) timer.unref(); });
+        try {
+            return (await Promise.race([p.promise, late])) || (hit ? hit.result : null);
+        } finally { clearTimeout(timer); }
+    }
+
+    return { configured, lookup, cachedLookup, resolveUsername, resolveUsernames };
 }
 
 module.exports = { createIdentity };
