@@ -1,8 +1,12 @@
 'use strict';
-// Local only (never committed): the drive and a file page at phone and desktop widths, dark and light.
-const { boot } = require('./helpers/boot');
-const { SAME, bytes, upload, share } = require('./helpers/drive');
-const { chromium } = require('/home/workstation/openvibe/work/OpenVibe.Games/node_modules/playwright');
+// Screenshots of the drive and a file page at phone and desktop widths, dark and light, into <out dir>. A hand tool,
+// not a test, and nothing runs it: no script or doc names it. It needs Playwright installed (not a dependency) and
+// a Chrome the shared harness can find (CHROME_BIN or the usual paths).
+//   npm install --no-save playwright-core && node scripts/shots-drive.js <out dir>
+const { boot } = require('../test/helpers/boot');
+const { SAME, bytes, upload, share } = require('../test/helpers/drive');
+const { findChrome } = require('openvibe-shared/browser-harness');
+const { chromium } = require('playwright-core');
 const OUT = process.argv[2];
 (async () => {
     const t = await boot();
@@ -22,7 +26,7 @@ const OUT = process.argv[2];
     await share(t, kim, { file_id: first.id, hours: 72 });
     const cookie = t.signIn(kim);
     const [cname, ...rest] = cookie.split('=');
-    const b = await chromium.launch({ executablePath: '/usr/bin/google-chrome' });
+    const b = await chromium.launch({ executablePath: findChrome() });
     const shots = [['/files', 'drive'], [`/files/${first.id}`, 'file'], ['/files?folder=__EMPTY__', 'empty']];
     const emptyFolder = (await t.get('/api/v1/folders', { as: kim })).json().folders.find((f) => f.name === 'Photos');
     for (const [w, scheme] of [[390, 'dark'], [1280, 'dark'], [1280, 'light'], [390, 'light']]) {

@@ -7,13 +7,10 @@ const path = require('path');
 const http = require('http');
 const { boot } = require('./helpers/boot');
 
-let playwright = null;
-try { playwright = require('playwright'); } catch {
-    try { playwright = require(process.env.PLAYWRIGHT_MODULE || '/home/workstation/openvibe/work/OpenVibe.Games/node_modules/playwright'); } catch { playwright = null; }
-}
-const CHROME = process.env.CHROME_BIN || '/usr/bin/google-chrome';
-if (process.env.OV_SKIP_BROWSER === '1' || !playwright || !fs.existsSync(CHROME)) {
-    console.log('video-chapters-chrome: skipped (no Chrome; set CHROME_BIN)');
+const { skipReason, start, tab } = require('./helpers/chrome');
+const skip = skipReason('video-chapters-chrome');
+if (skip) {
+    process.stdout.write(`video-chapters-chrome: skipped (${skip})\n`);
     process.exit(0);
 }
 
@@ -71,49 +68,45 @@ function localVideoAsset(port, url) {
     const webm = fs.readFileSync(path.join(__dirname, 'fixtures', 'vod-main.webm'));
     let browser;
     try {
-        browser = await playwright.chromium.launch({
-            executablePath: CHROME, headless: true,
-            args: ['--no-sandbox', '--disable-dev-shm-usage', `--host-resolver-rules=MAP openvibe.video 127.0.0.1`],
-        });
+        browser = await start({ args: ['--host-resolver-rules=MAP openvibe.video 127.0.0.1'] });
         for (const width of [390, 1280]) {
-            const ctx = await browser.newContext({ viewport: { width, height: width === 390 ? 844 : 900 } });
-            const page = await ctx.newPage();
-            await page.route('https://openvibe.media/**', (route) => route.fulfill({ status: 200, headers: { 'content-type': 'video/webm', 'accept-ranges': 'bytes' }, body: webm }));
-            await page.route(/^https:\/\/openvibe\.video(?::\d+)?\//, async (route) => {
-                const res = await localVideoAsset(port, route.request().url());
-                const headers = { ...res.headers };
-                delete headers['content-encoding']; delete headers['content-length']; delete headers['transfer-encoding'];
-                await route.fulfill({ status: res.status, headers, body: res.body });
-            });
-            await page.route(/^https:\/\/(?!openvibe\.(?:video|media)).*/, (route) => route.abort());
-            await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 15000 });
-            await page.waitForSelector('.ovv-chapter-list a[data-ovv-chapter]', { timeout: 10000 });
-            const seen = await page.evaluate(() => ({
-                titles: [...document.querySelectorAll('.ovv-chapter-list a[data-ovv-chapter]')].map((a) => [Number(a.getAttribute('data-ovv-chapter')), a.querySelector('.ovv-chapter-title').textContent]),
-                overflow: Math.max(0, document.documentElement.scrollWidth - window.innerWidth),
-                box: (() => { const r = document.querySelector('.ovv-chapter-list').getBoundingClientRect(); return { left: r.left, right: r.right, width: window.innerWidth }; })(),
-            }));
-            assert.deepStrictEqual(seen.titles.map((t) => t[0]), [20, 70, 130, 160, 190, 220, 240], `${width}px chapters in order`);
-            assert.ok(seen.titles.some((t) => t[1] === 'Switched desktop → phone · portrait'), `${width}px stream event chapter`);
-            assert.ok(seen.overflow <= 1, `${width}px no horizontal overflow (${seen.overflow}px)`);
-            assert.ok(seen.box.left >= 0 && seen.box.right <= seen.box.width + 1, `${width}px chapter list fits the viewport`);
-            // Tapping a chapter seeks the player and puts ?t= in the address.
-            await page.evaluate(() => {
-                window.__seeks = [];
-                const desc = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime');
-                Object.defineProperty(HTMLMediaElement.prototype, 'currentTime', {
-                    configurable: true,
-                    get() { return desc.get.call(this); },
-                    set(v) { window.__seeks.push(Number(v)); desc.set.call(this, v); },
+            const page = await tab(browser, { width, height: width === 390 ? 844 : 900, routes: [
+                { url: /^https:\/\/openvibe\.media\//, respond: () => ({ status: 200, headers: { 'content-type': 'video/webm', 'accept-ranges': 'bytes' }, body: webm }) },
+                { url: /^https:\/\/openvibe\.video(?::\d+)?\//, respond: async (req) => {
+                    const res = await localVideoAsset(port, req.url);
+                    const headers = { ...res.headers };
+                    delete headers['content-encoding']; delete headers['content-length']; delete headers['transfer-encoding'];
+                    return { status: res.status, headers, body: res.body };
+                } },
+                { url: /^https:\/\/(?!openvibe\.(?:video|media))/, respond: () => 'abort' },
+            ] });
+            try {
+                await page.goto(url, { until: 'domcontentloaded', timeout: 15000 });
+                await page.waitFor(() => !!document.querySelector('.ovv-chapter-list a[data-ovv-chapter]'));
+                const seen = await page.evaluate(() => ({
+                    titles: [...document.querySelectorAll('.ovv-chapter-list a[data-ovv-chapter]')].map((a) => [Number(a.getAttribute('data-ovv-chapter')), a.querySelector('.ovv-chapter-title').textContent]),
+                    overflow: Math.max(0, document.documentElement.scrollWidth - window.innerWidth),
+                    box: (() => { const r = document.querySelector('.ovv-chapter-list').getBoundingClientRect(); return { left: r.left, right: r.right, width: window.innerWidth }; })(),
+                }));
+                assert.deepStrictEqual(seen.titles.map((t) => t[0]), [20, 70, 130, 160, 190, 220, 240], `${width}px chapters in order`);
+                assert.ok(seen.titles.some((t) => t[1] === 'Switched desktop → phone · portrait'), `${width}px stream event chapter`);
+                assert.ok(seen.overflow <= 1, `${width}px no horizontal overflow (${seen.overflow}px)`);
+                assert.ok(seen.box.left >= 0 && seen.box.right <= seen.box.width + 1, `${width}px chapter list fits the viewport`);
+                // Tapping a chapter seeks the player and puts ?t= in the address.
+                await page.evaluate(() => {
+                    window.__seeks = [];
+                    const desc = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime');
+                    Object.defineProperty(HTMLMediaElement.prototype, 'currentTime', {
+                        configurable: true,
+                        get() { return desc.get.call(this); },
+                        set(v) { window.__seeks.push(Number(v)); desc.set.call(this, v); },
+                    });
                 });
-            });
-            const link = page.locator('.ovv-chapter-list a[data-ovv-chapter="130"]');
-            await link.scrollIntoViewIfNeeded();
-            await link.click();
-            await page.waitForFunction(() => /[?&]t=130\b/.test(location.search), null, { timeout: 5000 });
-            const seeks = await page.evaluate(() => window.__seeks.slice());
-            assert.ok(seeks.includes(130) || seeks.some((v) => Math.abs(v - 130) < 1), `${width}px click seeks to 130 s (${JSON.stringify(seeks)})`);
-            await ctx.close();
+                await page.click('.ovv-chapter-list a[data-ovv-chapter="130"]');
+                await page.waitFor(() => /[?&]t=130\b/.test(location.search), undefined, { timeout: 5000 });
+                const seeks = await page.evaluate(() => window.__seeks.slice());
+                assert.ok(seeks.includes(130) || seeks.some((v) => Math.abs(v - 130) < 1), `${width}px click seeks to 130 s (${JSON.stringify(seeks)})`);
+            } finally { await page.close(); }
         }
         process.stdout.write('video-chapters-chrome: merged chapters render and seek at 390 and 1280 px\n');
     } finally {

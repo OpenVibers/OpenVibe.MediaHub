@@ -6,7 +6,7 @@ const https = require('https');
 const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
-const { chromium } = require('/home/workstation/openvibe/work/OpenVibe.Games/node_modules/playwright');
+const { skipReason, start, tab } = require('./chrome');
 function listen(server) { return new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', () => resolve(server.address().port)); }); }
 
 /** Start an HTTPS front for the app; Chrome's host resolver maps openvibe.pics to 127.0.0.1. */
@@ -29,27 +29,39 @@ async function httpsFront(base) {
 }
 
 
+/**
+ * Pics' New faces and a shared picture in real Chrome at 390/1280, dark/light: theme, no sideways scroll, the person
+ * and Follow shown, every picture decoded, 44 px buttons, the layout of the picture page, no script or CSP error.
+ * Runs wherever there is a Chrome (skips with a line otherwise); PICS_SHOT_DIR also keeps a screenshot of each.
+ */
 module.exports = async ({ t, object, reader }) => {
+    let skip = skipReason('profile-faces-chrome');
+    try { if (!skip) execFileSync('openssl', ['version'], { stdio: 'ignore' }); } catch {
+        if (process.env.OV_REQUIRE_BROWSER === '1') throw new Error('profile-faces-chrome: OV_REQUIRE_BROWSER=1 but openssl is not installed');
+        skip = 'openssl is not installed';
+    }
+    if (skip) { process.stdout.write(`profile-faces-chrome: skipped (${skip})\n`); return; }
     const front = await httpsFront(t.base);
-    const browser = await chromium.launch({ executablePath: '/usr/bin/google-chrome', args: ['--host-resolver-rules=MAP openvibe.pics 127.0.0.1', '--ignore-certificate-errors'] });
+    const browser = await start({ args: ['--host-resolver-rules=MAP openvibe.pics 127.0.0.1', '--ignore-certificate-errors'] });
     const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="600" height="600"><rect width="600" height="600" fill="#294d56"/><circle cx="300" cy="240" r="110" fill="#f3c998"/><path d="M90 600v-50a210 210 0 01420 0v50" fill="#c17b72"/></svg>';
+    const shots = process.env.PICS_SHOT_DIR;
     try {
-        fs.mkdirSync(process.env.PICS_SHOT_DIR, { recursive: true });
+        if (shots) fs.mkdirSync(shots, { recursive: true });
         for (const width of [390, 1280]) for (const mode of ['dark', 'light']) {
-            const context = await browser.newContext({ viewport: { width, height: width >= 1280 ? 860 : 1000 }, colorScheme: mode, deviceScaleFactor: 1 });
+            const page = await tab(browser, {
+                width, height: width >= 1280 ? 860 : 1000, scheme: mode,
+                cookies: [{ name: 'media-hub_at', value: t.network.userToken(reader), domain: 'openvibe.pics', path: '/', secure: true, sameSite: 'Lax' }],
+                init: ["localStorage.setItem('ov_display', JSON.stringify({ scheme: 'auto', at: Date.now() }))"],
+                routes: [
+                    { url: 'https://openvibe.network/*', respond: () => ({ status: 204, body: '' }) },
+                    { url: 'https://openvibe.cam/*', respond: () => ({ status: 204, body: '' }) },
+                    { url: 'https://openvibe.media/*', respond: (req) => (req.url.includes('/o/') ? { headers: { 'content-type': 'image/svg+xml' }, body: svg } : { headers: { 'content-type': 'application/json' }, body: '{"counts":{}}' }) },
+                ],
+            });
             try {
-                await context.addCookies([{ name: 'media-hub_at', value: t.network.userToken(reader), domain: 'openvibe.pics', path: '/', secure: true, sameSite: 'Lax' }]);
-                await context.addInitScript(() => localStorage.setItem('ov_display', JSON.stringify({ scheme: 'auto', at: Date.now() })));
-                const page = await context.newPage();
-                const errors = [];
-                page.on('pageerror', (e) => errors.push(e.message));
-                page.on('console', (e) => { if (e.type() === 'error' && /Content Security Policy|violates.*directive/.test(e.text())) errors.push(e.text()); });
-                await page.route('https://openvibe.network/**', (r) => r.fulfill({ status: 204, body: '' }));
-                await page.route('https://openvibe.cam/**', (r) => r.fulfill({ status: 204, body: '' }));
-                await page.route('https://openvibe.media/**', (r) => r.fulfill(r.request().url().includes('/o/') ? { contentType: 'image/svg+xml', body: svg } : { contentType: 'application/json', body: '{"counts":{}}' }));
                 for (const [url, name] of [['/new-faces', 'pics-new-faces'], [`/faces/${object}`, 'pics-picture']]) {
-                    await page.goto(`https://openvibe.pics:${front.port}${url}`, { waitUntil: 'load' });
-                    await page.locator('.ovp-face img, .ovp-face-picture img').first().waitFor();
+                    await page.goto(`https://openvibe.pics:${front.port}${url}`);
+                    await page.waitFor(() => !!document.querySelector('.ovp-face img, .ovp-face-picture img'));
                     await page.evaluate(() => Promise.all([...document.querySelectorAll('.ovp-face img, .ovp-face-picture img')].map((i) => i.decode())));
                     const got = await page.evaluate(() => ({
                         theme: document.documentElement.getAttribute('data-theme-mode'),
@@ -76,11 +88,12 @@ module.exports = async ({ t, object, reader }) => {
                             assert.ok(box.picture.bottom <= box.actions.top && box.actions.bottom <= box.who.top && box.who.bottom <= box.box.top, where);
                         }
                     }
+                    const errors = page.errors().filter((e) => /Content Security Policy|violates.*directive/.test(e)).concat(page.errors('exception'));
                     assert.deepStrictEqual(errors, [], `${name}/${width}/${mode}`);
-                    await page.screenshot({ path: path.join(process.env.PICS_SHOT_DIR, `${name}-${width}-${mode}.png`), fullPage: true });
+                    if (shots) await page.screenshot({ path: path.join(shots, `${name}-${width}-${mode}.png`), fullPage: true });
                 }
-            } finally { await context.close(); }
+            } finally { await page.close(); }
         }
-        console.log('Real Chrome: Pics New faces and shared picture at 390/1280 dark/light, no overflow or script/CSP errors');
+        process.stdout.write('Real Chrome: Pics New faces and shared picture at 390/1280 dark/light, no overflow or script/CSP errors\n');
     } finally { await browser.close(); await front.close(); }
 };

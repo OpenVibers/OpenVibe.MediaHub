@@ -99,7 +99,7 @@ const json = (value, status = 200) => new Response(JSON.stringify(value), { stat
         assert.ok(writes.some((w) => w.method === 'PUT' && w.path === `/api/v1/me/follows/channel/${owner.subject}`));
         assert.ok(refs.length && refs.every((r) => JSON.stringify(r) === JSON.stringify(ref)), 'every read and write resolves the original feed thread');
         assert.equal(Number((await t.ctx.s.db.one('SELECT count(*) AS n FROM pics_images')).n), 0, 'viewing on Pics creates no second upload or object');
-        if (process.env.PICS_SHOT_DIR) await require('./helpers/profile-faces-chrome')({ t, object, owner, reader, fetchImpl });
+        await require('./helpers/profile-faces-chrome')({ t, object, owner, reader, fetchImpl });
         withdrawDuringRead = true;
         r = await get(`/faces/${object}`, { as: reader });
         assert.equal(r.status, 404, 'a withdrawal while comments load prevents the stale picture being rendered');

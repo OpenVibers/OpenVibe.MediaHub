@@ -10,7 +10,7 @@
  * a throwaway certificate and Chrome's host resolver mapping openvibe.pics to 127.0.0.1. Screenshots of every checked
  * size and theme go to PICS_SHOT_DIR (default: a directory under the system temp dir) and their paths are printed.
  *
- * Skips, with a line saying why, when Playwright, Chrome or openssl is missing.
+ * Skips, with a line saying why, when Chrome or openssl is missing (OV_REQUIRE_BROWSER=1: fails instead).
  */
 const assert = require('assert');
 const fs = require('fs');
@@ -21,19 +21,18 @@ const path = require('path');
 const { execFileSync } = require('child_process');
 const { boot, check, done } = require('./helpers/boot');
 
-const PLAYWRIGHT = ['playwright', '/home/workstation/openvibe/work/OpenVibe.Games/node_modules/playwright'];
-const CHROME = '/usr/bin/google-chrome';
+const { skipReason, start, tab } = require('./helpers/chrome');
+
 const SHOT_DIR = process.env.PICS_SHOT_DIR || path.join(os.tmpdir(), 'openvibe-pics-shots');
 const SIZE_THEMES = [[390, 'dark'], [390, 'light'], [1280, 'dark'], [1280, 'light']];
 
-function playwright() {
-    for (const p of PLAYWRIGHT) { try { return require(p); } catch { /* try the next */ } }
-    return null;
-}
 function canRun() {
-    if (!playwright()) return 'Playwright is not installed';
-    if (!fs.existsSync(CHROME)) return `Chrome is not at ${CHROME}`;
-    try { execFileSync('openssl', ['version'], { stdio: 'ignore' }); } catch { return 'openssl is not installed'; }
+    const skip = skipReason('pics browser');
+    if (skip) return skip;
+    try { execFileSync('openssl', ['version'], { stdio: 'ignore' }); } catch {
+        if (process.env.OV_REQUIRE_BROWSER === '1') throw new Error('pics browser: OV_REQUIRE_BROWSER=1 but openssl is not installed');
+        return 'openssl is not installed';
+    }
     return '';
 }
 function listen(server) { return new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', () => resolve(server.address().port)); }); }
@@ -139,7 +138,6 @@ function audit() {
 (async () => {
     const why = canRun();
     if (why) { process.stdout.write(`pics browser: skipped (${why})\n`); return done(); }
-    const { chromium } = playwright();
     const t = await boot();
     const kim = t.network.addUser('kim');
     const shots = [];
@@ -147,33 +145,39 @@ function audit() {
     let browser = null;
     try {
         front = await httpsFront(t.base);
-        browser = await chromium.launch({ executablePath: CHROME, args: ['--host-resolver-rules=MAP openvibe.pics 127.0.0.1', '--ignore-certificate-errors'] });
+        browser = await start({ args: ['--host-resolver-rules=MAP openvibe.pics 127.0.0.1', '--ignore-certificate-errors'] });
         fs.mkdirSync(SHOT_DIR, { recursive: true });
         for (const [width, theme] of SIZE_THEMES) {
             await check(`${width} px, ${theme}: icons paint, button text is visible, the upload trigger is 44 px and keyboard-focusable`, async () => {
-                const context = await browser.newContext({ viewport: { width, height: 900 }, colorScheme: theme, deviceScaleFactor: 1, isMobile: width < 700, hasTouch: width < 700 });
-                try {
-                    await context.addCookies([{ name: 'media-hub_at', value: t.network.userToken(kim), domain: 'openvibe.pics', path: '/', secure: true, sameSite: 'Lax' }]);
+                const phone = width < 700;
+                const id = theme === 'light' ? 'daylight' : 'vibe';
+                const page = await tab(browser, {
+                    width, height: 900, scheme: theme, touch: phone, mobile: phone,
+                    cookies: [{ name: 'media-hub_at', value: t.network.userToken(kim), domain: 'openvibe.pics', path: '/', secure: true, sameSite: 'Lax' }],
                     // Paint the chosen theme before the first frame, as a person's saved theme does.
-                    await context.addInitScript((id) => { try { if (location.hostname === 'openvibe.pics') localStorage.setItem('ov_theme', JSON.stringify({ id })); } catch { /* no storage */ } }, theme === 'light' ? 'daylight' : 'vibe');
-                    const page = await context.newPage();
-                    const pageErrors = [];
-                    page.on('pageerror', (e) => pageErrors.push(e.message));
-                    await page.route('https://openvibe.network/**', (route) => route.fulfill({ status: 204, body: '' }));
-                    await page.route('https://openvibe.cam/**', (route) => route.fulfill({ status: 204, body: '' }));
-                    await page.goto(`https://openvibe.pics:${front.port}/`, { waitUntil: 'load' });
-                    await page.waitForTimeout(600);
+                    init: [`(() => { try { if (location.hostname === 'openvibe.pics') localStorage.setItem('ov_theme', JSON.stringify({ id: ${JSON.stringify(id)} })); } catch { /* no storage */ } })()`],
+                    routes: [
+                        { url: 'https://openvibe.network/*', respond: () => ({ status: 204, body: '' }) },
+                        { url: 'https://openvibe.cam/*', respond: () => ({ status: 204, body: '' }) },
+                    ],
+                });
+                try {
+                    await page.goto(`https://openvibe.pics:${front.port}/`);
                     // The shared presence sheet writes a plain `.ovp-btn` after Pics' own sheet. Inject its real rule so the
                     // check is the same on a page where presence has not arrived yet: Pics' scoped rules must still win.
-                    await page.addStyleTag({ content: '.ovp-btn { height: 40px; padding: 0 14px; border-radius: 12px; border: 1px solid var(--border, #333340); background: transparent; color: inherit; font: inherit; font-weight: 650; cursor: pointer; } .ovp-btn:hover { background: color-mix(in srgb, var(--text-primary, #fff) 7%, transparent); }' });
-                    await page.waitForTimeout(100);
+                    await page.addStyle('.ovp-btn { height: 40px; padding: 0 14px; border-radius: 12px; border: 1px solid var(--border, #333340); background: transparent; color: inherit; font: inherit; font-weight: 650; cursor: pointer; } .ovp-btn:hover { background: color-mix(in srgb, var(--text-primary, #fff) 7%, transparent); }');
                     const problems = await page.evaluate(audit);
                     assert.deepStrictEqual(problems, [], `home at ${width} px, ${theme}:\n${problems.join('\n')}`);
 
+                    // Keyboard focus by the keyboard: Tab until the file input has it.
+                    let reached = false;
+                    for (let i = 0; i < 40 && !reached; i++) {
+                        await page.press('Tab');
+                        reached = await page.evaluate(() => document.activeElement === document.querySelector('.ovp-file input[type=file]'));
+                    }
                     const focus = await page.evaluate(() => {
                         const input = document.querySelector('.ovp-file input[type=file]');
                         if (!input) return { missing: true };
-                        input.focus();
                         const label = input.closest('label');
                         const cs = label && getComputedStyle(label);
                         return {
@@ -189,9 +193,9 @@ function audit() {
                     const shot = path.join(SHOT_DIR, `pics-home-${width}-${theme}.png`);
                     await page.screenshot({ path: shot, fullPage: true });
                     shots.push(shot);
-                    assert.deepStrictEqual(pageErrors, [], `no page errors at ${width} px, ${theme}`);
+                    assert.deepStrictEqual(page.errors('exception'), [], `no page errors at ${width} px, ${theme}`);
                 } finally {
-                    await context.close();
+                    await page.close();
                 }
             });
         }
