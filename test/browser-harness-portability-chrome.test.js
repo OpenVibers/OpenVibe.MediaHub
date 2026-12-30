@@ -1,23 +1,32 @@
 'use strict';
 const assert = require('node:assert/strict');
 const h = require('openvibe-shared/browser-harness');
+const { skipReason } = require('./helpers/chrome');
 
-function disposition(skip, required, chrome) {
-    return skip ? 'skipped' : chrome ? 'run' : required ? 'missing' : 'skipped';
+// The skip decision every moved browser test takes (test/helpers/chrome.js skipReason), with Chrome found or not.
+function decide(env, chrome) {
+    const saved = { find: h.findChrome, skip: process.env.OV_SKIP_BROWSER, require: process.env.OV_REQUIRE_BROWSER };
+    h.findChrome = () => chrome;
+    for (const [k, v] of [['OV_SKIP_BROWSER', env.skip], ['OV_REQUIRE_BROWSER', env.require]]) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    try { return skipReason('fixture-check'); } catch (e) { return { threw: e.message }; } finally {
+        h.findChrome = saved.find;
+        for (const [k, v] of [['OV_SKIP_BROWSER', saved.skip], ['OV_REQUIRE_BROWSER', saved.require]]) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    }
 }
-assert.equal(disposition(false, true, null), 'missing');
-assert.equal(disposition(false, false, null), 'skipped');
-assert.equal(disposition(true, true, '/fixture/chrome'), 'skipped');
-assert.equal(disposition(false, true, '/fixture/chrome'), 'run');
+assert.deepEqual(decide({ require: '1' }, null), { threw: 'fixture-check: OV_REQUIRE_BROWSER=1 but no Chrome (set CHROME_BIN)' }, 'required and no Chrome: an error, never a skip');
+assert.equal(decide({}, null), 'no Chrome; set CHROME_BIN', 'optional and no Chrome: a skip with its reason');
+assert.equal(decide({ skip: '1', require: '1' }, null), 'OV_SKIP_BROWSER=1', 'an explicit skip wins');
+assert.equal(decide({ skip: '1' }, '/fixture/chrome'), 'OV_SKIP_BROWSER=1', 'an explicit skip skips with Chrome there too');
+assert.equal(decide({ require: '1' }, '/fixture/chrome'), '', 'Chrome there: it runs');
+assert.equal(decide({}, '/fixture/chrome'), '', 'Chrome there, nothing asked: it runs');
 
 (async () => {
-    const chrome = h.findChrome();
-    const result = disposition(process.env.OV_SKIP_BROWSER === '1', process.env.OV_REQUIRE_BROWSER === '1', chrome);
-    if (result === 'missing') throw Error('browser-harness-portability-chrome: required Chrome missing');
-    if (result === 'skipped') {
-        console.log('browser-harness-portability-chrome: skipped (explicit skip or optional Chrome absent)');
+    const skip = skipReason('browser-harness-portability-chrome');
+    if (skip) {
+        console.log(`browser-harness-portability-chrome: skipped (${skip})`);
         return;
     }
+    const chrome = h.findChrome();
     // A standalone, inert document. No site, API, credentials, media or network.
     const markup = '<meta name="viewport" content="width=device-width, initial-scale=1">' +
         '<style>summary{min-height:44px;cursor:pointer}summary:focus-visible{outline:2px solid currentColor}</style>' +

@@ -15,6 +15,10 @@ const roots = ['home', 'Users'];
 const HOME = new RegExp(`^/(?:${roots.join('|')})/(?!filter-bar\\b)[^/\\s'"\`]+`);
 const LOADER = /\b(?:require(?:\.resolve)?|import|readFile(?:Sync)?|createReadStream|existsSync|statSync|readdirSync|spawn(?:Sync)?|exec(?:File)?(?:Sync)?|fork|executablePath|loadScript|addScriptTag)\s*[(:]|\bimport\s+[\w{*]|\bfrom\s*$/;
 const ENV_DEFAULT = /process\.env(?:\.\w+|\[[^\]]+\])\s*(?:\|\||\?\?)\s*$/;
+// The same folder by another name: os.homedir(), $HOME / %USERPROFILE%. It counts when it is what a loader is given
+// (directly, through path.join/resolve or a template), not when it is passed along, as in a child's env.
+const HOME_EXPR = /\b(?:os\.)?homedir\(\)|\bprocess\.env(?:\.(?:HOME|USERPROFILE)\b|\[\s*['"](?:HOME|USERPROFILE)['"]\s*\])/g;
+const LOADER_ARG = /(?:\b(?:require(?:\.resolve)?|import|readFile(?:Sync)?|createReadStream|existsSync|statSync|readdirSync|spawn(?:Sync)?|exec(?:File)?(?:Sync)?|fork|loadScript|addScriptTag)\s*\(|\bexecutablePath\s*:)\s*$/;
 
 /** String literals ('…', "…", `…` without ${}) with the text before them on their line. */
 function literals(line) {
@@ -30,8 +34,24 @@ function homeLoads(source) {
     const found = [];
     const held = new Map();   // a const/let/var that holds a home path → its line
     lines.forEach((line, i) => {
-        for (const { value, before } of literals(line)) {
+        // A literal or expression that starts its line is an argument of what ends the line before: a require( with
+        // its path on the next line is a require all the same.
+        const context = (before) => (i > 0 && !before.trim() ? lines[i - 1] + ' ' : '') + before;
+        for (const m of line.matchAll(HOME_EXPR)) {
+            let pre = context(line.slice(0, m.index));
+            for (let next; (next = pre.replace(/(?:\bpath\.)?(?:join|resolve)\s*\(\s*(?:[^()]*,\s*)?$/, '').replace(/`[^`]*\$\{\s*$/, '')) !== pre;) pre = next;
+            pre = pre.replace(/\s+$/, '');
+            if (ENV_DEFAULT.test(pre)) found.push({ line: i + 1, why: 'environment variable default' });
+            else if (LOADER_ARG.test(pre)) found.push({ line: i + 1, why: 'loaded or started' });
+            else {
+                const decl = /(?:const|let|var)\s+(\w+)\s*=$/.exec(pre);
+                if (decl) held.set(decl[1], i + 1);
+            }
+        }
+        for (const literal of literals(line)) {
+            const { value } = literal;
             if (!HOME.test(value)) continue;
+            const before = context(literal.before);
             const call = before.match(/([\w.]+)\s*\(\s*(?:[^()]*,\s*)?$/);   // the call this literal is an argument of
             const tail = before.replace(/\s+$/, '');
             if (ENV_DEFAULT.test(tail)) found.push({ line: i + 1, why: 'environment variable default' });
@@ -56,6 +76,10 @@ function homeLoads(source) {
 const p = (...parts) => ['', ...parts].join('/');
 const mod = p(roots[0], 'fixture-dev', 'work', 'node_modules', 'some-browser-lib');
 const q = (s) => `'${s}'`;
+// The home by another name, spelt so this file's own text never names it in code.
+const homedir = ['os', 'homedir()'].join('.');
+const envHome = ['process', 'env', 'HOME'].join('.');
+const envHomeIndex = `process.env[${q('HOME')}]`;
 const loads = [
     `const { chromium } = require(${q(mod)});`,
     `try { lib = require(process.env.LIB_MODULE || ${q(mod)}); } catch { lib = null; }`,
@@ -66,6 +90,13 @@ const loads = [
     `const data = fs.readFileSync(${q(p(roots[0], 'fixture-dev', 'clip.webm'))});`,
     `spawn(${q(p(roots[0], 'fixture-dev', 'bin', 'tool'))}, ['--version']);`,
     `const { x } = await import(${q(mod + '/index.mjs')});`,
+    `const { chromium } = require(\n    ${q(mod)}\n);`,
+    `try {\n    lib = require(process.env.LIB_MODULE ||\n        ${q(mod)});\n} catch { lib = null; }`,
+    `const { chromium } = require(path.join(${homedir}, 'work/node_modules/some-browser-lib'));`,
+    `const lib = require(\`\${${envHome}}/work/node_modules/some-browser-lib\`);`,
+    `const b = await chromium.launch({ executablePath: path.join(${homedir}, 'bin', 'chrome') });`,
+    `const where = path.join(${homedir}, 'work', 'node_modules', 'some-browser-lib');\nconst lib = require(where);`,
+    `const lib = require(process.env.LIB_MODULE || path.join(${envHomeIndex}, 'work/node_modules/some-browser-lib'));`,
 ];
 for (const src of loads) assert.ok(homeLoads(src).length, `flagged: ${src}`);
 const text = [
@@ -75,6 +106,9 @@ const text = [
     `const fixture = { path: ${q(p(roots[0], 'kim', 'photos', 'a.jpg'))}, size: 3 };\nassert.equal(name(fixture), 'a.jpg');`,
     `const r = await t.get(${q(p(roots[0], 'filter-bar'))});`,
     `require('openvibe-shared/browser-harness');`,
+    `const r = spawnSync(process.execPath, ['x.js'], { env: { HOME: ${envHome}, PATH: process.env.PATH } });`,
+    `assert.equal(render({ cwd: ${homedir} }), '~');`,
+    `assert.deepEqual(parse([\n    ${q(p(roots[0], 'kim', 'notes.md'))},\n]), ['notes.md']);`,
 ];
 for (const src of text) assert.deepEqual(homeLoads(src), [], `not flagged (text only): ${src}`);
 
