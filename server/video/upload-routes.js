@@ -1,4 +1,5 @@
 'use strict';
+const { peopleFor, keptFor, setTrainingHeader } = require('./training-metadata');
 
 /**
  * Uploads on openvibe.video (server/video/uploads.js): the pages and the part API.
@@ -901,20 +902,20 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
         if (!fresh || fresh.state === 'removed') return deny;
         const who = whoOf(req);
         const mine = Boolean(who.requester && fresh.owner === who.requester) || who.staff;
-        if (mine) return { serve: true, cacheable: false, mine };
+        if (mine) return { serve: true, cacheable: false, mine, people: peopleFor('upload', fresh) };
         if (fresh.state !== 'active' || fresh.status !== 'ready') return deny;
         if (ctx.sharing) {
             let share;
             try { share = await ctx.sharing.shareOf('video', fresh.id); } catch { return deny; }
             if (share) {
-                if (share.audience === 'public') return { serve: true, cacheable: !signedIn(req), mine };
-                if (share.audience === 'link') return { serve: true, cacheable: false, mine };
+                if (share.audience === 'public') return { serve: true, cacheable: !signedIn(req), mine, people: peopleFor('upload', fresh) };
+                if (share.audience === 'link') return { serve: true, cacheable: false, mine, people: peopleFor('upload', fresh) };
                 const serve = Boolean(signedIn(req) && await ctx.sharing.canView(req.viewer, 'video', fresh.id).catch(() => false));
-                return { serve, cacheable: false, mine };
+                return { serve, cacheable: false, mine, people: peopleFor('upload', fresh) };
             }
         }
         const serve = up.canSee(fresh, who);
-        return { serve, cacheable: serve && !signedIn(req) && fresh.visibility === 'public', mine };
+        return { serve, cacheable: serve && !signedIn(req) && fresh.visibility === 'public', mine, people: peopleFor('upload', fresh) };
     }
     r.get('/u/:id/captions.vtt', async (req, res) => {
         const x = await aiOf(req);
@@ -924,7 +925,7 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
         if (!lang || langBase(lang) === sourceBase) {
             const decided = await trackDecision(req, x.row);
             if (!decided.serve) return notFoundVtt(req, res);
-            return sendVtt(res, renderCaptionsVtt(x.ai.segments), !decided.cacheable);
+            return sendVtt(res, renderCaptionsVtt(x.ai.segments), !decided.cacheable, keptFor(ctx.aiTraining, decided.people));
         }
         // A GET never queues generation (00:25): translation is paid work, so a cold
         // language answers 404 here however authorized the reader is -- generation is
@@ -936,7 +937,7 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
         if (!segs || !segs.length) return notFoundVtt(req, res);
         const decided = await trackDecision(req, x.row);
         if (!decided.serve) return notFoundVtt(req, res);
-        return sendVtt(res, renderCaptionsVtt(segs), !decided.cacheable);
+        return sendVtt(res, renderCaptionsVtt(segs), !decided.cacheable, keptFor(ctx.aiTraining, decided.people));
     });
     // The explicit translation ask (00:25): only the upload's owner or staff may queue
     // generation, on the final decision's say-so; everyone else gets the plain 404.
@@ -972,7 +973,7 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
         if (!set.chapters.length) return notFoundVtt(req, res);
         const decided = await trackDecision(req, row);
         if (!decided.serve) return notFoundVtt(req, res);
-        return sendVtt(res, renderChaptersVtt(set.chapters, row.duration_seconds), !decided.cacheable);
+        return sendVtt(res, renderChaptersVtt(set.chapters, row.duration_seconds), !decided.cacheable, keptFor(ctx.aiTraining, decided.people));
     });
     // The creator's chapters (M38 for uploads): lines of "mm:ss Title"; empty clears back to the AI chapters.
     // Only the upload's owner or staff may save them, behind the same same-site form checks as Manage.
@@ -1056,10 +1057,12 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
                 upstream = await (ctx.fetchImpl || globalThis.fetch)(url, { headers: req.headers.range ? { Range: String(req.headers.range) } : {}, redirect: 'follow' });
             } catch { return badLink(); }
             if (!upstream.ok && upstream.status !== 206) { try { await upstream.body?.cancel(); } catch { /* gone */ } return badLink(); }
-            if (!(await freshDecision()).serve) { try { await upstream.body?.cancel(); } catch { /* gone */ } return notFound(req, res); }
+            const decided = await freshDecision();
+            if (!decided.serve) { try { await upstream.body?.cancel(); } catch { /* gone */ } return notFound(req, res); }
             res.set({ 'Content-Disposition': disposition(`${name}.${UPLOAD_EXT[row.content_type] || 'mp4'}`), 'Content-Type': upstream.headers.get('content-type') || row.content_type || 'video/mp4', 'Cache-Control': 'private, no-store', 'X-Robots-Tag': 'noindex', 'X-Content-Type-Options': 'nosniff' });
             for (const h of ['content-length', 'content-range', 'accept-ranges']) { const v = upstream.headers.get(h); if (v) res.set(h, v); }
             res.status(upstream.status === 206 ? 206 : 200);
+            setTrainingHeader(res, keptFor(ctx.aiTraining, decided.people));
             if (upstream.body) { const { Readable } = require('stream'); return Readable.fromWeb(upstream.body).pipe(res); }
             return res.send(Buffer.from(await upstream.arrayBuffer()));
         }
@@ -1085,7 +1088,7 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
             const ext = tr[1];
             const decided = await freshDecision();
             if (!decided.serve) return notFound(req, res);
-            return sendText(res, !decided.cacheable, `${name}.transcript.${ext}`, ext, ext === 'vtt' ? renderCaptionsVtt(segs) : transcriptFormats[ext](meta, segs));
+            return sendText(res, !decided.cacheable, `${name}.transcript.${ext}`, ext, ext === 'vtt' ? renderCaptionsVtt(segs) : transcriptFormats[ext](meta, segs), keptFor(ctx.aiTraining, decided.people));
         }
         const ch = /^chapters\.(txt|vtt|json)$/.exec(file);
         if (ch) {
@@ -1094,7 +1097,7 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
             const ext = ch[1];
             const decided = await freshDecision();
             if (!decided.serve) return notFound(req, res);
-            return sendText(res, !decided.cacheable, `${name}.chapters.${ext}`, ext, ext === 'vtt' ? renderChaptersVtt(chs, seconds) : chapterFormats[ext](meta, chs));
+            return sendText(res, !decided.cacheable, `${name}.chapters.${ext}`, ext, ext === 'vtt' ? renderChaptersVtt(chs, seconds) : chapterFormats[ext](meta, chs), keptFor(ctx.aiTraining, decided.people));
         }
         if (file === 'info.json' || file === 'all.zip') {
             if (!ready) return missing();
@@ -1103,11 +1106,11 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
             const info = infoJson(meta, infoItem, 'upload', { video: `${meta.url}/download/video`, ...listing });
             const decided = await freshDecision();
             if (!decided.serve) return notFound(req, res);
-            if (file === 'info.json') return sendText(res, !decided.cacheable, `${name}.info.json`, 'json', info);
+            if (file === 'info.json') return sendText(res, !decided.cacheable, `${name}.info.json`, 'json', info, keptFor(ctx.aiTraining, decided.people));
             texts.push({ name: `${name}.info.json`, data: info });
             const zipMaxBytes = Number(ctx.config && ctx.config.uploadZipMaxBytes) || 8 * 1024 * 1024;
             if (texts.reduce((n, t) => n + Buffer.byteLength(t.data), 0) > zipMaxBytes) return res.status(413).set({ 'Content-Type': 'text/plain; charset=utf-8', 'X-Robots-Tag': 'noindex' }).send('Too large');
-            return sendText(res, !decided.cacheable, `${name}.zip`, 'zip', zip(texts.map((t) => ({ name: `${name}/${t.name}`, data: t.data }))));
+            return sendText(res, !decided.cacheable, `${name}.zip`, 'zip', zip(texts.map((t) => ({ name: `${name}/${t.name}`, data: t.data }))), keptFor(ctx.aiTraining, decided.people));
         }
         return missing();
     });

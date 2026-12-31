@@ -16,6 +16,7 @@
  */
 const crypto = require('crypto');
 const { serviceAuth } = require('openvibe-contracts');
+const { peopleFor, keptFor } = require('./training-metadata');
 
 const OWNER = 'media-hub';
 const TYPE = 'video';
@@ -36,7 +37,7 @@ function picture(thumb) {
 }
 
 /** An upload row (and its AI edit, when done) → the document body; identity and revision are added by the caller. */
-function documentFor(row, { videoUrl, ai = null }) {
+function documentFor(row, { videoUrl, ai = null, train = undefined }) {
     const channel = row.owner_username || null;
     // The analyser's measurements ("Length analysed: …", no model wrote them) are not a summary to index (11-18).
     const overview = ai && ai.status === 'done' && ai.overview && !/^Length analysed:/.test(String(ai.overview).trim()) ? String(ai.overview) : '';
@@ -53,7 +54,7 @@ function documentFor(row, { videoUrl, ai = null }) {
         title: String(row.title || 'Video').slice(0, 500),
         summary: String(row.description || overview || (channel ? `A video by @${channel} on OpenVibe.Video.` : 'A video on OpenVibe.Video.')).slice(0, 4000),
         body: [row.title, row.description, overview, seen, chapters, transcript.slice(0, 20000)].filter(Boolean).join('\n').slice(0, 48000),
-        facets: { kind: 'upload', ...(channel ? { channel } : {}), ...(row.duration_seconds ? { minutes: Math.max(1, Math.round(Number(row.duration_seconds) / 60)) } : {}), ...picture(row.thumbnail_url) },
+        facets: { kind: 'upload', ...(channel ? { channel } : {}), ...(row.duration_seconds ? { minutes: Math.max(1, Math.round(Number(row.duration_seconds) / 60)) } : {}), ...picture(row.thumbnail_url), ...(train === false ? { noai: true } : {}) },
         authorship: 'human',
         publication_state: 'published',
         published_at: row.ready_at || row.created_at || null,
@@ -62,7 +63,7 @@ function documentFor(row, { videoUrl, ai = null }) {
     };
 }
 
-function createVideoSearchIndex({ s, config, videoAi = null, videoCuts = null, fetchImpl = globalThis.fetch, log = console, tokens = null }) {
+function createVideoSearchIndex({ s, config, videoAi = null, videoCuts = null, aiTraining = null, fetchImpl = globalThis.fetch, log = console, tokens = null }) {
     const url = String((config.search && config.search.url) || '').replace(/\/+$/, '');
     const enabled = Boolean(url && (tokens || config.oauth.clientSecret) && !(config.search && config.search.videoOff));
     const auth = tokens || (enabled ? serviceAuth.createTokenClient({
@@ -114,7 +115,7 @@ function createVideoSearchIndex({ s, config, videoAi = null, videoCuts = null, f
             if (!current) continue;
             keep.add(row.id);
             const ai = videoAi && videoAi.forUpload ? await videoAi.forUpload(row).catch(() => null) : null;
-            const doc = documentFor(row, { videoUrl, ai });
+            const doc = documentFor(row, { videoUrl, ai, train: keptFor(aiTraining, peopleFor('upload', row)) });
             const h = hashOf(doc);
             const r = remote.get(row.id);
             if (r && !r.deleted && sent.get(row.id) === h) { stats.unchanged++; continue; }
