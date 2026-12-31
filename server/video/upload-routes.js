@@ -249,7 +249,7 @@ function createUploadApi({ ctx, config }) {
 /** The pages; `h` carries the video site's helpers (page, notFound, signedIn, ownerOf, mustSignIn, sameSite, isStaff, cards). */
 function mountUploadPages(r, h) {
     const { ctx, live, page, notFound, signedIn, ownerOf, mustSignIn, sameSite, isStaff, visibilityOptions, visibilityLabel, durationLabel, dateLabel, httpsUrl, fileOf, hlsAttrs, grid, card, renderCaptionsVtt, renderChaptersVtt, vttTime, sendVtt, notFoundVtt, playlistForm, upNext, whatItIs, shareButton, renderVod, renderClip, parseClock,
-        titleLine, watchFacts, watchAbout, watchMore, visibilityChoices, visibilityBadge, editButton, partyLink, likeButton, likesOf, videoLd, parseChaptersText, fmtChapterTime } = h;
+        titleLine, watchFacts, watchAbout, watchMore, visibilityChoices, visibilityMenu, editButton, partyLink, likeButton, likesOf, videoLd, parseChaptersText, fmtChapterTime } = h;
     const up = ctx.videoUploads;
     /** The creator-saved chapters of an upload, re-checked against its current duration, or null. */
     async function storedUploadChapters(row) {
@@ -788,7 +788,7 @@ ${fresh.length ? html`<ul class="ovv-mylist">${fresh.map(myVideoRow)}</ul>` : ht
         const dlNow = dlMenu && freshRow.status === 'ready' && freshRow.state === 'active' ? dlMenu : '';
         const ownerBar = manageNow ? html`<div class="ovv-ownerbar${staffOnly ? ' is-staff' : ''}" role="group" aria-label="${staffOnly ? 'Staff tools on this video' : 'Your video'}">${staffOnly
             ? html`<span class="ovv-ownerbar-who is-staff"><i class="ovg-fill" data-ov-icon="key" aria-hidden="true"></i> As staff${channel ? html` · <span${markAttr({ username: channel })}>@${channel}</span>'s video` : ''}</span>`
-            : html`<span class="ovv-ownerbar-who"><i class="ovg-fill" data-ov-icon="user" aria-hidden="true"></i> Your video</span>`}<a class="ovv-vis-link" href="#manage" data-ovv-open="manage" title="Change who can see it">${visibilityBadge(visNow)}</a><span class="ovv-ownerbar-tools">${ownNow && ready && ctx.config.video.profilePin ? pinButton('upload', row.seq) : ''}${editButton('video')}${deleteAction({ action: `/u/${row.id}`, what: 'video' })}</span></div>` : '';
+            : html`<span class="ovv-ownerbar-who"><i class="ovg-fill" data-ov-icon="user" aria-hidden="true"></i> Your video</span>`}${visibilityMenu(`/u/${row.id}`, visNow, { audRev: audRevNow, audience: audienceNow })}<span class="ovv-ownerbar-tools">${ownNow && ready && ctx.config.video.profilePin ? pinButton('upload', row.seq) : ''}${editButton('video')}${deleteAction({ action: `/u/${row.id}`, what: 'video' })}</span></div>` : '';
         const studio = ownNow && ready && row.state === 'active' && studioVideoEdit ? html`<a class="ovv-btn" href="${studioEditUrl(row)}"><i class="ovg-fill" data-ov-icon="scissors" aria-hidden="true"></i> Trim and cover in Studio</a>` : '';
         const ownerPanel = manageNow ? html`<details class="ovv-panel ovv-owner" id="manage" data-ovv-draft-scope="${draftScope(req, 'upload', row.id)}"${req.query.edit === '1' ? raw(' open') : ''}><summary><h2 id="h-owner"><i class="ovg-fill" data-ov-icon="pencil" aria-hidden="true"></i> Edit this video</h2><span class="ovv-fine">Title, description, who can see it</span></summary>
 <form class="ovv-owner-form" method="post" action="/u/${row.id}/manage"><input type="hidden" name="aud_rev" value="${audRevNow}">
@@ -824,7 +824,7 @@ ${cutsOn && ownNow ? cutPanel(row, cuts, cutBusy, reel) : ''}
             body: html`<div class="ovv-watch ovv-watch--vod ovv-watch--upload">
 <div class="ovv-col ovv-col--main">
 <div class="ovv-stage">
-${req.query.saved === '1' ? notice('Saved.', 'ok') : ''}${req.query.aud === 'stale' ? notice('Who can see it was changed elsewhere, so that part was not saved. Your title and description were.', 'warn') : ''}${req.query.reported === '1' ? notice('Thanks: the report reached OpenVibe staff.', 'ok') : ''}${req.query.chapters === 'saved' ? notice('Your chapters are saved.', 'ok') : ''}${req.query.chapters === 'cleared' ? notice('Your chapters were removed; the automatic chapters are back.', 'ok') : ''}
+${req.query.saved === '1' ? notice('Saved.', 'ok') : ''}${req.query.aud === 'stale' ? notice(`Who can see it was changed elsewhere, so that part was not saved.${req.query.saved === '1' ? ' Your title and description were.' : ''}`, 'warn') : ''}${req.query.reported === '1' ? notice('Thanks: the report reached OpenVibe staff.', 'ok') : ''}${req.query.chapters === 'saved' ? notice('Your chapters are saved.', 'ok') : ''}${req.query.chapters === 'cleared' ? notice('Your chapters were removed; the automatic chapters are back.', 'ok') : ''}
 ${row.state === 'hidden' ? notice('Hidden after reports: only you and OpenVibe staff can see it until staff decide.', 'warn') : ''}
 ${row.visibility === 'private' && ready ? notice('Private: only you (and OpenVibe staff) can see this video.', 'info') : ''}
 ${original && original.state !== 'removed' ? html`<p class="ovv-fine ovv-edited-from">An edited copy of <a href="${original.watch_id ? `/watch?v=${original.watch_id}` : `/u/${original.id}`}">${original.title}</a>, made by the AI cut.</p>` : ''}
@@ -1202,7 +1202,7 @@ ${sideCards('h-related', 'Related videos', relatedRows, html`<a class="ovv-panel
                     else throw aerr;
                 }
             }
-            if (audStale) return res.redirect(303, draftSavedPath(`/u/${row.id}?saved=1&aud=stale`, b, saved));
+            if (audStale) return res.redirect(303, draftSavedPath(`/u/${row.id}?${saved.length ? 'saved=1&' : ''}aud=stale`, b, saved));
             if (b.audience !== undefined) saved.push('audience');
             else if (b.visibility !== undefined) saved.push('visibility');
         } catch (err) {

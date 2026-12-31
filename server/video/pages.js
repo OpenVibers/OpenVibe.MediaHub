@@ -1323,9 +1323,18 @@ function createVideoRoutes(ctx) {
     };
     // Ask 37 (owner 12-20): the chip changes who can see it right there, not only through Edit. Three 44 px choices in
     // one form (works without JavaScript); each saves on OpenVibe.Live as the person, and Live checks they may.
-    const visibilityMenu = (action, visibility) => {
-        const now = VISIBILITIES.includes(visibility) ? visibility : 'public';
-        return html`<details class="ovv-pop ovv-vis-menu" data-ovv-menu><summary class="ovv-vis-link" title="Change who can see it" aria-label="Who can see it: ${visibilityLabel(now)}. Change">${visibilityBadge(now)}</summary><div class="ovv-pop-panel" role="group" aria-label="Who can see it"><p class="ovv-pop-title">Who can see it</p><form class="ovv-vis-picks" method="post" action="${action}/visibility">${VISIBILITIES.map((v) => html`<button class="ovv-vis-pick" type="submit" name="visibility" value="${v}" aria-pressed="${v === now ? 'true' : 'false'}"><i class="ovg-fill" data-ov-icon="${VISIBILITY_LOOK[v][0]}" aria-hidden="true"></i><span><b>${visibilityLabel(v)}</b><small>${VISIBILITY_LOOK[v][1]}</small></span></button>`)}</form></div></details>`;
+    const visibilityMenu = (action, visibility, { audRev, audience } = {}) => {
+        // Uploads already have a revision-checked manage form. The chip is a second form to that same endpoint,
+        // with only the audience and the same snapshot revision, never title/description or new privileges.
+        const upload = typeof audRev === 'string';
+        const people = upload && audience === 'people';
+        const now = people ? 'people' : VISIBILITIES.includes(visibility) ? visibility : 'public';
+        const choices = people ? ['public', 'unlisted', 'people', 'private'] : VISIBILITIES;
+        const label = (v) => v === 'people' ? 'Specific people' : visibilityLabel(v);
+        const look = (v) => v === 'people' ? ['group', 'People you choose'] : VISIBILITY_LOOK[v];
+        const badge = people ? html`<span class="ovv-vis-badge ovv-vis-badge--private"><i class="ovg-fill" data-ov-icon="group" aria-hidden="true"></i> Specific people</span>` : visibilityBadge(now);
+        const revision = upload ? html`<input type="hidden" name="aud_rev" value="${audRev}">` : '';
+        return html`<details class="ovv-pop ovv-vis-menu" data-ovv-menu><summary class="ovv-vis-link" title="Change who can see it" aria-label="Who can see it: ${label(now)}. Change">${badge}</summary><div class="ovv-pop-panel" role="group" aria-label="Who can see it"><p class="ovv-pop-title">Who can see it</p><form class="ovv-vis-picks" method="post" action="${action}/${upload ? 'manage' : 'visibility'}">${revision}${choices.map((v) => html`<button class="ovv-vis-pick" type="submit" name="${people ? 'audience' : 'visibility'}" value="${people && v === 'unlisted' ? 'link' : v}" aria-pressed="${v === now ? 'true' : 'false'}"><i class="ovg-fill" data-ov-icon="${look(v)[0]}" aria-hidden="true"></i><span><b>${label(v)}</b><small>${look(v)[1]}</small></span></button>`)}</form></div></details>`;
     };
     // The clip's maker on someone else's channel: who can see it is the streamer's to choose, so a plain badge, no menu.
     const visibilityStatic = (visibility) => {
@@ -1838,7 +1847,7 @@ ${kind === 'vod' && showChapters ? html`<form class="ovv-owner-form" method="pos
 
     // ── Uploads: /upload, /u/:id, /me/videos (server/video/upload-routes.js) ──
     const uploadCard = mountUploadPages(r, { ctx, live, page, notFound, signedIn, ownerOf, mustSignIn, sameSite, isStaff, visibilityOptions, visibilityLabel, durationLabel, dateLabel, httpsUrl, fileOf, hlsAttrs, grid, card, renderCaptionsVtt, renderChaptersVtt, vttTime, sendVtt, notFoundVtt, playlistForm, upNext, whatItIs, shareButton, renderVod, renderClip,
-        titleLine, watchFacts, watchAbout, watchMore, visibilityChoices, visibilityBadge, editButton, partyLink, likeButton, likesOf, parseClock, videoLd, parseChaptersText, fmtChapterTime });
+        titleLine, watchFacts, watchAbout, watchMore, visibilityChoices, visibilityMenu, editButton, partyLink, likeButton, likesOf, parseClock, videoLd, parseChaptersText, fmtChapterTime });
 
     // ── Downloads: /v/:id/download/:file and /c/:id/download/:file (server/video/downloads.js) ──
     mountDownloads(r, { live, chat, ownView, currentItem, asPerson, notFound, base, httpsUrl, log, storedChapters: storedChaptersOf, media: ctx.media, videoAi: ctx.videoAi, fetchImpl: ctx.fetchImpl || globalThis.fetch,
