@@ -46,12 +46,13 @@ function createFaces(ctx, { page, sameSite, signedIn, mustSignIn, budgeted, notF
     const faceCards = (req, pictures) => html`<div class="ovp-faces">${pictures.map((p) => html`<article class="ovp-face" data-ov-view="${viewRef(p)}" data-ov-view-creator="${p.subject}">
 <a href="/faces/${p.object_id}"><img src="${p.url}?w=640&amp;fmt=webp" width="320" height="320" loading="lazy" alt="${p.name}'s profile picture"></a>
 <div class="ovp-face-name"><a href="/new-faces?by=${p.subject}"${markAttr(p)}>${p.name}</a>${follow(req, p)}</div><span data-ov-view-count></span></article>`)}</div>`;
-    function renderList(req, pictures) {
+    function renderList(req, pictures, trainingFiltered = false) {
         return html`<section class="ovp-section" aria-labelledby="new-faces"><div class="ovp-section-head"><h2 id="new-faces">New faces</h2><a href="/new-faces">See all</a></div>
 <p class="muted">New public profile pictures. One picture and one conversation, here and in the feed.</p>
-${pictures === null ? html`<p>New faces could not be loaded. <a href="/new-faces">Try again</a>.</p>` : pictures.length ? faceCards(req, pictures) : html`<p>No new public profile pictures yet.</p>`}</section>`;
+${pictures === null ? html`<p>New faces could not be loaded. <a href="/new-faces">Try again</a>.</p>` : pictures.length ? faceCards(req, pictures) : html`<p>${trainingFiltered ? 'No profile pictures for this Markdown copy.' : 'No new public profile pictures yet.'}</p>`}</section>`;
     }
-    async function home(req) { return renderList(req, (await list())?.slice(0, 8) ?? null); }
+    async function homeRows() { return (await list())?.slice(0, 8) ?? null; }
+    async function home(req) { return renderList(req, await homeRows()); }
     r.use(['/new-faces', '/faces'], (_req, res, next) => { res.set('Cache-Control', 'private, no-store'); next(); });
     // The list lives at /new-faces; /faces (what a picture's address suggests) sends people there for good.
     r.get('/faces', (req, res) => {
@@ -165,7 +166,7 @@ ${theirs?.rows?.length ? html`<section class="ovp-section" aria-labelledby="more
         if (result.status !== 200) return failure(req, res, result.status, result.body.error);
         res.redirect(303, `/faces/${p.object_id}${action === 'delete' && result.body.undo ? `?deleted=${id}` : ''}#comments`);
     });
-    return { router: r, home, list, picture };
+    return { router: r, home, homeRows, renderList, list, picture };
 }
 
 module.exports = { createFaces };

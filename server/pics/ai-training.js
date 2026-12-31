@@ -47,10 +47,18 @@ function createPicsAiTraining({ config, fetchImpl = globalThis.fetch, log = cons
         audience: 'openvibe.network', scope: 'network.ai_training.read', fetch: fetchImpl,
     }) : null;
     // No service secret: no token, so the reader answers off for every person (it fails closed).
-    const reader = createAiTraining({
+    const newReader = () => createAiTraining({
         networkUrl: config.networkInternalUrl, fetch: fetchImpl, log, ...(now ? { now } : {}),
         token: () => (tokens ? tokens.getToken() : null),
     });
+    const reader = newReader();
+    // Keep only decisions for overlapping Markdown reads, not a second long-lived preference cache.
+    const twinReads = new Set();
+    function remember(read, subject, decision) {
+        if (!read.subjects.has(subject) || !decision) return;
+        const old = read.seen.get(subject);
+        if (!old || decision.revision > old.revision || (decision.revision === old.revision && decision.useForTraining === false)) read.seen.set(subject, decision);
+    }
     const inflight = new Map();   // subject -> the one check on its way for them
     // subject -> what the reader last answered, for files while a recheck is on its way. An applied "off" event moves
     // it at once; an "on" comes only from the reader's own answer.
@@ -81,15 +89,49 @@ function createPicsAiTraining({ config, fetchImpl = globalThis.fetch, log = cons
         return got === NOT_YET ? lastSaid.get(subject) === true : got === true;
     }
 
+    /** Fresh decision for all the people on one open Markdown gallery page. Anonymous pictures keep their existing policy. */
+    async function trainable(owners) {
+        if (!enabled) return new Set(owners);
+        const subjects = [...new Set(owners.map(subjectOf).filter(s => typeof s === 'string'))];
+        let yes = new Set();
+        if (subjects.length) {
+            // The SDK's ordinary reader retains its last answer on a failed refresh. That is right for a
+            // picture's file, but not for a new open training feed. Use a fresh instance of the same reader:
+            // an unsuccessful check cannot return a previously kept yes.
+            const read = { subjects: new Set(subjects), seen: new Map() };
+            for (const subject of subjects) remember(read, subject, reader.known(subject));
+            twinReads.add(read);
+            const fresh = newReader();
+            try {
+                const allowed = await fresh.filter(subjects, { refresh: true });
+                for (const subject of subjects) {
+                    remember(read, subject, reader.known(subject));
+                    const current = fresh.known(subject);
+                    remember(read, subject, current);
+                    if (current) for (const other of twinReads) if (other !== read) remember(other, subject, current);
+                }
+                yes = new Set(allowed.filter(subject => {
+                    const seen = read.seen.get(subject), current = fresh.known(subject);
+                    return current && seen && current.revision === seen.revision && seen.useForTraining === true;
+                }));
+            } catch { /* no fresh answer: leave those people out */ }
+            finally { twinReads.delete(read); }
+        }
+        return new Set(owners.filter(owner => { const subject = subjectOf(owner); return subject === null || (typeof subject === 'string' && yes.has(subject)); }));
+    }
+
     /** Apply a verified Events delivery. → 'applied' | 'stale' | 'invalid'. */
     function applyEvent(event) {
         const outcome = reader.onEvent(event);
         const p = event && typeof event === 'object' && event.payload && typeof event.payload === 'object' ? event.payload : {};
-        if (outcome === 'applied' && p.use_for_training === false) said(p.subject_id, false);
+        if (outcome === 'applied') {
+            if (p.use_for_training === false) said(p.subject_id, false);
+            for (const read of twinReads) remember(read, p.subject_id, reader.known(p.subject_id));
+        }
         return outcome;
     }
 
-    return { enabled, EVENT_TYPE, mayTrain, applyEvent };
+    return { enabled, EVENT_TYPE, mayTrain, trainable, applyEvent };
 }
 
 /** A file's X-Robots-Tag: the route's own (noindex), with noai, noimageai added when the uploader said no. */
