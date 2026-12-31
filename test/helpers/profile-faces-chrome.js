@@ -78,6 +78,19 @@ module.exports = async ({ t, object, reader }) => {
                     if (name === 'pics-picture') {
                         const box = await page.evaluate(() => Object.fromEntries(Object.entries({ picture: '.ovp-face-picture', who: '.ovp-face-who', actions: '.ovp-face-actions', views: '.ovp-face-views', box: '#comments textarea, #comments form, #comments' })
                             .map(([k, sel]) => { const r = document.querySelector(sel).getBoundingClientRect(); return [k, { top: r.top, bottom: r.bottom, left: r.left, right: r.right }]; })));
+                        // One kind of button in the row: Share (the shared share-sheet button) has the same ground,
+                        // ink and edge as Follow and Make one like it beside it. A pressed toggle (Liked) may differ.
+                        const looks = await page.evaluate(() => {
+                            // Compare painted bytes: color-mix() serializes as color(srgb …), the same colour as rgb(…).
+                            const ctx = Object.assign(document.createElement('canvas'), { width: 1, height: 1 }).getContext('2d');
+                            const rgba = (s) => { ctx.clearRect(0, 0, 1, 1); ctx.fillStyle = '#123456'; ctx.fillStyle = s; ctx.fillRect(0, 0, 1, 1); return [...ctx.getImageData(0, 0, 1, 1).data].join(','); };
+                            return [...document.querySelectorAll('.ovp-face-actions > .ovk-btn, .ovp-face-actions > form > .ovk-btn')]
+                                .filter((e) => e.getAttribute('aria-pressed') !== 'true')
+                                .map((e) => { const c = getComputedStyle(e); return { text: e.textContent.trim(), share: e.hasAttribute('data-ov-share-sheet'), look: [c.backgroundColor, c.color, c.borderTopColor].map(rgba).join(' | ') }; });
+                        });
+                        const share = looks.find((l) => l.share);
+                        assert.ok(share && looks.some((l) => l.text === 'Make one like it') && looks.some((l) => l.text.startsWith('Follow')), `${name}/${width}/${mode}: ${JSON.stringify(looks)}`);
+                        for (const l of looks) assert.equal(l.look, share.look, `${name}/${width}/${mode}: ${l.text} and Share look alike ${JSON.stringify(looks)}`);
                         const where = `${name}/${width}/${mode}: ${JSON.stringify(box)}`;
                         if (width >= 1280) {
                             // Picture left, everything else beside it and above the fold of 1280×860.
