@@ -320,6 +320,17 @@ ${signedIn(req) ? html`<label>Who can open what you upload now <select name="aud
     r.get('/', async (req, res) => {
         res.set('Cache-Control', 'private, no-store');
         const discovery = await gallery.browse(s, req.query);
+        const trainingTwin = req.picsMarkdownHome === true && aiTraining.enabled;
+        let faceRows = null;
+        if (trainingTwin) {
+            faceRows = await faces.homeRows();
+            const owners = [...discovery.rows.map(row => row.owner), ...(faceRows || []).map(face => `user:${face.subject}`)];
+            const allowed = await aiTraining.trainable(owners);
+            // Work with the public gallery page already chosen, preserving its order and continuation.
+            discovery.rows = discovery.rows.filter(row => allowed.has(row.owner));
+            discovery.trainingFiltered = true;
+            if (faceRows !== null) faceRows = faceRows.filter(face => allowed.has(`user:${face.subject}`));
+        }
         const mine = signedIn(req) ? (await store.imagesOf(s, whoOf(req).requester, { limit: 12 })).rows : [];
         const canUpload = signedIn(req) || cfg.anonymous;
         const pictureDefault = signedIn(req) ? await sharing.defaultAudience(whoOf(req).requester, 'picture') : 'link';
@@ -341,7 +352,7 @@ ${signedIn(req) ? html`<label>Who can open what you upload now <select name="aud
             discovery.rows = discovery.rows.map((row, i) => refs.has(row.id)
                 ? { ...snapshots[i], public_view_ref: refs.get(row.id) } : row);
         }
-        const newFaces = await faces.home(req);
+        const newFaces = trainingTwin ? faces.renderList(req, faceRows, true) : await faces.home(req);
         return page(req, res, {
             index: true,
             title: 'Share and embed pictures with a link',
@@ -363,6 +374,7 @@ ${signedIn(req) ? html`<label>Who can open what you upload now <select name="aud
                 visual: false,
             }))}
 ${canUpload ? uploadForm(req, { compact: true, defaultAudience: pictureDefault }) : html`<section class="ovp-drop ovp-drop--compact ovp-drop--signin"><div class="ovp-drop-inner"><p class="ovp-drop-title">Sign in to upload</p><p class="ovp-drop-hint">Your OpenVibe account keeps your pictures and albums together, so you can delete them whenever you like.</p><p>${signInLink('/')}</p></div></section>`}
+${trainingTwin ? html`<p class="muted">This Markdown copy includes anonymous pictures and cards from people whose current AI training preference allows them.</p>` : ''}
 ${newFaces}
 ${raw(gallery.render(pics, discovery))}
 ${signedIn(req) ? html`<section class="ovp-section" aria-labelledby="h-latest"><div class="ovp-section-head"><h2 id="h-latest">Your latest pictures</h2><a href="/mine">All of them</a></div>${grid(mine, 'Nothing yet: your uploads show up here.')}</section>` : ''}

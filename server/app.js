@@ -245,7 +245,17 @@ async function createApp(opts = {}) {
             if (req.hostname !== picsHost || (req.method !== 'GET' && req.method !== 'HEAD')) return next();
             const p = String(req.path || '');
             const twin = p.endsWith('.md') || req.query.format === 'markdown' || req.accepts(['html', 'text/markdown']) === 'text/markdown';
-            return twin ? picsAgent(req, res, next) : next();
+            if (!twin) return next();
+            // The mixed-person home twin is filtered using a fresh preference decision. Do not keep an earlier copy
+            // in a shared cache. Shared's agent-layer sets Cache-Control when it writes the Markdown response.
+            const clean = p.replace(/\/+$/, '') || '/';
+            if (picsAiTraining.enabled && (clean === '/' || clean === '/index.md')) {
+                const setHeader = res.setHeader;
+                res.setHeader = function (name, value) {
+                    return setHeader.call(this, name, String(name).toLowerCase() === 'cache-control' ? 'private, no-store' : value);
+                };
+            }
+            return picsAgent(req, res, next);
         });
     }
     app.use((req, res, next) => {

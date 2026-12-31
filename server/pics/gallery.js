@@ -104,7 +104,9 @@ function render(pics, result) {
     const scope = scopeOf(result.by);
     const href = (sort, cursor = '') => `${scope.path}?${new URLSearchParams({ ...scope.params, sort, q: result.q, tag: result.tag, ...(cursor ? { cursor } : {}) })}`;
     // An author with nothing public yet is not an empty site, and the visitor's own pictures are not theirs to add.
-    const empty = result.q || result.tag
+    const empty = result.trainingFiltered
+        ? kit.empty({ icon: 'image', title: 'No gallery pictures for this Markdown copy', text: 'See the public gallery in your browser.', action: { href: '/', label: 'See the gallery', icon: 'image' } })
+        : result.q || result.tag
         ? kit.empty({ icon: 'search', title: 'No public pictures match yet', text: result.by ? 'Try another word or tag, or see every picture they have published.' : 'Try another word or tag, or see everything published so far.',
             action: { href: scopeHref(result.by, result.sort), label: 'Clear the search', icon: 'image' } })
         : result.by

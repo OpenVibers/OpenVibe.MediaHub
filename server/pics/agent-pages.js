@@ -10,7 +10,10 @@ const TWIN_PATH_RE = /^\/(?:exif|content-policy|ai-training|terms|privacy|dmca|u
 function createAgentPages({ router, host }) {
     async function renderPublicPage(path) {
         const p = String(path || '/').replace(/\/+$/, '') || '/';
-        return TWIN_PATH_RE.test(p) ? renderIn(router, host, p, '') : null;
+        if (!TWIN_PATH_RE.test(p)) return null;
+        // Only the synthetic in-process home render gets the content preference projection.
+        const pageRouter = p === '/' ? (req, res, next) => { req.picsMarkdownHome = true; return router(req, res, next); } : router;
+        return renderIn(pageRouter, host, p, '');
     }
     return { renderPublicPage };
 }
