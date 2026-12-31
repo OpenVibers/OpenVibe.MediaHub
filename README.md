@@ -97,8 +97,11 @@ On other services it calls:
   with `MEDIAHUB_PICS_AI_TRAINING_SIGNALS=1` and/or `MEDIAHUB_AI_TRAINING_SIGNALS=on` (both off by default).
   Video, with `MEDIAHUB_AI_TRAINING_SIGNALS=on`: a watch page of a recording, clip or upload, its Markdown
   twin and the person's own page `/@name` say `noai, noimageai` (and the twin `ai-train=no`) when that person turned off
-  "Use my public posts for AI training". The pages stay indexed. `/llms-full.txt` leaves out their recordings and
-  clips (a clip counts its maker and the streamer), asked again right before each build. `server/ai-training.js` reads it with
+  "Use my public posts for AI training". The pages stay indexed. `/llms.txt`, `/llms-full.txt`, `/feed.xml` and `/feed.atom`
+  leave out their cards (a clip counts its maker and the streamer), using one fresh batch per build, and require
+  revalidation while the switch is on. The JSON site feed `/api/v1/feed/public` is not filtered: it is not a dataset but
+  what Network reads to build the people-facing OpenVibe feed, where a `withdrawn` entry deletes the card for every
+  viewer. `server/ai-training.js` reads it with
   `openvibe-sdk/ai-training` and takes `network.ai_training.changed` on `/internal/events`; it fails closed, so without
   this grant every such page says no.
   Pics, with `MEDIAHUB_PICS_AI_TRAINING_SIGNALS=1`: whether a picture's uploader turned off "Use my public posts for AI

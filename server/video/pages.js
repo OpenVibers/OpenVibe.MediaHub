@@ -65,6 +65,7 @@ const labelsUi = require('../render/labels-ui');
 const formatBytes = (b) => rules.formatBytes(b).replace(/\.0 /, ' ');
 const { createVideoApiRoutes } = require('./api');
 const { createVideoFeedHandler } = require('./feed-source');
+const { videoPeople, filterTrainingRows } = require('../ai-training');
 const { createUploadApi, mountUploadPages } = require('./upload-routes');
 const { effectiveUploadChapters } = require('./upload-chapters');
 const { hasSessionCookie } = require('../auth/sso');
@@ -4097,7 +4098,7 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
     // Newest public videos (recordings, clips and uploads), for RSS and Atom through openvibe-shared/seo.feedXml.
     const sendFeed = (req, res, type, xml) => {
         const etag = `"${crypto.createHash('sha256').update(xml).digest('hex').slice(0, 32)}"`;
-        res.type(type).set('Cache-Control', 'public, max-age=300').set('ETag', etag);
+        res.type(type).set('Cache-Control', ctx.aiTraining?.enabled ? 'public, no-cache' : 'public, max-age=300').set('ETag', etag);
         const inm = req.headers && req.headers['if-none-match'];
         if (inm && String(inm).split(',').some((t) => t.trim() === etag || t.trim() === `W/${etag}`)) return res.status(304).end();
         return res.send(xml);
@@ -4121,8 +4122,9 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
         for (const x of (vods && Array.isArray(vods.vods)) ? vods.vods : []) add('vod', x);
         for (const x of (clips && Array.isArray(clips.clips)) ? clips.clips : []) add('clip', x);
         for (const x of Array.isArray(uploaded) ? uploaded : []) add('upload', x);
-        rows.sort((a, b) => feedTime(b.at) - feedTime(a.at));
-        return rows.slice(0, limit).map(({ kind, item }) => {
+        const shown = await filterTrainingRows(ctx.aiTraining, rows, ({ item, kind }) => videoPeople(item, kind));
+        shown.sort((a, b) => feedTime(b.at) - feedTime(a.at));
+        return shown.slice(0, limit).map(({ kind, item }) => {
             const title = String(item.title || (kind === 'clip' ? 'Clip' : kind === 'upload' ? 'Video' : 'Stream recording'));
             const href = watchHref(kind, item.id, item.watch_id);
             const summaryRaw = kind === 'upload' ? (item.description || item.title) : (item.description || item.ai_summary || item.excerpt || item.summary || '');
@@ -4176,13 +4178,11 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
             live.feed({ type: 'vods', limit: SITEMAP_LIMIT }),
             live.feed({ type: 'clips', limit: SITEMAP_LIMIT }),
         ]);
-        const vodItems = (vods && vods.items) || [];
-        const clipItems = (clips && clips.items) || [];
-        // `people`: whose AI training switch counts for /llms-full.txt (server/ai-training.js): a recording's streamer; a
-        // clip's maker and the streamer it was cut from (an AI clip: the streamer). A missing id stays null: left out.
-        const peopleOf = (it, kind) => (kind === 'vod' ? [it.creator_subject_id]
-            : it.ai ? [it.channel_subject_id] : [it.creator_subject_id, it.channel_subject_id]).map((x) => (typeof x === 'string' ? x : null));
-        const links = (items, kind) => items.map((it) => ({ title: it.title || (kind === 'vod' ? 'Recording' : 'Clip'), url: `${base}${it.watch_id ? `/watch?v=${it.watch_id}` : `/${kind === 'vod' ? 'v' : 'c'}/${it.id}`}`, note: String(it.description || it.ai_summary || it.summary || '').replace(/\s+/g, ' ').trim().slice(0, 600), people: peopleOf(it, kind) }));
+        const rows = [...((vods && vods.items) || []).map(item => ({ kind: 'vod', item })),
+            ...((clips && clips.items) || []).map(item => ({ kind: 'clip', item }))];
+        // Both text feeds use the same fresh batch; the site-level links below do not describe a person.
+        const shown = await filterTrainingRows(ctx.aiTraining, rows, ({ item, kind }) => videoPeople(item, kind));
+        const links = (kind) => shown.filter(r => r.kind === kind).map(({ item: it }) => ({ title: it.title || (kind === 'vod' ? 'Recording' : 'Clip'), url: `${base}${it.watch_id ? `/watch?v=${it.watch_id}` : `/${kind === 'vod' ? 'v' : 'c'}/${it.id}`}`, note: String(it.description || it.ai_summary || it.summary || '').replace(/\s+/g, ' ').trim().slice(0, 600) }));
         return {
             name: SITE_NAME,
             // AGT-5: each of Video's own pages is linked at its Markdown twin (openvibe-shared 4.108.0 leaves files and
@@ -4193,8 +4193,8 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
             details: 'AI captions, chapters and a summary are made for uploads (OpenVibe.AI, on OpenVibe\'s own servers) and rendered on the watch pages, as are the AI chapters and captions of stream recordings. The AI cut makes an edited copy of an upload: the pauses cut out, or a highlights reel. Uploading needs a signed-in OpenVibe account; /upload and /record.',
             sections: [
                 { title: 'Start here', links: [{ title: SITE_NAME, url: `${base}/` }] },
-                { title: 'Latest recordings', links: links(vodItems, 'vod') },
-                { title: 'Latest clips', links: links(clipItems, 'clip') },
+                { title: 'Latest recordings', links: links('vod') },
+                { title: 'Latest clips', links: links('clip') },
                 { title: 'Elsewhere on OpenVibe', links: [
                     { title: 'Go live free from your browser on OpenVibe.Live', url: 'https://openvibe.live/', note: 'free live streaming with or without OBS: browser and phone streaming, free RTMP for OBS; every stream is recorded and lands here as a VOD or clip' },
                     { title: 'Free chat rooms and group chat on OpenVibe.Chat', url: 'https://openvibe.chat/', note: 'the global chat room, servers with voice channels, group chats and calls under the same OpenVibe account' },
@@ -4215,23 +4215,16 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
     r.get('/llms.txt', async (req, res) => {
         const d = await llmsSite();
         // llms.txt stays a list of links: the notes are for /llms-full.txt.
-        const brief = { ...d, sections: d.sections.map((x) => ({ ...x, links: x.links.map(({ note, people, ...l }) => l) })) };
+        const brief = { ...d, sections: d.sections.map((x) => ({ ...x, links: x.links.map(({ note, ...l }) => l) })) };
         const txt = seo.llmsTxt(brief);
         const block = commandLineBlock();
         const optionalAt = txt.indexOf('\n## Optional\n');
-        return res.type('text/plain').set('Cache-Control', cache.htmlHeaders({ maxAge: 3600 }))
+        return res.type('text/plain').set('Cache-Control', ctx.aiTraining?.enabled ? 'public, no-cache' : cache.htmlHeaders({ maxAge: 3600 }))
             .send(optionalAt >= 0 ? txt.slice(0, optionalAt + 1) + block + txt.slice(optionalAt + 1) : txt + '\n' + block);
     });
     // The same, in full (SEO-33): what the site is, then every recording and clip with what it holds.
     r.get('/llms-full.txt', async (req, res) => {
         const d = await llmsSite();
-        // A person who turned off "Use my public posts for AI training" is left out of this feed for language models
-        // (Contracts: open feeds leave them out), asked again right now; only while MEDIAHUB_AI_TRAINING_SIGNALS is on.
-        if (ctx.aiTraining && ctx.aiTraining.enabled) {
-            const about = d.sections.flatMap((x) => x.links.flatMap((l) => l.people || []));
-            const yes = about.length ? await ctx.aiTraining.trainable(about) : new Set();
-            d.sections = d.sections.map((x) => ({ ...x, links: x.links.filter((l) => !l.people || l.people.every((s) => s && yes.has(s))) }));
-        }
         const block = commandLineBlock();
         const full = seo.llmsFull({
             site: d.name, summary: d.summary, base: `${base}/`,
@@ -4242,7 +4235,7 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
             maxBytes: 200000 - Buffer.byteLength(block),
         });
         const first = full.indexOf('\n## ');
-        return res.type('text/plain').set('Cache-Control', cache.htmlHeaders({ maxAge: 3600 }))
+        return res.type('text/plain').set('Cache-Control', ctx.aiTraining?.enabled ? 'public, no-cache' : cache.htmlHeaders({ maxAge: 3600 }))
             .send(first >= 0 ? full.slice(0, first + 1) + block + full.slice(first + 1) : block + full);
     });
 
