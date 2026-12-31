@@ -303,7 +303,31 @@ html[data-ov-motion=off] .ovp-gallery-card:hover .ovp-gc-pic img{transform: none
 .ovp-pic-who-txt { display: grid; min-width: 0; line-height: 1.25; }
 .ovp-pic-who-txt b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ovp-pic-who-txt small { color: var(--ovp-dim); font-size: 13px; }
-.ovp-pic-acts { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+/* The quiet Like supplies the row's opaque theme pair. Shared Share reads the
+   same row colours instead of the system palette; the liked state stays pink. */
+.ovp-pic-acts {
+  display: flex; align-items: center; gap: 8px; margin-left: auto;
+  --ov-row-paper: var(--ovk-panel); --ov-row-ink: var(--ovk-text); --ov-row-line: var(--ovk-line);
+}
+.ovp-pic-acts > .ovp-like:not([aria-pressed="true"]) {
+  background: var(--ov-row-paper); color: var(--ov-row-ink); border-color: var(--ov-row-line); box-shadow: none;
+  transition: transform .12s ease;
+}
+.ovp-pic-acts > .ovp-like:not([aria-pressed="true"]):is(:hover,:active) {
+  background: var(--ov-row-paper); border-color: var(--ov-row-ink);
+}
+.ovp-pic-acts > .ovp-like:focus-visible {
+  outline: 2px solid currentColor; outline-offset: -4px;
+  box-shadow: 0 0 0 2px var(--ov-row-paper), 0 0 0 4px var(--ov-row-ink);
+}
+.ovp-pic-acts > .ovp-like:is(:disabled,[aria-disabled="true"]) { cursor: default; opacity: 1; filter: none; }
+.ovp-pic-acts > .ovp-like:is([aria-busy="true"],[data-state="busy"]) { cursor: progress; opacity: 1; filter: none; }
+html[data-ov-motion=off] .ovp-pic-acts > .ovp-like { transition: none; }
+@media (forced-colors: active) {
+  .ovp-pic-acts { --ov-row-paper: Canvas; --ov-row-ink: CanvasText; --ov-row-line: CanvasText; }
+  .ovp-pic-acts > .ovp-like:not([aria-pressed="true"]) { forced-color-adjust: none; }
+  .ovp-pic-acts > .ovp-like:not([aria-pressed="true"]) .ovp-like-n { color: CanvasText; border-color: CanvasText; }
+}
 .ovp-glyph { display: inline-grid; place-items: center; flex: none; }
 .ovp-glyph svg { display: block; }
 .ovp-like { gap: 8px; }
