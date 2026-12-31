@@ -44,38 +44,65 @@ function get(t, path, host = 'openvibe.video', headers = {}) {
         for(const [n,who,title] of [[1,A,'Upload alpha'],[2,B,'Upload beta'],[3,C,'Upload gamma']]) {
             await t.ctx.s.db.query(`INSERT INTO video_uploads (id,owner,owner_username,title,description,visibility,content_type,size_bytes,part_size,parts_expected,parts_received,status,state,created_at,updated_at,ready_at,published_at) VALUES ($1,$2,$3,$4,'Fictional card','public','video/mp4',10,10,1,1,'ready','active',$5,$5,$5,$5)`,[upload(n),`user:${who}`,`fixture${n}`,title,at]);
         }
-        const paths=['/llms.txt','/llms-full.txt','/feed.xml','/feed.atom','/api/v1/feed/public'];
+        const JSON_FEED='/api/v1/feed/public';
+        const filtered=['/llms.txt','/llms-full.txt','/feed.xml','/feed.atom'];
+        const paths=[...filtered,JSON_FEED];
+        const allUploads=['Upload alpha','Upload beta','Upload gamma'];
+        // The JSON site feed is what Network builds the people-facing OpenVibe feed from: a `withdrawn` entry deletes
+        // the card for every viewer. The training choice never touches it, and it never waits on Network.
+        const jsonUntouched=async(label)=>{
+            calls.length=0;const r=await get(t,JSON_FEED);assert.equal(r.status,200,label);
+            const body=JSON.parse(r.text);
+            for(const title of allUploads)assert.ok(body.items.some(i=>i.title===title),`${label}: JSON feed lists ${title}`);
+            assert.deepEqual(body.withdrawn,[],`${label}: JSON feed withdraws nothing`);
+            assert.equal(calls.length,0,`${label}: JSON feed never asks the training reader`);
+            const gone=await t.ctx.s.db.many('SELECT source_id FROM video_feed_publications WHERE withdrawn');
+            assert.deepEqual(gone,[],`${label}: no withdrawal receipt saved`);
+            return r;
+        };
         const tags = new Map();
-        for (const p of paths) await check(`${p}: only allowed labels; one fresh batch`,async()=>{
+        for (const p of filtered) await check(`${p}: only allowed labels; one fresh batch`,async()=>{
             calls.length=0;const r=await get(t,p);assert.equal(r.status,200);
-            const uploads=p==='/api/v1/feed/public';
             const rss=p.startsWith('/feed.');
-            const included=uploads?['Upload alpha','Upload gamma']:rss?['Card alpha','Clip alpha','Clip AI alpha','Upload alpha','Upload gamma']:['Card alpha','Clip alpha','Clip AI alpha'];
-            const omitted=uploads?['Upload beta']:rss?['Card beta','Card unknown','Clip beta','Clip AI beta','Upload beta']:['Card beta','Card unknown','Clip beta','Clip AI beta'];
+            const included=rss?['Card alpha','Clip alpha','Clip AI alpha','Upload alpha','Upload gamma']:['Card alpha','Clip alpha','Clip AI alpha'];
+            const omitted=rss?['Card beta','Card unknown','Clip beta','Clip AI beta','Upload beta']:['Card beta','Card unknown','Clip beta','Clip AI beta'];
             for(const title of included)assert.ok(r.text.includes(title),`${p} includes ${title}`);
             for(const title of omitted)assert.ok(!r.text.includes(title),`${p} omits ${title}`);
             assert.equal(calls.length,1);assert.deepEqual(calls[0].opts,{refresh:true});
             assert.equal(calls[0].subjects.length,new Set(calls[0].subjects).size);
-            assert.deepEqual(calls[0].subjects.slice().sort(), (uploads || rss ? [A,B,C] : [A,B]).sort());
+            assert.deepEqual(calls[0].subjects.slice().sort(), (rss ? [A,B,C] : [A,B]).sort());
             assert.match(String(r.headers['cache-control']), /no-cache/);
             tags.set(p,r.headers.etag);
         });
+        await check(`${JSON_FEED}: switch on, every public upload listed, training choice not applied`,async()=>{
+            const r=await jsonUntouched('first build');tags.set(JSON_FEED,r.headers.etag);
+        });
         await check('conditional feed build uses a fresh choice even when nothing changes',async()=>{
-            for(const p of ['/feed.xml','/feed.atom','/api/v1/feed/public']){calls.length=0;const r=await get(t,p,'openvibe.video',{'If-None-Match':tags.get(p)});assert.equal(r.status,304);assert.equal(calls.length,1);}
+            for(const p of ['/feed.xml','/feed.atom']){calls.length=0;const r=await get(t,p,'openvibe.video',{'If-None-Match':tags.get(p)});assert.equal(r.status,304);assert.equal(calls.length,1);}
+            calls.length=0;const r=await get(t,JSON_FEED,'openvibe.video',{'If-None-Match':tags.get(JSON_FEED)});assert.equal(r.status,304);assert.equal(calls.length,0);
         });
         await check('a subsequent build follows the changed dummy choice, then unavailable gives no cards',async()=>{
             yes=new Set([B,C]);
-            for(const p of paths){calls.length=0;const r=await get(t,p,'openvibe.video',tags.get(p)?{'If-None-Match':tags.get(p)}:{});assert.equal(r.status,200);assert.ok(!r.text.includes('Card alpha')&&!r.text.includes('Upload alpha'));assert.ok(r.text.includes(p==='/api/v1/feed/public'?'Upload beta':'Card beta'));assert.equal(calls.length,1);if(p==='/api/v1/feed/public')assert.ok(JSON.parse(r.text).withdrawn.some(w=>w.id===upload(1)), 'a previously shown dummy card has an ordinary removal receipt');}
+            for(const p of filtered){calls.length=0;const r=await get(t,p,'openvibe.video',tags.get(p)?{'If-None-Match':tags.get(p)}:{});assert.equal(r.status,200);assert.ok(!r.text.includes('Card alpha')&&!r.text.includes('Upload alpha'));assert.ok(r.text.includes('Card beta'));assert.equal(calls.length,1);}
             unavailable=true;
-            for(const p of paths){calls.length=0;const r=await get(t,p);assert.equal(r.status,200);assert.ok(!r.text.includes('Card beta')&&!r.text.includes('Upload gamma'));assert.equal(calls.length,1);}
+            for(const p of filtered){calls.length=0;const r=await get(t,p);assert.equal(r.status,200);assert.ok(!r.text.includes('Card beta')&&!r.text.includes('Upload gamma'));assert.equal(calls.length,1);}
             unavailable=false;
+        });
+        await check(`${JSON_FEED}: an owner turning training off, or a failed check, withdraws no shown upload`,async()=>{
+            yes=new Set([B,C]);
+            await jsonUntouched('owner of a shown upload turned training off');
+            unavailable=true;
+            await jsonUntouched('training check unavailable');
+            unavailable=false;
+            const r=await get(t,JSON_FEED,'openvibe.video',{'If-None-Match':tags.get(JSON_FEED)});
+            assert.equal(r.status,304,'the JSON feed is unchanged by the training choice');
         });
         await check('drive-host XML aliases have the same choice',async()=>{
             for(const p of ['/feed.xml','/feed.atom']){calls.length=0;const r=await get(t,p,'openvibe.download');assert.equal(r.status,200);assert.ok(r.text.includes('Upload beta')&&!r.text.includes('Upload alpha'));assert.equal(calls.length,1);}
         });
         await check('switch off leaves existing feed behavior and calls nobody',async()=>{
             t.ctx.aiTraining.enabled=false;
-            for(const p of paths){calls.length=0;const r=await get(t,p);assert.equal(r.status,200);assert.ok(r.text.includes(p==='/api/v1/feed/public'?'Upload alpha':'Card alpha'));assert.equal(calls.length,0);}
+            for(const p of paths){calls.length=0;const r=await get(t,p);assert.equal(r.status,200);assert.ok(r.text.includes(p===JSON_FEED?'Upload alpha':'Card alpha'));assert.equal(calls.length,0);}
         });
     }finally{if(t)await t.close();globalThis.fetch=fetchNative;}
     done();

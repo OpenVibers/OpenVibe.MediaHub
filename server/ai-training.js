@@ -11,8 +11,11 @@
  *                         here: a page never waits on Network. A person not known yet is off and is asked in the
  *                         background, one read per person at a time. No person (an owner lookup that failed, a row
  *                         with no Network subject) is off too.
- *   trainable(subjects) → a Set of the people who may be trained on, asked again right now; the open feeds leave out
- *                         every item with a person not in it (the contract: open feeds leave them out).
+ *   trainable(subjects) → a Set of the people who may be trained on, asked again right now; /llms.txt,
+ *                         /llms-full.txt, /feed.xml and /feed.atom leave out every item with a person not in it (the
+ *                         contract: open feeds leave them out). Not the JSON site feed /api/v1/feed/public: Network
+ *                         builds the people-facing OpenVibe feed from it, and a `withdrawn` entry there deletes the
+ *                         card for every viewer.
  *   onEvent(event)      network.ai_training.changed@1 from POST /internal/events (server/account.js apply, beside Pics'
  *                       reader through eachAiTraining)
  *

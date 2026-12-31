@@ -4153,7 +4153,7 @@ ${isOwner ? html`<p class="ovv-fine">You can reorder items with the up and down 
     }
     r.get('/feed.xml', (req, res, next) => sendVideoFeed(req, res, 'rss').catch(next));
     r.get('/feed.atom', (req, res, next) => sendVideoFeed(req, res, 'atom').catch(next));
-    r.get('/api/v1/feed/public', createVideoFeedHandler({ s: ctx.s, config, log, aiTraining: ctx.aiTraining }));
+    r.get('/api/v1/feed/public', createVideoFeedHandler({ s: ctx.s, config, log }));
 
     // The curl + jq recipes and agent links for /llms.txt and /llms-full.txt.
     function commandLineBlock() {
