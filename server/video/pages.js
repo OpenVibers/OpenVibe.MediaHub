@@ -1327,8 +1327,8 @@ function createVideoRoutes(ctx) {
         const now = people ? 'people' : VISIBILITIES.includes(visibility) ? visibility : 'public';
         const choices = people ? ['public', 'unlisted', 'people', 'private'] : VISIBILITIES;
         const label = (v) => v === 'people' ? 'Specific people' : visibilityLabel(v);
-        const look = (v) => v === 'people' ? ['users', 'People you choose'] : VISIBILITY_LOOK[v];
-        const badge = people ? html`<span class="ovv-vis-badge ovv-vis-badge--private"><i class="ovg-fill" data-ov-icon="users" aria-hidden="true"></i> Specific people</span>` : visibilityBadge(now);
+        const look = (v) => v === 'people' ? ['group', 'People you choose'] : VISIBILITY_LOOK[v];
+        const badge = people ? html`<span class="ovv-vis-badge ovv-vis-badge--private"><i class="ovg-fill" data-ov-icon="group" aria-hidden="true"></i> Specific people</span>` : visibilityBadge(now);
         const revision = upload ? html`<input type="hidden" name="aud_rev" value="${audRev}">` : '';
         return html`<details class="ovv-pop ovv-vis-menu" data-ovv-menu><summary class="ovv-vis-link" title="Change who can see it" aria-label="Who can see it: ${label(now)}. Change">${badge}</summary><div class="ovv-pop-panel" role="group" aria-label="Who can see it"><p class="ovv-pop-title">Who can see it</p><form class="ovv-vis-picks" method="post" action="${action}/${upload ? 'manage' : 'visibility'}">${revision}${choices.map((v) => html`<button class="ovv-vis-pick" type="submit" name="${people ? 'audience' : 'visibility'}" value="${people && v === 'unlisted' ? 'link' : v}" aria-pressed="${v === now ? 'true' : 'false'}"><i class="ovg-fill" data-ov-icon="${look(v)[0]}" aria-hidden="true"></i><span><b>${label(v)}</b><small>${look(v)[1]}</small></span></button>`)}</form></div></details>`;
     };
