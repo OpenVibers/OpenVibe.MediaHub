@@ -88,6 +88,14 @@ function createAiTrainingSignals({ config, fetchImpl = globalThis.fetch, log = c
         return !!had && had.useForTraining === true;
     }
 
+    // A file or Search document just carries the already-kept answer; it never starts a new read.
+    function trainKept(subjects) {
+        if (!enabled) return undefined;
+        const list = [].concat(subjects);
+        if (!list.length || !list.every((s) => typeof s === 'string' && SUBJECT_RE.test(s))) return false;
+        return list.every((subject) => newestOn(subject));
+    }
+
     function trainNow(subjects) {
         if (!enabled) return undefined;
         const list = [].concat(subjects);
@@ -120,7 +128,7 @@ function createAiTrainingSignals({ config, fetchImpl = globalThis.fetch, log = c
         return out;
     }
 
-    return { enabled, trainNow, trainable, onEvent, applyEvent: onEvent, idle };
+    return { enabled, trainNow, trainKept, trainable, onEvent, applyEvent: onEvent, idle };
 }
 
 /**

@@ -1,4 +1,5 @@
 'use strict';
+const { peopleFor, keptFor, setTrainingHeader } = require('./training-metadata');
 
 /**
  * The pages of openvibe.video: public, read-only watch pages for OpenVibe.Live's stream recordings
@@ -1039,7 +1040,10 @@ function createVideoRoutes(ctx) {
     const notFoundVtt = (_req, res) => res.status(404).set('Content-Type', 'text/plain; charset=utf-8').send('Not found');
     // Public tracks revalidate on every serve (re-check 11:24): max-age=0 with no stale window, so a
     // shared cache can never keep serving a track after its item went private. Restricted is no-store.
-    const sendVtt = (res, body, priv = false) => res.set('Content-Type', 'text/vtt; charset=utf-8').set('Cache-Control', priv ? cache.htmlHeaders({ private: true }) : cache.htmlHeaders({ maxAge: 0, swr: 0 })).send(body);
+    const sendVtt = (res, body, priv = false, train = undefined) => {
+        res.set('Content-Type', 'text/vtt; charset=utf-8').set('Cache-Control', priv ? cache.htmlHeaders({ private: true }) : cache.htmlHeaders({ maxAge: 0, swr: 0 }));
+        return setTrainingHeader(res, train).send(body);
+    };
 
     const cleanVodLang = (v) => (ctx.videoAi && ctx.videoAi.canonicalTag ? ctx.videoAi.canonicalTag(v) : (/^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$/.test(String(v || '')) ? String(v) : null));
     const langNameOf = (tag) => { try { return new Intl.DisplayNames(['en'], { type: 'language' }).of(tag); } catch { return String(tag).split('-')[0].toUpperCase(); } };
@@ -1838,7 +1842,7 @@ ${kind === 'vod' && showChapters ? html`<form class="ovv-owner-form" method="pos
 
     // ── Downloads: /v/:id/download/:file and /c/:id/download/:file (server/video/downloads.js) ──
     mountDownloads(r, { live, chat, ownView, currentItem, asPerson, notFound, base, httpsUrl, log, storedChapters: storedChaptersOf, media: ctx.media, videoAi: ctx.videoAi, fetchImpl: ctx.fetchImpl || globalThis.fetch,
-        transcriptSegments, chatMessageRows, renderCaptionsVtt, renderChaptersVtt });
+        transcriptSegments, chatMessageRows, renderCaptionsVtt, renderChaptersVtt, aiTraining: ctx.aiTraining });
 
     // ── Playlist page pieces ───────────────────────────────
     // The playlist button says Playlist (12-09: beside the network's Save, two buttons read Save on the watch page).
@@ -2360,15 +2364,15 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
             // The owner check is the authenticated fresh read above (vodAs ?fresh=1) and
             // must carry ITS proof on that exact response (01:09): until corrected Live
             // #1509 is deployed the answer may still come from the warm shared cache.
-            if (own && own.vod) return { serve: own._freshProof === true, cacheable: false };
+            if (own && own.vod) return { serve: own._freshProof === true, cacheable: false, people: peopleFor('vod', own.vod) };
         }
         const again = await live.currentVod(id).catch(() => null);
         const vod = again && again.vod;
         if (!vod || again._freshProof !== true) return { serve: false, cacheable: false };
         // Unlisted serves anyone with the link, like public -- but only public is ever
         // shared-cacheable (main's restrictedBytes rule); private refuses here.
-        if (vod.visibility === 'public') return { serve: true, cacheable: !signedIn(req) };
-        if (vod.visibility === 'unlisted') return { serve: true, cacheable: false };
+        if (vod.visibility === 'public') return { serve: true, cacheable: !signedIn(req), people: peopleFor('vod', vod) };
+        if (vod.visibility === 'unlisted') return { serve: true, cacheable: false, people: peopleFor('vod', vod) };
         return { serve: false, cacheable: false };
     }
 
@@ -2398,7 +2402,7 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
                 const text = await ctx.media.vodCaptionsText(id, reqLang, await viewerTokenFor(req, res));
                 if (!text) return notFoundVtt(req, res);
                 const decided = await vodTrackDecision(req, res, id);
-                return decided.serve ? sendVtt(res, text, !decided.cacheable) : notFoundVtt(req, res);
+                return decided.serve ? sendVtt(res, text, !decided.cacheable, keptFor(ctx.aiTraining, decided.people)) : notFoundVtt(req, res);
             }
         }
         const segs = transcriptSegments(data.vod);
@@ -2406,7 +2410,7 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         // What was heard rides along, in the silences between the lines: "[laughter]", "[applause]", "[music]".
         const sounds = await vodSoundCues(live, id, segs);
         const decided = await vodTrackDecision(req, res, id);
-        return decided.serve ? sendVtt(res, renderCaptionsVtt(withSounds(segs, sounds)), !decided.cacheable) : notFoundVtt(req, res);
+        return decided.serve ? sendVtt(res, renderCaptionsVtt(withSounds(segs, sounds)), !decided.cacheable, keptFor(ctx.aiTraining, decided.people)) : notFoundVtt(req, res);
     });
 
     /** Clip-track authority re-read AFTER the bytes were fetched (21:52): downstream reads
@@ -2460,21 +2464,23 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
             if (ownClip && ownClip.clip && clipBound(ownClip.clip, expect) && ownClip._freshProof === true) {
                 const srcPublic = await srcVodOf(ownClip.clip.vod_id);
                 let srcOk = Boolean(srcPublic && srcPublic.proof);
+                let source = srcPublic && srcPublic.vod;
                 if (!srcOk && ownClip.clip.vod_id) {
                     const srcOwn = await ownView(req, res, 'vod', String(ownClip.clip.vod_id)).catch(() => null);
                     srcOk = Boolean(srcOwn && srcOwn.vod && srcOwn._freshProof === true);
+                    if (srcOk) source = srcOwn.vod;
                 }
-                return { serve: srcOk, cacheable: false };
+                return { serve: srcOk, cacheable: false, people: peopleFor('clip', ownClip.clip, source) };
             }
         }
         const again = await live.currentClip(id).catch(() => null);
         const clip = again && again.clip;
         if (!clip || clip.visibility !== 'public' || !live.isId(String(clip.vod_id)) || !clipBound(clip, expect) || again._freshProof !== true) return { serve: false, cacheable: false };
         const srcPublic = await srcVodOf(clip.vod_id);
-        if (srcPublic && srcPublic.proof) return { serve: true, cacheable: !signedIn(req) };
+        if (srcPublic && srcPublic.proof) return { serve: true, cacheable: !signedIn(req), people: peopleFor('clip', clip, srcPublic.vod) };
         if (signedIn(req)) {
             const srcOwn = await ownView(req, res, 'vod', String(clip.vod_id)).catch(() => null);
-            if (srcOwn && srcOwn.vod && srcOwn._freshProof === true) return { serve: true, cacheable: false };
+            if (srcOwn && srcOwn.vod && srcOwn._freshProof === true) return { serve: true, cacheable: false, people: peopleFor('clip', clip, srcOwn.vod) };
         }
         return { serve: false, cacheable: false };
     }
@@ -2530,13 +2536,13 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
                 if (track.revision == null || String(track.revision) !== expect.clipRevision) return notFoundVtt(req, res);
                 const text = track.text;
                 const decided = await clipTrackDecision(req, res, id, expect);
-                return decided.serve ? sendVtt(res, text, !decided.cacheable) : notFoundVtt(req, res);
+                return decided.serve ? sendVtt(res, text, !decided.cacheable, keptFor(ctx.aiTraining, decided.people)) : notFoundVtt(req, res);
             }
         }
         const segs = transcriptSegments(data.clip);
         if (!segs.length) return notFoundVtt(req, res);
         const decided = await clipTrackDecision(req, res, id, expect);
-        return decided.serve ? sendVtt(res, renderCaptionsVtt(segs), !decided.cacheable) : notFoundVtt(req, res);
+        return decided.serve ? sendVtt(res, renderCaptionsVtt(segs), !decided.cacheable, keptFor(ctx.aiTraining, decided.people)) : notFoundVtt(req, res);
     });
 
     r.get('/c/:id/chapters.vtt', async (req, res) => {
@@ -2558,7 +2564,7 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         // One playback window bounds selection and rendering alike; viewer-authorized bytes are
         // private, no-store.
         const win = clipWindowOf(clip);
-        return sendVtt(res, renderChaptersVtt(rows, win ? win.stop - win.start : 0), restrictedBytes(req, clip, sourceVod));
+        return sendVtt(res, renderChaptersVtt(rows, win ? win.stop - win.start : 0), restrictedBytes(req, clip, sourceVod), keptFor(ctx.aiTraining, peopleFor('clip', clip, sourceVod)));
     });
 
     r.get('/v/:id/chapters.vtt', async (req, res) => {
@@ -2574,7 +2580,7 @@ ${found ? sections.map((x) => (x.cards.length || kind ? html`<section class="ovv
         const resolved = await resolveChapters({ id, vod, ...currentChapterSources(live, chat), own: viewer, asPerson: viewer ? (fn) => asPerson(req, res, fn) : null, stored: await storedChaptersOf(id) });
         if (!resolved.chapters.length) return notFoundVtt(req, res);
         const decided = await vodTrackDecision(req, res, id);
-        return decided.serve ? sendVtt(res, renderChaptersVtt(resolved.chapters, vod.duration_seconds), !decided.cacheable) : notFoundVtt(req, res);
+        return decided.serve ? sendVtt(res, renderChaptersVtt(resolved.chapters, vod.duration_seconds), !decided.cacheable, keptFor(ctx.aiTraining, decided.people)) : notFoundVtt(req, res);
     });
 
     /** The recording a numbered address names: public, or the signed-in owner's own view. Null (and 404) when neither. */

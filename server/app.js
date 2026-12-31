@@ -111,7 +111,7 @@ async function createApp(opts = {}) {
     const videoStudio = require('./video/studio').createStudio({ s, media, uploads: videoUploads, videoCuts, config, log, fetchImpl });
     const syncKeys = createSyncKeys({ s, config });
     const drops = createDrops({ s, media, config, uploads, log });
-    const videoSearch = require('./video/search-index').createVideoSearchIndex({ s, config, videoAi, videoCuts, fetchImpl, log });
+    const videoSearch = require('./video/search-index').createVideoSearchIndex({ s, config, videoAi, videoCuts, aiTraining, fetchImpl, log });
     if (sharing.onChanged) sharing.onChanged((ref) => { if (ref.kind === 'video' && videoSearch) videoSearch.kick(); });
     const ctx = { config, s, store, keys, sso, principal, media, identity, drive, uploads, account, playlists, pics, picsDescribe, picsFindLater, picsAiTraining, eventsOutbox, videoUploads, videoAi, videoCuts, videoStudio, syncKeys, drops, videoSearch, mediaViews, fetchImpl, log, sharing, aiTraining };
     ctx.indexnow = indexnow;
