@@ -659,7 +659,7 @@ function renderStatic(raw, username) {
                     const newerDescription = `Newer server description after the ${label} refresh`;
                     watchHtml = pages.get(key).html
                         .replace(/(<textarea name="description"[^>]*>)[\s\S]*?(<\/textarea>)/, `$1${newerDescription}$2`)
-                        .replace(/(<input type="hidden" name="aud_rev" value=")[^"]*(")/, '$1newer-revision-token$2');
+                        .replace(/(<input type="hidden" name="aud_rev" value=")[^"]*(")/g, '$1newer-revision-token$2');
                     await page.goto(`${origin}/watch?v=moved`, { waitUntil: 'domcontentloaded', timeout: 15000 });
                     await page.waitForFunction(() => {
                         const d = document.getElementById('manage');
@@ -700,7 +700,7 @@ function renderStatic(raw, username) {
                     const newestDescription = `Even newer server description for ${label}`;
                     watchHtml = watchHtml
                         .replace(/(<textarea name="description"[^>]*>)[\s\S]*?(<\/textarea>)/, `$1${newestDescription}$2`)
-                        .replace(/(<input type="hidden" name="aud_rev" value=")[^"]*(")/, '$1newest-revision-token$2');
+                        .replace(/(<input type="hidden" name="aud_rev" value=")[^"]*(")/g, '$1newest-revision-token$2');
                     await page.goto(`${origin}/watch?v=moved2`, { waitUntil: 'domcontentloaded', timeout: 15000 });
                     await page.waitForFunction((title) => {
                         const d = document.getElementById('manage');
@@ -730,7 +730,7 @@ function renderStatic(raw, username) {
                     const pickAudience = (v) => page.locator(visibility + '[value="' + v + '"]').check();
                     const revInput = page.locator('#manage input[name="aud_rev"]');
                     await pickAudience(next);
-                    watchHtml = watchHtml.replace('newest-revision-token', 'later-server-revision');
+                    watchHtml = watchHtml.replaceAll('newest-revision-token', 'later-server-revision');
                     await page.goto(`${origin}/watch?v=moved3`, { waitUntil: 'domcontentloaded', timeout: 15000 });
                     await page.waitForFunction(() => document.getElementById('manage')?.open, null, { timeout: 5000 });
                     assert.strictEqual(await page.locator(visibility + ':checked').inputValue(), next);
@@ -739,7 +739,7 @@ function renderStatic(raw, username) {
                     assert.strictEqual(await revInput.inputValue(), 'later-server-revision', `${label}: reverting the audience immediately adopts the server revision`);
                     await pickAudience(next);
                     assert.strictEqual(await revInput.inputValue(), 'later-server-revision', `${label}: a new audience edit starts from the current revision`);
-                    watchHtml = watchHtml.replace('later-server-revision', 'confirmed-server-revision')
+                    watchHtml = watchHtml.replaceAll('later-server-revision', 'confirmed-server-revision')
                         .replace(/(<input type="radio" name="visibility" value="([^"]+)"[^>]*?)\s*(?:checked)?\s*>/g,
                             (_, tag, value) => tag.replace(/\s+checked\b/, '') + (value === next ? ' checked>' : '>'));
                     await page.goto(`${origin}/watch?v=moved4`, { waitUntil: 'domcontentloaded', timeout: 15000 });
