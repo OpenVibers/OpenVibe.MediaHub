@@ -321,16 +321,6 @@ ${signedIn(req) ? html`<label>Who can open what you upload now <select name="aud
         res.set('Cache-Control', 'private, no-store');
         const discovery = await gallery.browse(s, req.query);
         const trainingTwin = req.picsMarkdownHome === true && aiTraining.enabled;
-        let faceRows = null;
-        if (trainingTwin) {
-            faceRows = await faces.homeRows();
-            const owners = [...discovery.rows.map(row => row.owner), ...(faceRows || []).map(face => `user:${face.subject}`)];
-            const allowed = await aiTraining.trainable(owners);
-            // Work with the public gallery page already chosen, preserving its order and continuation.
-            discovery.rows = discovery.rows.filter(row => allowed.has(row.owner));
-            discovery.trainingFiltered = true;
-            if (faceRows !== null) faceRows = faceRows.filter(face => allowed.has(`user:${face.subject}`));
-        }
         const mine = signedIn(req) ? (await store.imagesOf(s, whoOf(req).requester, { limit: 12 })).rows : [];
         const canUpload = signedIn(req) || cfg.anonymous;
         const pictureDefault = signedIn(req) ? await sharing.defaultAudience(whoOf(req).requester, 'picture') : 'link';
@@ -352,7 +342,19 @@ ${signedIn(req) ? html`<label>Who can open what you upload now <select name="aud
             discovery.rows = discovery.rows.map((row, i) => refs.has(row.id)
                 ? { ...snapshots[i], public_view_ref: refs.get(row.id) } : row);
         }
-        const newFaces = trainingTwin ? faces.renderList(req, faceRows, true) : await faces.home(req);
+        let newFaces;
+        if (trainingTwin) {
+            let faceRows = await faces.homeRows();
+            // The one fresh preference batch is the last wait before the page is written: a person who turns training off
+            // during the reads above (gallery, faces, view counts and refs) is left out. Nothing awaits between it and page().
+            const owners = [...discovery.rows.map(row => row.owner), ...(faceRows || []).map(face => `user:${face.subject}`)];
+            const allowed = await aiTraining.trainable(owners);
+            // Work with the public gallery page already chosen, preserving its order and continuation.
+            discovery.rows = discovery.rows.filter(row => allowed.has(row.owner));
+            discovery.trainingFiltered = true;
+            if (faceRows !== null) faceRows = faceRows.filter(face => allowed.has(`user:${face.subject}`));
+            newFaces = faces.renderList(req, faceRows, true);
+        } else newFaces = await faces.home(req);
         return page(req, res, {
             index: true,
             title: 'Share and embed pictures with a link',

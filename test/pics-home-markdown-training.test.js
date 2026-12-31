@@ -7,19 +7,24 @@ const { boot } = require('./helpers/boot');
 const gallery = require('../server/pics/gallery');
 const subjects = ['A','B','C'].map(c => 'usr_' + '0'.repeat(25) + c);
 const names = ['Eligible','Declined','Unknown'];
-const row = (title, owner, i) => ({ id: 'fixture-' + i, slug: 'fixture-' + i, title, owner, author_name: 'Fixture ' + i, alt: title, width: 80, height: 90, tags: '[]', likes: 0, views: 0 });
+const row = (title, owner, i) => ({ id: 'fixture-' + i, slug: 'fixture-' + i, object_id: 'med_' + String(i).padStart(26, '0'), title, owner, author_name: 'Fixture ' + i, alt: title, width: 80, height: 90, tags: '[]', likes: 0, views: 0 });
 const rows = [...subjects.map((s,i) => row(names[i]+' Picture', 'user:'+s,i+1)), row('Malformed Picture','not-a-person',4), row('Anon Picture',null,5),row('Second Eligible Picture','user:'+subjects[0],6)];
 const pictures = subjects.map((s,i) => { const id='med_'+String(i+1).repeat(26); return { subject:s, name:names[i]+' Face', object_id:id, url:'https://openvibe.media/o/'+id, ref:{service:'network',type:'avatar',id} }; });
-let prefs = new Map([[subjects[0],true],[subjects[1],false]]), down=false, holdNext=null;
+let prefs = new Map([[subjects[0],true],[subjects[1],false]]), down=false, holdNext=null, holdViews=null, browseFails=0;
+// Each change is a newer revision, as Network's are.
+const revs = new Map([[subjects[0],1],[subjects[1],2]]);
+const setPref = (subject, yes) => { prefs.set(subject, yes); revs.set(subject, (revs.get(subject) || 0) + 1); };
 const checks=[];
 const json = (body,status=200)=>new Response(JSON.stringify(body), {status,headers:{'content-type':'application/json'}});
 const fakeFetch = async (url,init={})=>{
     const u = new URL(String(url));
     if (u.pathname === '/api/v1/profile-pictures') return json({pictures});
+    // Media's view counts for the gallery rows (server/views/media-views.js decorate), held when a test asks.
+    if (u.pathname === '/api/v1/views/counts') { const held=holdViews;holdViews=null; if(held){held.started();await held.wait;} return json({counts:{}}); }
     if (u.pathname === '/internal/ai-training/check') {
         const batch=JSON.parse(String(init.body)).subjects; checks.push([...batch]);
         if (down) return json({},503);
-        const answer={subjects:Object.fromEntries(batch.filter(s=>prefs.has(s)).map(s=>[s,{use_for_training:prefs.get(s),revision:prefs.get(s)?1:2}])),checked_at:new Date().toISOString()};
+        const answer={subjects:Object.fromEntries(batch.filter(s=>prefs.has(s)).map(s=>[s,{use_for_training:prefs.get(s),revision:revs.get(s)}])),checked_at:new Date().toISOString()};
         const held=holdNext;holdNext=null;
         if(held){held.started();await held.wait;}
         return json(answer);
@@ -36,7 +41,7 @@ const includes = (out, labels) => { for(const label of labels) assert.ok(out.tex
 const excludes = (out, labels) => { for(const label of labels) assert.ok(!out.text.includes(label),label+' omitted'); };
 (async()=>{
     const real=gallery.browse;
-    gallery.browse=async()=>({rows:rows.map(r=>({...r})),next:'30',by:'',sort:'popular',q:'',tag:'',offset:0,limit:30});
+    gallery.browse=async()=>{ if(browseFails){browseFails-=1;throw new Error('fixture: gallery read failed');} return {rows:rows.map(r=>({...r})),next:'30',by:'',sort:'popular',q:'',tag:'',offset:0,limit:30}; };
     let t;
     try {
         t=await boot({env:{MEDIAHUB_PICS_AI_TRAINING_SIGNALS:'1'},fetchImpl:fakeFetch});
@@ -72,7 +77,7 @@ const excludes = (out, labels) => { for(const label of labels) assert.ok(!out.te
         const started=new Promise(r=>{began=r;});
         holdNext={started:began,wait:new Promise(r=>{release=r;})};
         const older=get(t,'/index.md'); await started;
-        prefs.set(subjects[0],false);
+        setPref(subjects[0],false);
         const newer=await get(t,'/index.md');
         excludes(newer,['Eligible Picture','Eligible Face']);
         release(); const delayed=await older;
@@ -84,10 +89,41 @@ const excludes = (out, labels) => { for(const label of labels) assert.ok(!out.te
         excludes(unavailable,['Eligible Picture','Eligible Face','Declined Face','Unknown Picture']);includes(unavailable,['Anon Picture']);
         assert.equal(unavailable.headers['cache-control'],'private, no-store');
         includes(await get(t,'/'),all);
+        down=false;
+        // Every address Shared renders as the home keeps its copy out of shared caches, /.md and //index.md too.
+        for(const [p,h] of [['/.md',{}],['//index.md',{Accept:'text/markdown'}],['/index.md?format=markdown',{}]]) {
+            const out=await get(t,p,h);
+            assert.equal(out.status,200,p);assert.ok(/^text\/markdown/.test(out.headers['content-type']),p+' is the twin');
+            excludes(out,['Declined Picture','Eligible Picture']);includes(out,['Anon Picture']);
+            assert.equal(out.headers['cache-control'],'private, no-store',p+' is not kept in a shared cache');
+        }
+        // The preference batch is the last read before the page is written: a change during the view-counts read counts.
+        setPref(subjects[0],true);
+        const holdCounts = async (during) => {
+            let release, began; const started=new Promise(r=>{began=r;});
+            holdViews={started:began,wait:new Promise(r=>{release=r;})};
+            const out=get(t,'/index.md'); await started; await during(); release(); return out;
+        };
+        const kept=await holdCounts(async()=>{});
+        assert.equal(kept.status,200);includes(kept,['Eligible Picture','Second Eligible Picture','Eligible Face','Anon Picture']);
+        const optedOut=await holdCounts(async()=>{ setPref(subjects[0],false); });
+        assert.equal(optedOut.status,200);excludes(optedOut,['Eligible Picture','Second Eligible Picture','Eligible Face']);includes(optedOut,['Anon Picture']);
+        const page=await get(t,'/');
+        assert.equal(page.status,200);includes(page,all);assert.ok(!page.text.includes('This Markdown copy'),'the HTML home is unchanged');
+        // A home render that fails is no copy at all, never one made from the unfiltered HTML home (Shared's auto fallback).
+        setPref(subjects[0],true);
+        browseFails=1;
+        const failed=await get(t,'/index.md');
+        assert.equal(failed.status,503);assert.equal(failed.headers['retry-after'],'30');
+        assert.equal(failed.headers['cache-control'],'private, no-store');
+        excludes(failed,['Declined Picture','Unknown Picture','Declined Face','Eligible Picture']);
+        browseFails=0;
+        const again=await get(t,'/index.md');
+        assert.equal(again.status,200);includes(again,['Eligible Picture','Anon Picture']);excludes(again,['Declined Picture']);
         await t.close(); t=null;
         const before=checks.length;
         t=await boot({env:{MEDIAHUB_PICS_AI_TRAINING_SIGNALS:'0'},fetchImpl:fakeFetch});
         includes(await get(t,'/index.md'),all);assert.equal(checks.length,before,'switch off keeps old copy and does not check');
-        process.stdout.write('pics-home-markdown-training: ordinary HTML, all twin forms, one batch, changed, outage, switch-off pass\n');
+        process.stdout.write('pics-home-markdown-training: ordinary HTML, all twin forms, one batch, changed, outage, late opt-out, failed render, switch-off pass\n');
     }finally{gallery.browse=real;if(t)await t.close();}
 })().catch(e=>{process.stderr.write((e.stack||String(e))+'\n');process.exitCode=1;});

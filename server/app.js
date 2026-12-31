@@ -237,25 +237,41 @@ async function createApp(opts = {}) {
     // routes' own (/.well-known/agent.json in server/pics/pages.js).
     if (picsHost) {
         const picsAgent = express.Router();
+        const picsAgentPages = require('./pics/agent-pages');
         require('openvibe-shared/agent-layer').mount(picsAgent, {
             descriptor: require('./pics/agent-descriptor'),
-            render: require('./pics/agent-pages').createAgentPages({ router: picsRoutes, host: picsHost }).renderPublicPage,
+            render: picsAgentPages.createAgentPages({ router: picsRoutes, host: picsHost, homeFailClosed: picsAiTraining.enabled }).renderPublicPage,
         });
+        // The path Shared's agent-layer hands to render() (agent-routing twinRequest: its URL parse, /index.md → /, a
+        // trailing .md off), with render()'s own trailing-slash trim. null when Shared cannot parse the address either.
+        const picsTwinPath = (req) => {
+            let path;
+            try { path = new URL(req.url || '/', 'https://agent.invalid').pathname; } catch { return null; }
+            if (path === '/index.md') path = '/';
+            else if (path.endsWith('.md')) path = path.slice(0, -3);
+            return path.replace(/\/+$/, '') || '/';
+        };
         app.use((req, res, next) => {
             if (req.hostname !== picsHost || (req.method !== 'GET' && req.method !== 'HEAD')) return next();
             const p = String(req.path || '');
             const twin = p.endsWith('.md') || req.query.format === 'markdown' || req.accepts(['html', 'text/markdown']) === 'text/markdown';
             if (!twin) return next();
             // The mixed-person home twin is filtered using a fresh preference decision. Do not keep an earlier copy
-            // in a shared cache. Shared's agent-layer sets Cache-Control when it writes the Markdown response.
-            const clean = p.replace(/\/+$/, '') || '/';
-            if (picsAiTraining.enabled && (clean === '/' || clean === '/index.md')) {
-                const setHeader = res.setHeader;
-                res.setHeader = function (name, value) {
-                    return setHeader.call(this, name, String(name).toLowerCase() === 'cache-control' ? 'private, no-store' : value);
-                };
-            }
-            return picsAgent(req, res, next);
+            // in a shared cache. Shared's agent-layer sets Cache-Control when it writes the Markdown response, for every
+            // address it renders as the home (/, /index.md, /.md, ...) and for one it cannot read.
+            const home = picsTwinPath(req);
+            if (!picsAiTraining.enabled || (home !== null && home !== '/')) return picsAgent(req, res, next);
+            const setHeader = res.setHeader;
+            res.setHeader = function (name, value) {
+                return setHeader.call(this, name, String(name).toLowerCase() === 'cache-control' ? 'private, no-store' : value);
+            };
+            return picsAgent(req, res, (err) => {
+                if (!err || err.code !== picsAgentPages.HOME_TWIN_UNRENDERED || res.headersSent) return next(err);
+                // No filtered home render: no copy at all, rather than Shared's fallback from the unfiltered HTML home.
+                log.warn('[OpenVibe.MediaHub] pics home twin not rendered; answered 503');
+                res.status(503).set({ 'Content-Type': 'text/markdown; charset=utf-8', 'Cache-Control': 'no-store', 'Retry-After': '30' });
+                return res.end(req.method === 'HEAD' ? undefined : '# Busy\n\nAsk again in half a minute.\n');
+            });
         });
     }
     app.use((req, res, next) => {
