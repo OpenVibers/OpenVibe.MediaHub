@@ -19,6 +19,7 @@
  */
 const crypto = require('crypto');
 const { normaliseItem, FEED_PATH } = require('openvibe-shared/feed-source');
+const { filterTrainingRows, videoPeople } = require('../ai-training');
 
 const SITE = 'media-hub';
 const SITE_NAME = 'Video';
@@ -155,7 +156,7 @@ async function list(s, { origin, mediaUrl, limit = DEFAULT_LIMIT } = {}) {
 }
 
 /** Snapshot the public page and reconcile previously published uploads; only the HTTP body path may record it. */
-async function serve(s, { origin = FALLBACK_ORIGIN, mediaUrl = FALLBACK_ORIGIN, limit = DEFAULT_LIMIT, reply, witness = false } = {}) {
+async function serve(s, { origin = FALLBACK_ORIGIN, mediaUrl = FALLBACK_ORIGIN, limit = DEFAULT_LIMIT, reply, witness = false, aiTraining = null } = {}) {
     if (!s || !s.db || typeof s.tx !== 'function' || typeof s.db.many !== 'function' || typeof s.db.query !== 'function') {
         throw new TypeError('serve: store s.tx, s.db.many and s.db.query are required');
     }
@@ -195,8 +196,9 @@ async function serve(s, { origin = FALLBACK_ORIGIN, mediaUrl = FALLBACK_ORIGIN, 
         }
         let eligibleRows = [];
         if (candidateIds.length) eligibleRows = await s.db.many(ELIGIBLE_ROWS, [candidateIds]);
+        const shown = await filterTrainingRows(aiTraining, Array.isArray(eligibleRows) ? eligibleRows : [], row => videoPeople(row, 'upload'));
         const eligible = [];
-        for (const row of Array.isArray(eligibleRows) ? eligibleRows : []) {
+        for (const row of shown) {
             const firstAt = row && cardAt.get(String(row.id));
             const item = feedItemOf(firstAt ? { ...row, published_at: firstAt } : row, { origin, mediaUrl });
             if (item) eligible.push(item);
@@ -321,7 +323,7 @@ function representation(out, origin, limit) {
 }
 
 /** HTTP handler for GET /api/v1/feed/public: public items + explicit withdrawals/restored, ETag/304, CORS and 503. */
-function createVideoFeedHandler({ s, config = {}, log = console, now } = {}) {
+function createVideoFeedHandler({ s, config = {}, log = console, now, aiTraining = null } = {}) {
     if (!s || !s.db) throw new TypeError('createVideoFeedHandler: store is required');
     const origin = /^https:\/\//.test(String(config.video && config.video.url || ''))
         ? String(config.video.url).replace(/\/+$/, '') : FALLBACK_ORIGIN;
@@ -332,7 +334,7 @@ function createVideoFeedHandler({ s, config = {}, log = console, now } = {}) {
         const limit = clampLimit(req.query && req.query.limit);
         const witness = req.method === 'GET';
         try {
-            await serve(s, { origin, mediaUrl, limit, witness, reply: async (out, record) => {
+            await serve(s, { origin, mediaUrl, limit, witness, aiTraining, reply: async (out, record) => {
                 if (!canReply(res)) throw RESPONSE_GONE;
                 const body = representation(out, origin, limit);
                 const json = JSON.stringify(body);

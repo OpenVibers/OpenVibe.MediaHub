@@ -11,8 +11,8 @@
  *                         here: a page never waits on Network. A person not known yet is off and is asked in the
  *                         background, one read per person at a time. No person (an owner lookup that failed, a row
  *                         with no Network subject) is off too.
- *   trainable(subjects) → a Set of the people who may be trained on, asked again right now; /llms-full.txt leaves out
- *                         every recording or clip with a person not in it (the contract: open feeds leave them out).
+ *   trainable(subjects) → a Set of the people who may be trained on, asked again right now; the open feeds leave out
+ *                         every item with a person not in it (the contract: open feeds leave them out).
  *   onEvent(event)      network.ai_training.changed@1 from POST /internal/events (server/account.js apply, beside Pics'
  *                       reader through eachAiTraining)
  *
@@ -97,7 +97,7 @@ function createAiTrainingSignals({ config, fetchImpl = globalThis.fetch, log = c
     }
 
     /**
-     * Right before an open feed for language models is built (/llms-full.txt): of these people, the ones who may be
+     * Right before an open feed is built: of these people, the ones who may be
      * trained on, asked again now ({ refresh: true }). → a Set. Every doubt (a failed read, a reader that throws, a
      * subject that is not a Network user id) leaves the person out. Callers ask only while `enabled`.
      */
@@ -147,4 +147,30 @@ const ownerSubject = (owner) => {
     return s.startsWith('user:') && SUBJECT_RE.test(s.slice(5)) ? s.slice(5) : null;
 };
 
-module.exports = { createAiTrainingSignals, eachAiTraining, enabledIn, ownerSubject, EVENT_TYPE };
+/** Subjects for the three public video-card kinds, matching the existing full-text feed's choice.
+ * The Live list and content feed name the auto-generated flag differently. A missing owner stays unknown.
+ */
+function videoPeople(item, kind) {
+    if (!item || typeof item !== 'object') return [null];
+    if (kind === 'upload') return [ownerSubject(item.owner)];
+    if (kind === 'vod') return [item.creator_subject_id || null];
+    return item.ai === true || item.auto_generated === true ? [item.channel_subject_id || null]
+        : [item.creator_subject_id || null, item.channel_subject_id || null];
+}
+
+/** A single public-feed build, using the existing batched, fresh choice reader. No content or account state is written.
+ * Every card needs every named person's yes; missing/unknown people are not a yes. While the switch is off,
+ * return the original rows unchanged and never ask the reader.
+ */
+async function filterTrainingRows(aiTraining, rows, peopleOf) {
+    if (!aiTraining || !aiTraining.enabled || !rows.length) return rows;
+    const people = rows.map(peopleOf);
+    const subjects = [...new Set(people.flat().filter((s) => typeof s === 'string' && SUBJECT_RE.test(s)))];
+    let yes = new Set();
+    if (subjects.length) {
+        try { yes = new Set(await aiTraining.trainable(subjects)); } catch { /* leave every unconfirmed card out */ }
+    }
+    return rows.filter((_, i) => people[i].length && people[i].every(s => s && yes.has(s)));
+}
+
+module.exports = { createAiTrainingSignals, eachAiTraining, enabledIn, ownerSubject, videoPeople, filterTrainingRows, EVENT_TYPE };
