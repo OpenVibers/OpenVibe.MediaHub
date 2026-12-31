@@ -1,4 +1,5 @@
 'use strict';
+const { peopleFor, keptFor, setTrainingHeader } = require('./training-metadata');
 
 /**
  * Downloads on openvibe.video: everything a recording's or clip's page shows, as files to keep (owner, 2026-10-26: "add
@@ -385,7 +386,7 @@ const CLIP_FILES = new Set(['video', 'thumbnail', 'info.json', 'all.zip', 'trans
  * Mount /v/:id/download/:file and /c/:id/download/:file. `deps` are the watch pages' own readers, so a file holds
  * exactly what the page shows.
  */
-function sendText(res, own, file, ext, body) {
+function sendText(res, own, file, ext, body, train) {
     res.set({
         'Content-Type': TYPES[ext], 'Content-Disposition': disposition(file), 'X-Robots-Tag': 'noindex',
         // Public downloads are no-cache (re-check): a cache may store them but must revalidate before
@@ -393,12 +394,12 @@ function sendText(res, own, file, ext, body) {
         // the item goes private. (max-age=0 alone still let such a cache serve the stale copy.)
         'Cache-Control': own ? 'private, no-store' : 'public, no-cache', 'X-Content-Type-Options': 'nosniff',
     });
-    return res.send(body);
+    return setTrainingHeader(res, train).send(body);
 }
 
 function mountDownloads(r, deps) {
     const { live, chat, ownView, currentItem, asPerson, notFound, base, httpsUrl, fetchImpl, log, storedChapters, media, videoAi,
-        transcriptSegments, chatMessageRows, renderCaptionsVtt, renderChaptersVtt } = deps;
+        transcriptSegments, chatMessageRows, renderCaptionsVtt, renderChaptersVtt, aiTraining } = deps;
 
     /**
      * The item under current access at serve time (re-check 10:57) → { item, own } or null: one fresh
@@ -547,6 +548,7 @@ function mountDownloads(r, deps) {
             const found = await load(req, res, kind, id);
             if (!found) return notFound(req, res);
             const { item, own, priv, source } = found;
+            const trainOf = (value) => keptFor(aiTraining, peopleFor(kind, value.item, value.source));
             // Bound to the exact build (07:52): a recheck that merely still PASSES while the
             // clip was re-pointed or re-trimmed mid-assembly would ship the old source's
             // bytes. Identity + source + window must match, or the response is refused.
@@ -586,7 +588,7 @@ function mountDownloads(r, deps) {
                     const url = got && httpsUrl(got.url);
                     if (!url) return notFound(req, res);
                     res.set({ 'Cache-Control': 'private, no-store', 'X-Robots-Tag': 'noindex' });
-                    return res.redirect(302, url);
+                    return setTrainingHeader(res, trainOf(found)).redirect(302, url);
                 } catch (err) {
                     log.warn('[OpenVibe.Video] download link failed', err && err.message);
                     return res.status(502).set('Content-Type', 'text/plain; charset=utf-8').send('OpenVibe.Live did not give a download link; try again in a minute.');
@@ -598,7 +600,7 @@ function mountDownloads(r, deps) {
                 // Same revocation-safe policy as the text downloads (no-cache): a public thumbnail must
                 // revalidate before every use, or a shared cache keeps serving it after the item goes private.
                 res.set({ 'Content-Type': t.type, 'Content-Disposition': disposition(`${name}.${t.ext}`), 'X-Robots-Tag': 'noindex', 'Cache-Control': priv ? 'private, no-store' : 'public, no-cache' });
-                return res.send(t.body);
+                return setTrainingHeader(res, trainOf(found)).send(t.body);
             }
 
             const [what, ext] = file.split('.');
@@ -625,23 +627,23 @@ function mountDownloads(r, deps) {
                     if (!againTr) return notFound(req, res);
                     // Viewer-authorized bytes (re-check 10:57): a restricted track read with the viewer's
                     // token goes out private no-store even when Live's detail looks public.
-                    return sendText(res, againTr.priv, `${name}.transcript.${lang}.${trMatch[2]}`, trMatch[2], tbody);
+                    return sendText(res, againTr.priv, `${name}.transcript.${lang}.${trMatch[2]}`, trMatch[2], tbody, trainOf(againTr));
                 }
                 const segs = transcriptSegments(item);
                 if (!segs.length) return missing(res);
                 const body = ext === 'vtt' ? renderCaptionsVtt(segs) : transcriptFormats[ext](meta, segs);
-                return sendText(res, priv, `${name}.transcript.${ext}`, ext, body);
+                return sendText(res, priv, `${name}.transcript.${ext}`, ext, body, trainOf(found));
             }
             if (what === 'chat') {
                 const rows = await chatRows(item);
                 if (!rows.length) return missing(res);
-                return sendText(res, priv, `${name}.chat.${ext}`, ext, chatFormats[ext](meta, rows));
+                return sendText(res, priv, `${name}.chat.${ext}`, ext, chatFormats[ext](meta, rows), trainOf(found));
             }
             if (what === 'chapters') {
                 const chs = await chapterList(req, res, id, item, own, kind, source);
                 if (!chs.length) return missing(res);
                 const body = ext === 'vtt' ? renderChaptersVtt(chs, clipLengthOf(item)) : chapterFormats[ext](meta, chs);
-                return sendText(res, priv, `${name}.chapters.${ext}`, ext, body);
+                return sendText(res, priv, `${name}.chapters.${ext}`, ext, body, trainOf(found));
             }
             const texts = await textFiles(req, res, kind, id, item, own, meta, name, source);
             const listing = Object.fromEntries(texts.map((f) => [f.name.slice(name.length + 1), f.name]));
@@ -650,7 +652,7 @@ function mountDownloads(r, deps) {
                 // Rechecked immediately before sending (07:20): textFiles awaited above.
                 const againInfo = await recheck();
                 if (!againInfo) return notFound(req, res);
-                return sendText(res, againInfo.priv, `${name}.info.json`, 'json', info);
+                return sendText(res, againInfo.priv, `${name}.info.json`, 'json', info, trainOf(againInfo));
             }
             // all.zip: a folder named after the item, every text file, the details and the cover picture.
             const t = await thumbnail(item);
@@ -660,7 +662,7 @@ function mountDownloads(r, deps) {
             // and chapters -- a share revoked during that wait must not receive the archive.
             const again = await recheck();
             if (!again) return notFound(req, res);
-            return sendText(res, again.priv, `${name}.zip`, 'zip', zip(inZip));
+            return sendText(res, again.priv, `${name}.zip`, 'zip', zip(inZip), trainOf(again));
         };
     }
 
