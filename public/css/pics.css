@@ -385,6 +385,11 @@ html[data-ov-motion=off] .ovp-pic-acts > .ovp-like { transition: none; }
 .ovp-face-page { display:grid; grid-template-columns:minmax(0,1fr); gap:16px; margin:12px 0 32px; }
 .ovp-face-side { display:flex; flex-direction:column; gap:12px; min-width:0; }
 .ovp-face-actions { order:-1; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+/* One kind of button in the row: Share is openvibe-shared's share-sheet button, which keeps the system Canvas pair
+   unless its row names both colours (ov-small-actions.css). Name the kit's quiet-button pair so it matches Like,
+   Follow and Make one like it beside it, in every theme. */
+.ovp-face-actions { --ov-row-paper:var(--ovk-panel); --ov-row-ink:var(--ovk-text); --ov-row-line:var(--ovk-line); }
+@media (forced-colors: active) { .ovp-face-actions { --ov-row-paper:Canvas; --ov-row-ink:CanvasText; --ov-row-line:CanvasText; } }
 .ovp-face-actions form,.ovp-face-name form { margin:0; }
 .ovp-face-actions .ovk-btn { width:100%; min-height:44px; }
 .ovp-face-name button { min-height:44px; }
