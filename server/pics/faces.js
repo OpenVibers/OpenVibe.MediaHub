@@ -15,6 +15,8 @@ const ID = /^med_[0-9A-Za-z]{26}$/;
 const SUBJECT = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
 const viewRef = (p) => `network:avatar:${p.ref.id}`;
 const editor = 'https://openvibe.studio/photo';
+const LOCK_SHARES = "SELECT resource_id FROM shares WHERE service = 'mediahub' AND kind = 'picture' AND resource_id = ANY($1::text[]) ORDER BY resource_id FOR SHARE";
+const LOCK_PICTURES = 'SELECT id FROM pics_images WHERE id = ANY($1::text[]) ORDER BY id FOR SHARE';
 
 function createFaces(ctx, { page, sameSite, signedIn, mustSignIn, budgeted, notFound }) {
     const fetchImpl = ctx.fetchImpl || globalThis.fetch;
@@ -39,10 +41,27 @@ function createFaces(ctx, { page, sameSite, signedIn, mustSignIn, budgeted, notF
         try { const p = await call(`/api/v1/profile-pictures/${id}`); return valid(p) ? p : null; }
         catch (err) { if (err.status === 404) return null; throw err; }
     }
-    /** A browse snapshot re-proved at render time: a picture unpublished while other services answered leaves no card behind. */
-    async function publicRows(rows) {
-        const refs = await gallery.publicViewRefs(ctx.s, rows);
-        return rows.filter((row) => refs.has(row.id)).map((row) => ({ ...row, public_view_ref: refs.get(row.id) }));
+    // Gallery rows read earlier in a request, and the Network answer the page is about. Network cannot be held, so it
+    // is asked last; the rows are checked against PUBLIC first and their share and picture rows stay locked (FOR
+    // SHARE, in the order Sharing writes them) until that answer is in. A face withdrawn during the check is then
+    // seen by `last`, and a picture unpublished during `last` waits for this page, so what renders was public at
+    // once. Rows that cannot be confirmed (the database failed) are left out; an error from `last` is its own.
+    async function heldPublic(rows, last) {
+        if (rows?.length) {
+            let failed = null;
+            try {
+                return await ctx.s.tx(async () => {
+                    failed = null;
+                    const ids = rows.map((row) => row.id);
+                    await ctx.s.db.many(LOCK_SHARES, [ids]);
+                    await ctx.s.db.many(LOCK_PICTURES, [ids]);
+                    const refs = await gallery.publicViewRefs(ctx.s, rows);
+                    const kept = rows.filter((row) => refs.has(row.id)).map((row) => ({ ...row, public_view_ref: refs.get(row.id) }));
+                    try { return { rows: kept, answer: await last() }; } catch (err) { failed = err; throw err; }
+                });
+            } catch (err) { if (failed) throw failed; }
+        }
+        return { rows: [], answer: await last() };
     }
     const login = (back, label, cls = 'ovp-btn') => html`<a class="${cls}" href="/auth/login?next=${encodeURIComponent(back)}">${label}</a>`;
     const follow = (req, p) => req.viewer?.subject === p.subject ? '' : signedIn(req)
@@ -67,10 +86,11 @@ ${pictures === null ? html`<p>New faces could not be loaded. <a href="/new-faces
     r.get('/new-faces', async (req, res) => {
         const by = String(req.query.by || '');
         if (by && !SUBJECT.test(by)) return notFound(req, res);
-        let more = by ? await gallery.browse(ctx.s, { ...req.query, by }) : null;
-        const pictures = await list(by);
-        // Re-prove the gallery snapshot after the Network read; nothing awaits between this and page().
-        if (more) more = { ...more, rows: await publicRows(more.rows) };
+        const more = by ? await gallery.browse(ctx.s, { ...req.query, by }) : null;
+        // The gallery rows are proved and held first; the Network list is asked last, and no other service is asked after it.
+        let pictures;
+        if (more) ({ rows: more.rows, answer: pictures } = await heldPublic(more.rows, () => list(by)));
+        else pictures = await list(by);
         return page(req, res, { title: by ? 'More by them' : 'New faces', train: false,
             sharedScripts: ['ov-views.js'], body: html`${renderList(req, pictures)}${more ? html`<h2>More public pictures by them</h2>${raw(gallery.render(ctx.pics, more))}` : ''}` });
     });
@@ -93,10 +113,11 @@ ${pictures === null ? html`<p>New faces could not be loaded. <a href="/new-faces
         const expandedId = /^\d{1,15}$/.test(String(req.query.replies || '')) ? String(req.query.replies) : null;
         const belongs = expandedId && discussion.body?.comments?.some((c) => String(c.id) === expandedId);
         const more = belongs ? await comments.replies(p.ref.id, token, expandedId, req.ip) : null;
-        // Do not render a public snapshot withdrawn while the other services answered.
-        p = await picture(req.params.id);
+        // Do not render a public snapshot withdrawn while the other services answered: the gallery rows are proved
+        // and held first, the face is asked last, and no other service is asked between that answer and page().
+        if (theirs) ({ rows: theirs.rows, answer: p } = await heldPublic(theirs.rows, () => picture(req.params.id)));
+        else p = await picture(req.params.id);
         if (!p) return notFound(req, res);
-        const theirRows = theirs?.rows?.length ? await publicRows(theirs.rows) : theirs?.rows;
         const others = (newest || []).filter((f) => f.object_id !== p.object_id).slice(0, 8);
         const btn = 'ovk-btn ovk-btn--quiet';
         const undoId = signedIn(req) && /^\d{1,15}$/.test(String(req.query.deleted || '')) ? String(req.query.deleted) : null;
@@ -121,7 +142,7 @@ ${owner || staff ? html`<form method="post" action="${base}/withdraw"><button cl
 <p class="ovp-face-views"><span data-ov-view-count="${viewRef(p)}"></span></p>
 <div data-ovc-skin="flat">${undo}${raw(thread)}</div></div></div>
 ${others.length ? html`<section class="ovp-section" aria-labelledby="more-faces"><div class="ovp-section-head"><h2 id="more-faces">More new faces</h2><a href="/new-faces">See all</a></div>${faceCards(req, others)}</section>` : ''}
-${theirRows?.length ? html`<section class="ovp-section" aria-labelledby="more-by"><div class="ovp-section-head"><h2 id="more-by">More by ${p.name}</h2><a href="/new-faces?by=${p.subject}">See all</a></div><div class="ovp-gallery">${gallery.cards(ctx.pics, theirRows, 'new', p.subject)}</div></section>` : ''}` });
+${theirs?.rows?.length ? html`<section class="ovp-section" aria-labelledby="more-by"><div class="ovp-section-head"><h2 id="more-by">More by ${p.name}</h2><a href="/new-faces?by=${p.subject}">See all</a></div><div class="ovp-gallery">${gallery.cards(ctx.pics, theirs.rows, 'new', p.subject)}</div></section>` : ''}` });
     });
     const guard = [mustSignIn('Sign in to interact with a picture.'), budgeted('pics.image.write')];
     async function current(req, res) {
