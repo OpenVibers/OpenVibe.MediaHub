@@ -130,6 +130,8 @@ const albumImages = (s, albumId, { visibleOnly = true } = {}) => s.db.many(
      WHERE ai.album_id = $1 ${visibleOnly ? "AND i.state = 'active'" : "AND i.state <> 'removed'"} ORDER BY ai.position, ai.added_at`, [albumId]);
 const albumImageCount = async (s, albumId) => Number(await s.db.value('SELECT count(*)::int FROM pics_album_images WHERE album_id = $1', [albumId]));
 async function addToAlbum(s, albumId, imageId) {
+    // The caller's transaction holds this album until the append commits, so two adds cannot choose the same place.
+    await s.db.maybe('SELECT id FROM pics_albums WHERE id = $1 FOR UPDATE', [albumId]);
     const pos = Number(await s.db.value('SELECT coalesce(max(position), 0) + 1 FROM pics_album_images WHERE album_id = $1', [albumId]));
     await s.db.query('INSERT INTO pics_album_images (album_id, image_id, position, added_at) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING', [albumId, imageId, pos, s.iso()]);
     await s.db.query('UPDATE pics_albums SET updated_at = $2 WHERE id = $1', [albumId, s.iso()]);
