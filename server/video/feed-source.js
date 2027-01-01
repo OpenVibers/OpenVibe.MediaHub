@@ -160,34 +160,39 @@ async function serve(s, { origin = FALLBACK_ORIGIN, mediaUrl = FALLBACK_ORIGIN, 
         throw new TypeError('serve: store s.tx, s.db.many and s.db.query are required');
     }
     const n = clampLimit(limit);
+    // The snapshot reads run before any transaction or lock: a slow read stalls no writer, and a read that
+    // fails here fails the poll before any withdrawn receipt can be written from it. The transaction below
+    // re-reads eligibility under lock and alone decides the answer, so a transiently empty preliminary
+    // eligibility read can neither empty the feed nor write withdrawn receipts.
+    const pageRows = await s.db.many(SELECT_PAGE, [Math.min(SCAN_CAP, n * 4)]);
+    const found = [];
+    for (const row of Array.isArray(pageRows) ? pageRows : []) {
+        const item = feedItemOf(row, { origin, mediaUrl });
+        if (item) found.push(item);
+    }
+    sortItems(found);
+    const snapshotIds = found.map((item) => item.id);
+
+    const tracked = await s.db.many(TRACKED_SELECT);
+    const trackedIds = (Array.isArray(tracked) ? tracked : [])
+        .map((tr) => String(tr && tr.source_id))
+        .filter((id) => ID_RE.test(id));
+
+    // Re-read every candidate id (this page's snapshot and all tracked rows) in one authoritative statement.
+    // A page-snapshot row that became private/removed is not kept by the earlier snapshot, while eligible tied
+    // and aged history is still ordered consistently.
+    const candidateIds = [...new Set([...snapshotIds, ...trackedIds])];
+    const recorded = new Set(tracked.filter(row => row.recorded).map(row => row.source_id));
+    // The first served card's time wins over a later published_at (an upload made public through Sharing is
+    // first served at ready_at; the editor sets published_at only when it is republished after a withdrawal).
+    const cardAt = new Map();
+    for (const tr of tracked) {
+        const at = tr && tr.card_at != null ? isoOf(tr.card_at) : null;
+        if (at) cardAt.set(String(tr.source_id), at);
+    }
+    const first = new Set(witness ? snapshotIds.filter(id => !recorded.has(id)) : []);
+    if (candidateIds.length) await s.db.many(ELIGIBLE_ROWS, [candidateIds]);
     return await s.tx(async () => {
-        const pageRows = await s.db.many(SELECT_PAGE, [Math.min(SCAN_CAP, n * 4)]);
-        const found = [];
-        for (const row of Array.isArray(pageRows) ? pageRows : []) {
-            const item = feedItemOf(row, { origin, mediaUrl });
-            if (item) found.push(item);
-        }
-        sortItems(found);
-        const snapshotIds = found.map((item) => item.id);
-
-        const tracked = await s.db.many(TRACKED_SELECT);
-        const trackedIds = (Array.isArray(tracked) ? tracked : [])
-            .map((tr) => String(tr && tr.source_id))
-            .filter((id) => ID_RE.test(id));
-
-        // Re-read every candidate id (this page's snapshot and all tracked rows) in one authoritative statement.
-        // A page-snapshot row that became private/removed is not kept by the earlier snapshot, while eligible tied
-        // and aged history is still ordered consistently.
-        const candidateIds = [...new Set([...snapshotIds, ...trackedIds])];
-        const recorded = new Set(tracked.filter(row => row.recorded).map(row => row.source_id));
-        // The first served card's time wins over a later published_at (an upload made public through Sharing is
-        // first served at ready_at; the editor sets published_at only when it is republished after a withdrawal).
-        const cardAt = new Map();
-        for (const tr of tracked) {
-            const at = tr && tr.card_at != null ? isoOf(tr.card_at) : null;
-            if (at) cardAt.set(String(tr.source_id), at);
-        }
-        const first = new Set(witness ? snapshotIds.filter(id => !recorded.has(id)) : []);
         if (first.size) {
             // Only this bounded set can acquire a first HTTP receipt. Do not lock the entire feed history.
             await s.db.many(LOCK_SHARES, [[...first]]);

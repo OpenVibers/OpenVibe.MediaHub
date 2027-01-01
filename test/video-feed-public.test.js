@@ -402,6 +402,45 @@ const WATCH = ['wVideo00001', 'wVideo00002', 'wVideo00003', 'wVideo00004', 'wVid
         }
     });
 
+    await check('a transient empty eligibility read does not empty the feed or write withdrawn receipts', async () => {
+        await reset();
+        const row = await insert(70, { at: '2026-12-20T12:00:00.000Z', title: 'Still public' });
+        assert.deepStrictEqual((await feed()).json().items.map(x => x.id), [row]);
+        await awaitFeedTransactions();
+        const withdrawnOf = async () => (await db.maybe('SELECT withdrawn FROM video_feed_publications WHERE source_id = $1', [row]))?.withdrawn;
+        assert.strictEqual(await withdrawnOf(), false, 'first delivery records an active receipt');
+
+        // The first eligibility read of the next poll comes back empty (a transient fault, not a
+        // narrowing). The poll must not empty the feed or turn the active receipt into a withdrawal.
+        const origMany = db.many;
+        let emptyOnce = true;
+        db.many = async function transientEmpty(sql, params) {
+            if (emptyOnce && /v\.id = ANY/.test(String(sql))) { emptyOnce = false; return []; }
+            return await origMany.call(db, sql, params);
+        };
+        try {
+            const r = await feed();
+            assert.strictEqual(r.status, 200, r.text);
+            assert.deepStrictEqual(r.json().items.map(x => x.id), [row], 'feed is not emptied by the transient read');
+            assert.deepStrictEqual(r.json().withdrawn, [], 'nothing is withdrawn by the transient read');
+            await awaitFeedTransactions();
+            assert.strictEqual(await withdrawnOf(), false, 'no withdrawn receipt is written');
+        } finally { db.many = origMany; }
+
+        // A failing preliminary read answers 503 and likewise writes no receipt.
+        let throwOnce = true;
+        db.many = async function transientThrow(sql, params) {
+            if (throwOnce && /v\.id = ANY/.test(String(sql))) { throwOnce = false; throw new Error('transient read failed'); }
+            return await origMany.call(db, sql, params);
+        };
+        try {
+            const down = await feed();
+            assert.strictEqual(down.status, 503);
+            assert.strictEqual(down.headers['cache-control'], 'no-store');
+            assert.strictEqual(await withdrawnOf(), false, 'a failed read writes no withdrawn receipt');
+        } finally { db.many = origMany; }
+    });
+
     await check('legacy 0017 published_at is not proof: a never-announced upload is never named in withdrawn', async () => {
         await reset();
         await db.query('DELETE FROM event_outbox');
