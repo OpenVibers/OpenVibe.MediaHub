@@ -83,7 +83,9 @@ const gamingOnly = p => p.evaluate(()=>{ const titles=[...document.querySelector
             await pg.waitForFunction(()=>performance.getEntriesByName('first-contentful-paint').length>0);
             const fcp=await pg.evaluate(()=>performance.getEntriesByName('first-contentful-paint')[0].startTime),body=await response.body(),bytes=body.length,gz=require('node:zlib').gzipSync(body).length;
             process.stdout.write(`home filters ${width} ${theme} paint=${Math.round(fcp)}ms html=${bytes}B gzip=${gz}B\n`);
-            assert.ok(bytes < 85 * 1024 && gz < 16 * 1024, `home HTML exceeded the fixture budget: ${bytes} raw, ${gz} gzip`);
+            // 87 KB raw: openvibe-shared 4.599.0's menu button (three app tiles behind the V, printed in the navbar's orb and
+            // burger) grew this page from 83783 to 88043 bytes with no MediaHub markup changed (2027-01-01; was 85 KB).
+            assert.ok(bytes < 87 * 1024 && gz < 16 * 1024, `home HTML exceeded the fixture budget: ${bytes} raw, ${gz} gzip`);
             await pg.waitForSelector('[data-ovv-home-filters] [data-ovv-chip="category:gaming"]');
             const geo=await pg.evaluate(()=>{const bar=document.querySelector('[data-ovv-home-filters]'),rail=bar.querySelector('[data-ovv-filter-scroll]'),chip=rail.querySelector('a'),r=chip.getBoundingClientRect();return{width:innerWidth,scroll:document.documentElement.scrollWidth,rail:rail.scrollWidth,railClient:rail.clientWidth,chipH:r.height,theme:document.documentElement.dataset.themeMode,icons:rail.querySelectorAll('[data-ov-icon]').length,chips:rail.querySelectorAll('a').length};});
             assert.ok(geo.scroll<=geo.width+1,`${width} ${theme}: page overflow ${JSON.stringify(geo)}`);
