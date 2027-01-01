@@ -402,7 +402,7 @@ const WATCH = ['wVideo00001', 'wVideo00002', 'wVideo00003', 'wVideo00004', 'wVid
         }
     });
 
-    await check('a transient empty eligibility read does not empty the feed or write withdrawn receipts', async () => {
+    await check('empty-on-either-read: one empty eligibility read keeps the card; a real removal between reads is withdrawn', async () => {
         await reset();
         const row = await insert(70, { at: '2026-12-20T12:00:00.000Z', title: 'Still public' });
         assert.deepStrictEqual((await feed()).json().items.map(x => x.id), [row]);
@@ -410,24 +410,32 @@ const WATCH = ['wVideo00001', 'wVideo00002', 'wVideo00003', 'wVideo00004', 'wVid
         const withdrawnOf = async () => (await db.maybe('SELECT withdrawn FROM video_feed_publications WHERE source_id = $1', [row]))?.withdrawn;
         assert.strictEqual(await withdrawnOf(), false, 'first delivery records an active receipt');
 
-        // The first eligibility read of the next poll comes back empty (a transient fault, not a
-        // narrowing). The poll must not empty the feed or turn the active receipt into a withdrawal.
+        // The nth eligibility read of one poll comes back empty once (a transient fault, not a narrowing);
+        // `before` runs just ahead of that read, so a real change can land between two reads.
         const origMany = db.many;
-        let emptyOnce = true;
-        db.many = async function transientEmpty(sql, params) {
-            if (emptyOnce && /v\.id = ANY/.test(String(sql))) { emptyOnce = false; return []; }
-            return await origMany.call(db, sql, params);
+        const emptyOn = (nth, before) => {
+            let reads = 0;
+            db.many = async function transientEmpty(sql, params) {
+                if (/v\.id = ANY/.test(String(sql)) && ++reads === nth) {
+                    if (before) await before();
+                    return [];
+                }
+                return await origMany.call(db, sql, params);
+            };
         };
-        try {
-            const r = await feed();
-            assert.strictEqual(r.status, 200, r.text);
-            assert.deepStrictEqual(r.json().items.map(x => x.id), [row], 'feed is not emptied by the transient read');
-            assert.deepStrictEqual(r.json().withdrawn, [], 'nothing is withdrawn by the transient read');
-            await awaitFeedTransactions();
-            assert.strictEqual(await withdrawnOf(), false, 'no withdrawn receipt is written');
-        } finally { db.many = origMany; }
+        for (const nth of [1, 2]) {
+            emptyOn(nth);
+            try {
+                const r = await feed();
+                assert.strictEqual(r.status, 200, r.text);
+                assert.deepStrictEqual(r.json().items.map(x => x.id), [row], `read ${nth} empty once: the card is kept`);
+                assert.deepStrictEqual(r.json().withdrawn, [], `read ${nth} empty once: nothing is withdrawn`);
+                await awaitFeedTransactions();
+                assert.strictEqual(await withdrawnOf(), false, `read ${nth} empty once: no withdrawn receipt is written`);
+            } finally { db.many = origMany; }
+        }
 
-        // A failing preliminary read answers 503 and likewise writes no receipt.
+        // A failing eligibility read answers 503 and writes no receipt.
         let throwOnce = true;
         db.many = async function transientThrow(sql, params) {
             if (throwOnce && /v\.id = ANY/.test(String(sql))) { throwOnce = false; throw new Error('transient read failed'); }
@@ -437,7 +445,20 @@ const WATCH = ['wVideo00001', 'wVideo00002', 'wVideo00003', 'wVideo00004', 'wVid
             const down = await feed();
             assert.strictEqual(down.status, 503);
             assert.strictEqual(down.headers['cache-control'], 'no-store');
+            await awaitFeedTransactions();
             assert.strictEqual(await withdrawnOf(), false, 'a failed read writes no withdrawn receipt');
+        } finally { db.many = origMany; }
+
+        // The upload really is removed between the empty read and the next one: the confirming read misses
+        // it too, so it is withdrawn and its receipt turns withdrawn.
+        emptyOn(1, () => db.query("UPDATE video_uploads SET state = 'removed' WHERE id = $1", [row]));
+        try {
+            const gone = await feed();
+            assert.strictEqual(gone.status, 200, gone.text);
+            assert.deepStrictEqual(gone.json().items, [], 'a removed upload is not served');
+            assert.deepStrictEqual(gone.json().withdrawn, [{ id: row, type: 'video' }], 'a real removal is withdrawn');
+            await awaitFeedTransactions();
+            assert.strictEqual(await withdrawnOf(), true, 'a real removal writes the withdrawn receipt');
         } finally { db.many = origMany; }
     });
 

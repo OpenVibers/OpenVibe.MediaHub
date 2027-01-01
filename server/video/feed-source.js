@@ -154,6 +154,10 @@ async function list(s, { origin, mediaUrl, limit = DEFAULT_LIMIT } = {}) {
     return sortItems(items).slice(0, n);
 }
 
+function asRows(rows) {
+    return Array.isArray(rows) ? rows : [];
+}
+
 /** Snapshot the public page and reconcile previously published uploads; only the HTTP body path may record it. */
 async function serve(s, { origin = FALLBACK_ORIGIN, mediaUrl = FALLBACK_ORIGIN, limit = DEFAULT_LIMIT, reply, witness = false } = {}) {
     if (!s || !s.db || typeof s.tx !== 'function' || typeof s.db.many !== 'function' || typeof s.db.query !== 'function') {
@@ -161,9 +165,8 @@ async function serve(s, { origin = FALLBACK_ORIGIN, mediaUrl = FALLBACK_ORIGIN, 
     }
     const n = clampLimit(limit);
     // The snapshot reads run before any transaction or lock: a slow read stalls no writer, and a read that
-    // fails here fails the poll before any withdrawn receipt can be written from it. The transaction below
-    // re-reads eligibility under lock and alone decides the answer, so a transiently empty preliminary
-    // eligibility read can neither empty the feed nor write withdrawn receipts.
+    // fails here fails the poll before any withdrawn receipt can be written from it. Nothing read here is
+    // served: the transaction below re-reads eligibility under lock and alone decides the answer.
     const pageRows = await s.db.many(SELECT_PAGE, [Math.min(SCAN_CAP, n * 4)]);
     const found = [];
     for (const row of Array.isArray(pageRows) ? pageRows : []) {
@@ -191,17 +194,32 @@ async function serve(s, { origin = FALLBACK_ORIGIN, mediaUrl = FALLBACK_ORIGIN, 
         if (at) cardAt.set(String(tr.source_id), at);
     }
     const first = new Set(witness ? snapshotIds.filter(id => !recorded.has(id)) : []);
-    if (candidateIds.length) await s.db.many(ELIGIBLE_ROWS, [candidateIds]);
     return await s.tx(async () => {
         if (first.size) {
             // Only this bounded set can acquire a first HTTP receipt. Do not lock the entire feed history.
             await s.db.many(LOCK_SHARES, [[...first]]);
             await s.db.many(LOCK_UPLOADS, [[...first]]);
         }
-        let eligibleRows = [];
-        if (candidateIds.length) eligibleRows = await s.db.many(ELIGIBLE_ROWS, [candidateIds]);
+        const eligibleRows = [];
+        if (candidateIds.length) eligibleRows.push(...asRows(await s.db.many(ELIGIBLE_ROWS, [candidateIds])));
+        // An id this poll expected to be public (in the snapshot, or tracked with an active receipt) but the
+        // locked read omitted is confirmed by a fresh read in the same transaction before it can be withdrawn:
+        // one transiently empty read must not empty the feed or write withdrawn receipts. A real removal is
+        // missing from the confirming read too and is withdrawn as before.
+        const readIds = new Set(eligibleRows.map((row) => String(row && row.id)));
+        const expected = new Set([...snapshotIds, ...(Array.isArray(tracked) ? tracked : [])
+            .filter((tr) => tr && tr.withdrawn !== true).map((tr) => String(tr.source_id))]);
+        const omitted = candidateIds.filter((id) => expected.has(id) && !readIds.has(id));
+        if (omitted.length) {
+            for (const row of asRows(await s.db.many(ELIGIBLE_ROWS, [omitted]))) {
+                const id = String(row && row.id);
+                if (readIds.has(id) || !omitted.includes(id)) continue;
+                readIds.add(id);
+                eligibleRows.push(row);
+            }
+        }
         const eligible = [];
-        for (const row of Array.isArray(eligibleRows) ? eligibleRows : []) {
+        for (const row of eligibleRows) {
             const firstAt = row && cardAt.get(String(row.id));
             const item = feedItemOf(firstAt ? { ...row, published_at: firstAt } : row, { origin, mediaUrl });
             if (item) eligible.push(item);
