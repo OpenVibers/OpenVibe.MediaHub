@@ -49,6 +49,14 @@ jobs:
       - run: OV_REQUIRE_BROWSER=1 node test/video-prefs-chrome.test.js
       - run: OV_REQUIRE_BROWSER=1 node test/pics-browser.test.js
       - run: OV_REQUIRE_BROWSER=1 node test/profile-pictures-share-feed-interactions.test.js
+      # Seven video Chrome proofs that already existed on main but CI never ran.
+      - run: OV_REQUIRE_BROWSER=1 node test/finished-first-paint-chrome.test.js
+      - run: OV_REQUIRE_BROWSER=1 node test/search-never-empty-chrome.test.js
+      - run: OV_REQUIRE_BROWSER=1 node test/video-card-preview-chrome.test.js
+      - run: OV_REQUIRE_BROWSER=1 node test/video-filter-cells-stay-centred-chrome.test.js
+      - run: OV_REQUIRE_BROWSER=1 node test/video-one-player-chrome.test.js
+      - run: OV_REQUIRE_BROWSER=1 node test/watch-actions-one-row-chrome.test.js
+      - run: OV_REQUIRE_BROWSER=1 node test/watch-player-short-phone-chrome.test.js
   # Secret scan (gitleaks) and dependency audit, shared by every OpenVibers repo (Track Q).
   security:
     uses: OpenVibers/OpenVibe.Shared/.github/workflows/security.yml@0584043496d2b737dc667380b1bf2f700aaafcda
