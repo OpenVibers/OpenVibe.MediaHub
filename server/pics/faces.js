@@ -39,6 +39,11 @@ function createFaces(ctx, { page, sameSite, signedIn, mustSignIn, budgeted, notF
         try { const p = await call(`/api/v1/profile-pictures/${id}`); return valid(p) ? p : null; }
         catch (err) { if (err.status === 404) return null; throw err; }
     }
+    /** A browse snapshot re-proved at render time: a picture unpublished while other services answered leaves no card behind. */
+    async function publicRows(rows) {
+        const refs = await gallery.publicViewRefs(ctx.s, rows);
+        return rows.filter((row) => refs.has(row.id)).map((row) => ({ ...row, public_view_ref: refs.get(row.id) }));
+    }
     const login = (back, label, cls = 'ovp-btn') => html`<a class="${cls}" href="/auth/login?next=${encodeURIComponent(back)}">${label}</a>`;
     const follow = (req, p) => req.viewer?.subject === p.subject ? '' : signedIn(req)
         ? html`<form method="post" action="/faces/${p.object_id}/follow"><button class="ovp-btn" type="submit">Follow</button></form>`
@@ -62,8 +67,10 @@ ${pictures === null ? html`<p>New faces could not be loaded. <a href="/new-faces
     r.get('/new-faces', async (req, res) => {
         const by = String(req.query.by || '');
         if (by && !SUBJECT.test(by)) return notFound(req, res);
-        const more = by ? await gallery.browse(ctx.s, { ...req.query, by }) : null;
+        let more = by ? await gallery.browse(ctx.s, { ...req.query, by }) : null;
         const pictures = await list(by);
+        // Re-prove the gallery snapshot after the Network read; nothing awaits between this and page().
+        if (more) more = { ...more, rows: await publicRows(more.rows) };
         return page(req, res, { title: by ? 'More by them' : 'New faces', train: false,
             sharedScripts: ['ov-views.js'], body: html`${renderList(req, pictures)}${more ? html`<h2>More public pictures by them</h2>${raw(gallery.render(ctx.pics, more))}` : ''}` });
     });
@@ -89,6 +96,7 @@ ${pictures === null ? html`<p>New faces could not be loaded. <a href="/new-faces
         // Do not render a public snapshot withdrawn while the other services answered.
         p = await picture(req.params.id);
         if (!p) return notFound(req, res);
+        const theirRows = theirs?.rows?.length ? await publicRows(theirs.rows) : theirs?.rows;
         const others = (newest || []).filter((f) => f.object_id !== p.object_id).slice(0, 8);
         const btn = 'ovk-btn ovk-btn--quiet';
         const undoId = signedIn(req) && /^\d{1,15}$/.test(String(req.query.deleted || '')) ? String(req.query.deleted) : null;
@@ -113,7 +121,7 @@ ${owner || staff ? html`<form method="post" action="${base}/withdraw"><button cl
 <p class="ovp-face-views"><span data-ov-view-count="${viewRef(p)}"></span></p>
 <div data-ovc-skin="flat">${undo}${raw(thread)}</div></div></div>
 ${others.length ? html`<section class="ovp-section" aria-labelledby="more-faces"><div class="ovp-section-head"><h2 id="more-faces">More new faces</h2><a href="/new-faces">See all</a></div>${faceCards(req, others)}</section>` : ''}
-${theirs?.rows?.length ? html`<section class="ovp-section" aria-labelledby="more-by"><div class="ovp-section-head"><h2 id="more-by">More by ${p.name}</h2><a href="/new-faces?by=${p.subject}">See all</a></div><div class="ovp-gallery">${gallery.cards(ctx.pics, theirs.rows, 'new', p.subject)}</div></section>` : ''}` });
+${theirRows?.length ? html`<section class="ovp-section" aria-labelledby="more-by"><div class="ovp-section-head"><h2 id="more-by">More by ${p.name}</h2><a href="/new-faces?by=${p.subject}">See all</a></div><div class="ovp-gallery">${gallery.cards(ctx.pics, theirRows, 'new', p.subject)}</div></section>` : ''}` });
     });
     const guard = [mustSignIn('Sign in to interact with a picture.'), budgeted('pics.image.write')];
     async function current(req, res) {

@@ -7,6 +7,8 @@ const ref = { service: 'network', type: 'avatar', id: '71' };
 const json = (value, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'content-type': 'application/json' } });
 (async () => {
     let live = true, offline = false, withdrawDuringRead = false, picture, second, writes = [], refs = [];
+    let storeRef = null, unpublishDuringList = false, unpublishOnFaceRecheck = false, facePictureReads = 0;
+    const unpublishFaceTag = async () => { if (storeRef) await storeRef.db.query(`UPDATE pics_images SET listed = false WHERE slug = 'FaceTag1'`); };
     const realFetch = globalThis.fetch;
     const fetchImpl = async (url, opts = {}) => {
         const u = new URL(url);
@@ -18,7 +20,11 @@ const json = (value, status = 200) => new Response(JSON.stringify(value), { stat
                 if (!token || JSON.parse(Buffer.from(token, 'base64url')).subject_id !== picture.subject) return json({ error: 'No public picture' }, 404);
                 live = false; return json({ ok: true });
             }
-            if (u.pathname === '/api/v1/profile-pictures') return json({ pictures: [...(live && (!u.searchParams.get('by') || u.searchParams.get('by') === picture.subject) ? [picture] : []), ...(!u.searchParams.get('by') ? [second] : [])] });
+            if (u.pathname === '/api/v1/profile-pictures') {
+                if (unpublishDuringList) { unpublishDuringList = false; await unpublishFaceTag(); }
+                return json({ pictures: [...(live && (!u.searchParams.get('by') || u.searchParams.get('by') === picture.subject) ? [picture] : []), ...(!u.searchParams.get('by') ? [second] : [])] });
+            }
+            if (unpublishOnFaceRecheck) { facePictureReads++; if (facePictureReads === 2) await unpublishFaceTag(); }
             return live ? json(picture) : json({ error: 'No public picture' }, 404);
         }
         if (u.pathname.startsWith('/api/v1/me/follows/') || u.pathname.startsWith('/api/v1/follows/')) {
@@ -35,6 +41,7 @@ const json = (value, status = 200) => new Response(JSON.stringify(value), { stat
         return realFetch(url, opts);
     };
     const t = await boot({ fetchImpl });
+    storeRef = t.ctx.s;
     const owner = t.network.addUser('Bula_Mukhi'), reader = t.network.addUser('Reader');
     picture = { object_id: object, url: `https://openvibe.media/o/${object}`, page: `https://openvibe.pics/faces/${object}`, name: 'Bula_Mukhi', subject: owner.subject, at: '2026-12-26T06:00:00Z', ref };
     const secondId = 'med_01KZK5GRQ088Y3CW1TMEF4Z4RP';
@@ -183,6 +190,21 @@ const json = (value, status = 200) => new Response(JSON.stringify(value), { stat
         assert.ok(!r.text.includes('The gallery is waiting for its first picture'), 'author-empty: not the global empty state');
         const emptyBlock = r.text.slice(r.text.indexOf('ovp-gallery-empty'), r.text.indexOf('data-gallery-status'));
         assert.ok(emptyBlock.length > 0 && !emptyBlock.includes('/mine') && !emptyBlock.includes('Your pictures'), 'author-empty: no call to the visitor\'s own pictures');
+        // browse-recheck: a gallery picture unpublished while the rest of the request answers must not be rendered once from the stale snapshot; its thumbnail would refuse at serve time, but its title and slug must not show either.
+        live = true;
+        unpublishOnFaceRecheck = true; facePictureReads = 0;
+        r = await get(`/faces/${object}`, { as: reader });
+        unpublishOnFaceRecheck = false;
+        assert.equal(r.status, 200, r.text.slice(-1000));
+        assert.ok(!r.text.includes('/i/FaceTag1'), 'browse-recheck: More by them drops a picture unpublished during the read');
+        await t.ctx.s.db.query(`UPDATE pics_images SET listed = true WHERE slug = 'FaceTag1'`);
+        assert.ok((await get(`/faces/${object}`, { as: reader })).text.includes('href="/i/FaceTag1"'), 'browse-recheck: a still-public picture renders again on the face page');
+        unpublishDuringList = true;
+        r = await get(`/new-faces?by=${owner.subject}`);
+        assert.equal(r.status, 200, r.text.slice(-1000));
+        assert.ok(!r.text.includes('/i/FaceTag1'), 'browse-recheck: More public pictures by them drops a picture unpublished during the read');
+        await t.ctx.s.db.query(`UPDATE pics_images SET listed = true WHERE slug = 'FaceTag1'`);
+        assert.ok((await get(`/new-faces?by=${owner.subject}`)).text.includes('href="/i/FaceTag1"'), 'browse-recheck: the author gallery renders it again once public');
         r = await get(`/new-faces?by=${reader.subject}&tag=fixture`);
         assert.ok(r.text.includes('No public pictures match yet') && r.text.includes(`href="/new-faces?by=${reader.subject}"`), 'author-empty: clearing a search stays with the author');
         process.stdout.write('Pics uses one Media image, the original Community thread and Media view reference; follows, withdrawal and failure states pass\n');
