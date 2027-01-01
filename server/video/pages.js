@@ -909,11 +909,18 @@ function clipCard(c) {
     });
 }
 
-/** The home's list: a page of cards and the link to the next page (kit-web.js pages: loaded in place as the list ends). */
-const feedGrid = (cards, nextHref, empty) => {
+/** The home's list: a page of cards and the link to the next page (kit-web.js pages: loaded in place as the list ends).
+ * `notice` (a feedWarning) is the grid's first child, not beside it: the loader appends only #feed-grid's children, so
+ * anything outside the grid is lost when the page arrives in place. */
+const feedGrid = (cards, nextHref, empty, notice = '') => {
     if ((!cards || !cards.length) && !nextHref) return grid(cards, empty);
-    return html`<div class="ovv-grid" id="feed-grid">${cards || []}</div>${!cards?.length ? html`<div data-ovv-feed-empty>${grid(cards, empty)}</div>` : ''}${nextHref ? html`<p class="ovv-feed-next"><a class="ovv-btn" data-ovk-next="#feed-grid" href="${nextHref}" rel="next">Older videos</a></p>` : ''}`;
+    return html`<div class="ovv-grid" id="feed-grid">${cards?.length ? notice : ''}${cards || []}</div>${!cards?.length ? html`<div data-ovv-feed-empty>${grid(cards, empty)}</div>` : ''}${nextHref ? html`<p class="ovv-feed-next"><a class="ovv-btn" data-ovk-next="#feed-grid" href="${nextHref}" rel="next">Older videos</a></p>` : ''}`;
 };
+
+/** A word inside the feed grid that is not a card (it spans the row and is no <article class="ovv-card">). Its one link
+ * has the same href on every page of a feed, so when several pages arrive in place the loader, which skips a child
+ * whose link the list already shows, keeps only the first warning. */
+const feedWarning = (text, retryHref) => html`<p class="ovv-feed-warning muted" data-ovv-feed-warning>${text} <a href="${retryHref}">Reload the feed</a></p>`;
 
 const grid = (cards, empty = null) => {
     if (cards && cards.length) return html`<div class="ovv-grid">${cards}</div>`;
@@ -2147,6 +2154,7 @@ ${kind === 'vod' && showChapters ? html`<form class="ovv-owner-form" method="pos
         // itself (an answered empty list is an array and says nothing). The shelf keeps showing what did load.
         const recordingsDown = wants('streams') && !Array.isArray(vods?.vods);
         const liveDidNotAnswer = 'OpenVibe.Live did not answer. Try again in a minute.';
+        const retryHref = feedKind === 'streams' ? '/?feed=streams' : '/';
         const asItem = (kind) => (x) => ({
             ...x, kind, views: x.view_count,
             channel: { username: (kind === 'clip' && (x.streamer_username || x.source_streamer_username)) || x.username, display_name: (kind === 'clip' && (x.streamer_display_name || x.source_streamer_display_name)) || x.display_name,
@@ -2174,7 +2182,7 @@ ${kind === 'vod' && showChapters ? html`<form class="ovv-owner-form" method="pos
         const filteredNext = category ? categoryPage?.next ? categoryHref(category, categoryPage.next) : null : feedKind === 'live' ? null : nextHref;
         const feedTitle = category ? CATEGORIES[category].label : { all: 'For you', streams: 'New recordings', clips: 'Clips', uploads: 'Uploads', following: 'Following', live: 'Live now' }[feedKind];
         const liveKnown = Array.isArray(info.live?.streams);
-        const empty = category ? { title: categoryPage ? 'Nothing in this category yet' : 'This category cannot be read right now', text: categoryPage ? 'Recordings of this kind appear here when a streamer goes live.' : 'Try again in a minute.', action: { href: '/', label: 'See the latest recordings', icon: 'play' } } : feedKind === 'live' ? { title: liveKnown ? 'Nobody is live right now' : 'Live streams cannot be read right now', text: liveKnown ? 'Watch the latest recordings while you wait.' : 'Try again in a minute.', action: { href: '/', label: 'See videos', icon: 'play' } } : recordingsDown ? { title: 'Recordings cannot be read right now', text: liveDidNotAnswer, action: { href: feedKind === 'streams' ? '/?feed=streams' : '/', label: 'Try again', icon: 'play' } } : { title: 'No videos here yet', text: 'New recordings, clips and uploads land here as they happen.', action: { href: '/upload', label: 'Upload a video', icon: 'plus' } };
+        const empty = category ? { title: categoryPage ? 'Nothing in this category yet' : 'This category cannot be read right now', text: categoryPage ? 'Recordings of this kind appear here when a streamer goes live.' : 'Try again in a minute.', action: { href: '/', label: 'See the latest recordings', icon: 'play' } } : feedKind === 'live' ? { title: liveKnown ? 'Nobody is live right now' : 'Live streams cannot be read right now', text: liveKnown ? 'Watch the latest recordings while you wait.' : 'Try again in a minute.', action: { href: '/', label: 'See videos', icon: 'play' } } : recordingsDown ? { title: 'Recordings cannot be read right now', text: liveDidNotAnswer, action: { href: retryHref, label: 'Try again', icon: 'play' } } : { title: 'No videos here yet', text: 'New recordings, clips and uploads land here as they happen.', action: { href: '/upload', label: 'Upload a video', icon: 'plus' } };
         const description = 'Free video hosting on OpenVibe.Video: watch stream recordings, clips and uploads, or upload a video or record in your browser, with AI captions and chapters.';
         const listed = vodItems.slice(0, HOME_LIMIT).map((it) => ({ name: it.title || 'Stream recording', url: `${base}${it.watch_id ? `/watch?v=${it.watch_id}` : `/v/${it.id}`}` }));
         return page(req, res, {
@@ -2207,7 +2215,7 @@ ${homeRail(rail, filter)}${!rail.shelf && rail.pending ? html`<noscript><a href=
 <header class="ovv-app-head"><h1>${signedIn(req) ? 'Your video feed' : 'Watch OpenVibe recordings, catch up on streams, or upload a video to share.'}</h1>${signedIn(req) ? '' : html`<p class="ovv-meta">${description}</p><a class="ovv-feed-signin" href="/auth/login?next=%2F">Sign in</a>`}</header>
 <section class="ovv-continue" id="continue-watching" aria-label="Continue watching" hidden></section>
 <section class="ovv-app-feed" data-ovv-home-feed aria-labelledby="feed-title" aria-live="polite" data-ovv-selected="${filter.selected}"><h2 id="feed-title">${feedTitle}</h2>
-${feedKind === 'following' ? html`<p class="muted">No videos from the channels you follow yet. <a href="${livePublic}/channels">Browse channels</a> on OpenVibe.Live.</p>` : html`${recordingsDown && filteredCards.length ? html`<p class="muted">Recordings cannot be read right now because ${liveDidNotAnswer}</p>` : ''}${feedGrid(filteredCards, filteredNext, empty)}`}
+${feedKind === 'following' ? html`<p class="muted">No videos from the channels you follow yet. <a href="${livePublic}/channels">Browse channels</a> on OpenVibe.Live.</p>` : feedGrid(filteredCards, filteredNext, empty, recordingsDown ? feedWarning(`Recordings cannot be read right now because ${liveDidNotAnswer}`, retryHref) : '')}
 </section></div>`,
         });
     });
