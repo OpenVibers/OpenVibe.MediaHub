@@ -1563,6 +1563,8 @@ ${kind === 'vod' && showChapters ? html`<form class="ovv-owner-form" method="pos
     // Only what anyone with the link may watch: public or unlisted, ready, and with no content label in force (a party
     // is shown to everyone in it). A private item, one still processing, or a page on another site is a 404. Read-only,
     // no cookies, cached a minute: Chat calls it from the server when a person pastes a link or opens the party home.
+    // Live not answering a recording's or clip's lookup is a 503, never kept (plan 204): Chat then says "didn't answer",
+    // not "can't be watched", and the next try asks Live again.
     const WATCHABLE_LIVE = new URL(livePublic).host;
     const watchable = (o) => ({
         kind: o.kind, title: String(o.title || (o.kind === 'clip' ? 'Clip' : 'Video')).slice(0, 200),
@@ -1572,7 +1574,8 @@ ${kind === 'vod' && showChapters ? html`<form class="ovv-owner-form" method="pos
     });
     async function liveItem(kind, id) {
         if (!live.isId(String(id))) return null;
-        const data = await (kind === 'clip' ? live.clip(String(id)) : live.vod(String(id))).catch(() => null);
+        // Null is Live's own 404; Live down, a 5xx or not JSON throws (LiveUnavailableError) and the route answers 503.
+        const data = await (kind === 'clip' ? live.clip(String(id)) : live.vod(String(id)));
         const item = data && (kind === 'clip' ? data.clip : data.vod);
         if (!partyPlayable(item)) return null;
         const file = fileOf(item);
@@ -1623,7 +1626,8 @@ ${kind === 'vod' && showChapters ? html`<form class="ovv-owner-form" method="pos
         watchableCache.set(key, { at: Date.now(), value });
         return value;
     };
-    const watchableProblem = (res, status, detail) => res.status(status).type('application/problem+json').json({ type: 'https://openvibe.network/problems/video.not_watchable', title: 'Not watchable', status, code: 'video.not_watchable', detail });
+    const watchableProblem = (res, status, detail, { code = 'video.not_watchable', title = 'Not watchable' } = {}) => res.status(status).type('application/problem+json')
+        .json({ type: `https://openvibe.network/problems/${code}`, title, status, code, detail });
     r.get('/api/v1/video/watchable/latest', async (req, res) => {
         const limit = Math.max(1, Math.min(12, Number(req.query.limit) || 8));
         const items = await cached(`latest:${limit}`, async () => {
@@ -1648,7 +1652,17 @@ ${kind === 'vod' && showChapters ? html`<form class="ovv-owner-form" method="pos
     r.get('/api/v1/video/watchable', async (req, res) => {
         const url = String(req.query.url || '').slice(0, 2048);
         if (!url) return watchableProblem(res, 400, 'Name the watch page: ?url=https://openvibe.video/watch?v=…');
-        const item = await cached(`one:${url}`, () => resolveWatchable(url));
+        let item;
+        try {
+            item = await cached(`one:${url}`, () => resolveWatchable(url));
+        } catch (err) {
+            // Not knowing is not "no": a failed lookup is never the 404 Chat shows as "can't be watched", and never kept.
+            if (!(err && err.liveUnavailable)) log.warn('[OpenVibe.Video] watchable lookup failed:', (err && err.message) || '');
+            const wait = err && Number(err.retryAfter) > 0 ? Math.min(60, Math.ceil(Number(err.retryAfter))) : 30;
+            res.set('Cache-Control', 'no-store').set('Retry-After', String(wait));
+            const detail = err && err.liveUnavailable ? 'OpenVibe.Live did not answer; try again in a minute.' : 'That could not be looked up just now; try again in a minute.';
+            return watchableProblem(res, 503, detail, { code: 'video.source_unavailable', title: 'Did not answer' });
+        }
         if (!item) return watchableProblem(res, 404, 'That is not a video anyone with the link may watch together.');
         res.set('Cache-Control', 'public, max-age=60');
         res.json(item);

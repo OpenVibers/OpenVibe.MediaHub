@@ -4,6 +4,11 @@ What changed in OpenVibe.MediaHub, newest first. Each site also publishes its pa
 
 ## Unreleased
 
+- Watch together (plan 204): `/api/v1/video/watchable` answers 503 (`video.source_unavailable`, Retry-After,
+  `no-store`) when OpenVibe.Live does not answer a recording's or clip's lookup (a 5xx, a dropped connection, not
+  JSON), where it answered the 404 `video.not_watchable`. So Chat says the video "didn't answer" rather than "can't be
+  watched" while Live is down, and the 404 is no longer kept for a minute after Live comes back. Live's own 404 stays a
+  404. Test: `test/video-watchable-live-down.test.js`.
 - Every video card on openvibe.video plays the one shared moving preview (openvibe-shared `ov-card-preview.js`, the
   owner's ask 57: one player and one preview everywhere). A recording's or clip's card, and a playlist's row, carry
   Live's 6-second `preview_url` (and `preview_webm_url`); a live card carries its DVR playlist and plays by itself while

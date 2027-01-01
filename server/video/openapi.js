@@ -58,6 +58,7 @@ const PUBLIC_READS = Object.freeze({
             200: json('Playable video and its watch page.', ref('Playable')),
             400: problem('No watch page URL supplied.'),
             404: problem('The link does not identify a video anyone with the link may watch.'),
+            503: problem('OpenVibe.Live did not answer the recording or clip lookup; try again later (Retry-After). Not kept.'),
         },
     },
     '/api/v1/video/watchable/latest': {
