@@ -9,3 +9,4 @@ dist/
 *.key
 !server/data/
 node_modules
+.tbh-sandbox-mountpoint.*
