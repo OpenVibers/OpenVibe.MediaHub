@@ -19,6 +19,9 @@ const CLIPS = Array.from({ length: 5 }, (_, i) => ({ id: 100 + i, title: `Clip $
     thumbnail_url: null, username: 'clipper', streamer_username: 'streamer', streamer_display_name: 'Streamer', view_count: 1, visibility: 'public' }));
 const UPLOADS = [[1, 0.5], [2, 12.5], [3, 40.5]];
 let liveFlag = true;
+// The Live client caches a successful list (and serves it stale when Live later fails), but never caches a
+// failure, so the down check below reads a page offset no earlier check has read successfully.
+let vodsUnavailable = false;
 let facetGate;
 const fixtureFacets = [{ value: 'desktop', count: 3 }, { value: 'music', count: 0 }, { value: 'gaming', count: 27 }];
 
@@ -28,6 +31,7 @@ function startLive() {
             const u = new URL(req.url, 'http://x');
             const json = (status, body) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
             const page = (rows) => { const o = Number(u.searchParams.get('offset')) || 0; const l = Number(u.searchParams.get('limit')) || 20; return rows.slice(o, o + l); };
+            if (u.pathname === '/api/vods' && !u.searchParams.get('username') && vodsUnavailable) return json(503, { error: 'busy' });
             if (u.pathname === '/api/vods' && !u.searchParams.get('username')) return json(200, { vods: page(VODS), total: VODS.length });
             if (u.pathname === '/api/clips' && !u.searchParams.get('username')) return json(200, { clips: page(CLIPS), total: CLIPS.length });
             if (u.pathname === '/api/content/feed') return json(200, { items: [], next: null });
@@ -99,6 +103,21 @@ const nextOf = (text) => { const m = /<a class="ovv-btn" data-ovk-next="#feed-gr
         assert.doesNotMatch(refreshed.text, /category=music/, 'a confirmed zero is not shown');
     });
 
+    await check('Live recordings list down: the feed says OpenVibe.Live did not answer instead of quietly losing every recording', async () => {
+        vodsUnavailable = true;
+        try {
+            const home = await request(t.base, '/?o=999.0.0');
+            assert.deepEqual(cardsOf(home.text), ['upload:1', 'clip:100', 'clip:101', 'clip:102', 'upload:2', 'clip:103', 'clip:104', 'upload:3'], 'only clips and uploads are shown');
+            assert.match(home.text, /Recordings cannot be read right now because OpenVibe\.Live did not answer\. Try again in a minute\./);
+            assert.ok(home.text.indexOf('cannot be read right now') < home.text.indexOf('id="feed-grid"'), 'the word comes before the cards that did load');
+            assert.doesNotMatch(home.text, /No videos here yet/);
+            const streams = await request(t.base, '/?feed=streams&o=999.0.0');
+            assert.deepEqual(cardsOf(streams.text), []);
+            assert.match(streams.text, /Recordings cannot be read right now/);
+            assert.doesNotMatch(streams.text, /No videos here yet/, 'a failed list is not an empty feed');
+        } finally { vodsUnavailable = false; }
+    });
+
     // Everything, newest first: what the pages together must show, each once.
     const expected = [
         ...VODS.map((v) => ({ k: `vod:${v.id}`, t: v.created_at })),
@@ -166,6 +185,12 @@ const nextOf = (text) => { const m = /<a class="ovv-btn" data-ovk-next="#feed-gr
         assert.match(failed.text, /Live streams cannot be read right now/);
         liveFlag = false;
         assert.match((await request(t.base, '/?feed=live')).text, /Nobody is live right now/);
+    });
+    await check('Recordings list answered empty: the empty feed, with no word of a failure', async () => {
+        const r = await request(t.base, '/?feed=streams&o=888.0.0');
+        assert.deepEqual(cardsOf(r.text), []);
+        assert.match(r.text, /No videos here yet/);
+        assert.doesNotMatch(r.text, /cannot be read right now/, 'an answered empty list is not a failure');
     });
     await done(t);
     live.server.close();
