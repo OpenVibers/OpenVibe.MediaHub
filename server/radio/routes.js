@@ -3,6 +3,7 @@ const express = require('express');
 const { Readable } = require('stream');
 const { pipeline } = require('stream/promises');
 const { sameOrigin } = require('../http/principal');
+const { send: sendPage, html } = require('../render/layout');
 
 const AUDIO = new Set(['audio/mpeg', 'audio/mp4', 'audio/ogg', 'audio/webm', 'audio/wav', 'audio/flac']);
 const LICENCES = Object.freeze({
@@ -155,7 +156,26 @@ function createRadioRoutes({ s, drive, media, config }) {
         } catch (e) { if (e.code === '23505') return res.status(409).type('text/plain').send('This file is already published.'); next(e); }
     });
     r.get('/radio/tracks/:id', async (req, res, next) => {
-        try { const t = await row(req.params.id); return t ? res.type('html').send(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(t.title)} · OpenVibe Radio</title><link rel="stylesheet" href="/css/radio.css"><main class="radio-page"><h1>${esc(t.title)}</h1><p>${esc(t.artist)}</p><audio controls src="/api/v1/radio/tracks/${encodeURIComponent(t.id)}/audio"></audio><p>Source: ${esc(t.source_kind)}${t.source_url ? ` · <a href="${esc(t.source_url)}">Original source</a>` : ''}</p><p>Licence or status: <a href="${esc(t.licence_url)}">${esc(t.licence === 'public_domain' ? 'Public domain mark' : t.licence === 'creator_grant' ? 'Creator permission to stream' : t.licence)}</a>${t.changes_note ? ` · Changes: ${esc(t.changes_note)}` : ''}${t.ai_made ? ' · AI-made music' : ''}</p><p><a href="https://openvibe.party/new?radio=${encodeURIComponent(t.id)}">Listen together on OpenVibe.Party</a></p>${owner(req) === t.owner ? `<form method="post" action="/radio/tracks/${encodeURIComponent(t.id)}/unpublish"><button type="submit">Unpublish</button></form>` : ''}</main>`) : res.status(404).end(); }
+        try {
+            const t = await row(req.params.id);
+            if (!t) return res.status(404).end();
+            // The radio track and the existing file page describe the same Media object.
+            const ref = t.object_id ? `media:object:${t.object_id}` : null;
+            return sendPage(res, 200, {
+                title: `${t.title} · OpenVibe.Radio`, description: `${t.title} by ${t.artist}`, viewer: req.viewer, config,
+                path: `/radio/tracks/${encodeURIComponent(t.id)}`, css: ['css/radio.css'],
+                ...(ref ? { sharedScripts: ['ov-views.js'] } : {}),
+                body: html`<article class="radio-page radio-track-page"${ref ? html` data-ov-view-open="${ref}"` : ''}>
+                    <h1>${t.title}</h1><p>${t.artist}</p>
+                    ${ref ? html`<p class="radio-track-views"><span data-ov-view-count="${ref}"></span></p>` : ''}
+                    <audio controls src="/api/v1/radio/tracks/${encodeURIComponent(t.id)}/audio"></audio>
+                    <p>Source: ${t.source_kind}${t.source_url ? html` · <a href="${t.source_url}">Original source</a>` : ''}</p>
+                    <p>Licence or status: <a href="${t.licence_url}">${t.licence === 'public_domain' ? 'Public domain mark' : t.licence === 'creator_grant' ? 'Creator permission to stream' : t.licence}</a>${t.changes_note ? html` · Changes: ${t.changes_note}` : ''}${t.ai_made ? ' · AI-made music' : ''}</p>
+                    <p><a href="https://openvibe.party/new?radio=${encodeURIComponent(t.id)}">Listen together on OpenVibe.Party</a></p>
+                    ${owner(req) === t.owner ? html`<form method="post" action="/radio/tracks/${encodeURIComponent(t.id)}/unpublish"><button type="submit">Unpublish</button></form>` : ''}
+                </article>`,
+            });
+        }
         catch (e) { next(e); }
     });
     r.post('/radio/tracks/:id/unpublish', async (req, res, next) => {
