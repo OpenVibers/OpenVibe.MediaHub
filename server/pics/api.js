@@ -88,8 +88,19 @@ function createPicsApi(ctx) {
             address: `${cfg.url}/i/${row.slug}`, url: `${cfg.url}/i/${row.slug}` }, image: pics.toWire(row, { owner: true }) } : { duplicate: false });
     });
 
+    // The JSON copy carries the same training signal as the public picture page. The gallery is
+    // one response: a single uploader without a fresh yes means the whole response says no.
+    async function trainingHeader(res, rows) {
+        const reader = ctx.picsAiTraining;
+        if (!reader?.enabled || !rows.length) return;
+        const owners = [...new Set(rows.map(row => row.owner))];
+        let yes;
+        try { yes = await reader.trainable(owners); } catch { /* no fresh answer */ }
+        if (owners.some(owner => !yes?.has(owner))) require('openvibe-shared/agent-layer').noTraining(res);
+    }
     r.get('/gallery', async (req, res) => {
         const result = await gallery.browse(s, req.query);
+        await trainingHeader(res, result.rows);
         return res.json({ pictures: result.rows.map((row) => gallery.wire(pics, row)), next: result.next, sort: result.sort });
     });
     r.get('/pictures/:id', async (req, res) => {
@@ -97,6 +108,7 @@ function createPicsApi(ctx) {
         const viewer = req.principal.kind === 'user' ? { kind: 'user', subject: req.principal.requester.slice(5) } : req.viewer;
         if (!row || !pics.canSee(row, whoOf(req)) || !await ctx.sharing.canView(viewer, 'picture', row.id)) return problem(req, res, 404, 'pics.not_found', 'No such picture.');
         const extra = gallery.isPublic(row) ? await gallery.counts(s, row.id) : {};
+        await trainingHeader(res, [row]);
         return res.json({ ...pics.toWire(row, { owner: pics.isOwner(row, whoOf(req)) }), ...extra });
     });
     r.post('/images/:slug/publication', person, express.json({ limit: '8kb' }), limits.budget('pics.image.write'), async (req, res) => {
