@@ -1,12 +1,15 @@
 'use strict';
 const assert = require('assert');
 const http = require('http');
+const { AsyncResource } = require('async_hooks');
 const { boot } = require('./helpers/boot');
+const gallery = require('../server/pics/gallery');
 const object = 'med_01KZK5GRQ088Y3CW1TMEF4Z4RN';
 const ref = { service: 'network', type: 'avatar', id: '71' };
 const json = (value, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'content-type': 'application/json' } });
 (async () => {
     let live = true, offline = false, withdrawDuringRead = false, picture, second, writes = [], refs = [];
+    let faceLookups = 0, duringFaceLookup = null;
     const realFetch = globalThis.fetch;
     const fetchImpl = async (url, opts = {}) => {
         const u = new URL(url);
@@ -19,6 +22,8 @@ const json = (value, status = 200) => new Response(JSON.stringify(value), { stat
                 live = false; return json({ ok: true });
             }
             if (u.pathname === '/api/v1/profile-pictures') return json({ pictures: [...(live && (!u.searchParams.get('by') || u.searchParams.get('by') === picture.subject) ? [picture] : []), ...(!u.searchParams.get('by') ? [second] : [])] });
+            faceLookups++;
+            if (duringFaceLookup && faceLookups === duringFaceLookup.at) { const { run } = duringFaceLookup; duringFaceLookup = null; run(); }
             return live ? json(picture) : json({ error: 'No public picture' }, 404);
         }
         if (u.pathname.startsWith('/api/v1/me/follows/') || u.pathname.startsWith('/api/v1/follows/')) {
@@ -35,6 +40,16 @@ const json = (value, status = 200) => new Response(JSON.stringify(value), { stat
         return realFetch(url, opts);
     };
     const t = await boot({ fetchImpl });
+    // Fixture hooks on the gallery module faces.js calls: a change lands right after the gallery read, or while the
+    // rows are proved public at render time.
+    const realBrowse = gallery.browse, realRefs = gallery.publicViewRefs;
+    let afterBrowse = null, duringRefs = null;
+    gallery.browse = async (s, query) => { const out = await realBrowse(s, query); if (afterBrowse) { const f = afterBrowse; afterBrowse = null; await f(s); } return out; };
+    gallery.publicViewRefs = async (s, rows) => { if (duringRefs) { const f = duringRefs; duringRefs = null; await f(); } return realRefs(s, rows); };
+    // A write made as another request would make it: outside this page's transaction and async context.
+    const elsewhere = AsyncResource.bind((fn) => fn());
+    const unlist = (s) => s.db.query(`UPDATE pics_images SET listed = false WHERE slug = 'FaceTag1'`);
+    const relist = () => t.ctx.s.db.query(`UPDATE pics_images SET listed = true WHERE slug = 'FaceTag1'`);
     const owner = t.network.addUser('Bula_Mukhi'), reader = t.network.addUser('Reader');
     picture = { object_id: object, url: `https://openvibe.media/o/${object}`, page: `https://openvibe.pics/faces/${object}`, name: 'Bula_Mukhi', subject: owner.subject, at: '2026-12-26T06:00:00Z', ref };
     const secondId = 'med_01KZK5GRQ088Y3CW1TMEF4Z4RP';
@@ -183,8 +198,53 @@ const json = (value, status = 200) => new Response(JSON.stringify(value), { stat
         assert.ok(!r.text.includes('The gallery is waiting for its first picture'), 'author-empty: not the global empty state');
         const emptyBlock = r.text.slice(r.text.indexOf('ovp-gallery-empty'), r.text.indexOf('data-gallery-status'));
         assert.ok(emptyBlock.length > 0 && !emptyBlock.includes('/mine') && !emptyBlock.includes('Your pictures'), 'author-empty: no call to the visitor\'s own pictures');
+        // browse-recheck: a gallery picture unpublished after the gallery read must not render once from that stale snapshot; its thumbnail would refuse at serve time, but its title and slug must not show either.
+        live = true;
+        afterBrowse = unlist;
+        r = await get(`/faces/${object}`, { as: reader });
+        assert.equal(r.status, 200, r.text.slice(-1000));
+        assert.ok(r.text.includes(`src="${picture.url}"`), 'browse-recheck: an unchanged face still renders');
+        assert.ok(!r.text.includes('/i/FaceTag1') && !r.text.includes('aria-labelledby="more-by"'), 'browse-recheck: More by them drops a picture unpublished during the read');
+        await relist();
+        assert.ok((await get(`/faces/${object}`, { as: reader })).text.includes('href="/i/FaceTag1"'), 'browse-recheck: a still-public picture renders again on the face page');
+        afterBrowse = unlist;
+        r = await get(`/new-faces?by=${owner.subject}`);
+        assert.equal(r.status, 200, r.text.slice(-1000));
+        assert.ok(!r.text.includes('/i/FaceTag1'), 'browse-recheck: More public pictures by them drops a picture unpublished during the read');
+        await relist();
+        assert.ok((await get(`/new-faces?by=${owner.subject}`)).text.includes('href="/i/FaceTag1"'), 'browse-recheck: the author gallery renders it again once public');
+        // withdraw-during-gallery-refs: the face withdrawn while the gallery rows are proved public is 404 with no face
+        // markup, because Network is asked last; on /new-faces?by= its card is gone and the gallery card stays.
+        duringRefs = async () => { live = false; };
+        r = await get(`/faces/${object}`, { as: reader });
+        assert.equal(live, false, 'withdraw-during-gallery-refs: the withdrawal ran inside the gallery check');
+        assert.equal(r.status, 404, 'withdraw-during-gallery-refs: a face withdrawn during the gallery check is not found');
+        assert.ok(!r.text.includes(picture.url) && !r.text.includes('Bula_Mukhi') && !r.text.includes('FaceTag1') && !r.text.includes('ovp-face-page'),
+            'withdraw-during-gallery-refs: no image URL, name, gallery card or face markup of the withdrawn face');
+        live = true;
+        duringRefs = async () => { live = false; };
+        r = await get(`/new-faces?by=${owner.subject}`);
+        assert.equal(live, false, 'withdraw-during-gallery-refs: the withdrawal ran inside the /new-faces gallery check');
+        assert.equal(r.status, 200);
+        assert.ok(!r.text.includes(`href="/faces/${object}"`) && !r.text.includes(picture.url), 'withdraw-during-gallery-refs: /new-faces shows no card for the withdrawn face');
+        assert.ok(r.text.includes('href="/i/FaceTag1"'), 'withdraw-during-gallery-refs: the still-public gallery card stays');
+        live = true;
+        // held-during-face-lookup: a gallery picture unpublished during the last face lookup waits for the page (its rows
+        // are held), so it was public when the face was confirmed; once the unpublish lands, the next page has no card.
+        let unpublished = null;
+        faceLookups = 0;
+        duringFaceLookup = { at: 2, run: () => { unpublished = elsewhere(() => unlist(t.ctx.s)); } };
+        r = await get(`/faces/${object}`, { as: reader });
+        assert.ok(unpublished, 'held-during-face-lookup: the unpublish started during the last face lookup');
+        assert.equal(r.status, 200, 'held-during-face-lookup: an unchanged face is 200');
+        assert.ok(r.text.includes('href="/i/FaceTag1"'), 'held-during-face-lookup: the picture public through the last lookup keeps its card');
+        await unpublished;
+        r = await get(`/faces/${object}`, { as: reader });
+        assert.equal(r.status, 200);
+        assert.ok(!r.text.includes('FaceTag1') && !r.text.includes('aria-labelledby="more-by"'), 'held-during-face-lookup: after the unpublish lands, no card');
+        await relist();
         r = await get(`/new-faces?by=${reader.subject}&tag=fixture`);
         assert.ok(r.text.includes('No public pictures match yet') && r.text.includes(`href="/new-faces?by=${reader.subject}"`), 'author-empty: clearing a search stays with the author');
         process.stdout.write('Pics uses one Media image, the original Community thread and Media view reference; follows, withdrawal and failure states pass\n');
-    } finally { await new Promise((r) => front.close(r)); await t.close(); }
+    } finally { gallery.browse = realBrowse; gallery.publicViewRefs = realRefs; await new Promise((r) => front.close(r)); await t.close(); }
 })().catch((e) => { process.stderr.write(e.stack + '\n'); process.exit(1); });
