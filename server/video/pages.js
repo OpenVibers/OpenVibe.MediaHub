@@ -1574,8 +1574,11 @@ ${kind === 'vod' && showChapters ? html`<form class="ovv-owner-form" method="pos
     });
     async function liveItem(kind, id) {
         if (!live.isId(String(id))) return null;
-        // Null is Live's own 404; Live down, a 5xx or not JSON throws (LiveUnavailableError) and the route answers 503.
-        const data = await (kind === 'clip' ? live.clip(String(id)) : live.vod(String(id)));
+        // An authority read (?fresh=1), never the display cache: that one serves a last good answer for up to 30 minutes
+        // when Live fails, which would play (and keep for another minute) a link Live cannot vouch for now. Null is Live's
+        // own 404; Live down, a 5xx or not JSON throws (LiveUnavailableError, Live's wait in retryAfter) and the route
+        // answers 503. The minute's cache below is the only one in front of it.
+        const data = await (kind === 'clip' ? live.currentClip(String(id)) : live.currentVod(String(id)));
         const item = data && (kind === 'clip' ? data.clip : data.vod);
         if (!partyPlayable(item)) return null;
         const file = fileOf(item);
@@ -1618,13 +1621,21 @@ ${kind === 'vod' && showChapters ? html`<form class="ovv-owner-form" method="pos
         return null;
     }
     const watchableCache = new Map();   // key → { at, value }
+    // One lookup per key at a time (the authority read has no shared in-flight read of its own); a failed one is not kept.
+    const watchableInFlight = new Map();
     const cached = async (key, fn) => {
         const hit = watchableCache.get(key);
         if (hit && Date.now() - hit.at < 60_000) return hit.value;
-        const value = await fn();
-        if (watchableCache.size > 500) watchableCache.clear();
-        watchableCache.set(key, { at: Date.now(), value });
-        return value;
+        const running = watchableInFlight.get(key);
+        if (running) return running;
+        const request = (async () => {
+            const value = await fn();
+            if (watchableCache.size > 500) watchableCache.clear();
+            watchableCache.set(key, { at: Date.now(), value });
+            return value;
+        })().finally(() => { if (watchableInFlight.get(key) === request) watchableInFlight.delete(key); });
+        watchableInFlight.set(key, request);
+        return request;
     };
     const watchableProblem = (res, status, detail, { code = 'video.not_watchable', title = 'Not watchable' } = {}) => res.status(status).type('application/problem+json')
         .json({ type: `https://openvibe.network/problems/${code}`, title, status, code, detail });

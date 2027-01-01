@@ -95,9 +95,11 @@ async function startLive() {
 
         await check('two at once during the outage both say "did not answer"', async () => {
             down.set('/api/vods/76', 'error');
+            const before = live.asked();
             const [a, b] = await Promise.all([q(`${site}/v/76`), q(`${site}/v/76`)]);
             saysDown(a, 'the first');
             saysDown(b, 'the second');
+            assert.equal(live.asked(), before + 1, 'one lookup for the two');
         });
 
         await check('the 503 is never kept: once Live is back the same link plays', async () => {
@@ -111,6 +113,36 @@ async function startLive() {
             assert.equal(clip.status, 200, clip.text);
             assert.equal(clip.json().file_url, 'https://openvibe.media/c/81');
             assert.ok(live.asked() >= before + 2, 'Live was asked again');
+        });
+
+        await check('warm-busy: a link that played says "did not answer" once its minute is out, not the old 200', async () => {
+            const realNow = Date.now;
+            const at = realNow();   // before the first answer is kept, so at + 59 999 ms is still inside its minute
+            try {
+                const warm = await q(`${site}/v/77`);
+                assert.equal(warm.status, 200, warm.text);
+                down.set('/api/vods/77', 'busy');
+                let before = live.asked();
+                Date.now = () => at + 59_999;
+                const kept = await q(`${site}/v/77`);
+                assert.equal(kept.status, 200, `inside the minute the kept answer: ${kept.status} ${kept.text}`);
+                assert.equal(live.asked(), before, 'inside the minute Live is not asked');
+                Date.now = () => at + 600_000;
+                before = live.asked();
+                const busy = await q(`${site}/v/77`);
+                saysDown(busy, 'a warm link while Live is busy');
+                assert.equal(busy.headers['retry-after'], '7', 'Live\'s own wait');
+                assert.ok(live.asked() > before, 'Live was asked, not an old answer served');
+                before = live.asked();
+                saysDown(await q(`${site}/v/77`), 'the next try');
+                assert.ok(live.asked() > before, 'the 503 was not kept: the next try asks Live again');
+                down.delete('/api/vods/77');
+                const back = await q(`${site}/v/77`);
+                assert.equal(back.status, 200, back.text);
+            } finally {
+                Date.now = realNow;
+                down.delete('/api/vods/77');
+            }
         });
 
         await check('Live\'s own 404 is still "not watchable"', async () => {
