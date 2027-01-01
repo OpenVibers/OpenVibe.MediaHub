@@ -39,6 +39,12 @@ function createFaces(ctx, { page, sameSite, signedIn, mustSignIn, budgeted, notF
         try { const p = await call(`/api/v1/profile-pictures/${id}`); return valid(p) ? p : null; }
         catch (err) { if (err.status === 404) return null; throw err; }
     }
+    // Rows read earlier in a request: only the ones still PUBLIC at render time may show, each with its fresh ref.
+    async function stillPublic(rows) {
+        if (!rows?.length) return rows;
+        const refs = await gallery.publicViewRefs(ctx.s, rows);
+        return rows.filter((row) => refs.has(row.id)).map((row) => ({ ...row, public_view_ref: refs.get(row.id) }));
+    }
     const login = (back, label, cls = 'ovp-btn') => html`<a class="${cls}" href="/auth/login?next=${encodeURIComponent(back)}">${label}</a>`;
     const follow = (req, p) => req.viewer?.subject === p.subject ? '' : signedIn(req)
         ? html`<form method="post" action="/faces/${p.object_id}/follow"><button class="ovp-btn" type="submit">Follow</button></form>`
@@ -64,6 +70,7 @@ ${pictures === null ? html`<p>New faces could not be loaded. <a href="/new-faces
         if (by && !SUBJECT.test(by)) return notFound(req, res);
         const more = by ? await gallery.browse(ctx.s, { ...req.query, by }) : null;
         const pictures = await list(by);
+        if (more) more.rows = await stillPublic(more.rows);
         return page(req, res, { title: by ? 'More by them' : 'New faces', train: false,
             sharedScripts: ['ov-views.js'], body: html`${renderList(req, pictures)}${more ? html`<h2>More public pictures by them</h2>${raw(gallery.render(ctx.pics, more))}` : ''}` });
     });
@@ -89,6 +96,7 @@ ${pictures === null ? html`<p>New faces could not be loaded. <a href="/new-faces
         // Do not render a public snapshot withdrawn while the other services answered.
         p = await picture(req.params.id);
         if (!p) return notFound(req, res);
+        if (theirs) theirs.rows = await stillPublic(theirs.rows);
         const others = (newest || []).filter((f) => f.object_id !== p.object_id).slice(0, 8);
         const btn = 'ovk-btn ovk-btn--quiet';
         const undoId = signedIn(req) && /^\d{1,15}$/.test(String(req.query.deleted || '')) ? String(req.query.deleted) : null;
