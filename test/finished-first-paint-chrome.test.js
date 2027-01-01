@@ -15,6 +15,8 @@ const FIXTURE_TOKEN = 'fixture-header.fixture-payload.fixture-signature';
 const MEMBER = { kind: 'user', subject: 'fixture-subject', username: 'fixture', displayName: 'Fixture', role: 'user', avatarUrl: null, token: FIXTURE_TOKEN };
 const h = require('openvibe-shared/browser-harness');
 if (process.env.OV_SKIP_BROWSER === '1' || !h.findChrome()) {
+    // The CI chrome lane sets OV_REQUIRE_BROWSER=1: there a missing Chrome is a failure, never a pass.
+    if (process.env.OV_REQUIRE_BROWSER === '1') { console.log('finished-first-paint-chrome: FAIL (required Chrome missing)'); process.exit(1); }
     console.log('finished-first-paint-chrome: skipped (no Chrome)'); process.exit(0);
 }
 const pub = path.resolve(__dirname, '..', 'public');
