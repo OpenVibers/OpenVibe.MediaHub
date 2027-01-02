@@ -345,8 +345,8 @@ ${signedIn(req) ? html`<label>Who can open what you upload now <select name="aud
         let newFaces;
         if (trainingTwin) {
             let faceRows = await faces.homeRows();
-            // The one fresh preference batch is the last wait before the page is written: a person who turns training off
-            // during the reads above (gallery, faces, view counts and refs) is left out. Nothing awaits between it and page().
+            // The one fresh preference batch is the last network wait before the page is written: a person who turns
+            // training off during the reads above (gallery, faces, view counts and refs) is left out.
             const owners = [...discovery.rows.map(row => row.owner), ...(faceRows || []).map(face => `user:${face.subject}`)];
             const allowed = await aiTraining.trainable(owners);
             // Work with the public gallery page already chosen, preserving its order and continuation.
@@ -355,6 +355,9 @@ ${signedIn(req) ? html`<label>Who can open what you upload now <select name="aud
             if (faceRows !== null) faceRows = faceRows.filter(face => allowed.has(`user:${face.subject}`));
             newFaces = faces.renderList(req, faceRows, true);
         } else newFaces = await faces.home(req);
+        // The gallery rows are checked again as the last read before the page is written: a picture unpublished or
+        // hidden while the reads above ran no longer renders as a card from the stale snapshot.
+        discovery.rows = await gallery.stillPublic(s, discovery.rows);
         return page(req, res, {
             index: true,
             title: 'Share and embed pictures with a link',

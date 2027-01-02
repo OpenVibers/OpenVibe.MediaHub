@@ -54,6 +54,20 @@ async function publicViewRefs(s, rows) {
     const found = new Map(current.map((row) => [row.id, row.object_id]));
     return new Map(rows.filter((row) => row.object_id && found.get(row.id) === row.object_id).map((row) => [row.id, row.object_id]));
 }
+/** Rows read earlier that are still public now; a row no longer in the table is left as it was read. */
+async function stillPublic(s, rows) {
+    if (!rows.length) return rows;
+    const ids = rows.map((row) => row.id);
+    const current = await s.db.many(`SELECT i.id FROM pics_images i WHERE i.id = ANY($1::text[]) AND ${PUBLIC}`, [ids])
+        .catch(() => null);
+    if (!current) return rows;
+    const present = await s.db.many('SELECT id FROM pics_images WHERE id = ANY($1::text[])', [ids])
+        .catch(() => null);
+    if (!present) return rows;
+    const publicIds = new Set(current.map((row) => row.id));
+    const known = new Set(present.map((row) => row.id));
+    return rows.filter((row) => !known.has(row.id) || publicIds.has(row.id));
+}
 /** Owner and revision in one current local snapshot, on the same explicitly public picture/object. */
 async function pictureViewSnapshot(s, row) {
     if (!row.object_id) return null;
@@ -121,4 +135,4 @@ ${result.tag ? html`<p class="ovp-gallery-tagged">Tagged <b>#${result.tag}</b> <
 ${!result.rows.length ? raw(`<div class="ovp-gallery-empty">${empty}</div>`) : ''}
 ${result.next ? html`<a class="ovp-btn" data-gallery-next href="${href(result.sort, result.next)}">More pictures</a>` : ''}<p role="status" data-gallery-status></p></section>`;
 }
-module.exports = { PUBLIC, isPublic, tags, parseTags, options, browse, publicViewRefs, pictureViewSnapshot, counts, publish, wire, cards, render };
+module.exports = { PUBLIC, isPublic, tags, parseTags, options, browse, publicViewRefs, stillPublic, pictureViewSnapshot, counts, publish, wire, cards, render };
