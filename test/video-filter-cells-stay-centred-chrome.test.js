@@ -4,6 +4,13 @@ const h = require('openvibe-shared/browser-harness');
 const { BUILTIN_THEMES } = require('openvibe-shared/builtin-themes');
 const { start } = require('./helpers/filter-chip-fixture');
 
+if (process.env.OV_SKIP_BROWSER === '1' || !h.findChrome()) {
+    // The CI chrome lane sets OV_REQUIRE_BROWSER=1: there a missing Chrome is a failure, never a pass.
+    if (process.env.OV_REQUIRE_BROWSER === '1') throw new Error('video-filter-cells-stay-centred-chrome: required Chrome missing');
+    console.log('video-filter-cells-stay-centred-chrome: skipped (no Chrome, or OV_SKIP_BROWSER=1)');
+    process.exit(0);
+}
+
 (async () => {
     const fixture = await start();
     let browser;
