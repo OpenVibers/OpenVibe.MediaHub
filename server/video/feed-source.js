@@ -200,23 +200,18 @@ async function serve(s, { origin = FALLBACK_ORIGIN, mediaUrl = FALLBACK_ORIGIN, 
             await s.db.many(LOCK_SHARES, [[...first]]);
             await s.db.many(LOCK_UPLOADS, [[...first]]);
         }
-        const eligibleRows = [];
-        if (candidateIds.length) eligibleRows.push(...asRows(await s.db.many(ELIGIBLE_ROWS, [candidateIds])));
+        let eligibleRows = candidateIds.length ? asRows(await s.db.many(ELIGIBLE_ROWS, [candidateIds])) : [];
         // An id this poll expected to be public (in the snapshot, or tracked with an active receipt) but the
         // locked read omitted is confirmed by a fresh read in the same transaction before it can be withdrawn:
-        // one transiently empty read must not empty the feed or write withdrawn receipts. A real removal is
-        // missing from the confirming read too and is withdrawn as before.
+        // one transiently empty read must not empty the feed or write withdrawn receipts. The fresh read covers
+        // every candidate and replaces the first one, so the answer is always one statement's snapshot: a
+        // committed change between the two reads (one upload made public, another hidden) can never serve both
+        // together. A real removal is missing from the fresh read too and is withdrawn as before.
         const readIds = new Set(eligibleRows.map((row) => String(row && row.id)));
         const expected = new Set([...snapshotIds, ...(Array.isArray(tracked) ? tracked : [])
             .filter((tr) => tr && tr.withdrawn !== true).map((tr) => String(tr.source_id))]);
-        const omitted = candidateIds.filter((id) => expected.has(id) && !readIds.has(id));
-        if (omitted.length) {
-            for (const row of asRows(await s.db.many(ELIGIBLE_ROWS, [omitted]))) {
-                const id = String(row && row.id);
-                if (readIds.has(id) || !omitted.includes(id)) continue;
-                readIds.add(id);
-                eligibleRows.push(row);
-            }
+        if (candidateIds.some((id) => expected.has(id) && !readIds.has(id))) {
+            eligibleRows = asRows(await s.db.many(ELIGIBLE_ROWS, [candidateIds]));
         }
         const eligible = [];
         for (const row of eligibleRows) {
