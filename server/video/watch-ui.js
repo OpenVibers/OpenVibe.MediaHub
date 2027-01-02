@@ -90,10 +90,10 @@ function whatItIs({ kind, label = null, streamedAt = null, publishedAt = null, d
     const k = KINDS[kind] || KINDS.recording;
     const facts = [];
     const streamed = streamedAt ? dayLabel(streamedAt) : '';
-    if (streamed) facts.push(html`Streamed on <time datetime="${isoOf(streamedAt)}">${streamed}</time>`);
+    if (streamed) facts.push(html`Streamed on <time datetime="${isoOf(streamedAt)}" data-ov-time="date">${streamed}</time>`);
     else if (publishedAt) {
         const day = dayLabel(publishedAt);
-        if (day) facts.push(html`${kind === 'upload' ? 'Uploaded' : kind === 'clip' ? 'Cut' : 'Published'} on <time datetime="${isoOf(publishedAt)}">${day}</time>`);
+        if (day) facts.push(html`${kind === 'upload' ? 'Uploaded' : kind === 'clip' ? 'Cut' : 'Published'} on <time datetime="${isoOf(publishedAt)}" data-ov-time="date">${day}</time>`);
     }
     const len = lengthWords(durationSeconds);
     if (len) facts.push(len);
@@ -102,7 +102,8 @@ function whatItIs({ kind, label = null, streamedAt = null, publishedAt = null, d
     return html`<p class="ovv-what"><span class="ovv-what-kind"><i class="ovg-fill" data-ov-icon="${k.icon}" aria-hidden="true"></i> ${label || k.label}</span>${facts.length ? html`<span class="ovv-what-facts">${facts.map((f, i) => (i === 0 ? f : [html` · `, f]))}</span>` : ''}</p>`;
 }
 
-/** A date as the value of a <time> element's datetime. */
+/** A date as the value of a <time> element's datetime. data-ov-time beside it: theme-loader.js writes the day in the reader's own time
+ *  zone (a stream of January 1, 7 PM in Los Angeles said January 2, the day in UTC). */
 function isoOf(v) {
     if (v instanceof Date) return Number.isNaN(v.getTime()) ? '' : v.toISOString();
     return String(v == null ? '' : v);

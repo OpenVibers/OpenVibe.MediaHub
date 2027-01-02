@@ -841,7 +841,7 @@ ${labels.length ? html`<div class="ovv-card-cover" data-ov-labels-media>${media}
 <div class="ovv-card-body">${o.channel && faceBase && /^[A-Za-z0-9_]{1,32}$/.test(o.channel) ? html`<a class="ovv-card-avatar" href="${o.channelHref}" tabindex="-1" aria-hidden="true"><img src="${faceBase}/avatar/${o.channel}?s=80" alt="" loading="lazy" width="36" height="36"></a>` : ''}<div class="ovv-card-copy">
 <h3 class="ovv-card-title"><a href="${o.href}">${o.title}</a></h3>
 ${labelsUi.chips(labels)}
-${meta([channel, o.extra || null, o.views ? viewsLabel(o.views) : null, o.date ? html`<time datetime="${o.iso}">${o.date}</time>` : null])}
+${meta([channel, o.extra || null, o.views ? viewsLabel(o.views) : null, o.date ? html`${o.datePrefix ? `${o.datePrefix} ` : ''}<time datetime="${o.iso}" data-ov-time="${o.dateKind === 'ago' ? 'ago' : 'date'}">${o.date}</time>` : null])}
 </div></div>
 </article>`;
 }
@@ -1353,6 +1353,13 @@ function createVideoRoutes(ctx) {
         const now = VISIBILITIES.includes(visibility) ? visibility : 'public';
         return html`<span class="ovv-vis-static" title="The streamer chooses who can see clips of their stream" aria-label="Who can see it: ${visibilityLabel(now)}">${visibilityBadge(now)}</span>`;
     };
+    // A year-old item's day, written in the reader's own time zone by theme-loader.js (data-ov-time="date"); the
+    // server's day stays as the text for crawlers and no-script. Live's 'YYYY-MM-DD HH:MM:SS' is UTC (streamDate).
+    const oldDay = (date) => {
+        const when = date instanceof Date ? date : streamDate(date);
+        const day = dayLabel(when || date);
+        return when && day ? html`<time datetime="${when.toISOString()}" data-ov-time="date">${day}</time>` : day;
+    };
     const watchFacts = (views, date, duration, visibility, watched = null, resumed = null, real = null) => {
         const count = Math.max(0, Number(views) || 0);
         const watchedCount = watched == null ? null : Math.max(0, Number(watched) || 0);
@@ -1360,7 +1367,7 @@ function createVideoRoutes(ctx) {
         const days = Number.isFinite(stamp) ? Math.max(0, Math.floor((Date.now() - stamp) / 86400000)) : null;
         const weeks = days == null ? 0 : Math.round(days / 7);
         const months = days == null ? 0 : Math.round(days / 30);
-        const age = days == null ? '' : days === 0 ? 'today' : days < 7 ? `${days} ${days === 1 ? 'day' : 'days'} ago` : days < 35 ? `${weeks} ${weeks === 1 ? 'week' : 'weeks'} ago` : days < 365 ? `${months} ${months === 1 ? 'month' : 'months'} ago` : dayLabel(date);
+        const age = days == null ? '' : days === 0 ? 'today' : days < 7 ? `${days} ${days === 1 ? 'day' : 'days'} ago` : days < 35 ? `${weeks} ${weeks === 1 ? 'week' : 'weeks'} ago` : days < 365 ? `${months} ${months === 1 ? 'month' : 'months'} ago` : oldDay(date);
         const seconds = Math.max(0, Math.floor(Number(duration) || 0));
         const length = seconds ? seconds < 60 ? `${seconds} s` : seconds < 3600 ? `${Math.round(seconds / 60)} min` : `${Math.floor(seconds / 3600)} h ${Math.round((seconds % 3600) / 60)} min` : '';
         return html`<span${real ? html` data-ov-view-count data-ov-views="${count}" data-ov-views-real='${JSON.stringify(real)}'` : ''}>${count.toLocaleString('en-US')} ${count === 1 ? 'view' : 'views'}</span>${watchedCount != null ? html`<span>· ${watchedCount.toLocaleString('en-US')} watched</span>` : ''}${age ? html`<span>· ${age}</span>` : ''}${visibilityBadge(visibility)}${length ? html`<span>· ${length}</span>` : ''}${resumed ? html`<span>· ${resumed}</span>` : ''}`;
@@ -2075,7 +2082,10 @@ ${kind === 'vod' && showChapters ? html`<form class="ovv-owner-form" method="pos
                     title: s.title || `${s.display_name || s.username} is live`,
                     channel: s.username, display_name: s.display_name, channelHref: `${livePublic}/@${s.username}`,
                     extra: [cat ? cat.label : null, watching > 0 ? `${watching.toLocaleString('en-US')} watching` : null].filter(Boolean).join(' · ') || null,
-                    date: started && !Number.isNaN(started.getTime()) ? `started ${relativeDate(started.toISOString())}` : null,
+                    // How long it has been on, not a day: theme-loader.js rewrites an "ago" in the reader's words and
+                    // leaves "started" standing (a "date" would put a bare day in place of "started 3 hours ago").
+                    date: started && !Number.isNaN(started.getTime()) ? relativeDate(started.toISOString()) : null,
+                    datePrefix: 'started', dateKind: 'ago',
                     iso: started && !Number.isNaN(started.getTime()) ? started.toISOString() : null,
                 });
             });
