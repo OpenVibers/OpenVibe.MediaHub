@@ -154,49 +154,67 @@ async function list(s, { origin, mediaUrl, limit = DEFAULT_LIMIT } = {}) {
     return sortItems(items).slice(0, n);
 }
 
+function asRows(rows) {
+    return Array.isArray(rows) ? rows : [];
+}
+
 /** Snapshot the public page and reconcile previously published uploads; only the HTTP body path may record it. */
 async function serve(s, { origin = FALLBACK_ORIGIN, mediaUrl = FALLBACK_ORIGIN, limit = DEFAULT_LIMIT, reply, witness = false } = {}) {
     if (!s || !s.db || typeof s.tx !== 'function' || typeof s.db.many !== 'function' || typeof s.db.query !== 'function') {
         throw new TypeError('serve: store s.tx, s.db.many and s.db.query are required');
     }
     const n = clampLimit(limit);
+    // The snapshot reads run before any transaction or lock: a slow read stalls no writer, and a read that
+    // fails here fails the poll before any withdrawn receipt can be written from it. Nothing read here is
+    // served: the transaction below re-reads eligibility under lock and alone decides the answer.
+    const pageRows = await s.db.many(SELECT_PAGE, [Math.min(SCAN_CAP, n * 4)]);
+    const found = [];
+    for (const row of Array.isArray(pageRows) ? pageRows : []) {
+        const item = feedItemOf(row, { origin, mediaUrl });
+        if (item) found.push(item);
+    }
+    sortItems(found);
+    const snapshotIds = found.map((item) => item.id);
+
+    const tracked = await s.db.many(TRACKED_SELECT);
+    const trackedIds = (Array.isArray(tracked) ? tracked : [])
+        .map((tr) => String(tr && tr.source_id))
+        .filter((id) => ID_RE.test(id));
+
+    // Re-read every candidate id (this page's snapshot and all tracked rows) in one authoritative statement.
+    // A page-snapshot row that became private/removed is not kept by the earlier snapshot, while eligible tied
+    // and aged history is still ordered consistently.
+    const candidateIds = [...new Set([...snapshotIds, ...trackedIds])];
+    const recorded = new Set(tracked.filter(row => row.recorded).map(row => row.source_id));
+    // The first served card's time wins over a later published_at (an upload made public through Sharing is
+    // first served at ready_at; the editor sets published_at only when it is republished after a withdrawal).
+    const cardAt = new Map();
+    for (const tr of tracked) {
+        const at = tr && tr.card_at != null ? isoOf(tr.card_at) : null;
+        if (at) cardAt.set(String(tr.source_id), at);
+    }
+    const first = new Set(witness ? snapshotIds.filter(id => !recorded.has(id)) : []);
     return await s.tx(async () => {
-        const pageRows = await s.db.many(SELECT_PAGE, [Math.min(SCAN_CAP, n * 4)]);
-        const found = [];
-        for (const row of Array.isArray(pageRows) ? pageRows : []) {
-            const item = feedItemOf(row, { origin, mediaUrl });
-            if (item) found.push(item);
-        }
-        sortItems(found);
-        const snapshotIds = found.map((item) => item.id);
-
-        const tracked = await s.db.many(TRACKED_SELECT);
-        const trackedIds = (Array.isArray(tracked) ? tracked : [])
-            .map((tr) => String(tr && tr.source_id))
-            .filter((id) => ID_RE.test(id));
-
-        // Re-read every candidate id (this page's snapshot and all tracked rows) in one authoritative statement.
-        // A page-snapshot row that became private/removed is not kept by the earlier snapshot, while eligible tied
-        // and aged history is still ordered consistently.
-        const candidateIds = [...new Set([...snapshotIds, ...trackedIds])];
-        const recorded = new Set(tracked.filter(row => row.recorded).map(row => row.source_id));
-        // The first served card's time wins over a later published_at (an upload made public through Sharing is
-        // first served at ready_at; the editor sets published_at only when it is republished after a withdrawal).
-        const cardAt = new Map();
-        for (const tr of tracked) {
-            const at = tr && tr.card_at != null ? isoOf(tr.card_at) : null;
-            if (at) cardAt.set(String(tr.source_id), at);
-        }
-        const first = new Set(witness ? snapshotIds.filter(id => !recorded.has(id)) : []);
         if (first.size) {
             // Only this bounded set can acquire a first HTTP receipt. Do not lock the entire feed history.
             await s.db.many(LOCK_SHARES, [[...first]]);
             await s.db.many(LOCK_UPLOADS, [[...first]]);
         }
-        let eligibleRows = [];
-        if (candidateIds.length) eligibleRows = await s.db.many(ELIGIBLE_ROWS, [candidateIds]);
+        let eligibleRows = candidateIds.length ? asRows(await s.db.many(ELIGIBLE_ROWS, [candidateIds])) : [];
+        // An id this poll expected to be public (in the snapshot, or tracked with an active receipt) but the
+        // locked read omitted is confirmed by a fresh read in the same transaction before it can be withdrawn:
+        // one transiently empty read must not empty the feed or write withdrawn receipts. The fresh read covers
+        // every candidate and replaces the first one, so the answer is always one statement's snapshot: a
+        // committed change between the two reads (one upload made public, another hidden) can never serve both
+        // together. A real removal is missing from the fresh read too and is withdrawn as before.
+        const readIds = new Set(eligibleRows.map((row) => String(row && row.id)));
+        const expected = new Set([...snapshotIds, ...(Array.isArray(tracked) ? tracked : [])
+            .filter((tr) => tr && tr.withdrawn !== true).map((tr) => String(tr.source_id))]);
+        if (candidateIds.some((id) => expected.has(id) && !readIds.has(id))) {
+            eligibleRows = asRows(await s.db.many(ELIGIBLE_ROWS, [candidateIds]));
+        }
         const eligible = [];
-        for (const row of Array.isArray(eligibleRows) ? eligibleRows : []) {
+        for (const row of eligibleRows) {
             const firstAt = row && cardAt.get(String(row.id));
             const item = feedItemOf(firstAt ? { ...row, published_at: firstAt } : row, { origin, mediaUrl });
             if (item) eligible.push(item);

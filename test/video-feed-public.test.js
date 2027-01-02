@@ -402,6 +402,120 @@ const WATCH = ['wVideo00001', 'wVideo00002', 'wVideo00003', 'wVideo00004', 'wVid
         }
     });
 
+    await check('empty-on-either-read: one empty eligibility read keeps the card; a real removal between reads is withdrawn', async () => {
+        await reset();
+        const row = await insert(70, { at: '2026-12-20T12:00:00.000Z', title: 'Still public' });
+        assert.deepStrictEqual((await feed()).json().items.map(x => x.id), [row]);
+        await awaitFeedTransactions();
+        const withdrawnOf = async () => (await db.maybe('SELECT withdrawn FROM video_feed_publications WHERE source_id = $1', [row]))?.withdrawn;
+        assert.strictEqual(await withdrawnOf(), false, 'first delivery records an active receipt');
+
+        // The nth eligibility read of one poll comes back empty once (a transient fault, not a narrowing);
+        // `before` runs just ahead of that read, so a real change can land between two reads.
+        const origMany = db.many;
+        const emptyOn = (nth, before) => {
+            const seen = { reads: 0 };
+            db.many = async function transientEmpty(sql, params) {
+                if (/v\.id = ANY/.test(String(sql)) && ++seen.reads === nth) {
+                    if (before) await before();
+                    return [];
+                }
+                return await origMany.call(db, sql, params);
+            };
+            return seen;
+        };
+        // A clean first read answers alone: no second read runs, so an empty second read cannot arise.
+        let seen = emptyOn(2);
+        try {
+            const r = await feed();
+            assert.deepStrictEqual(r.json().items.map(x => x.id), [row], 'a clean first read keeps the card');
+            await awaitFeedTransactions();
+            assert.strictEqual(seen.reads, 1, 'a clean first read is not re-read');
+        } finally { db.many = origMany; }
+        seen = emptyOn(1);
+        try {
+            const r = await feed();
+            assert.strictEqual(r.status, 200, r.text);
+            assert.deepStrictEqual(r.json().items.map(x => x.id), [row], 'read 1 empty once: the card is kept');
+            assert.deepStrictEqual(r.json().withdrawn, [], 'read 1 empty once: nothing is withdrawn');
+            await awaitFeedTransactions();
+            assert.strictEqual(seen.reads, 2, 'the omission is confirmed by exactly one more read');
+            assert.strictEqual(await withdrawnOf(), false, 'read 1 empty once: no withdrawn receipt is written');
+        } finally { db.many = origMany; }
+
+        // A failing eligibility read answers 503 and writes no receipt.
+        let throwOnce = true;
+        db.many = async function transientThrow(sql, params) {
+            if (throwOnce && /v\.id = ANY/.test(String(sql))) { throwOnce = false; throw new Error('transient read failed'); }
+            return await origMany.call(db, sql, params);
+        };
+        try {
+            const down = await feed();
+            assert.strictEqual(down.status, 503);
+            assert.strictEqual(down.headers['cache-control'], 'no-store');
+            await awaitFeedTransactions();
+            assert.strictEqual(await withdrawnOf(), false, 'a failed read writes no withdrawn receipt');
+        } finally { db.many = origMany; }
+
+        // The upload really is removed between the empty read and the next one: the confirming read misses
+        // it too, so it is withdrawn and its receipt turns withdrawn.
+        emptyOn(1, () => db.query("UPDATE video_uploads SET state = 'removed' WHERE id = $1", [row]));
+        try {
+            const gone = await feed();
+            assert.strictEqual(gone.status, 200, gone.text);
+            assert.deepStrictEqual(gone.json().items, [], 'a removed upload is not served');
+            assert.deepStrictEqual(gone.json().withdrawn, [{ id: row, type: 'video' }], 'a real removal is withdrawn');
+            await awaitFeedTransactions();
+            assert.strictEqual(await withdrawnOf(), true, 'a real removal writes the withdrawn receipt');
+        } finally { db.many = origMany; }
+    });
+
+    await check('swap-during-confirmation: the answer is one snapshot, never the first read plus a later one', async () => {
+        const origMany = db.many;
+        const receipt = async (id) => (await db.maybe('SELECT withdrawn FROM video_feed_publications WHERE source_id = $1', [id]))?.withdrawn;
+        // The confirming read starts only after `between` has committed its change.
+        const onConfirm = (between) => {
+            const seen = { reads: 0 };
+            db.many = async function confirmLater(sql, params) {
+                if (/v\.id = ANY/.test(String(sql)) && ++seen.reads === 2 && between) await between();
+                return await origMany.call(db, sql, params);
+            };
+            return seen;
+        };
+        for (const swap of [false, true]) {
+            await reset();
+            const a = await insert(1, { at: '2026-12-18T10:00:00.000Z' });
+            const b = await insert(2, { at: '2026-12-19T10:00:00.000Z' });
+            const c = await insert(3, { at: '2026-12-20T10:00:00.000Z' });
+            assert.deepStrictEqual((await feed('?limit=3')).json().items.map(x => x.id), [c, b, a], 'all three are tracked');
+            await awaitFeedTransactions();
+            // b is hidden after its active receipt: the next poll expects it and does not find it.
+            await db.query("UPDATE video_uploads SET state = 'hidden' WHERE id = $1", [b]);
+            // b back to active and c hidden in one committed update: b and c are never public together.
+            const seen = onConfirm(swap && (() => db.query(
+                "UPDATE video_uploads SET state = CASE id WHEN $1 THEN 'active' ELSE 'hidden' END WHERE id = ANY($2::text[])",
+                [b, [b, c]])));
+            let r;
+            try { r = await feed('?limit=3'); } finally { db.many = origMany; }
+            await awaitFeedTransactions();
+            assert.strictEqual(r.status, 200, r.text);
+            assert.strictEqual(seen.reads, 2, `swap=${swap}: the unexpected omission of b is confirmed`);
+            const body = r.json();
+            if (swap) {
+                assert.deepStrictEqual(body.items.map(x => x.id), [b, a], 'after the swap only b and a are public');
+                assert.deepStrictEqual(body.withdrawn, [{ id: c, type: 'video' }], 'hidden c is withdrawn, not served');
+                assert.ok(!body.restored.some(x => x.id === c), 'hidden c is not restored either');
+                assert.strictEqual(await receipt(c), true, 'c gets a withdrawn receipt');
+                assert.strictEqual(await receipt(b), false, 'b keeps its active receipt');
+            } else {
+                assert.deepStrictEqual(body.items.map(x => x.id), [c, a], 'no swap: c and a are served');
+                assert.deepStrictEqual(body.withdrawn, [{ id: b, type: 'video' }], 'no swap: hidden b is withdrawn');
+                assert.strictEqual(await receipt(b), true, 'no swap: b gets a withdrawn receipt');
+                assert.strictEqual(await receipt(c), false, 'no swap: c keeps its active receipt');
+            }
+        }
+    });
+
     await check('legacy 0017 published_at is not proof: a never-announced upload is never named in withdrawn', async () => {
         await reset();
         await db.query('DELETE FROM event_outbox');
