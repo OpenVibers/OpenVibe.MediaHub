@@ -9,7 +9,11 @@ const os = require('os');
 const path = require('path');
 const http = require('http');
 const h = require('openvibe-shared/browser-harness');
-if (process.env.OV_SKIP_BROWSER === '1' || !h.findChrome()) { console.log('watch-player-short-phone-chrome: skipped (no Chrome)'); process.exit(0); }
+if (process.env.OV_SKIP_BROWSER === '1' || !h.findChrome()) {
+    // The CI chrome lane sets OV_REQUIRE_BROWSER=1: there a missing Chrome is a failure, never a pass.
+    if (process.env.OV_REQUIRE_BROWSER === '1') { console.log('watch-player-short-phone-chrome: FAIL (required Chrome missing)'); process.exit(1); }
+    console.log('watch-player-short-phone-chrome: skipped (no Chrome)'); process.exit(0);
+}
 
 const css = fs.readFileSync(path.join(__dirname, '..', 'public', 'css', 'video.css'), 'utf8');
 const chapters = Array.from({ length: 30 }, (_, i) => `<li>${i}:00 A chapter about part ${i}</li>`).join('');
