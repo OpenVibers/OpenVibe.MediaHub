@@ -19,6 +19,9 @@ const CLIPS = Array.from({ length: 5 }, (_, i) => ({ id: 100 + i, title: `Clip $
     thumbnail_url: null, username: 'clipper', streamer_username: 'streamer', streamer_display_name: 'Streamer', view_count: 1, visibility: 'public' }));
 const UPLOADS = [[1, 0.5], [2, 12.5], [3, 40.5]];
 let liveFlag = true;
+// The Live client caches a successful list (and serves it stale when Live later fails), but never caches a
+// failure, so the down check below reads a page offset no earlier check has read successfully.
+let vodsUnavailable = false;
 let facetGate;
 const fixtureFacets = [{ value: 'desktop', count: 3 }, { value: 'music', count: 0 }, { value: 'gaming', count: 27 }];
 
@@ -28,6 +31,7 @@ function startLive() {
             const u = new URL(req.url, 'http://x');
             const json = (status, body) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
             const page = (rows) => { const o = Number(u.searchParams.get('offset')) || 0; const l = Number(u.searchParams.get('limit')) || 20; return rows.slice(o, o + l); };
+            if (u.pathname === '/api/vods' && !u.searchParams.get('username') && vodsUnavailable) return json(503, { error: 'busy' });
             if (u.pathname === '/api/vods' && !u.searchParams.get('username')) return json(200, { vods: page(VODS), total: VODS.length });
             if (u.pathname === '/api/clips' && !u.searchParams.get('username')) return json(200, { clips: page(CLIPS), total: CLIPS.length });
             if (u.pathname === '/api/content/feed') return json(200, { items: [], next: null });
@@ -70,6 +74,31 @@ function cardsOf(text) {
         return h;
     });
 }
+/** The top-level children of #feed-grid, as HTML: what kit-web.js's pager copies when a page arrives in place. */
+function gridChildren(text) {
+    const start = text.indexOf('id="feed-grid"');
+    if (start < 0) return null;
+    const VOID = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'track', 'wbr']);
+    const tag = /<!--[\s\S]*?-->|<(\/?)([a-zA-Z][\w-]*)[^>]*?(\/?)>/g;
+    tag.lastIndex = text.indexOf('>', start) + 1;
+    const out = [];
+    let depth = 0, from = -1, m;
+    while ((m = tag.exec(text))) {
+        if (!m[2]) continue;
+        const name = m[2].toLowerCase();
+        if (m[1]) { if (depth === 0) return out; if (--depth === 0) out.push(text.slice(from, tag.lastIndex)); continue; }
+        if (VOID.has(name) || m[3]) { if (depth === 0) out.push(m[0]); continue; }
+        if (depth++ === 0) from = m.index;
+    }
+    throw new Error('#feed-grid is not closed');
+}
+/** kit-web.js's pager, on strings: each child is appended unless its first link's href is one the list already shows. */
+function loaderAppend(list, fragment) {
+    const firstHref = (h) => { const m = /<a\b[^>]*?\shref="([^"]*)"/.exec(h); return m ? m[1] : null; };
+    const had = new Set(list.flatMap((h) => [...h.matchAll(/<a\b[^>]*?\shref="([^"]*)"/g)].map((m) => m[1])));
+    return [...list, ...fragment.filter((h) => !(firstHref(h) && had.has(firstHref(h))))];
+}
+const warningsIn = (children) => children.filter((h) => /data-ovv-feed-warning/.test(h));
 const nextOf = (text) => { const m = /<a class="ovv-btn" data-ovk-next="#feed-grid" href="([^"]+)"/.exec(text); return m ? m[1].replace(/&amp;/g, '&') : null; };
 
 (async () => {
@@ -99,12 +128,95 @@ const nextOf = (text) => { const m = /<a class="ovv-btn" data-ovk-next="#feed-gr
         assert.doesNotMatch(refreshed.text, /category=music/, 'a confirmed zero is not shown');
     });
 
+    await check('Live recordings list down: the feed says OpenVibe.Live did not answer instead of quietly losing every recording', async () => {
+        vodsUnavailable = true;
+        try {
+            const home = await request(t.base, '/?o=999.0.0');
+            assert.deepEqual(cardsOf(home.text), ['upload:1', 'clip:100', 'clip:101', 'clip:102', 'upload:2', 'clip:103', 'clip:104', 'upload:3'], 'only clips and uploads are shown');
+            assert.match(home.text, /Recordings cannot be read right now because OpenVibe\.Live did not answer\. Try again in a minute\./);
+            const children = gridChildren(home.text);
+            assert.match(children[0], /data-ovv-feed-warning[\s\S]*cannot be read right now/, 'the word comes inside the grid, before the cards that did load');
+            assert.strictEqual(warningsIn(children).length, 1);
+            assert.doesNotMatch(home.text, /No videos here yet/);
+            const streams = await request(t.base, '/?feed=streams&o=999.0.0');
+            assert.deepEqual(cardsOf(streams.text), []);
+            assert.match(streams.text, /Recordings cannot be read right now/);
+            assert.doesNotMatch(streams.text, /No videos here yet/, 'a failed list is not an empty feed');
+        } finally { vodsUnavailable = false; }
+    });
+
     // Everything, newest first: what the pages together must show, each once.
     const expected = [
         ...VODS.map((v) => ({ k: `vod:${v.id}`, t: v.created_at })),
         ...CLIPS.map((c) => ({ k: `clip:${c.id}`, t: c.created_at })),
         ...UPLOADS.map(([n, h]) => ({ k: `upload:${n}`, t: at(h) })),
     ].sort((a, b) => b.t.localeCompare(a.t)).map((x) => x.k);
+
+    // Before the check below reads /?o=18.4.2 successfully: the Live client would serve that answer stale afterwards.
+    await check('second-page-outage: the page the loader appends in place carries the recordings warning with the cards that did load', async () => {
+        const first = await request(t.base, '/');
+        const list = gridChildren(first.text);
+        assert.deepStrictEqual(cardsOf(first.text), expected.slice(0, 24));
+        assert.strictEqual(warningsIn(list).length, 0, 'a healthy first page says nothing');
+        const next = nextOf(first.text);
+        assert.strictEqual(next, '/?o=18.4.2');
+        let failed, other;
+        vodsUnavailable = true;
+        try {
+            failed = await request(t.base, next);
+            other = await request(t.base, '/?o=999.0.0');
+        } finally { vodsUnavailable = false; }
+        const fragment = gridChildren(failed.text);
+        assert.ok(fragment, 'the failed page still has the #feed-grid the loader reads');
+        assert.strictEqual(warningsIn(fragment).length, 1, `the warning is one of the children the loader copies: ${fragment.map((h) => h.slice(0, 60)).join(' | ')}`);
+        assert.match(warningsIn(fragment)[0], /Recordings cannot be read right now because OpenVibe\.Live did not answer\. Try again in a minute\./);
+        assert.doesNotMatch(warningsIn(fragment)[0], /class="ovv-card"/, 'the warning is not a card');
+        assert.deepStrictEqual(cardsOf(failed.text), ['clip:104', 'upload:3'], 'the surviving cards, and only they, count as cards');
+        const shown = loaderAppend(list, fragment);
+        assert.deepStrictEqual(cardsOf(`id="feed-grid">${shown.join('')}</section>`), [...expected.slice(0, 24), 'clip:104', 'upload:3']);
+        assert.strictEqual(warningsIn(shown).length, 1, 'appended in place, the warning is visible with the surviving cards');
+        // Another failing page appended after it (here its clips and uploads are all shown already) adds no second warning.
+        assert.strictEqual(warningsIn(gridChildren(other.text)).length, 1, 'that page carries its own warning');
+        const twice = loaderAppend(shown, gridChildren(other.text));
+        assert.strictEqual(warningsIn(twice).length, 1, 'one warning however many failing pages arrive');
+        assert.deepStrictEqual(cardsOf(`id="feed-grid">${twice.join('')}</section>`), cardsOf(`id="feed-grid">${shown.join('')}</section>`));
+        // Live answers again: the same second page appended in place brings every card once and no warning.
+        const healthy = await request(t.base, next);
+        const all = loaderAppend(list, gridChildren(healthy.text));
+        assert.deepStrictEqual(cardsOf(`id="feed-grid">${all.join('')}</section>`), expected, 'all 38 cards, each once');
+        assert.strictEqual(expected.length, 38);
+        assert.strictEqual(warningsIn(all).length, 0, 'a healthy second page says nothing');
+        assert.doesNotMatch(healthy.text, /cannot be read right now/);
+    });
+
+    // Before 'Streams and Clips' reads /?feed=streams&o=24.0.0 successfully (the Live client would serve it stale after).
+    await check('streams-second-page-outage: a Streams next page with no surviving card is a #feed-grid holding only the warning', async () => {
+        const first = await request(t.base, '/?feed=streams');
+        const list = gridChildren(first.text);
+        assert.deepStrictEqual(cardsOf(first.text), VODS.slice(0, 24).map((v) => `vod:${v.id}`));
+        assert.strictEqual(warningsIn(list).length, 0, 'a healthy first page says nothing');
+        const next = nextOf(first.text);
+        assert.strictEqual(next, '/?feed=streams&o=24.0.0');
+        let failed;
+        vodsUnavailable = true;
+        try { failed = await request(t.base, next); } finally { vodsUnavailable = false; }
+        const fragment = gridChildren(failed.text);
+        assert.ok(fragment, 'the failed page still has the #feed-grid the loader reads (else it stops with no word)');
+        assert.strictEqual(fragment.length, 1, `only the warning: ${fragment.map((h) => h.slice(0, 60)).join(' | ')}`);
+        assert.match(warningsIn(fragment)[0] || '', /Recordings cannot be read right now because OpenVibe\.Live did not answer\. Try again in a minute\./);
+        assert.match(warningsIn(fragment)[0], /href="\/\?feed=streams"/, 'its retry is the Streams feed');
+        assert.deepStrictEqual(cardsOf(failed.text), []);
+        assert.doesNotMatch(failed.text, /data-ovv-feed-empty|No videos here yet/, 'no empty state beside the warning');
+        const shown = loaderAppend(list, fragment);
+        assert.deepStrictEqual(cardsOf(`id="feed-grid">${shown.join('')}</section>`), VODS.slice(0, 24).map((v) => `vod:${v.id}`), 'the 24 stay');
+        assert.strictEqual(warningsIn(shown).length, 1, 'appended in place, the warning is visible without a click');
+        // Live answers again: the same page brings the last 6 and no warning.
+        const healthy = await request(t.base, next);
+        const all = loaderAppend(list, gridChildren(healthy.text));
+        assert.deepStrictEqual(cardsOf(`id="feed-grid">${all.join('')}</section>`), VODS.map((v) => `vod:${v.id}`), '6 more, each once');
+        assert.strictEqual(warningsIn(all).length, 0);
+        assert.doesNotMatch(healthy.text, /cannot be read right now/);
+    });
 
     await check('All: every recording, clip and upload, newest first, over pages, each once, short streams too', async () => {
         const first = await request(t.base, '/');
@@ -166,6 +278,13 @@ const nextOf = (text) => { const m = /<a class="ovv-btn" data-ovk-next="#feed-gr
         assert.match(failed.text, /Live streams cannot be read right now/);
         liveFlag = false;
         assert.match((await request(t.base, '/?feed=live')).text, /Nobody is live right now/);
+    });
+    await check('Recordings list answered empty: the empty feed, with no word of a failure', async () => {
+        const r = await request(t.base, '/?feed=streams&o=888.0.0');
+        assert.deepEqual(cardsOf(r.text), []);
+        assert.match(r.text, /No videos here yet/);
+        assert.doesNotMatch(r.text, /cannot be read right now/, 'an answered empty list is not a failure');
+        assert.strictEqual(gridChildren(r.text), null, 'the ordinary empty state, no warning grid');
     });
     await done(t);
     live.server.close();

@@ -909,11 +909,21 @@ function clipCard(c) {
     });
 }
 
-/** The home's list: a page of cards and the link to the next page (kit-web.js pages: loaded in place as the list ends). */
-const feedGrid = (cards, nextHref, empty) => {
-    if ((!cards || !cards.length) && !nextHref) return grid(cards, empty);
-    return html`<div class="ovv-grid" id="feed-grid">${cards || []}</div>${!cards?.length ? html`<div data-ovv-feed-empty>${grid(cards, empty)}</div>` : ''}${nextHref ? html`<p class="ovv-feed-next"><a class="ovv-btn" data-ovk-next="#feed-grid" href="${nextHref}" rel="next">Older videos</a></p>` : ''}`;
+/** The home's list: a page of cards and the link to the next page (kit-web.js pages: loaded in place as the list ends).
+ * `notice` (a feedWarning) is the grid's first child, not beside it: the loader appends only #feed-grid's children, so
+ * anything outside the grid is lost when the page arrives in place. */
+const feedGrid = (cards, nextHref, empty, notice = '') => {
+    // A page with a warning and no card (a next page whose recordings failed, the rest shown already) is still a
+    // #feed-grid holding that warning: without the grid the loader finds no list, stops, and nothing is said. The
+    // warning is then the page's one word, so no empty state beside it; an answered empty list stays the plain empty.
+    if ((!cards || !cards.length) && !nextHref && !notice) return grid(cards, empty);
+    return html`<div class="ovv-grid" id="feed-grid">${notice}${cards || []}</div>${!cards?.length && !notice ? html`<div data-ovv-feed-empty>${grid(cards, empty)}</div>` : ''}${nextHref ? html`<p class="ovv-feed-next"><a class="ovv-btn" data-ovk-next="#feed-grid" href="${nextHref}" rel="next">Older videos</a></p>` : ''}`;
 };
+
+/** A word inside the feed grid that is not a card (it spans the row and is no <article class="ovv-card">). Its one link
+ * has the same href on every page of a feed, so when several pages arrive in place the loader, which skips a child
+ * whose link the list already shows, keeps only the first warning. */
+const feedWarning = (text, retryHref) => html`<p class="ovv-feed-warning muted" data-ovv-feed-warning>${text} <a href="${retryHref}">Reload the feed</a></p>`;
 
 const grid = (cards, empty = null) => {
     if (cards && cards.length) return html`<div class="ovv-grid">${cards}</div>`;
@@ -2167,6 +2177,12 @@ ${kind === 'vod' && showChapters ? html`<form class="ovv-owner-form" method="pos
             wants('clips') ? live.list('clips', { limit: take, offset: oc }).catch(() => null) : null,
             wants('uploads') ? ctx.videoUploads.latest(take, ou).catch(() => []) : [],
         ]);
+        // A recordings list Live did not answer is not an empty shelf, and must not read as one: the catch above
+        // turned the failure into null, the same shape as a list that was never asked for, so judge the answer
+        // itself (an answered empty list is an array and says nothing). The shelf keeps showing what did load.
+        const recordingsDown = wants('streams') && !Array.isArray(vods?.vods);
+        const liveDidNotAnswer = 'OpenVibe.Live did not answer. Try again in a minute.';
+        const retryHref = feedKind === 'streams' ? '/?feed=streams' : '/';
         const asItem = (kind) => (x) => ({
             ...x, kind, views: x.view_count,
             channel: { username: (kind === 'clip' && (x.streamer_username || x.source_streamer_username)) || x.username, display_name: (kind === 'clip' && (x.streamer_display_name || x.source_streamer_display_name)) || x.display_name,
@@ -2227,7 +2243,7 @@ ${homeRail(rail, filter)}${!rail.shelf && rail.pending ? html`<noscript><a href=
 <header class="ovv-app-head"><h1>${signedIn(req) ? 'Your video feed' : 'Watch OpenVibe recordings, catch up on streams, or upload a video to share.'}</h1>${signedIn(req) ? '' : html`<p class="ovv-meta">${description}</p><a class="ovv-feed-signin" href="/auth/login?next=%2F">Sign in</a>`}</header>
 <section class="ovv-continue" id="continue-watching" aria-label="Continue watching" hidden></section>
 <section class="ovv-app-feed" data-ovv-home-feed aria-labelledby="feed-title" aria-live="polite" data-ovv-selected="${filter.selected}"><h2 id="feed-title">${feedTitle}</h2>
-${feedKind === 'following' ? html`<p class="muted">No videos from the channels you follow yet. <a href="${livePublic}/channels">Browse channels</a> on OpenVibe.Live.</p>` : feedGrid(filteredCards, filteredNext, empty)}
+${feedKind === 'following' ? html`<p class="muted">No videos from the channels you follow yet. <a href="${livePublic}/channels">Browse channels</a> on OpenVibe.Live.</p>` : feedGrid(filteredCards, filteredNext, empty, recordingsDown ? feedWarning(`Recordings cannot be read right now because ${liveDidNotAnswer}`, retryHref) : '')}
 </section></div>`,
         });
     });
