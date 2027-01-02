@@ -15,6 +15,8 @@ const ID = /^med_[0-9A-Za-z]{26}$/;
 const SUBJECT = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
 const viewRef = (p) => `network:avatar:${p.ref.id}`;
 const editor = 'https://openvibe.studio/photo';
+const LOCK_SHARES = "SELECT resource_id FROM shares WHERE service = 'mediahub' AND kind = 'picture' AND resource_id = ANY($1::text[]) ORDER BY resource_id FOR SHARE";
+const LOCK_PICTURES = 'SELECT id FROM pics_images WHERE id = ANY($1::text[]) ORDER BY id FOR SHARE';
 
 function createFaces(ctx, { page, sameSite, signedIn, mustSignIn, budgeted, notFound }) {
     const fetchImpl = ctx.fetchImpl || globalThis.fetch;
@@ -38,6 +40,28 @@ function createFaces(ctx, { page, sameSite, signedIn, mustSignIn, budgeted, notF
         if (!ID.test(String(id))) return null;
         try { const p = await call(`/api/v1/profile-pictures/${id}`); return valid(p) ? p : null; }
         catch (err) { if (err.status === 404) return null; throw err; }
+    }
+    // Gallery rows read earlier in a request, and the Network answer the page is about. Network cannot be held, so it
+    // is asked last; the rows are checked against PUBLIC first and their share and picture rows stay locked (FOR
+    // SHARE, in the order Sharing writes them) until that answer is in. A face withdrawn during the check is then
+    // seen by `last`, and a picture unpublished during `last` waits for this page, so what renders was public at
+    // once. Rows that cannot be confirmed (the database failed) are left out; an error from `last` is its own.
+    async function heldPublic(rows, last) {
+        if (rows?.length) {
+            let failed = null;
+            try {
+                return await ctx.s.tx(async () => {
+                    failed = null;
+                    const ids = rows.map((row) => row.id);
+                    await ctx.s.db.many(LOCK_SHARES, [ids]);
+                    await ctx.s.db.many(LOCK_PICTURES, [ids]);
+                    const refs = await gallery.publicViewRefs(ctx.s, rows);
+                    const kept = rows.filter((row) => refs.has(row.id)).map((row) => ({ ...row, public_view_ref: refs.get(row.id) }));
+                    try { return { rows: kept, answer: await last() }; } catch (err) { failed = err; throw err; }
+                });
+            } catch (err) { if (failed) throw failed; }
+        }
+        return { rows: [], answer: await last() };
     }
     const login = (back, label, cls = 'ovp-btn') => html`<a class="${cls}" href="/auth/login?next=${encodeURIComponent(back)}">${label}</a>`;
     const follow = (req, p) => req.viewer?.subject === p.subject ? '' : signedIn(req)
@@ -63,7 +87,9 @@ ${pictures === null ? html`<p>New faces could not be loaded. <a href="/new-faces
         const by = String(req.query.by || '');
         if (by && !SUBJECT.test(by)) return notFound(req, res);
         const more = by ? await gallery.browse(ctx.s, { ...req.query, by }) : null;
-        const pictures = await list(by);
+        let pictures;
+        if (more) ({ rows: more.rows, answer: pictures } = await heldPublic(more.rows, () => list(by)));
+        else pictures = await list(by);
         return page(req, res, { title: by ? 'More by them' : 'New faces', train: false,
             sharedScripts: ['ov-views.js'], body: html`${renderList(req, pictures)}${more ? html`<h2>More public pictures by them</h2>${raw(gallery.render(ctx.pics, more))}` : ''}` });
     });
@@ -86,8 +112,9 @@ ${pictures === null ? html`<p>New faces could not be loaded. <a href="/new-faces
         const expandedId = /^\d{1,15}$/.test(String(req.query.replies || '')) ? String(req.query.replies) : null;
         const belongs = expandedId && discussion.body?.comments?.some((c) => String(c.id) === expandedId);
         const more = belongs ? await comments.replies(p.ref.id, token, expandedId, req.ip) : null;
-        // Do not render a public snapshot withdrawn while the other services answered.
-        p = await picture(req.params.id);
+        // Do not render a public snapshot withdrawn while the other services answered: the face is asked last.
+        if (theirs) ({ rows: theirs.rows, answer: p } = await heldPublic(theirs.rows, () => picture(req.params.id)));
+        else p = await picture(req.params.id);
         if (!p) return notFound(req, res);
         const others = (newest || []).filter((f) => f.object_id !== p.object_id).slice(0, 8);
         const btn = 'ovk-btn ovk-btn--quiet';
