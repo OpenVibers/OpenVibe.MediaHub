@@ -3,6 +3,13 @@ const assert = require('node:assert/strict');
 const h = require('openvibe-shared/browser-harness');
 const { BUILTIN_THEMES } = require('openvibe-shared/builtin-themes');
 const { start } = require('./helpers/filter-chip-fixture');
+const { skipReason } = require('./helpers/chrome');
+
+const skip = skipReason('video-filter-cells-stay-centred-chrome');
+if (skip) {
+    console.log(`video-filter-cells-stay-centred-chrome: skipped (${skip})`);
+    process.exit(0);
+}
 
 (async () => {
     const fixture = await start();
