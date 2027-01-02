@@ -1360,7 +1360,12 @@ function createVideoRoutes(ctx) {
         const days = Number.isFinite(stamp) ? Math.max(0, Math.floor((Date.now() - stamp) / 86400000)) : null;
         const weeks = days == null ? 0 : Math.round(days / 7);
         const months = days == null ? 0 : Math.round(days / 30);
-        const age = days == null ? '' : days === 0 ? 'today' : days < 7 ? `${days} ${days === 1 ? 'day' : 'days'} ago` : days < 35 ? `${weeks} ${weeks === 1 ? 'week' : 'weeks'} ago` : days < 365 ? `${months} ${months === 1 ? 'month' : 'months'} ago` : dayLabel(date);
+        // An old item's day is written for the reader's timezone (data-ov-time="date": openvibe-shared's loader
+        // rewrites it in the reader's zone), not the server's; the server day stays as the no-script fallback.
+        const oldDay = days != null && days >= 365 ? dayLabel(date) : '';
+        const oldWhen = date instanceof Date ? date : streamDate(date);
+        const oldIso = oldWhen && !Number.isNaN(oldWhen.getTime()) ? oldWhen.toISOString() : '';
+        const age = days == null ? '' : days === 0 ? 'today' : days < 7 ? `${days} ${days === 1 ? 'day' : 'days'} ago` : days < 35 ? `${weeks} ${weeks === 1 ? 'week' : 'weeks'} ago` : days < 365 ? `${months} ${months === 1 ? 'month' : 'months'} ago` : oldDay && oldIso ? html`<time datetime="${oldIso}" data-ov-time="date">${oldDay}</time>` : oldDay;
         const seconds = Math.max(0, Math.floor(Number(duration) || 0));
         const length = seconds ? seconds < 60 ? `${seconds} s` : seconds < 3600 ? `${Math.round(seconds / 60)} min` : `${Math.floor(seconds / 3600)} h ${Math.round((seconds % 3600) / 60)} min` : '';
         return html`<span${real ? html` data-ov-view-count data-ov-views="${count}" data-ov-views-real='${JSON.stringify(real)}'` : ''}>${count.toLocaleString('en-US')} ${count === 1 ? 'view' : 'views'}</span>${watchedCount != null ? html`<span>· ${watchedCount.toLocaleString('en-US')} watched</span>` : ''}${age ? html`<span>· ${age}</span>` : ''}${visibilityBadge(visibility)}${length ? html`<span>· ${length}</span>` : ''}${resumed ? html`<span>· ${resumed}</span>` : ''}`;
