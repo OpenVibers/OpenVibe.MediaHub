@@ -913,7 +913,7 @@ function clipCard(c) {
  * `notice` (a feedWarning) is the grid's first child, not beside it: the loader appends only #feed-grid's children, so
  * anything outside the grid is lost when the page arrives in place. */
 const feedGrid = (cards, nextHref, empty, notice = '') => {
-    // A page with a warning and no card (a next page whose recordings failed, the rest shown already) is still a
+    // A page with a warning and no card (a next page whose recordings or clips failed, the rest shown already) is still a
     // #feed-grid holding that warning: without the grid the loader finds no list, stops, and nothing is said. The
     // warning is then the page's one word, so no empty state beside it; an answered empty list stays the plain empty.
     if ((!cards || !cards.length) && !nextHref && !notice) return grid(cards, empty);
@@ -921,8 +921,9 @@ const feedGrid = (cards, nextHref, empty, notice = '') => {
 };
 
 /** A word inside the feed grid that is not a card (it spans the row and is no <article class="ovv-card">). Its one link
- * has the same href on every page of a feed, so when several pages arrive in place the loader, which skips a child
- * whose link the list already shows, keeps only the first warning. */
+ * has the same href on every page of a feed for the same source, so when several pages arrive in place the loader,
+ * which skips a child whose link the list already shows, keeps only the first warning about that source. Each source
+ * has its own href (see retryHref in the home route), or a second source's warning on a later page would be skipped. */
 const feedWarning = (text, retryHref) => html`<p class="ovv-feed-warning muted" data-ovv-feed-warning>${text} <a href="${retryHref}">Reload the feed</a></p>`;
 
 const grid = (cards, empty = null) => {
@@ -2177,12 +2178,17 @@ ${kind === 'vod' && showChapters ? html`<form class="ovv-owner-form" method="pos
             wants('clips') ? live.list('clips', { limit: take, offset: oc }).catch(() => null) : null,
             wants('uploads') ? ctx.videoUploads.latest(take, ou).catch(() => []) : [],
         ]);
-        // A recordings list Live did not answer is not an empty shelf, and must not read as one: the catch above
-        // turned the failure into null, the same shape as a list that was never asked for, so judge the answer
+        // A recordings or clips list Live did not answer is not an empty shelf, and must not read as one: the catch
+        // above turned the failure into null, the same shape as a list that was never asked for, so judge the answer
         // itself (an answered empty list is an array and says nothing). The shelf keeps showing what did load.
         const recordingsDown = wants('streams') && !Array.isArray(vods?.vods);
+        const clipsDown = wants('clips') && !Array.isArray(clips?.clips);
         const liveDidNotAnswer = 'OpenVibe.Live did not answer. Try again in a minute.';
-        const retryHref = feedKind === 'streams' ? '/?feed=streams' : '/';
+        // Both reload the feed being read, but each source's warning needs its own href: the loader skips a child whose
+        // link the list already shows, so on All a Clips warning on one page would hide a Recordings warning on the next
+        // if both said '/'. /?feed=all is the same All feed (filterOf), just a different link.
+        const retryHref = (source) => feedKind === 'all' ? (source === 'clips' ? '/?feed=all' : '/') : `/?feed=${feedKind}`;
+        const feedNotice = (recordingsDown || clipsDown) ? html`${recordingsDown ? feedWarning(`Recordings cannot be read right now because ${liveDidNotAnswer}`, retryHref('streams')) : ''}${clipsDown ? feedWarning(`Clips cannot be read right now because ${liveDidNotAnswer}`, retryHref('clips')) : ''}` : '';
         const asItem = (kind) => (x) => ({
             ...x, kind, views: x.view_count,
             channel: { username: (kind === 'clip' && (x.streamer_username || x.source_streamer_username)) || x.username, display_name: (kind === 'clip' && (x.streamer_display_name || x.source_streamer_display_name)) || x.display_name,
@@ -2243,7 +2249,7 @@ ${homeRail(rail, filter)}${!rail.shelf && rail.pending ? html`<noscript><a href=
 <header class="ovv-app-head"><h1>${signedIn(req) ? 'Your video feed' : 'Watch OpenVibe recordings, catch up on streams, or upload a video to share.'}</h1>${signedIn(req) ? '' : html`<p class="ovv-meta">${description}</p><a class="ovv-feed-signin" href="/auth/login?next=%2F">Sign in</a>`}</header>
 <section class="ovv-continue" id="continue-watching" aria-label="Continue watching" hidden></section>
 <section class="ovv-app-feed" data-ovv-home-feed aria-labelledby="feed-title" aria-live="polite" data-ovv-selected="${filter.selected}"><h2 id="feed-title">${feedTitle}</h2>
-${feedKind === 'following' ? html`<p class="muted">No videos from the channels you follow yet. <a href="${livePublic}/channels">Browse channels</a> on OpenVibe.Live.</p>` : feedGrid(filteredCards, filteredNext, empty, recordingsDown ? feedWarning(`Recordings cannot be read right now because ${liveDidNotAnswer}`, retryHref) : '')}
+${feedKind === 'following' ? html`<p class="muted">No videos from the channels you follow yet. <a href="${livePublic}/channels">Browse channels</a> on OpenVibe.Live.</p>` : feedGrid(filteredCards, filteredNext, empty, feedNotice)}
 </section></div>`,
         });
     });
