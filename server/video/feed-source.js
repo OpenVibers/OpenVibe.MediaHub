@@ -142,18 +142,6 @@ function sortItems(items) {
     return items;
 }
 
-/** The newest public uploads, bounded (the shared source clamps to 1..100 too). */
-async function list(s, { origin, mediaUrl, limit = DEFAULT_LIMIT } = {}) {
-    const n = clampLimit(limit);
-    const rows = await s.db.many(SELECT_PAGE, [Math.min(SCAN_CAP, n * 4)]);
-    const items = [];
-    for (const row of Array.isArray(rows) ? rows : []) {
-        const item = feedItemOf(row, { origin, mediaUrl });
-        if (item) items.push(item);
-    }
-    return sortItems(items).slice(0, n);
-}
-
 /** Snapshot the public page and reconcile previously published uploads; only the HTTP body path may record it. */
 async function serve(s, { origin = FALLBACK_ORIGIN, mediaUrl = FALLBACK_ORIGIN, limit = DEFAULT_LIMIT, reply, witness = false } = {}) {
     if (!s || !s.db || typeof s.tx !== 'function' || typeof s.db.many !== 'function' || typeof s.db.query !== 'function') {
@@ -363,4 +351,4 @@ function createVideoFeedHandler({ s, config = {}, log = console, now } = {}) {
     };
 }
 
-module.exports = { createVideoFeedHandler, feedItemOf, serve, list, cleanText, SITE, SITE_NAME, FALLBACK_ORIGIN, FEED_PATH };
+module.exports = { createVideoFeedHandler, feedItemOf, serve, cleanText, SITE, SITE_NAME, FALLBACK_ORIGIN, FEED_PATH };
