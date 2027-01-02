@@ -90,10 +90,10 @@ function whatItIs({ kind, label = null, streamedAt = null, publishedAt = null, d
     const k = KINDS[kind] || KINDS.recording;
     const facts = [];
     const streamed = streamedAt ? dayLabel(streamedAt) : '';
-    if (streamed) facts.push(html`Streamed on <time datetime="${isoOf(streamedAt)}">${streamed}</time>`);
+    if (streamed) facts.push(html`Streamed on <time datetime="${isoOf(streamedAt)}" data-ov-time="date">${streamed}</time>`);
     else if (publishedAt) {
         const day = dayLabel(publishedAt);
-        if (day) facts.push(html`${kind === 'upload' ? 'Uploaded' : kind === 'clip' ? 'Cut' : 'Published'} on <time datetime="${isoOf(publishedAt)}">${day}</time>`);
+        if (day) facts.push(html`${kind === 'upload' ? 'Uploaded' : kind === 'clip' ? 'Cut' : 'Published'} on <time datetime="${isoOf(publishedAt)}" data-ov-time="date">${day}</time>`);
     }
     const len = lengthWords(durationSeconds);
     if (len) facts.push(len);
