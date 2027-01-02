@@ -97,11 +97,10 @@ ${pictures === null ? html`<p>New faces could not be loaded. <a href="/new-faces
         let p = await picture(req.params.id);
         if (!p) return notFound(req, res);
         const token = req.viewer?.token;
-        const [discussion, reactions, followed, newest, theirs] = await Promise.all([
+        const [discussion, reactions, followed, theirs] = await Promise.all([
             comments.read(p.ref.id, token, { sort: req.query.sort, after: req.query.after }, req.ip),
             comments.sections(p.ref.id, token, req.ip),
             signedIn(req) ? call(`/api/v1/follows/channel/${p.subject}`, token).catch(() => null) : null,
-            list(),
             gallery.browse(ctx.s, { by: p.subject, sort: 'new', limit: 6 }).catch(() => null),
         ]);
         const counts = reactions.body?.sections?.item;
@@ -112,9 +111,16 @@ ${pictures === null ? html`<p>New faces could not be loaded. <a href="/new-faces
         const expandedId = /^\d{1,15}$/.test(String(req.query.replies || '')) ? String(req.query.replies) : null;
         const belongs = expandedId && discussion.body?.comments?.some((c) => String(c.id) === expandedId);
         const more = belongs ? await comments.replies(p.ref.id, token, expandedId, req.ip) : null;
-        // Do not render a public snapshot withdrawn while the other services answered: the face is asked last.
-        if (theirs) ({ rows: theirs.rows, answer: p } = await heldPublic(theirs.rows, () => picture(req.params.id)));
-        else p = await picture(req.params.id);
+        // Do not render a public snapshot withdrawn while the other services answered: the face and "More new
+        // faces" are asked last (inside the gallery lock when there are rows), so neither shows a withdrawn face.
+        let newest;
+        const recheck = async () => {
+            const [face, faces] = await Promise.all([picture(req.params.id), list()]);
+            newest = faces;
+            return face;
+        };
+        if (theirs) ({ rows: theirs.rows, answer: p } = await heldPublic(theirs.rows, recheck));
+        else p = await recheck();
         if (!p) return notFound(req, res);
         const others = (newest || []).filter((f) => f.object_id !== p.object_id).slice(0, 8);
         const btn = 'ovk-btn ovk-btn--quiet';
