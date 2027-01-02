@@ -181,6 +181,45 @@ const nextOf = (text) => { const m = /<a class="ovv-btn" data-ovk-next="#feed-gr
         assert.strictEqual(gridChildren(empty.text), null, 'the ordinary empty state, no warning grid');
     });
 
+    // Offsets no earlier check read successfully (the Live client serves a cached answer stale when Live fails).
+    await check('different-warning-next-page: on All a Recordings warning on a later page is not hidden by the Clips warning already shown', async () => {
+        const recordings = /Recordings cannot be read right now because OpenVibe\.Live did not answer\./;
+        const clipsWord = /Clips cannot be read right now because OpenVibe\.Live did not answer\./;
+        let first, failed, again;
+        clipsUnavailable = true;
+        try {
+            first = await request(t.base, '/?o=0.666.0');
+            vodsUnavailable = true;
+            try { failed = await request(t.base, nextOf(first.text)); } finally { vodsUnavailable = false; }
+            again = await request(t.base, '/?o=30.666.3');
+        } finally { clipsUnavailable = false; }
+        const list = gridChildren(first.text);
+        assert.strictEqual(warningsIn(list).length, 1);
+        assert.match(warningsIn(list)[0], clipsWord, 'the first page says only that clips failed');
+        assert.strictEqual(nextOf(first.text), '/?o=22.666.2');
+        const fragment = gridChildren(failed.text);
+        assert.strictEqual(warningsIn(fragment).length, 2, 'the next page says both lists failed');
+        const shown = loaderAppend(list, fragment);
+        assert.strictEqual(warningsIn(shown).length, 2, `appended in place, one of each: ${warningsIn(shown).map((h) => h.slice(0, 90)).join(' | ')}`);
+        assert.strictEqual(warningsIn(shown).filter((h) => clipsWord.test(h)).length, 1, 'one Clips warning');
+        assert.strictEqual(warningsIn(shown).filter((h) => recordings.test(h)).length, 1, 'one Recordings warning');
+        assert.deepStrictEqual(cardsOf(`id="feed-grid">${shown.join('')}</section>`), [...cardsOf(first.text), 'upload:3']);
+        // Clips failing again on a later page adds no second Clips warning.
+        assert.strictEqual(warningsIn(gridChildren(again.text)).length, 1);
+        assert.match(warningsIn(gridChildren(again.text))[0], clipsWord);
+        const twice = loaderAppend(shown, gridChildren(again.text));
+        assert.strictEqual(warningsIn(twice).filter((h) => clipsWord.test(h)).length, 1, 'still one Clips warning');
+        assert.strictEqual(warningsIn(twice).filter((h) => recordings.test(h)).length, 1, 'still one Recordings warning');
+        // Both links reload the All feed.
+        const hrefs = warningsIn(fragment).map((h) => /href="([^"]*)"/.exec(h)[1].replace(/&amp;/g, '&'));
+        assert.notStrictEqual(hrefs[0], hrefs[1], 'each source has its own reload link');
+        for (const href of hrefs) {
+            const reloaded = await request(t.base, href);
+            assert.strictEqual(reloaded.status, 200);
+            assert.match(reloaded.text, /<h2 id="feed-title">For you<\/h2>/, `${href} is the All feed`);
+        }
+    });
+
     // Everything, newest first: what the pages together must show, each once.
     const expected = [
         ...VODS.map((v) => ({ k: `vod:${v.id}`, t: v.created_at })),

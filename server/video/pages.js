@@ -921,8 +921,9 @@ const feedGrid = (cards, nextHref, empty, notice = '') => {
 };
 
 /** A word inside the feed grid that is not a card (it spans the row and is no <article class="ovv-card">). Its one link
- * has the same href on every page of a feed, so when several pages arrive in place the loader, which skips a child
- * whose link the list already shows, keeps only the first warning. */
+ * has the same href on every page of a feed for the same source, so when several pages arrive in place the loader,
+ * which skips a child whose link the list already shows, keeps only the first warning about that source. Each source
+ * has its own href (see retryHref in the home route), or a second source's warning on a later page would be skipped. */
 const feedWarning = (text, retryHref) => html`<p class="ovv-feed-warning muted" data-ovv-feed-warning>${text} <a href="${retryHref}">Reload the feed</a></p>`;
 
 const grid = (cards, empty = null) => {
@@ -2183,8 +2184,11 @@ ${kind === 'vod' && showChapters ? html`<form class="ovv-owner-form" method="pos
         const recordingsDown = wants('streams') && !Array.isArray(vods?.vods);
         const clipsDown = wants('clips') && !Array.isArray(clips?.clips);
         const liveDidNotAnswer = 'OpenVibe.Live did not answer. Try again in a minute.';
-        const retryHref = feedKind === 'streams' ? '/?feed=streams' : feedKind === 'clips' ? '/?feed=clips' : '/';
-        const feedNotice = (recordingsDown || clipsDown) ? html`${recordingsDown ? feedWarning(`Recordings cannot be read right now because ${liveDidNotAnswer}`, retryHref) : ''}${clipsDown ? feedWarning(`Clips cannot be read right now because ${liveDidNotAnswer}`, retryHref) : ''}` : '';
+        // Both reload the feed being read, but each source's warning needs its own href: the loader skips a child whose
+        // link the list already shows, so on All a Clips warning on one page would hide a Recordings warning on the next
+        // if both said '/'. /?feed=all is the same All feed (filterOf), just a different link.
+        const retryHref = (source) => feedKind === 'all' ? (source === 'clips' ? '/?feed=all' : '/') : `/?feed=${feedKind}`;
+        const feedNotice = (recordingsDown || clipsDown) ? html`${recordingsDown ? feedWarning(`Recordings cannot be read right now because ${liveDidNotAnswer}`, retryHref('streams')) : ''}${clipsDown ? feedWarning(`Clips cannot be read right now because ${liveDidNotAnswer}`, retryHref('clips')) : ''}` : '';
         const asItem = (kind) => (x) => ({
             ...x, kind, views: x.view_count,
             channel: { username: (kind === 'clip' && (x.streamer_username || x.source_streamer_username)) || x.username, display_name: (kind === 'clip' && (x.streamer_display_name || x.source_streamer_display_name)) || x.display_name,
