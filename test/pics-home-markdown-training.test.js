@@ -11,6 +11,7 @@ const row = (title, owner, i) => ({ id: 'fixture-' + i, slug: 'fixture-' + i, ob
 const rows = [...subjects.map((s,i) => row(names[i]+' Picture', 'user:'+s,i+1)), row('Malformed Picture','not-a-person',4), row('Anon Picture',null,5),row('Second Eligible Picture','user:'+subjects[0],6)];
 const pictures = subjects.map((s,i) => { const id='med_'+String(i+1).repeat(26); return { subject:s, name:names[i]+' Face', object_id:id, url:'https://openvibe.media/o/'+id, ref:{service:'network',type:'avatar',id} }; });
 let prefs = new Map([[subjects[0],true],[subjects[1],false]]), down=false, holdNext=null, holdViews=null, browseFails=0;
+const withdrawnFaces = new Set();
 // Each change is a newer revision, as Network's are.
 const revs = new Map([[subjects[0],1],[subjects[1],2]]);
 const setPref = (subject, yes) => { prefs.set(subject, yes); revs.set(subject, (revs.get(subject) || 0) + 1); };
@@ -18,7 +19,7 @@ const checks=[];
 const json = (body,status=200)=>new Response(JSON.stringify(body), {status,headers:{'content-type':'application/json'}});
 const fakeFetch = async (url,init={})=>{
     const u = new URL(String(url));
-    if (u.pathname === '/api/v1/profile-pictures') return json({pictures});
+    if (u.pathname === '/api/v1/profile-pictures') return json({pictures: pictures.filter(p => !withdrawnFaces.has(p.object_id))});
     // Media's view counts for the gallery rows (server/views/media-views.js decorate), held when a test asks.
     if (u.pathname === '/api/v1/views/counts') { const held=holdViews;holdViews=null; if(held){held.started();await held.wait;} return json({counts:{}}); }
     if (u.pathname === '/internal/ai-training/check') {
@@ -108,6 +109,22 @@ const excludes = (out, labels) => { for(const label of labels) assert.ok(!out.te
         assert.equal(kept.status,200);includes(kept,['Eligible Picture','Second Eligible Picture','Eligible Face','Anon Picture']);
         const optedOut=await holdCounts(async()=>{ setPref(subjects[0],false); });
         assert.equal(optedOut.status,200);excludes(optedOut,['Eligible Picture','Second Eligible Picture','Eligible Face']);includes(optedOut,['Anon Picture']);
+        // home-face-withdrawn-during-training-check: the face is withdrawn while the training check is held;
+        // the twin must not render its name or URL from the list read before that check.
+        setPref(subjects[0],true);
+        let releaseFace, beganFace;
+        const faceStarted=new Promise(r=>{beganFace=r;});
+        holdNext={started:beganFace,wait:new Promise(r=>{releaseFace=r;})};
+        const faceOutPromise=get(t,'/index.md'); await faceStarted;
+        withdrawnFaces.add(pictures[0].object_id);
+        releaseFace();
+        const faceOut=await faceOutPromise;
+        assert.equal(faceOut.status,200);
+        assert.ok(!faceOut.text.includes('Eligible Face') && !faceOut.text.includes(pictures[0].url),
+            'home-face-withdrawn-during-training-check: a face withdrawn during the training check shows no name or URL');
+        assert.ok(faceOut.text.includes('Eligible Picture'),
+            'home-face-withdrawn-during-training-check: the still-eligible gallery picture keeps its card');
+        withdrawnFaces.delete(pictures[0].object_id);
         const page=await get(t,'/');
         assert.equal(page.status,200);includes(page,all);assert.ok(!page.text.includes('This Markdown copy'),'the HTML home is unchanged');
         // A home render that fails is no copy at all, never one made from the unfiltered HTML home (Shared's auto fallback).
