@@ -1,4 +1,4 @@
-:root { color-scheme: dark light; font-family: system-ui, sans-serif; background: #0e1422; color: #edf3ff; }
+:root:has(body > main.radio-page) { color-scheme: dark light; font-family: system-ui, sans-serif; background: #0e1422; color: #edf3ff; }
 body { margin: 0; }
 .radio-page { box-sizing: border-box; width: min(100%, 680px); margin: 36px auto; padding: 24px; }
 .radio-page h1 { font-size: clamp(26px, 4vw, 38px); line-height: 1.15; margin: 0 0 16px; }
@@ -9,5 +9,13 @@ body { margin: 0; }
 .radio-page input[type=checkbox] { width: 20px; height: 20px; vertical-align: middle; }
 .radio-page button { min-height: 44px; border: 0; border-radius: 9px; background: #79b4ff; color: #071323; padding: 0 18px; font: inherit; font-weight: 750; cursor: pointer; }
 .radio-page a { color: #9dc9ff; }
-@media (prefers-color-scheme: light) { :root { background: #f6f8fc; color: #172033; } .radio-page form { background: #fff; border-color: #cbd5e1; } .radio-page input:not([type=checkbox]), .radio-page select { background: #fff; color: #172033; } .radio-page a { color: #1459a3; } }
+@media (prefers-color-scheme: light) { :root:has(body > main.radio-page) { background: #f6f8fc; color: #172033; } .radio-page form { background: #fff; border-color: #cbd5e1; } .radio-page input:not([type=checkbox]), .radio-page select { background: #fff; color: #172033; } .radio-page a { color: #1459a3; } }
 @media (max-width: 600px) { .radio-page { margin: 12px auto; padding: 16px; } }
+
+/* Track pages have the site's Frame and use the chosen theme, not the old bare form's OS palette. */
+.radio-track-page { overflow-wrap: anywhere; }
+.radio-track-page audio { max-width: 100%; }
+.radio-track-page a { color: var(--accent-light, #60a5fa); display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; max-width: 100%; }
+.radio-track-page form { padding: 0; border: 0; background: none; }
+.radio-track-page button { background: var(--accent, #3b82f6); color: var(--on-accent, #fff); }
+.radio-track-views:has([data-ov-view-count]:empty) { display: none; }
