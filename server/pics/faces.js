@@ -199,7 +199,7 @@ ${theirs?.rows?.length ? html`<section class="ovp-section" aria-labelledby="more
         if (result.status !== 200) return failure(req, res, result.status, result.body.error);
         res.redirect(303, `/faces/${p.object_id}${action === 'delete' && result.body.undo ? `?deleted=${id}` : ''}#comments`);
     });
-    return { router: r, home, homeRows, renderList, list, picture };
+    return { router: r, home, homeRows, renderList, list, picture, heldPublic };
 }
 
 module.exports = { createFaces };

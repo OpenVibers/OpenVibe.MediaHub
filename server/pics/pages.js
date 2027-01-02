@@ -342,19 +342,37 @@ ${signedIn(req) ? html`<label>Who can open what you upload now <select name="aud
             discovery.rows = discovery.rows.map((row, i) => refs.has(row.id)
                 ? { ...snapshots[i], public_view_ref: refs.get(row.id) } : row);
         }
-        let newFaces;
+        let allowed = null;
         if (trainingTwin) {
             let faceRows = await faces.homeRows();
-            // The one fresh preference batch is the last wait before the page is written: a person who turns training off
-            // during the reads above (gallery, faces, view counts and refs) is left out. Nothing awaits between it and page().
+            // The one fresh preference batch is the last wait before the held re-read below: a person who turns
+            // training off during the reads above (gallery, faces, view counts and refs) is left out.
             const owners = [...discovery.rows.map(row => row.owner), ...(faceRows || []).map(face => `user:${face.subject}`)];
-            const allowed = await aiTraining.trainable(owners);
+            allowed = await aiTraining.trainable(owners);
+        }
+        // Held public, as on /new-faces and a face page (faces.js heldPublic): the first rows' share and picture
+        // rows stay locked while the gallery is read again and the faces list is read last, so a picture unpublished
+        // after the first read and a face withdrawn during the reads above are left out. Nothing awaits between
+        // that last read and page() except the lock release.
+        const held = await faces.heldPublic(discovery.rows, async () => {
+            const fresh = await gallery.browse(s, req.query);
+            if (mediaViews) {
+                await mediaViews.decorate(fresh.rows, null);
+                const refs = await gallery.publicViewRefs(s, fresh.rows);
+                for (const row of fresh.rows) if (refs.has(row.id)) row.public_view_ref = refs.get(row.id);
+            }
+            return { fresh, faceRows: await faces.homeRows() };
+        });
+        discovery.rows = held.answer.fresh.rows;
+        discovery.next = held.answer.fresh.next;
+        if (trainingTwin) {
             // Work with the public gallery page already chosen, preserving its order and continuation.
             discovery.rows = discovery.rows.filter(row => allowed.has(row.owner));
             discovery.trainingFiltered = true;
-            if (faceRows !== null) faceRows = faceRows.filter(face => allowed.has(`user:${face.subject}`));
-            newFaces = faces.renderList(req, faceRows, true);
-        } else newFaces = await faces.home(req);
+        }
+        let finalFaces = held.answer.faceRows;
+        if (trainingTwin && finalFaces !== null) finalFaces = finalFaces.filter(face => allowed.has(`user:${face.subject}`));
+        const newFaces = faces.renderList(req, finalFaces, trainingTwin);
         return page(req, res, {
             index: true,
             title: 'Share and embed pictures with a link',
