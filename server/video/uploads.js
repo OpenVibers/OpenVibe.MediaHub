@@ -355,13 +355,16 @@ function createUploads({ s, media, config, log = console, events = null, sharing
                 const fresh = await sharing.shareOf('video', row.id);
                 if (!fresh) throw new UploadError(502, 'upload.share_failed', 'Sharing could not be prepared for this upload; nothing changed.');
                 if (fresh.audience !== sawAudience) throw new UploadError(412, 'share.changed', 'This upload\'s sharing changed while it was being prepared; refresh and try again.');
-                // No creation receipt exists: the SDK register is idempotent, so a row
-                // another request just created at the same audience and revision 1 is
-                // indistinguishable from ours. Stop after initialization (05:44): this
-                // edit asks for a fresh one, which then takes the registered path with
-                // its atomic revision. An unchanged audience needs no write at all, so
-                // metadata saves on a legacy row still land.
-                if (audience !== sawAudience) throw new UploadError(412, 'share.changed', 'Sharing was prepared for this upload; refresh and try again.');
+                // Land the change in this same save: a row still at revision 1 with the
+                // audience the form saw has had no write since registration, so the
+                // authoritative write binds to that revision and runs as the actor,
+                // exactly like the registered path. A winner who already advanced the
+                // revision is not ours to overwrite: refuse stale. An unchanged
+                // audience needs no write at all, so metadata saves still land.
+                if (audience !== sawAudience) {
+                    if (Number(fresh.revision) !== 1) throw new UploadError(412, 'share.changed', 'This upload\'s sharing changed while it was being prepared; refresh and try again.');
+                    await sharing.update(input.actor || { subject: row.owner.slice(5) }, 'video', row.id, { audience }, { ifMatch: `"${fresh.revision}"` });
+                }
             } else {
                 patch.visibility = visibilityOf(audience);
                 await media.vodUpdate(row.media_vod_id, { visibility: patch.visibility });
