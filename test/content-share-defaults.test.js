@@ -260,13 +260,61 @@ const { boot, check, done } = require('./helpers/boot');
             assert.ok(staffErr, `a staff widening of an unregistered legacy upload is refused by the same verified policy (got ${staffErr && (staffErr.code || staffErr.message)})`);
             assert.strictEqual((await share('video', legacyRow.id)).audience, 'private', 'still private after the refused widening');
             assert.strictEqual((await t.ctx.videoUploads.byId(legacyRow.id)).visibility, 'private', 'the column did not move either');
-            // The staff attempt initialized Sharing and stopped for a fresh edit (05:44:
-            // no creation receipt can prove the row is ours), without moving the
-            // audience. The owner's refresh now takes the registered path and lands.
+            // The staff attempt reaches the same atomic write and Sharing itself refuses
+            // the widening, without moving the audience. The owner's edit then lands
+            // through the registered path the attempt left behind.
             const updated = await t.ctx.videoUploads.update(await t.ctx.videoUploads.byId(legacyRow.id), { visibility: 'public', actor: { subject: owner.subject } });
             assert.strictEqual((await share('video', legacyRow.id)).audience, 'public', 'the fresh edit writes through Sharing');
             assert.strictEqual(updated.visibility, 'public', 'the visibility hook followed');
             assert.strictEqual(t.media.vods.get(Number(updated.media_vod_id)).visibility, 'public', 'the Media hook followed');
+        });
+
+        await check('a legacy upload\'s first audience change saves in one go, by chip and by Edit, with no refresh and retry', async () => {
+            const managePost = (path, user, form) => new Promise((resolve, reject) => {
+                const url = new URL(t.base + path);
+                const body = Buffer.from(new URLSearchParams(form).toString());
+                const req = http.request({ hostname: url.hostname, port: url.port, path: url.pathname, method: 'POST',
+                    headers: { Host: 'openvibe.video', Cookie: t.signIn(user), 'Content-Type': 'application/x-www-form-urlencoded', 'Content-Length': body.length, 'Sec-Fetch-Site': 'same-origin' } }, (res) => {
+                    const parts = []; res.on('data', (c) => parts.push(c));
+                    res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, text: Buffer.concat(parts).toString('utf8') }));
+                });
+                req.on('error', reject); req.write(body); req.end();
+            });
+            const legacyVideo = async (user) => {
+                const row = await t.ctx.videoUploads.start({ requester: requester(user), username: user.username }, {
+                    title: `Legacy ${++sequence}`, size: 12, contentType: 'video/mp4', name: 'clip.mp4', audience: 'private',
+                });
+                await t.ctx.s.db.exec("UPDATE video_uploads SET status = 'ready' WHERE id = $1", [row.id]);
+                await t.ctx.s.db.exec("DELETE FROM shares WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [String(row.id)]);
+                assert.ok(!(await share('video', row.id)), 'the legacy row has no share row');
+                let page = await hostGet('openvibe.video', `/u/${row.id}`, user);
+                if (page.status === 301) page = await hostGet('openvibe.video', page.headers.location, user);
+                assert.strictEqual(page.status, 200, `legacy page ${page.status}: ${page.text.slice(0, 300)}`);
+                const token = /name="aud_rev" value="([^"]+)"/.exec(page.text)?.[1];
+                assert.ok(token && token.startsWith('legacy:'), `the legacy form carries its legacy token (got ${token})`);
+                return { row, token };
+            };
+            // The owner-bar chip posts only the audience and the token. (Other, not owner:
+            // the owner is near the 10-a-day upload limit the later checks still need.)
+            const chip = await legacyVideo(other);
+            const chipPost = await managePost(`/u/${chip.row.id}/manage`, other, { audience: 'link', aud_rev: chip.token });
+            assert.strictEqual(chipPost.status, 303, `chip post ${chipPost.status}: ${chipPost.text.slice(0, 300)}`);
+            assert.ok(String(chipPost.headers.location).includes('saved=1'), 'the chip save says it saved');
+            assert.ok(!String(chipPost.headers.location).includes('aud=stale'), 'the chip save is not stale');
+            assert.strictEqual((await share('video', chip.row.id)).audience, 'link', 'the first chip change landed');
+            assert.strictEqual((await t.ctx.videoUploads.byId(chip.row.id)).visibility, 'unlisted', 'the visibility column followed');
+            assert.strictEqual(t.media.vods.get(Number(chip.row.media_vod_id)).visibility, 'unlisted', 'Media followed');
+            // Edit posts the title with the visibility and the same token.
+            const edit = await legacyVideo(other);
+            const editPost = await managePost(`/u/${edit.row.id}/manage`, other, { title: 'Legacy edited', visibility: 'public', aud_rev: edit.token });
+            assert.strictEqual(editPost.status, 303, `edit post ${editPost.status}: ${editPost.text.slice(0, 300)}`);
+            assert.ok(String(editPost.headers.location).includes('saved=1'), 'the Edit save says it saved');
+            assert.ok(!String(editPost.headers.location).includes('aud=stale'), 'the Edit save is not stale');
+            assert.strictEqual((await share('video', edit.row.id)).audience, 'public', 'the first Edit change landed');
+            const edited = await t.ctx.videoUploads.byId(edit.row.id);
+            assert.strictEqual(edited.visibility, 'public', 'the visibility column followed');
+            assert.strictEqual(edited.title, 'Legacy edited', 'the title saved with it');
+            assert.strictEqual(t.media.vods.get(Number(edit.row.media_vod_id)).visibility, 'public', 'Media followed');
         });
 
         await check('a registration race refuses the stale form instead of adopting the racer revision (03:37)', async () => {
@@ -316,9 +364,11 @@ const { boot, check, done } = require('./helpers/boot');
             finally { t.ctx.sharing.register = realRegister; }
             assert.ok(raceErr3 && raceErr3.status === 412, `an idempotent raced registration still refuses the stale form (got ${raceErr3 && raceErr3.code})`);
             assert.strictEqual((await share('video', raced3.id)).audience, 'private', 'the stale transition did not land on the winner revision');
-            // Revision-1 race (05:44): the winner registers at the SAME audience without
-            // advancing the revision, and our register succeeds idempotently -- revision
-            // 1 proves nothing, so the initializing edit still stops for a fresh one.
+            // Revision-1 race: the winner registers at the SAME audience without
+            // advancing the revision, and our register succeeds idempotently. That row
+            // is indistinguishable from our own registration and has had no write since,
+            // so the first change lands in this same save (bound to revision 1); only a
+            // winner who advanced the revision (above) is refused as stale.
             const raced4 = raced3;
             await t.ctx.s.db.exec("UPDATE video_uploads SET status = 'ready' WHERE id = $1", [raced4.id]);
             await t.ctx.s.db.exec("DELETE FROM shares WHERE service = 'mediahub' AND kind = 'video' AND resource_id = $1", [String(raced4.id)]);
@@ -329,12 +379,9 @@ const { boot, check, done } = require('./helpers/boot');
             try { await t.ctx.videoUploads.update(raced4, { visibility: 'public', actor: { subject: owner.subject } }); }
             catch (e) { raceErr4 = e; }
             finally { t.ctx.sharing.register = realRegister; }
-            assert.ok(raceErr4 && raceErr4.status === 412, `a revision-1 raced registration still stops the stale form (got ${raceErr4 && raceErr4.code})`);
-            assert.strictEqual((await share('video', raced4.id)).audience, 'private', 'the stale transition did not land on the winner revision-1 row');
-            assert.strictEqual(Number((await share('video', raced4.id)).revision), 1, 'the winner row stays at revision 1');
-            // A fresh edit on that row takes the registered path and lands.
-            await t.ctx.videoUploads.update(await t.ctx.videoUploads.byId(raced4.id), { visibility: 'public', actor: { subject: owner.subject } });
-            assert.strictEqual((await share('video', raced4.id)).audience, 'public', 'the fresh edit after initialization lands');
+            assert.ok(!raceErr4, `a revision-1 registration lands the first change in the same save (got ${raceErr4 && raceErr4.code})`);
+            assert.strictEqual((await share('video', raced4.id)).audience, 'public', 'the first change landed on the revision-1 row');
+            assert.strictEqual(Number((await share('video', raced4.id)).revision), 2, 'the landed change advanced the row past revision 1');
         });
 
         await check('owner pages include the saved choices and apply controls', async () => {
