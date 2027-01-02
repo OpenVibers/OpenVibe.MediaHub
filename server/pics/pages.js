@@ -345,10 +345,14 @@ ${signedIn(req) ? html`<label>Who can open what you upload now <select name="aud
         let newFaces;
         if (trainingTwin) {
             let faceRows = await faces.homeRows();
-            // The one fresh preference batch is the last wait before the page is written: a person who turns training off
-            // during the reads above (gallery, faces, view counts and refs) is left out. Nothing awaits between it and page().
+            // The one fresh preference batch names the owners: a person who turns training off during the reads above
+            // (gallery, faces, view counts and refs) is left out.
             const owners = [...discovery.rows.map(row => row.owner), ...(faceRows || []).map(face => `user:${face.subject}`)];
             const allowed = await aiTraining.trainable(owners);
+            // Read the faces again now, last: Network cannot be held, so a face withdrawn during those reads shows
+            // no card here. A face that was not in the batch has no fresh yes and is left out too. Nothing awaits
+            // between this read and page().
+            faceRows = await faces.homeRows();
             // Work with the public gallery page already chosen, preserving its order and continuation.
             discovery.rows = discovery.rows.filter(row => allowed.has(row.owner));
             discovery.trainingFiltered = true;
